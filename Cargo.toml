@@ -9,7 +9,7 @@ description = "Fold-native episodic memory retrieval and held-out benchmark runn
 x-rust-standard-profile = "L2"
 
 [dependencies]
-hashtrinity = { workspace = true, default-features = false, features = ["hex", "base64"] }
+hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64"] }
 serde_json = "1"
 
 [[bin]]
