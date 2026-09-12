@@ -1,0 +1,77 @@
+//! N120 — AgentBench (github.com/THUDM/AgentBench): 8 distinct agentic task
+//! domains. Tests LLMs as agents in real-world environments.
+
+use memoryfold::qa::judge;
+use serde_json::Value;
+use std::env;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::time::Instant;
+
+#[derive(Default)]
+struct Metrics {
+    cases: usize,
+    matched: usize,
+    by_domain: std::collections::HashMap<String, (usize, usize)>,
+}
+
+fn main() {
+    let dataset = arg_value("--dataset").unwrap_or_else(|| {
+        eprintln!("usage: agentbench --dataset <jsonl> [--limit N] [--dry-run]");
+        std::process::exit(2);
+    });
+    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let dry_run = env::args().any(|a| a == "--dry-run");
+    let started = Instant::now();
+    let mut m = Metrics::default();
+    let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
+    for (line_no, line) in reader.lines().enumerate() {
+        let line = line.unwrap_or_else(|e| fail(&dataset, e));
+        if line.trim().is_empty() { continue; }
+        let row: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => { eprintln!("skip line {}: {}", line_no+1, e); continue; }
+        };
+        process_row(&row, &mut m);
+        if limit > 0 && m.cases >= limit { break; }
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    let sr = m.matched as f64 / m.cases.max(1) as f64;
+    println!("dataset={dataset}");
+    println!("bench=N120 agentbench");
+    println!("implementation=memoryfold streaming binary; per-domain SR via traj match");
+    println!("mode={}", if dry_run { "dry-run" } else { "live-judge-free" });
+    println!("cases={} matched={}", m.cases, m.matched);
+    println!("SR={:.6}", sr);
+    let mut keys: Vec<_> = m.by_domain.keys().collect();
+    keys.sort();
+    for k in keys {
+        let (total, matched) = m.by_domain[k];
+        let acc = matched as f64 / total.max(1) as f64;
+        println!("  domain {}: acc={:.4} ({}/{})", k, acc, matched, total);
+    }
+    println!("elapsed_s={:.3}", elapsed);
+}
+
+fn process_row(row: &Value, m: &mut Metrics) {
+    m.cases += 1;
+    let domain = row.get("domain").and_then(Value::as_str).unwrap_or("unknown").to_string();
+    let entry = m.by_domain.entry(domain).or_insert((0, 0));
+    entry.0 += 1;
+    let candidate = row.get("trajectory").and_then(Value::as_str).unwrap_or("");
+    let gold = row.get("gold_traj").and_then(Value::as_str).unwrap_or("");
+    let verdict = memoryfold::qa::judge(candidate, gold);
+    if verdict.supported || verdict.f1 >= 0.5 {
+        m.matched += 1;
+        entry.1 += 1;
+    }
+}
+
+fn arg_value(flag: &str) -> Option<String> {
+    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+}
+
+fn fail(path: &str, e: impl std::fmt::Display) -> ! {
+    eprintln!("{path}: {e}");
+    std::process::exit(1)
+}
