@@ -1,0 +1,16 @@
+[package]
+name = "memoryfold"
+version = "0.1.0"
+edition = "2021"
+description = "Fold-native episodic memory retrieval and held-out benchmark runner"
+
+[package.metadata]
+x-rust-standard-profile = "L2"
+
+[dependencies]
+hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", default-features = false, features = ["hex", "base64"] }
+serde_json = "1"
+
+[[bin]]
+name = "memorybench"
+path = "src/bin/memorybench.rs"
