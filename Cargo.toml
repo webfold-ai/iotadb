@@ -11,6 +11,10 @@ x-rust-standard-profile = "L2"
 [dependencies]
 hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64"] }
 serde_json = "1"
+sangsec = { git = "https://gitlab.example.invalid/twn/webfold/sangsec.git", branch = "main" }
+# regex/checksum/identity passes only — the NER pass pulls gline-rs/ort (ONNX) and is a
+# deployment-time option; the screen's deterministic layer does not need it.
+pii-core = { git = "https://github.com/sanguinehost/pii-svc.git", package = "pii-core", default-features = false }
 
 [[bin]]
 name = "memorybench"

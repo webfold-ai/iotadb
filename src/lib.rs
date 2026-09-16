@@ -7,7 +7,64 @@
 //! on held-out relevance pairs.
 
 use hashtrinity::Table;
+use pyramid::PyramidStore;
 use serde_json::Value;
+
+pub mod memos;
+pub mod pyramid;
+pub mod qa;
+pub mod screen;
+pub mod spanscore;
+
+/// Per-entity posting tail walked during ingest candidate admission. Postings append in record
+/// order, so the tail is the most recent assertion of the subject — the mem0 update target.
+/// The cap bounds each write to O(entities × tail).
+pub const MEMOPS_CANDIDATE_TAIL: usize = 32;
+
+/// The write-path decision for one incoming record, decided closed-form. This is the O(1)
+/// isomorph of mem0's LLM `ADD | UPDATE | DELETE | NOOP` update phase: the same four outcomes,
+/// with the model call replaced by a 2×2 table on the two measured similarity signals (entity
+/// Jaccard = same subjects, lexical Jaccard = same content), gated by session recency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryOp {
+    /// New memory, appended.
+    Add,
+    /// Near-duplicate of an existing memory; not appended.
+    Noop { duplicate_of: usize },
+    /// A later-session update of an existing memory: appended, old one marked superseded.
+    Supersede { supersedes: usize },
+}
+
+/// The fixed ingest policy. The overlap band is the "same frame, changed slot" signature: exact
+/// duplicates sit at high lexical overlap, unrelated content at low; the band between is where a
+/// later assertion restates an earlier one with changed detail.
+#[derive(Clone, Copy, Debug)]
+pub struct MemOpsPolicy {
+    /// Entity Jaccard at or above this means the pair shares its subjects.
+    pub entity_same: f32,
+    /// Lexical Jaccard at or above this means the pair states the same content (Noop zone).
+    pub lexical_dup: f32,
+    /// Lexical Jaccard at or below this exits the update band (plain Add zone).
+    pub lexical_new: f32,
+    /// Whether the update pattern may fire at all (the dedup-only arm disables it).
+    pub allow_supersede: bool,
+    /// Whether superseded records stay searchable (soft mode) or are excluded (mem0 UPDATE
+    /// semantics). History is preserved either way — `record()` still returns them.
+    pub superseded_searchable: bool,
+}
+
+impl Default for MemOpsPolicy {
+    fn default() -> Self {
+        Self {
+            entity_same: 0.5,
+            lexical_dup: 0.8,
+            lexical_new: 0.3,
+            allow_supersede: true,
+            superseded_searchable: false,
+        }
+    }
+}
+
 use std::fs;
 use std::time::{Duration, Instant};
 
@@ -269,13 +326,22 @@ fn solve_small(mut matrix: [[f64; 6]; 5]) -> Option<[f64; 5]> {
     ])
 }
 
-/// Case-local ADD-only memory store.
+/// Case-local memory store. Postings are add-only; writes are typed (`MemoryOp`): duplicates
+/// collapse (Noop), later-session updates supersede (append + mark, never rewrite), and
+/// retraction is the exact unfold of one record's postings contribution. Superseded and
+/// retracted records stay readable via `record()` but leave the default search results.
 #[derive(Debug)]
 pub struct MemoryStore {
     records: Vec<MemoryRecord>,
     tokens: Table<String, Vec<usize>>,
     entities: Table<String, Vec<usize>>,
     average_length: f32,
+    /// Supersession edges: superseded record id → superseding record id.
+    superseded_by: Table<usize, usize>,
+    /// Retracted (unfolded) record ids, kept as tombstones so ids stay stable.
+    retracted: Table<usize, bool>,
+    /// Whether superseded records remain in search results.
+    pub superseded_searchable: bool,
 }
 
 impl MemoryStore {
@@ -288,6 +354,9 @@ impl MemoryStore {
             tokens: Table::with_capacity(records.len().saturating_mul(4)),
             entities: Table::with_capacity(records.len().saturating_mul(2)),
             average_length: 1.0,
+            superseded_by: Table::with_capacity(records.len().max(16)),
+            retracted: Table::with_capacity(records.len().max(16)),
+            superseded_searchable: false,
         };
         for record in records {
             store.add(record);
@@ -316,6 +385,123 @@ impl MemoryStore {
         self.records.push(record);
         let total: usize = self.records.iter().map(|r| r.tokens.len()).sum();
         self.average_length = total as f32 / self.records.len().max(1) as f32;
+    }
+
+    /// Ingest one record under the closed-form write policy — the O(1) isomorph of mem0's LLM
+    /// update phase (`ADD | UPDATE | DELETE | NOOP`). Candidate admission walks only the recent
+    /// tail of the record's entity postings (postings append in record order, so the tail is
+    /// the most recent assertions of the same subjects — the mem0 update target), capped at
+    /// [`MEMOPS_CANDIDATE_TAIL`]; the decision is a fixed 2×2 table on entity Jaccard (same
+    /// subjects) × token Jaccard (same content), gated by session recency. No model call.
+    pub fn ingest(&mut self, mut record: MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
+        if record.entities.is_empty() {
+            self.add(record);
+            return MemoryOp::Add;
+        }
+        let mut counts: Table<usize, i64> = Table::with_capacity(16);
+        for entity in &record.entities {
+            for &id in self
+                .entities
+                .neighbors(entity)
+                .iter()
+                .rev()
+                .take(MEMOPS_CANDIDATE_TAIL)
+            {
+                counts.add(id, 1);
+            }
+        }
+        let mut ranked: Vec<(usize, i64)> =
+            counts.iter().map(|(id, count)| (*id, *count)).collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let decision = ranked
+            .first()
+            .map(|&(hit_id, _)| {
+                // The decision's lexical coordinate is the bounded token Jaccard between the
+                // two records — not a BM25 score, which is an unbounded relevance number and
+                // would make the overlap thresholds meaningless.
+                let old = &self.records[hit_id];
+                let entity = jaccard(&record.entities, &old.entities);
+                if entity < policy.entity_same {
+                    return MemoryOp::Add;
+                }
+                let lexical = jaccard(&record.tokens, &old.tokens);
+                if lexical >= policy.lexical_dup {
+                    MemoryOp::Noop {
+                        duplicate_of: hit_id,
+                    }
+                } else if policy.allow_supersede
+                    && lexical > policy.lexical_new
+                    && record.session > old.session
+                {
+                    MemoryOp::Supersede { supersedes: hit_id }
+                } else {
+                    MemoryOp::Add
+                }
+            })
+            .unwrap_or(MemoryOp::Add);
+        match decision {
+            MemoryOp::Noop { .. } => decision,
+            MemoryOp::Supersede { supersedes } => {
+                let new_id = self.records.len();
+                self.add(record);
+                self.superseded_by.put(supersedes, new_id);
+                decision
+            }
+            MemoryOp::Add => {
+                self.add(record);
+                decision
+            }
+        }
+    }
+
+    /// Retract one record by exact unfold: its postings contribution is removed, its slot stays
+    /// as a tombstone so ids remain stable. Search results equal the store where the record was
+    /// never added (`SEED-3` at the memory layer); the record stays readable via `record()`.
+    pub fn retract(&mut self, id: usize) -> bool {
+        if id >= self.records.len() || self.retracted.has(&id) {
+            return false;
+        }
+        let tokens = self.records[id].tokens.clone();
+        let entities = self.records[id].entities.clone();
+        for token in tokens {
+            let filtered: Vec<usize> = self
+                .tokens
+                .neighbors(&token)
+                .iter()
+                .copied()
+                .filter(|&x| x != id)
+                .collect();
+            if filtered.is_empty() {
+                self.tokens.remove(&token);
+            } else {
+                self.tokens.put(token, filtered);
+            }
+        }
+        for entity in entities {
+            let filtered: Vec<usize> = self
+                .entities
+                .neighbors(&entity)
+                .iter()
+                .copied()
+                .filter(|&x| x != id)
+                .collect();
+            if filtered.is_empty() {
+                self.entities.remove(&entity);
+            } else {
+                self.entities.put(entity, filtered);
+            }
+        }
+        self.retracted.mark(id);
+        let total: usize = self
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.retracted.has(&*i))
+            .map(|(_, r)| r.tokens.len())
+            .sum();
+        let live = self.records.len().saturating_sub(self.retracted.len());
+        self.average_length = total as f32 / live.max(1) as f32;
+        true
     }
 
     /// Number of stored memories.
@@ -356,18 +542,39 @@ impl MemoryStore {
         limit: usize,
         fusion: &FusionModel,
     ) -> Vec<Hit> {
+        let candidates = self.candidates(query);
+        self.search_over(&candidates, query, query_session, limit, fusion)
+    }
+
+    /// Search restricted to a candidate id list — stage two of the survey-then-expand pyramid
+    /// flow (`pyramid::PyramidStore::survey` produces the list). No fallback-to-all: an empty
+    /// list scores empty.
+    #[must_use]
+    pub fn search_over(
+        &self,
+        candidate_ids: &[usize],
+        query: &str,
+        query_session: usize,
+        limit: usize,
+        fusion: &FusionModel,
+    ) -> Vec<Hit> {
         let q_tokens = tokenize(query);
         let q_entities = extract_entities(query);
-        let candidates = self.candidates(query);
-        let mut hits = candidates
-            .into_iter()
+        let corpus_size = self.records.len().saturating_sub(self.retracted.len());
+        let mut hits = candidate_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                !self.retracted.has(&id)
+                    && (self.superseded_searchable || self.superseded_by.get(&id).is_none())
+            })
             .map(|id| {
                 let record = &self.records[id];
                 let lexical = lexical_score(
                     &q_tokens,
                     record,
                     &self.tokens,
-                    self.records.len(),
+                    corpus_size,
                     self.average_length,
                     fusion.bm25_k1,
                     fusion.bm25_b,
@@ -594,6 +801,76 @@ pub fn load_cases(path: &str) -> Result<Vec<BenchmarkCase>, String> {
         }
     }
     Ok(cases)
+}
+
+/// Stream a JSONL dataset group-by-group: one conversation's cases are buffered, handed to
+/// `f`, and dropped before the next group is parsed. Peak memory is one group, not the corpus
+/// (`streaming_law`; `SERVE-3`). Array datasets must be converted to JSONL first
+/// (`jq -c '.[]'`) — this path never slurps the file.
+pub fn for_each_group(path: &str, mut f: impl FnMut(u64, &[BenchmarkCase])) -> Result<(), String> {
+    use std::io::BufRead;
+    let file = fs::File::open(path).map_err(|e| format!("open {path}: {e}"))?;
+    let reader = std::io::BufReader::new(file);
+    let mut current_group: Option<u64> = None;
+    let mut group_cases: Vec<BenchmarkCase> = Vec::new();
+    for (line_no, line) in reader.lines().enumerate() {
+        let line = line.map_err(|e| format!("read {path}:{line_no}: {e}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value: Value =
+            serde_json::from_str(&line).map_err(|e| format!("parse JSONL :{line_no}: {e}"))?;
+        let group_id = line_no as u64;
+        if current_group != Some(group_id) && !group_cases.is_empty() {
+            f(current_group.expect("group set"), &group_cases);
+            group_cases.clear();
+        }
+        let before = group_cases.len();
+        extend_cases(&value, &mut group_cases, group_id);
+        current_group = Some(group_id);
+        if before == group_cases.len() {
+            // This line produced no cases (empty haystack) — flush nothing, keep buffering law.
+            continue;
+        }
+    }
+    if !group_cases.is_empty() {
+        f(current_group.expect("group set"), &group_cases);
+    }
+    Ok(())
+}
+
+/// Raw evaluation counters, accumulable across group-streamed calls (`acc_evaluate`).
+#[derive(Default, Clone, Debug)]
+pub struct EvalAcc {
+    cases: usize,
+    supported: usize,
+    evidence_supported: usize,
+    evidence_cases: usize,
+    reciprocal: f64,
+    memories: usize,
+    search_nanos: u128,
+    index_nanos: u128,
+}
+
+impl EvalAcc {
+    /// Finalize into the same [`Evaluation`] the batch path returns.
+    #[must_use]
+    pub fn finish(&self) -> Evaluation {
+        let cases_len = self.cases.max(1) as f64;
+        Evaluation {
+            cases: self.cases,
+            support_at_k: self.supported as f64 / cases_len,
+            evidence_recall_at_k: self.evidence_supported as f64
+                / self.evidence_cases.max(1) as f64,
+            evidence_cases: self.evidence_cases,
+            mrr: self.reciprocal / cases_len,
+            search_time: Duration::from_nanos(
+                (self.search_nanos / self.cases.max(1) as u128) as u64,
+            ),
+            index_time: Duration::from_nanos((self.index_nanos / self.cases.max(1) as u128) as u64),
+            memories: self.memories,
+        }
+    }
 }
 
 fn extend_cases(value: &Value, cases: &mut Vec<BenchmarkCase>, group_id: u64) {
@@ -841,37 +1118,40 @@ pub fn study(cases: &[BenchmarkCase], k: usize) -> RetrievalStudy {
     let mut store_total = 0usize;
     let mut unique_token_total = 0usize;
     let mut unique_store_total = 0usize;
-    let mut stores = Vec::new();
-    let mut store_ids: Table<u64, usize> = Table::with_capacity(cases.len().min(64));
+    // Streaming law (SERVE-3): only the current group's store lives; it drops on group change.
+    let mut live_group: Option<u64> = None;
+    let mut store: Option<MemoryStore> = None;
     for case in cases {
-        let store_index = if let Some(index) = store_ids.get(&case.group_id) {
-            *index
-        } else {
-            let index = stores.len();
-            stores.push(MemoryStore::from_records(case.memories.clone()));
-            store_ids.put(case.group_id, index);
-            unique_token_total += stores[index]
+        if live_group != Some(case.group_id) {
+            let built = MemoryStore::from_records(case.memories.clone());
+            unique_token_total += built
                 .records
                 .iter()
                 .map(|record| record.tokens.len())
                 .sum::<usize>();
-            unique_store_total += stores[index].len();
-            index
-        };
-        let store = &stores[store_index];
+            unique_store_total += built.len();
+            store = Some(built);
+            live_group = Some(case.group_id);
+        }
+        let store = store.as_ref().expect("group store built");
         let candidates = store.candidates(&case.question);
         candidate_total += candidates.len();
         store_total += store.len();
         let has_ground_truth = !case.evidence.is_empty()
             || case.memories.iter().any(|memory| memory.gold)
-            || case.memories.iter().any(|memory| answer_supported(&case.answer, memory));
+            || case
+                .memories
+                .iter()
+                .any(|memory| answer_supported(&case.answer, memory));
         if !has_ground_truth {
             continue;
         }
         ground_truth_cases += 1;
-        let admitted = candidates
-            .iter()
-            .any(|&id| store.record(id).is_some_and(|record| relevant(case, record)));
+        let admitted = candidates.iter().any(|&id| {
+            store
+                .record(id)
+                .is_some_and(|record| relevant(case, record))
+        });
         if admitted {
             candidate_hits += 1;
         } else {
@@ -880,7 +1160,11 @@ pub fn study(cases: &[BenchmarkCase], k: usize) -> RetrievalStudy {
         if store
             .search(&case.question, case.question_session, k, &lexical)
             .iter()
-            .any(|hit| store.record(hit.id).is_some_and(|record| relevant(case, record)))
+            .any(|hit| {
+                store
+                    .record(hit.id)
+                    .is_some_and(|record| relevant(case, record))
+            })
         {
             lexical_hits += 1;
         }
@@ -899,9 +1183,69 @@ pub fn study(cases: &[BenchmarkCase], k: usize) -> RetrievalStudy {
     }
 }
 
-/// Evaluate a case slice with one fusion model.
+/// Evaluate a case slice with one fusion model. The streaming accumulator form: identical
+/// results arrive by calling [`acc_evaluate`] per group slice and [`EvalAcc::finish`] at the end.
 #[must_use]
 pub fn evaluate(cases: &[BenchmarkCase], k: usize, fusion: &FusionModel) -> Evaluation {
+    let mut acc = EvalAcc::default();
+    acc_evaluate(&mut acc, cases, k, fusion);
+    acc.finish()
+}
+
+/// Accumulate one case slice into `acc` — the streaming form of [`evaluate`]; results are
+/// identical when slices partition the case list. Only the current group's store lives.
+pub fn acc_evaluate(acc: &mut EvalAcc, cases: &[BenchmarkCase], k: usize, fusion: &FusionModel) {
+    let mut live_group: Option<u64> = None;
+    let mut store: Option<MemoryStore> = None;
+    for case in cases {
+        if live_group != Some(case.group_id) {
+            let index_started = Instant::now();
+            let built = MemoryStore::from_records(case.memories.clone());
+            acc.index_nanos += index_started.elapsed().as_nanos();
+            acc.memories += built.len();
+            store = Some(built);
+            live_group = Some(case.group_id);
+        }
+        let store = store.as_ref().expect("group store built");
+        let search_started = Instant::now();
+        let hits = store.search(&case.question, case.question_session, k, fusion);
+        let has_turn_gold = case.memories.iter().any(|memory| memory.gold);
+        let has_ground_truth = !case.evidence.is_empty() || has_turn_gold;
+        if has_ground_truth {
+            acc.evidence_cases += 1;
+        }
+        acc.search_nanos += search_started.elapsed().as_nanos();
+        acc.cases += 1;
+        for (rank, hit) in hits.iter().enumerate() {
+            if store.record(hit.id).is_some_and(|record| {
+                if has_ground_truth {
+                    relevant(case, record)
+                } else {
+                    answer_supported(&case.answer, record)
+                }
+            }) {
+                acc.supported += 1;
+                if has_ground_truth {
+                    acc.evidence_supported += 1;
+                }
+                acc.reciprocal += 1.0 / (rank + 1) as f64;
+                break;
+            }
+        }
+    }
+}
+
+/// Evaluate the survey-then-expand pyramid arm: stage one ranks the case-local store at the
+/// pyramid survey view (`pyramid::PyramidStore::survey`, term-count-sized candidates), stage two
+/// reranks only the admitted candidates with `fusion`. Same metric and store-reuse law as
+/// [`evaluate`]; `index_time` covers the pyramid build.
+#[must_use]
+pub fn evaluate_pyramid(
+    cases: &[BenchmarkCase],
+    k: usize,
+    survey_candidates: usize,
+    fusion: &FusionModel,
+) -> Evaluation {
     let mut supported = 0usize;
     let mut evidence_supported = 0usize;
     let mut evidence_cases = 0usize;
@@ -909,21 +1253,102 @@ pub fn evaluate(cases: &[BenchmarkCase], k: usize, fusion: &FusionModel) -> Eval
     let mut memories = 0usize;
     let mut search_nanos = 0u128;
     let mut index_nanos = 0u128;
-    let mut stores = Vec::new();
-    let mut store_ids: Table<u64, usize> = Table::with_capacity(cases.len().min(64));
+    // Streaming law (SERVE-3): only the current group's store+pyramid live.
+    let mut live_group: Option<u64> = None;
+    let mut store: Option<MemoryStore> = None;
+    let mut pyramid: Option<PyramidStore> = None;
     for case in cases {
-        let store_index = if let Some(index) = store_ids.get(&case.group_id) {
-            *index
-        } else {
+        if live_group != Some(case.group_id) {
             let index_started = Instant::now();
-            let index = stores.len();
-            stores.push(MemoryStore::from_records(case.memories.clone()));
+            let built = MemoryStore::from_records(case.memories.clone());
+            pyramid = Some(PyramidStore::from_texts(
+                case.memories.iter().map(|memory| memory.text.as_str()),
+            ));
             index_nanos += index_started.elapsed().as_nanos();
-            store_ids.put(case.group_id, index);
-            memories += stores[index].len();
-            index
-        };
-        let store = &stores[store_index];
+            memories += built.len();
+            store = Some(built);
+            live_group = Some(case.group_id);
+        }
+        let store = store.as_ref().expect("group store built");
+        let pyramid = pyramid.as_ref().expect("group pyramid built");
+        let search_started = Instant::now();
+        let surveyed = pyramid
+            .survey(&case.question, survey_candidates)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        let hits = store.search_over(&surveyed, &case.question, case.question_session, k, fusion);
+        let has_turn_gold = case.memories.iter().any(|memory| memory.gold);
+        let has_ground_truth = !case.evidence.is_empty() || has_turn_gold;
+        if has_ground_truth {
+            evidence_cases += 1;
+        }
+        search_nanos += search_started.elapsed().as_nanos();
+        for (rank, hit) in hits.iter().enumerate() {
+            if store.record(hit.id).is_some_and(|record| {
+                if has_ground_truth {
+                    relevant(case, record)
+                } else {
+                    answer_supported(&case.answer, record)
+                }
+            }) {
+                supported += 1;
+                if has_ground_truth {
+                    evidence_supported += 1;
+                }
+                reciprocal += 1.0 / (rank + 1) as f64;
+                break;
+            }
+        }
+    }
+    let cases_len = cases.len().max(1) as f64;
+    Evaluation {
+        cases: cases.len(),
+        support_at_k: supported as f64 / cases_len,
+        evidence_recall_at_k: evidence_supported as f64 / evidence_cases.max(1) as f64,
+        evidence_cases,
+        mrr: reciprocal / cases_len,
+        search_time: Duration::from_nanos((search_nanos / cases.len().max(1) as u128) as u64),
+        index_time: Duration::from_nanos((index_nanos / cases.len().max(1) as u128) as u64),
+        memories,
+    }
+}
+
+/// Evaluate with the closed-form write path: stores are built by `ingest` under `policy`
+/// (the mem0-isomorphic arm) instead of plain `add`. Same metric and store-reuse law as
+/// [`evaluate`]; `index_time` covers the write path (search-per-write + appends).
+#[must_use]
+pub fn evaluate_memops(
+    cases: &[BenchmarkCase],
+    k: usize,
+    fusion: &FusionModel,
+    policy: &MemOpsPolicy,
+) -> Evaluation {
+    let mut supported = 0usize;
+    let mut evidence_supported = 0usize;
+    let mut evidence_cases = 0usize;
+    let mut reciprocal = 0.0;
+    let mut memories = 0usize;
+    let mut search_nanos = 0u128;
+    let mut index_nanos = 0u128;
+    // Streaming law (SERVE-3): only the current group's store lives; it drops on group change.
+    let mut live_group: Option<u64> = None;
+    let mut store: Option<MemoryStore> = None;
+    for case in cases {
+        // Streaming law (SERVE-3): only the current group's store lives.
+        if live_group != Some(case.group_id) {
+            let index_started = Instant::now();
+            let mut built = MemoryStore::from_records(Vec::new());
+            for record in &case.memories {
+                built.ingest(record.clone(), policy);
+            }
+            built.superseded_searchable = policy.superseded_searchable;
+            index_nanos += index_started.elapsed().as_nanos();
+            memories += built.len();
+            store = Some(built);
+            live_group = Some(case.group_id);
+        }
+        let store = store.as_ref().expect("group store built");
         let search_started = Instant::now();
         let hits = store.search(&case.question, case.question_session, k, fusion);
         let has_turn_gold = case.memories.iter().any(|memory| memory.gold);
@@ -988,5 +1413,87 @@ mod tests {
         let case = case_from_json(&value).expect("case");
         assert_eq!(case.memories.len(), 1);
         assert!(answer_supported(&case.answer, &case.memories[0]));
+    }
+
+    #[test]
+    fn memops_add_noop_supersede() {
+        let mut store = MemoryStore::from_records(Vec::new());
+        let policy = MemOpsPolicy::default();
+        let r1 = MemoryRecord::from_text(0, 0, 0, None, false, "Alice lives in Paris with Bob");
+        assert_eq!(store.ingest(r1, &policy), MemoryOp::Add);
+        // Exact duplicate → Noop, not appended.
+        let r2 = MemoryRecord::from_text(1, 0, 1, None, false, "Alice lives in Paris with Bob");
+        assert!(matches!(store.ingest(r2, &policy), MemoryOp::Noop { .. }));
+        assert_eq!(store.len(), 1);
+        // Same subjects, changed slot, later session → Supersede; old one leaves search.
+        let r3 = MemoryRecord::from_text(2, 1, 0, None, false, "Alice lives in Berlin with Bob");
+        assert!(matches!(
+            store.ingest(r3, &policy),
+            MemoryOp::Supersede { .. }
+        ));
+        assert_eq!(store.len(), 2);
+        let hits = store.search("Where does Alice live?", 1, 5, &FusionModel::default());
+        assert_eq!(
+            hits.first().map(|hit| hit.id),
+            Some(1),
+            "superseding record must win"
+        );
+        assert!(
+            store.record(0).is_some(),
+            "superseded history stays readable"
+        );
+        // Unrelated content → Add regardless of session.
+        let r4 =
+            MemoryRecord::from_text(3, 2, 0, None, false, "The quarterly audit finished Tuesday");
+        assert_eq!(store.ingest(r4, &policy), MemoryOp::Add);
+    }
+
+    #[test]
+    fn retract_unfolds_exactly() {
+        let a = MemoryRecord::from_text(
+            0,
+            0,
+            0,
+            None,
+            false,
+            "Alice keeps orchids in her greenhouse",
+        );
+        let b = MemoryRecord::from_text(1, 1, 0, None, false, "Bob races sailboats on weekends");
+        let mut folded = MemoryStore::from_records(vec![a.clone(), b.clone()]);
+        assert!(folded.retract(0));
+        assert!(!folded.retract(0), "double retract is a no-op");
+        let clean = MemoryStore::from_records(vec![b.clone()]);
+        let hits_folded = folded.search("sailboats", 1, 5, &FusionModel::default());
+        let hits_clean = clean.search("sailboats", 1, 5, &FusionModel::default());
+        let texts_folded: Vec<String> = hits_folded
+            .iter()
+            .filter_map(|hit| folded.record(hit.id).map(|r| r.text.clone()))
+            .collect();
+        let texts_clean: Vec<String> = hits_clean
+            .iter()
+            .filter_map(|hit| clean.record(hit.id).map(|r| r.text.clone()))
+            .collect();
+        assert_eq!(texts_folded, texts_clean, "retract must equal never-folded");
+        let scores_folded: Vec<f32> = hits_folded.iter().map(|hit| hit.score).collect();
+        let scores_clean: Vec<f32> = hits_clean.iter().map(|hit| hit.score).collect();
+        assert_eq!(scores_folded, scores_clean, "scores must be bit-identical");
+    }
+
+    #[test]
+    fn noop_arm_skips_supersede() {
+        let mut store = MemoryStore::from_records(Vec::new());
+        let policy = MemOpsPolicy {
+            allow_supersede: false,
+            ..MemOpsPolicy::default()
+        };
+        let r1 = MemoryRecord::from_text(0, 0, 0, None, false, "Alice lives in Paris with Bob");
+        let r2 = MemoryRecord::from_text(1, 1, 0, None, false, "Alice lives in Berlin with Bob");
+        assert_eq!(store.ingest(r1, &policy), MemoryOp::Add);
+        assert_eq!(
+            store.ingest(r2, &policy),
+            MemoryOp::Add,
+            "supersede disabled → update pattern is a plain Add"
+        );
+        assert_eq!(store.len(), 2);
     }
 }

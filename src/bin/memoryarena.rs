@@ -26,6 +26,7 @@
 //! is computed locally. Token F1 ≥ 0.5 against the gold answers is the apples-to-apples
 //! column against Mem0 / MemoryLake baselines.
 
+use hashtrinity::Table;
 use memoryfold::qa::judge;
 use serde_json::Value;
 use std::env;
@@ -47,11 +48,16 @@ fn main() {
         std::process::exit(2);
     });
     let config = arg_value("--config").unwrap_or_else(|| "unknown".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
-    let mut m = Metrics { config, ..Default::default() };
+    let mut m = Metrics {
+        config,
+        ..Default::default()
+    };
     let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
 
     for (line_no, line) in reader.lines().enumerate() {
@@ -79,8 +85,18 @@ fn main() {
     println!("dataset={dataset}");
     println!("config={}", m.config);
     println!("implementation=memoryfold streaming binary; substring_exact_match per MemoryArena protocol");
-    println!("mode={}", if dry_run { "dry-run" } else { "live-judge-free" });
-    println!("tasks={} subtasks={} matched={}", m.tasks, m.subtasks, m.matched_subtasks);
+    println!(
+        "mode={}",
+        if dry_run {
+            "dry-run"
+        } else {
+            "live-judge-free"
+        }
+    );
+    println!(
+        "tasks={} subtasks={} matched={}",
+        m.tasks, m.subtasks, m.matched_subtasks
+    );
     println!("subtask_SR={:.6}", sr);
     println!("elapsed_s={:.3}", elapsed);
 }
@@ -103,7 +119,11 @@ fn process_task(row: &Value, m: &mut Metrics, _dry_run: bool) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {
