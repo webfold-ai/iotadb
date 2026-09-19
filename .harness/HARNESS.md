@@ -1,4 +1,4 @@
-# Harness — re-enable meili/s3/crud/http in sangdb via bedrock wire dependency
+# Harness — make Coord externally reachable from the sangdb crate root
 
 repo: /home/user/projects/sangdb · phase: Planning
 

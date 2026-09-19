@@ -25,7 +25,10 @@
 //! crate is the faithful runtime that composes them — never a sixth engine.
 
 use hashtrinity::codec;
-use hashtrinity::{Coord, Table};
+use hashtrinity::Table;
+// Re-exported: kleis's `use sangorm::{Coord, Db, Model}` (sangorm = this crate, package-renamed
+// in kleis's Cargo.toml) needs `Coord` reachable at the crate root, not just used internally.
+pub use hashtrinity::Coord;
 use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Mutex;

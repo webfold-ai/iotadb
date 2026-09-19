@@ -25,7 +25,7 @@ edition = "2021"
 [dependencies]
 hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["codec", "derive", "validate", "base32", "hex", "base64", "rustls-provider", "syncfold"] }
 transport = { git = "https://github.com/webfold-ai/transport" }
-bedrock = { git = "https://github.com/webfold-ai/bedrock", default-features = false }
+bedrock = { git = "https://gitlab.example.invalid/twn/webfold/bedrock.git", branch = "main", default-features = false }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"
