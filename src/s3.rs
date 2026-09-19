@@ -28,7 +28,7 @@
 
 use crate::sangdb::Lorelake;
 use crate::sangdb::Versioned;
-use crate::{Method, PathParams, Request, Response, Router, StatusCode};
+use bedrock::{Method, PathParams, Request, Response, Router, StatusCode};
 
 /// A Lorelake instance, shared across all S3 request handlers — the one object store, made safe
 /// for concurrent readers that never block on a writer (see the module doc).
@@ -256,7 +256,7 @@ mod tests {
 
         let addr = "127.0.0.1:18999";
         let server_state = state.clone();
-        tokio::spawn(async move { crate::serve(addr, router(server_state)).await.unwrap() });
+        tokio::spawn(async move { bedrock::serve(addr, router(server_state)).await.unwrap() });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let base = format!("http://{addr}");

@@ -72,9 +72,9 @@ impl From<&str> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-// `crate::serve` (bind+run an HTTP router) is NOT vendored here — its only two call sites lived
-// in `s3.rs`/`http.rs`, both disabled below pending the HTTP-framework extraction. Add it back
-// alongside those.
+// `s3.rs`/`http.rs` bind+serve their routers via `bedrock::serve` directly (real symbol, textually
+// spliced into bedrock's crate root from `native_lib.rs`) — not vendored here, since it comes in
+// through the `bedrock` wire dependency alongside `Router`/`Request`/`Response`.
 
 /// Small hash/placement primitives vendored out of bedrock's `native_lib.rs`, where they backed
 /// both its own request-routing `Proxy` and this crate's chunk-cache shard placement. Kept under
@@ -135,14 +135,13 @@ pub mod partition;
 pub mod resp;
 pub mod raw_sync;
 
-// `meili`, `s3`, `crud`, and `http` (below) are NOT enabled yet: all four build on bedrock's
-// hand-rolled HTTP framework (`Router`/`Request`/`Response`/`Method`/`StatusCode`/`PathParams`,
-// `native_lib.rs` lines 76-2539+) — not axum, a real crate this file's earlier `serve()` wrongly
-// assumed. That framework is itself general-purpose (also backs bedrock's own S3 gateway/Proxy),
-// so it needs its own extraction pass before these four modules can move — copying it wholesale
-// here would duplicate code bedrock still needs. Tracked as follow-up, not dropped silently.
-// pub mod meili;
-// pub mod s3;
+// `meili`/`s3`/`crud`/`http` use bedrock's `Router`/`Request`/`Response`/`Method`/`StatusCode`/
+// `PathParams` (via the `bedrock` dependency above) rather than a local copy — that framework is
+// general-purpose (also backs bedrock's own S3 gateway/Proxy), so vendoring it here would
+// duplicate code bedrock still needs. One-directional dependency, no cycle: bedrock does not
+// depend back on this crate.
+pub mod meili;
+pub mod s3;
 
 /// Landing a Prisma/Neon/Upstash/Vercel SaaS app on sangdb: the shared 95% of that migration
 /// (field-name reconciliation, scalar coercion, per-table parity accounting), so a new app
@@ -158,10 +157,11 @@ pub mod otlp;
 /// used by the ThingsBoard/SCADA edge for gateway publish + edge-broker subscribe.
 pub mod mqtt;
 
-// `crud` — `sangdb_crud_for_collection!` macro + the per-collection HTTP handler generator over
-// a `SharedSqlDb`. Also builds on the not-yet-extracted HTTP framework — see the note above
-// `meili`/`s3`.
-// pub mod crud;
+/// `crud` — `sangdb_crud_for_collection!` macro + the per-collection HTTP handler generator
+/// over a `SharedSqlDb`. The collapse target for the per-app CRUD scaffolding that used
+/// to live in opsfold (crm's `register_full_mirror` was 1659 lines of identical
+/// `crm_list_route`/`crm_crud_routes` invocations).
+pub mod crud;
 
 /// Durable workflow matching and replay, owned by the SangDB workflow
 /// workflow feature. The event log is persisted through this module's KV face.
@@ -1249,12 +1249,9 @@ mod versioned_tests {
 // Consolidated in-crate per Lucas's directive -- "sangdb keeps the faces, bedrock keeps the wire"
 // is now literally one crate, not a path dependency between two.)
 
-// The real wire: `crate::Router` over the column/fold face (list tables, read rows, ingest
-// more). NOT enabled yet — see the note above `meili`/`s3` on the not-yet-extracted HTTP
-// framework. Worth noting this is literally retracing history: the doc comment above this one
-// says sangdb and its "wire" were two crates with a path dependency before the 2026-07-10 merge
-// collapsed them into one. This split is that boundary reappearing.
-// pub mod http;
+/// The real wire: bedrock's `Router` (via the `bedrock` dependency above) over the column/fold
+/// face (list tables, read rows, ingest more).
+pub mod http;
 /// The dual-mode client (`SangDbClient` trait + `EmbeddedSangDb`) — lifted from
 /// syndesi's `src/sangdb.rs` (2026-08-05) so every fold consumer shares one
 /// client: check/write/delete rel tuples (Zanzibar-compatible), KV, session

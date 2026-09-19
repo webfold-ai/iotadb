@@ -57,7 +57,7 @@
 //! (`json_get_str` / `json_get_num` in `bedrock::http_helpers`). The universal ontology
 //! already has the column names and types registered via `sangorm_onto::register`.
 
-use crate::{Method, Request, Response, Router, StatusCode};
+use bedrock::{Method, Request, Response, Router, StatusCode};
 use crate::sangdb::{SharedSqlDb, sql_exec, SqlExec, SqlValue};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -231,7 +231,7 @@ pub fn __sangdb_crud_for_collection(
         // path_param(":id") — the wildcard is `:id`
         let id = req
             .extensions()
-            .get::<crate::PathParams>()
+            .get::<bedrock::PathParams>()
             .and_then(|p| p.get("id").map(str::to_owned))
             .unwrap_or_default();
         let sql = format!("SELECT * FROM {} WHERE id = ?", coll_d);
@@ -302,12 +302,12 @@ pub fn __sangdb_crud_for_collection(
     // PATCH /:id — `UPDATE <coll> SET col = ? [, …] WHERE id = ?`
     let db_u = db.clone();
     let coll_u: &'static str = coll;
-    let r = r.route(crate::Method::PATCH, detail_path, move |req: Request| {
+    let r = r.route(bedrock::Method::PATCH, detail_path, move |req: Request| {
         let db = db_u.clone();
         let body = String::from_utf8_lossy(req.body()).into_owned();
         let id = req
             .extensions()
-            .get::<crate::PathParams>()
+            .get::<bedrock::PathParams>()
             .and_then(|p| p.get("id").map(str::to_owned))
             .unwrap_or_default();
         async move {
@@ -339,11 +339,11 @@ pub fn __sangdb_crud_for_collection(
     // DELETE /:id — `DELETE FROM <coll> WHERE id = ?`
     let db_x = db.clone();
     let coll_x: &'static str = coll;
-    let r = r.route(crate::Method::DELETE, detail_path, move |req: Request| {
+    let r = r.route(bedrock::Method::DELETE, detail_path, move |req: Request| {
         let db = db_x.clone();
         let id = req
             .extensions()
-            .get::<crate::PathParams>()
+            .get::<bedrock::PathParams>()
             .and_then(|p| p.get("id").map(str::to_owned))
             .unwrap_or_default();
         async move {
@@ -541,7 +541,7 @@ fn unescape_json_string(s: &str) -> String {
 
 // Pull in Method/Request/Response/StatusCode/Router/PathParams via crate paths so the macro
 // expansion inside other crates doesn't need an extra `use`.
-use crate::PathParams;
+use bedrock::PathParams;
 
 #[cfg(test)]
 mod tests {

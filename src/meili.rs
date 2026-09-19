@@ -41,7 +41,7 @@
 //! returned, which is strictly stronger than what the caller expects.
 
 use super::PostingIndex;
-use crate::{Method, PathParams, Request, Response, Router, StatusCode};
+use bedrock::{Method, PathParams, Request, Response, Router, StatusCode};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

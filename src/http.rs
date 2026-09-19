@@ -48,7 +48,7 @@
 
 use super::{fold_group, group_sum, meili, s3, ConsumerGroup, KdTree, Law, Log, Polled, PostingIndex, Versioned};
 use crate::sangdb::Lorelake;
-use crate::{PathParams, Request, Response, Router, StatusCode};
+use bedrock::{PathParams, Request, Response, Router, StatusCode};
 use hashtrinity::Table;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -574,9 +574,9 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// Run the full HTTP surface on `addr`. The caller owns the tokio runtime, matching
-/// `crate::serve`'s own contract (and `opsfold::platform::http::serve`'s).
+/// `bedrock::serve`'s own contract (and `opsfold::platform::http::serve`'s).
 pub async fn serve<A: tokio::net::ToSocketAddrs>(addr: A, state: AppState) -> crate::Result<()> {
-    crate::serve(addr, router(state)).await
+    bedrock::serve(addr, router(state)).await
 }
 
 /// Demo state for all three wire-served faces — the fold-face tables built via `group_sum` (as

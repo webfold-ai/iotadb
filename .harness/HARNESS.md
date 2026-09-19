@@ -1,4 +1,4 @@
-# Harness — extract bedrock::sangdb into its own standalone crate
+# Harness — re-enable meili/s3/crud/http in sangdb via bedrock wire dependency
 
 repo: /home/user/projects/sangdb · phase: Planning
 
