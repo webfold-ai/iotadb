@@ -9,7 +9,10 @@ description = "Fold-native episodic memory retrieval and held-out benchmark runn
 x-rust-standard-profile = "L2"
 
 [dependencies]
-hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64"] }
+hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64", "syntax"] }
+# kleis: the sangdb spec twin — append-only `.kvlog` AOF (readable by `sang db kv`) + rel graph
+# face. default = [] (zero external deps). Path dep: both remotes are currently access-gated.
+kleis = { path = "/home/user/projects/kleis" }
 serde_json = "1"
 sangsec = { git = "https://gitlab.example.invalid/twn/webfold/sangsec.git", branch = "main" }
 # regex/checksum/identity passes only — the NER pass pulls gline-rs/ort (ONNX) and is a
@@ -19,6 +22,11 @@ pii-core = { git = "https://github.com/sanguinehost/pii-svc.git", package = "pii
 [[bin]]
 name = "memorybench"
 path = "src/bin/memorybench.rs"
+
+# Local one-shot fused-retrieval CLI for coding agents (add/retrieve/stats, JSONL-persisted).
+[[bin]]
+name = "memfold"
+path = "src/bin/memfold.rs"
 
 # ── Plan-07 N1–N28: memory / enterprise / long-context / stateful ──
 [[bin]]
