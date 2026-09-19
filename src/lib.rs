@@ -13,6 +13,7 @@ use serde_json::Value;
 pub mod memos;
 pub mod pyramid;
 pub mod qa;
+pub mod room;
 pub mod screen;
 pub mod spanscore;
 
