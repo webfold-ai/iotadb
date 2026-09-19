@@ -1,0 +1,31 @@
+[package]
+name = "sangdb"
+version = "0.1.0"
+edition = "2021"
+
+# Extracted out of bedrock (bedrock::sangdb) back into its own crate — sangdb lived standalone
+# before a 2026-07-10 consolidation directive merged it into bedrock; this repo is that boundary
+# reappearing, not a new invention. `kleis`, `bedrock`, `biota`, and `syndesi` are meant to depend
+# on this crate directly rather than reaching through bedrock for it.
+#
+# `meili`, `s3`, `crud`, `http` modules are commented out in `src/lib.rs` for now — they build on
+# bedrock's own hand-rolled HTTP framework (`native_lib.rs`'s `Router`/`Request`/`Response`/...),
+# which is itself general-purpose (also backs bedrock's S3 gateway/Proxy) and needs its own
+# extraction pass before these four can move without duplicating code bedrock still needs.
+#
+# Dependency versions below were matched against bedrock's own Cargo.toml for consistency, but
+# this crate's dependency list has NOT been compiler-verified — it was built from a `use`-
+# statement scan, not `cargo check` iteration (no machine with headroom to run it was available
+# during extraction). Treat it as a first pass.
+
+[dependencies]
+hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["codec", "derive", "validate", "base32", "hex", "base64", "rustls-provider", "syncfold"] }
+transport = { git = "https://github.com/webfold-ai/transport" }
+tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
+async-trait = "0.1"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

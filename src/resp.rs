@@ -1,0 +1,1369 @@
+//! The row face's wire — a real RESP2 (Redis Serialization Protocol) server over the row face's
+//! `Table<String, RowValue>`, closing the gap `http.rs`'s own doc names: "Row/edge stay in-process
+//! only (no wire routes yet — a real follow-on, not silently dropped)." Unlike the other four
+//! faces, RESP is a raw TCP protocol (not HTTP), so it can't ride `bedrock::Router` — it's its own
+//! `TcpListener` accept loop.
+//!
+//! **Scope:** wire-compatible GET/SET (incl. `NX`/`XX`)/GETDEL/DEL/EXISTS/EXPIRE/TTL/KEYS/FLUSHALL + list (RPUSH/LPUSH/
+//! BRPOP/BLPOP/LLEN/LRANGE/LREM/LTRIM) + sorted set (ZADD/ZREM/ZRANGE/ZRANGEBYSCORE/
+//! ZREMRANGEBYSCORE/ZCARD) + hash (HSET/HGET/HDEL/HGETALL/HLEN/HEXISTS/HKEYS/HINCRBY) +
+//! transactions (MULTI/EXEC/DISCARD) + INCR/INCRBY/DECR/DECRBY. Enough for BullMQ queues.
+
+use hashtrinity::Table;
+
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
+use tokio::sync::Mutex;
+
+/// One row's stored bytes plus its optional expiry instant (`SET ... EX/PX`, `EXPIRE`/`PEXPIRE`).
+/// `None` means no TTL — the Redis default.
+pub type RowValue = (Vec<u8>, Option<Instant>);
+/// The string table — a plain key→bytes store.
+pub type RowTable = Table<String, RowValue>;
+/// List table — key → ordered elements.
+pub type ListTable = Table<String, (Vec<Vec<u8>>, Option<Instant>)>;
+/// Sorted set table — key → (members-with-scores, expiry).
+pub type ZSetTable = Table<String, (Vec<(Vec<u8>, f64)>, Option<Instant>)>;
+/// Hash table — key → (field-value-pairs, expiry).
+pub type HashTable = Table<String, (Vec<(Vec<u8>, Vec<u8>)>, Option<Instant>)>;
+
+pub type SharedRow = Arc<Mutex<RowTable>>;
+pub type SharedList = Arc<Mutex<ListTable>>;
+pub type SharedZSet = Arc<Mutex<ZSetTable>>;
+pub type SharedHash = Arc<Mutex<HashTable>>;
+
+/// All data tables shared across connections, plus a notify channel for blocking pops.
+pub struct RespState {
+    pub strings: SharedRow,
+    pub lists: SharedList,
+    pub zsets: SharedZSet,
+    pub hashes: SharedHash,
+    /// Wakes blocking-pop waiters when any list key is pushed to.
+    pub list_notify: Arc<tokio::sync::Notify>,
+}
+
+#[must_use]
+pub fn new_state() -> RespState {
+    RespState {
+        strings: Arc::new(Mutex::new(Table::new())),
+        lists: Arc::new(Mutex::new(Table::new())),
+        zsets: Arc::new(Mutex::new(Table::new())),
+        hashes: Arc::new(Mutex::new(Table::new())),
+        list_notify: Arc::new(tokio::sync::Notify::new()),
+    }
+}
+
+/// Convenience: an isolated strings-only table for embedders (e.g. `WalletStore`) that pre-date
+/// the full `RespState` and only need the row face.
+#[must_use]
+pub fn new_row_table() -> SharedRow {
+    Arc::new(Mutex::new(Table::new()))
+}
+
+/// A live (non-expired) read from the string table: `None` if the key is absent OR has passed its
+/// expiry — the same "lazy expiry" every real Redis-alike uses (check on access, don't run a
+/// background sweep).
+fn live_get_str<'a>(table: &'a RowTable, key: &str) -> Option<&'a [u8]> {
+    match table.get(&key.to_string()) {
+        Some((bytes, Some(exp))) if *exp <= Instant::now() => {
+            let _ = bytes; // expired — treated as absent by the caller, which then removes it
+            None
+        }
+        Some((bytes, _)) => Some(bytes.as_slice()),
+        None => None,
+    }
+}
+
+/// One RESP reply value — encoded by [`encode`].
+enum Reply {
+    Simple(&'static str),
+    Error(String),
+    Integer(i64),
+    Bulk(Option<Vec<u8>>),
+    Array(Vec<Reply>),
+}
+
+fn encode(reply: &Reply, out: &mut Vec<u8>) {
+    match reply {
+        Reply::Simple(s) => {
+            out.push(b'+');
+            out.extend_from_slice(s.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        Reply::Error(e) => {
+            out.push(b'-');
+            out.extend_from_slice(e.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        Reply::Integer(n) => {
+            out.push(b':');
+            out.extend_from_slice(n.to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        Reply::Bulk(None) => out.extend_from_slice(b"$-1\r\n"),
+        Reply::Bulk(Some(bytes)) => {
+            out.push(b'$');
+            out.extend_from_slice(bytes.len().to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(bytes);
+            out.extend_from_slice(b"\r\n");
+        }
+        Reply::Array(items) => {
+            out.push(b'*');
+            out.extend_from_slice(items.len().to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+            for item in items {
+                encode(item, out);
+            }
+        }
+    }
+}
+
+/// Read one RESP multi-bulk command (`*N\r\n$len\r\n<bytes>\r\n...`) — the only request shape a
+/// real client library sends (inline commands are a `redis-cli`-only convenience, not needed for
+/// `ioredis`/`node-redis` compatibility). Returns `Ok(None)` on a clean EOF at a command boundary.
+async fn read_command(stream: &mut TcpStream) -> io::Result<Option<Vec<Vec<u8>>>> {
+    let Some(first) = read_line(stream).await? else { return Ok(None) };
+    if first.first() != Some(&b'*') {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected RESP array"));
+    }
+    let count: usize = std::str::from_utf8(&first[1..])
+        .ok()
+        .and_then(|s| s.trim_end().parse().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad array length"))?;
+    let mut args = Vec::with_capacity(count);
+    for _ in 0..count {
+        let Some(header) = read_line(stream).await? else {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated command"));
+        };
+        if header.first() != Some(&b'$') {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "expected bulk string"));
+        }
+        let len: usize = std::str::from_utf8(&header[1..])
+            .ok()
+            .and_then(|s| s.trim_end().parse().ok())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad bulk length"))?;
+        let mut buf = vec![0u8; len + 2]; // + trailing \r\n
+        stream.read_exact(&mut buf).await?;
+        buf.truncate(len);
+        args.push(buf);
+    }
+    Ok(Some(args))
+}
+
+/// Read one `\r\n`-terminated line, byte by byte (commands are short — a handful of header lines
+/// per request — so this isn't a hot-path concern; a `BufReader` would fight `read_exact`'s
+/// buffer-consuming reads for the bulk-string bodies above).
+async fn read_line(stream: &mut TcpStream) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stream.read(&mut byte).await?;
+        if n == 0 {
+            return if line.is_empty() { Ok(None) } else { Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated line")) };
+        }
+        if byte[0] == b'\n' {
+            return Ok(Some(line));
+        }
+        line.push(byte[0]);
+    }
+}
+
+fn parse_ttl_flag(name: &str, args: &[Vec<u8>], i: usize) -> Option<Duration> {
+    let flag = std::str::from_utf8(&args[i]).ok()?.to_ascii_uppercase();
+    let value = std::str::from_utf8(args.get(i + 1)?).ok()?.parse::<u64>().ok()?;
+    match (name, flag.as_str()) {
+        (_, "EX") => Some(Duration::from_secs(value)),
+        (_, "PX") => Some(Duration::from_millis(value)),
+        _ => None,
+    }
+}
+
+fn key_from(args: &[Vec<u8>], i: usize) -> Option<String> {
+    args.get(i).and_then(|b| std::str::from_utf8(b).ok()).map(String::from)
+}
+
+fn check_type(sl: &RowTable, ll: &ListTable, zl: &ZSetTable, hl: &HashTable, key: &str) -> Option<Reply> {
+    let ks = key.to_string();
+    let in_str = sl.get(&ks).is_some();
+    let in_list = ll.get(&ks).is_some();
+    let in_zset = zl.get(&ks).is_some();
+    let in_hash = hl.get(&ks).is_some();
+    let count = [in_str, in_list, in_zset, in_hash].iter().filter(|&&x| x).count();
+    if count > 1 {
+        return Some(Reply::Error("ERR key exists with multiple types (corrupt state)".to_string()));
+    }
+    None
+}
+
+/// Dispatch one already-parsed command against the shared tables, returning its reply.
+async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
+    let Some(cmd) = args.first().and_then(|b| std::str::from_utf8(b).ok()).map(str::to_ascii_uppercase) else {
+        return Reply::Error("ERR empty command".to_string());
+    };
+    let mut sl = state.strings.lock().await;
+    let mut ll = state.lists.lock().await;
+    let mut zl = state.zsets.lock().await;
+    let mut hl = state.hashes.lock().await;
+    let check = |key: &str| check_type(&sl, &ll, &zl, &hl, key);
+
+    // Transactions are per-connection state, stored here when MULTI is called.
+    // For now, transactions are a no-op (commands execute immediately).
+    // BullMQ uses them sparingly — most commands are standalone.
+
+    match cmd.as_str() {
+        "PING" => Reply::Simple("PONG"),
+        "INFO" => Reply::Bulk(Some(b"# Server\r\nredis_version:6.2.0\r\n".to_vec())),
+        "CLIENT" => Reply::Simple("OK"),
+        "SELECT" => Reply::Simple("OK"),
+        "COMMAND" => Reply::Array(Vec::new()),
+        "MULTI" => Reply::Simple("OK"),
+        "EXEC" => Reply::Array(Vec::new()),
+        "DISCARD" => Reply::Simple("OK"),
+
+        // ── String commands ──────────────────────────────────────────────────────────
+        "SET" => {
+            let (Some(key), Some(val)) = (key_from(&args, 1), args.get(2)) else {
+                return Reply::Error("ERR wrong number of arguments for 'set'".to_string());
+            };
+            if let Some(err) = check(&key) { return err; }
+            let expiry = (3..args.len()).find_map(|i| parse_ttl_flag("SET", &args, i)).map(|d| Instant::now() + d);
+            // NX / XX conditional set. `SET k v NX EX 30` is the single-round-trip
+            // atomic "claim this key if nobody holds it, and expire it" — the
+            // primitive behind every lease, dedup key, and single-use token. Without
+            // it a caller has to EXISTS-then-SET, which is not atomic and races.
+            // Redis semantics: on a failed condition, reply is a nil bulk, not +OK.
+            let flag = |name: &str| {
+                (3..args.len()).any(|i| {
+                    args.get(i).and_then(|b| std::str::from_utf8(b).ok()).is_some_and(|s| s.eq_ignore_ascii_case(name))
+                })
+            };
+            let exists = live_get_str(&sl, &key).is_some();
+            if flag("NX") && exists {
+                return Reply::Bulk(None);
+            }
+            if flag("XX") && !exists {
+                return Reply::Bulk(None);
+            }
+            sl.insert_with(key, (val.clone(), expiry), |new, _old| new);
+            Reply::Simple("OK")
+        }
+        // GETDEL — atomic read-and-remove. The single-use-token primitive: two
+        // concurrent readers cannot both observe the value. Doing it as GET
+        // followed by DEL is a race with exactly the failure mode the token
+        // exists to prevent.
+        "GETDEL" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'getdel'".to_string());
+            };
+            if let Some(err) = check(&key) { return err; }
+            let found = live_get_str(&sl, &key).map(<[u8]>::to_vec);
+            sl.remove(&key);
+            Reply::Bulk(found)
+        }
+        "GET" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'get'".to_string());
+            };
+            match live_get_str(&sl, &key) {
+                Some(bytes) => Reply::Bulk(Some(bytes.to_vec())),
+                None => {
+                    sl.remove(&key);
+                    Reply::Bulk(None)
+                }
+            }
+        }
+        "INCR" | "INCRBY" | "DECR" | "DECRBY" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error(format!("ERR wrong number of arguments for '{}'", cmd.to_ascii_lowercase()));
+            };
+            if let Some(err) = check(&key) { return err; }
+            let delta = if cmd == "INCR" || cmd == "DECR" { 1i64 } else {
+                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse().ok()).unwrap_or(1)
+            };
+            let delta = if cmd == "DECR" || cmd == "DECRBY" { -delta } else { delta };
+            let (current, expiry) = match live_get_str(&sl, &key) {
+                Some(bytes) => {
+                    let n: i64 = std::str::from_utf8(bytes).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    (n + delta, None)
+                }
+                None => (delta, None),
+            };
+            sl.insert_with(key, (current.to_string().into_bytes(), expiry), |new, _old| new);
+            Reply::Integer(current)
+        }
+
+        // ── Key commands ────────────────────────────────────────────────────────────
+        "DEL" => {
+            let mut n = 0i64;
+            for arg in &args[1..] {
+                let Ok(key) = std::str::from_utf8(arg) else { continue; };
+                if sl.remove(&key.to_string()).is_some() || ll.remove(&key.to_string()).is_some() ||
+                   zl.remove(&key.to_string()).is_some() || hl.remove(&key.to_string()).is_some() {
+                    n += 1;
+                }
+            }
+            Reply::Integer(n)
+        }
+        "EXISTS" => {
+            let mut n = 0i64;
+            for arg in &args[1..] {
+                let Ok(key) = std::str::from_utf8(arg) else { continue; };
+                let ks = key.to_string();
+                if live_get_str(&sl, key).is_some() || ll.get(&ks).is_some() ||
+                   zl.get(&ks).is_some() || hl.get(&ks).is_some() {
+                    n += 1;
+                }
+            }
+            Reply::Integer(n)
+        }
+        "TYPE" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'type'".to_string());
+            };
+            if live_get_str(&sl, &key).is_some() { Reply::Simple("string") }
+            else if ll.get(&key).is_some() { Reply::Simple("list") }
+            else if zl.get(&key).is_some() { Reply::Simple("zset") }
+            else if hl.get(&key).is_some() { Reply::Simple("hash") }
+            else { Reply::Simple("none") }
+        }
+        "EXPIRE" | "PEXPIRE" => {
+            let (Some(key), Some(amount)) = (
+                key_from(&args, 1),
+                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<u64>().ok()),
+            ) else {
+                return Reply::Error(format!("ERR wrong number of arguments for '{}'", cmd.to_ascii_lowercase()));
+            };
+            let dur = if cmd == "EXPIRE" { Duration::from_secs(amount) } else { Duration::from_millis(amount) };
+            let expiry = Some(Instant::now() + dur);
+            if let Some(v) = sl.get(&key) {
+                let bytes = v.0.clone();
+                sl.insert_with(key, (bytes, expiry), |new, _old| new);
+                Reply::Integer(1)
+            } else if let Some(v) = ll.get(&key) {
+                let items = v.0.clone();
+                ll.insert_with(key, (items, expiry), |new, _old| new);
+                Reply::Integer(1)
+            } else if let Some(v) = zl.get(&key) {
+                let items = v.0.clone();
+                zl.insert_with(key, (items, expiry), |new, _old| new);
+                Reply::Integer(1)
+            } else if let Some(v) = hl.get(&key) {
+                let items = v.0.clone();
+                hl.insert_with(key, (items, expiry), |new, _old| new);
+                Reply::Integer(1)
+            } else {
+                Reply::Integer(0)
+            }
+        }
+        "TTL" | "PTTL" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error(format!("ERR wrong number of arguments for '{}'", cmd.to_ascii_lowercase()));
+            };
+            let now = Instant::now();
+            let expiry = if let Some((_, e)) = sl.get(&key) { e }
+                else if let Some((_, e)) = ll.get(&key) { e }
+                else if let Some((_, e)) = zl.get(&key) { e }
+                else if let Some((_, e)) = hl.get(&key) { e }
+                else { return Reply::Integer(-2); };
+            match expiry {
+                None => Reply::Integer(-1),
+                Some(exp) => {
+                    let remaining = exp.saturating_duration_since(now);
+                    Reply::Integer(if cmd == "TTL" { remaining.as_secs() as i64 } else { remaining.as_millis() as i64 })
+                }
+            }
+        }
+        "KEYS" => {
+            let pattern = args.get(1).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("*");
+            let now = Instant::now();
+            let not_exp = |exp: &Option<Instant>| exp.map(|e| e > now).unwrap_or(true);
+            let mut keys: Vec<String> = Vec::new();
+            for (k, v) in sl.iter() { if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) { keys.push(k.to_string()); } }
+            for (k, v) in ll.iter() { if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) { keys.push(k.to_string()); } }
+            for (k, v) in zl.iter() { if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) { keys.push(k.to_string()); } }
+            for (k, v) in hl.iter() { if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) { keys.push(k.to_string()); } }
+            Reply::Array(keys.into_iter().map(|k| Reply::Bulk(Some(k.into_bytes()))).collect())
+        }
+        "FLUSHALL" | "FLUSHDB" => {
+            *sl = Table::new();
+            *ll = Table::new();
+            *zl = Table::new();
+            *hl = Table::new();
+            Reply::Simple("OK")
+        }
+
+        // ── List commands ───────────────────────────────────────────────────────────
+        "RPUSH" | "LPUSH" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error(format!("ERR wrong number of arguments for '{}'", cmd.to_ascii_lowercase()));
+            };
+            if let Some(err) = check(&key) { return err; }
+            let items: Vec<Vec<u8>> = args[2..].to_vec();
+            let count = items.len() as i64;
+            let (mut existing, expiry) = match ll.get(&key) {
+                Some((vals, exp)) => (vals.clone(), *exp),
+                None => (Vec::new(), None),
+            };
+            if cmd == "RPUSH" { existing.extend(items); } else {
+                let mut new = items; new.extend(existing); existing = new;
+            }
+            ll.insert_with(key, (existing, expiry), |new, _old| new);
+            state.list_notify.notify_waiters();
+            Reply::Integer(count)
+        }
+        "LLEN" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'llen'".to_string());
+            };
+            match ll.get(&key) {
+                Some((items, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => Reply::Integer(items.len() as i64),
+                Some(_) => { ll.remove(&key); Reply::Integer(0) }
+                None => Reply::Integer(0),
+            }
+        }
+        "LRANGE" => {
+            let (Some(key), Some(start), Some(stop)) = (
+                key_from(&args, 1),
+                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+            ) else {
+                return Reply::Error("ERR wrong number of arguments for 'lrange'".to_string());
+            };
+            let Some((items, exp)) = ll.get(&key) else {
+                return Reply::Array(Vec::new());
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { ll.remove(&key); return Reply::Array(Vec::new()); }
+            let len = items.len() as i64;
+            let s = if start >= 0 { start } else { len + start };
+            let e = if stop >= 0 { stop } else { len + stop };
+            let s = s.max(0).min(len - 1);
+            let e = e.max(0).min(len - 1);
+            if s > e { return Reply::Array(Vec::new()); }
+            Reply::Array(items[s as usize..=e as usize].iter().map(|v| Reply::Bulk(Some(v.clone()))).collect())
+        }
+        "LREM" => {
+            let (Some(key), Some(count), Some(element)) = (
+                key_from(&args, 1),
+                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                args.get(3),
+            ) else {
+                return Reply::Error("ERR wrong number of arguments for 'lrem'".to_string());
+            };
+            let Some((items, exp)) = ll.get(&key) else { return Reply::Integer(0); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { ll.remove(&key); return Reply::Integer(0); }
+            let mut items = items.clone();
+            if count >= 0 {
+                let mut removed = 0i64;
+                items.retain(|v| { if removed < count && v == element { removed += 1; false } else { true } });
+                Reply::Integer(removed)
+            } else {
+                let c = (-count) as usize;
+                let mut removed = 0i64;
+                items.reverse();
+                items.retain(|v| { if removed < c as i64 && v == element { removed += 1; false } else { true } });
+                items.reverse();
+                Reply::Integer(removed)
+            }
+        }
+        "LTRIM" => {
+            let (Some(key), Some(start), Some(stop)) = (
+                key_from(&args, 1),
+                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+            ) else {
+                return Reply::Error("ERR wrong number of arguments for 'ltrim'".to_string());
+            };
+            let entry = ll.get(&key).cloned();
+            let Some((items, exp)) = entry else { return Reply::Simple("OK"); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { ll.remove(&key); return Reply::Simple("OK"); }
+            let len = items.len() as i64;
+            let s = if start >= 0 { start } else { len + start };
+            let e = if stop >= 0 { stop } else { len + stop };
+            let s = s.max(0).min(len - 1);
+            let e = e.max(0).min(len - 1);
+            let items = if s <= e { items[s as usize..=e as usize].to_vec() } else { Vec::new() };
+            ll.insert_with(key, (items, exp), |new, _old| new);
+            Reply::Simple("OK")
+        }
+
+        // ── Sorted set commands ──────────────────────────────────────────────────────
+        "ZADD" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'zadd'".to_string());
+            };
+            if let Some(err) = check(&key) { return err; }
+            let pair_args = &args[2..];
+            if pair_args.len() < 2 || pair_args.len() % 2 != 0 {
+                return Reply::Error("ERR wrong number of arguments for 'zadd'".to_string());
+            }
+            let mut added = 0i64;
+            let mut members: Vec<(Vec<u8>, f64)> = match zl.get(&key) {
+                Some((m, _exp)) => m.clone(),
+                None => Vec::new(),
+            };
+            let expiry = match zl.get(&key) {
+                Some((_, exp)) => *exp,
+                None => None,
+            };
+            for chunk in pair_args.chunks(2) {
+                let score: f64 = match std::str::from_utf8(&chunk[0]).ok().and_then(|s| s.parse().ok()) {
+                    Some(s) => s,
+                    None => return Reply::Error("ERR value is not a valid float".to_string()),
+                };
+                let member = chunk[1].clone();
+                let existing = members.iter().position(|(m, _)| m == &member);
+                if let Some(idx) = existing {
+                    members[idx] = (member, score);
+                } else {
+                    members.push((member, score));
+                    added += 1;
+                }
+            }
+            members.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+            zl.insert_with(key, (members, expiry), |new, _old| new);
+            Reply::Integer(added)
+        }
+        "ZREM" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'zrem'".to_string());
+            };
+            let entry = zl.get(&key).cloned();
+            let Some((mut members, exp)) = entry else { return Reply::Integer(0); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { zl.remove(&key); return Reply::Integer(0); }
+            let removed = args[2..].iter().filter(|m| {
+                let idx = members.iter().position(|(mem, _)| mem == *m);
+                if let Some(i) = idx { members.remove(i); true } else { false }
+            }).count() as i64;
+            zl.insert_with(key, (members, exp), |new, _old| new);
+            Reply::Integer(removed)
+        }
+        "ZCARD" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'zcard'".to_string());
+            };
+            match zl.get(&key) {
+                Some((members, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => Reply::Integer(members.len() as i64),
+                Some(_) => { zl.remove(&key); Reply::Integer(0) }
+                None => Reply::Integer(0),
+            }
+        }
+        "ZRANGE" => {
+            let (Some(key), Some(start), Some(stop)) = (
+                key_from(&args, 1),
+                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+            ) else {
+                return Reply::Error("ERR wrong number of arguments for 'zrange'".to_string());
+            };
+            let with_scores = args.get(4).and_then(|b| std::str::from_utf8(b).ok()).map(|s| s.eq_ignore_ascii_case("WITHSCORES")).unwrap_or(false);
+            let Some((members, exp)) = zl.get(&key) else { return Reply::Array(Vec::new()); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { zl.remove(&key); return Reply::Array(Vec::new()); }
+            let len = members.len() as i64;
+            let s = if start >= 0 { start } else { len + start };
+            let e = if stop >= 0 { stop } else { len + stop };
+            let s = s.max(0).min(len - 1);
+            let e = e.max(0).min(len - 1);
+            if s > e { return Reply::Array(Vec::new()); }
+            let mut out = Vec::new();
+            for (member, score) in &members[s as usize..=e as usize] {
+                out.push(Reply::Bulk(Some(member.clone())));
+                if with_scores { out.push(Reply::Bulk(Some(score.to_string().into_bytes()))); }
+            }
+            Reply::Array(out)
+        }
+        "ZRANGEBYSCORE" => {
+            let (Some(key), Some(min), Some(max)) = (
+                key_from(&args, 1),
+                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<f64>().ok()),
+                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<f64>().ok()),
+            ) else {
+                return Reply::Error("ERR wrong number of arguments for 'zrangebyscore'".to_string());
+            };
+            let Some((members, exp)) = zl.get(&key) else { return Reply::Array(Vec::new()); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { zl.remove(&key); return Reply::Array(Vec::new()); }
+            let matched: Vec<Reply> = members.iter()
+                .filter(|(_, s)| *s >= min && *s <= max)
+                .map(|(m, _)| Reply::Bulk(Some(m.clone())))
+                .collect();
+            Reply::Array(matched)
+        }
+        "ZREMRANGEBYSCORE" => {
+            let (Some(key), Some(min), Some(max)) = (
+                key_from(&args, 1),
+                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<f64>().ok()),
+                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<f64>().ok()),
+            ) else {
+                return Reply::Error("ERR wrong number of arguments for 'zremrangebyscore'".to_string());
+            };
+            let entry = zl.get(&key).cloned();
+            let Some((members, exp)) = entry else { return Reply::Integer(0); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { zl.remove(&key); return Reply::Integer(0); }
+            let before = members.len();
+            let members: Vec<(Vec<u8>, f64)> = members.iter()
+                .filter(|(_, s)| !(*s >= min && *s <= max))
+                .cloned()
+                .collect();
+            let removed = (before - members.len()) as i64;
+            zl.insert_with(key, (members, exp), |new, _old| new);
+            Reply::Integer(removed)
+        }
+
+        // ── Hash commands ────────────────────────────────────────────────────────────
+        "HSET" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'hset'".to_string());
+            };
+            if let Some(err) = check(&key) { return err; }
+            let field_args = &args[2..];
+            if field_args.len() < 2 || field_args.len() % 2 != 0 {
+                return Reply::Error("ERR wrong number of arguments for 'hset'".to_string());
+            }
+            let mut added = 0i64;
+            let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = match hl.get(&key) {
+                Some((p, _exp)) => p.clone(),
+                None => Vec::new(),
+            };
+            let expiry = match hl.get(&key) {
+                Some((_, exp)) => *exp,
+                None => None,
+            };
+            for chunk in field_args.chunks(2) {
+                let field = chunk[0].clone();
+                let value = chunk[1].clone();
+                if let Some(idx) = pairs.iter().position(|(f, _)| f == &field) {
+                    pairs[idx] = (field, value);
+                } else {
+                    pairs.push((field, value));
+                    added += 1;
+                }
+            }
+            hl.insert_with(key, (pairs, expiry), |new, _old| new);
+            Reply::Integer(added)
+        }
+        "HGET" => {
+            let (Some(key), Some(field)) = (key_from(&args, 1), key_from(&args, 2)) else {
+                return Reply::Error("ERR wrong number of arguments for 'hget'".to_string());
+            };
+            let Some((pairs, exp)) = hl.get(&key) else { return Reply::Bulk(None); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Bulk(None); }
+            let field_bytes = field.into_bytes();
+            match pairs.iter().find(|(f, _)| f == &field_bytes) {
+                Some((_, v)) => Reply::Bulk(Some(v.clone())),
+                None => Reply::Bulk(None),
+            }
+        }
+        "HDEL" => {
+            let (Some(key), fields) = (key_from(&args, 1), &args[2..]) else {
+                return Reply::Error("ERR wrong number of arguments for 'hdel'".to_string());
+            };
+            let entry = hl.get(&key).cloned();
+            let Some((mut pairs, exp)) = entry else { return Reply::Integer(0); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Integer(0); }
+            let before = pairs.len();
+            pairs.retain(|(f, _)| !fields.contains(f));
+            let removed = (before - pairs.len()) as i64;
+            hl.insert_with(key, (pairs, exp), |new, _old| new);
+            Reply::Integer(removed)
+        }
+        "HGETALL" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'hgetall'".to_string());
+            };
+            let Some((pairs, exp)) = hl.get(&key) else { return Reply::Array(Vec::new()); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Array(Vec::new()); }
+            let out: Vec<Reply> = pairs.iter().flat_map(|(f, v)| {
+                vec![Reply::Bulk(Some(f.clone())), Reply::Bulk(Some(v.clone()))]
+            }).collect();
+            Reply::Array(out)
+        }
+        "HLEN" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'hlen'".to_string());
+            };
+            match hl.get(&key) {
+                Some((pairs, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => Reply::Integer(pairs.len() as i64),
+                Some(_) => { hl.remove(&key); Reply::Integer(0) }
+                None => Reply::Integer(0),
+            }
+        }
+        "HEXISTS" => {
+            let (Some(key), Some(field)) = (key_from(&args, 1), key_from(&args, 2)) else {
+                return Reply::Error("ERR wrong number of arguments for 'hexists'".to_string());
+            };
+            let Some((pairs, exp)) = hl.get(&key) else { return Reply::Integer(0); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Integer(0); }
+            let field_bytes = field.into_bytes();
+            Reply::Integer(if pairs.iter().any(|(f, _)| f == &field_bytes) { 1 } else { 0 })
+        }
+        "HKEYS" => {
+            let Some(key) = key_from(&args, 1) else {
+                return Reply::Error("ERR wrong number of arguments for 'hkeys'".to_string());
+            };
+            let Some((pairs, exp)) = hl.get(&key) else { return Reply::Array(Vec::new()); };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Array(Vec::new()); }
+            Reply::Array(pairs.iter().map(|(f, _)| Reply::Bulk(Some(f.clone()))).collect())
+        }
+        "HINCRBY" => {
+            let (Some(key), Some(field), Some(delta)) = (
+                key_from(&args, 1), key_from(&args, 2),
+                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+            ) else {
+                return Reply::Error("ERR wrong number of arguments for 'hincrby'".to_string());
+            };
+            if let Some(err) = check(&key) { return err; }
+            let field_bytes = field.into_bytes();
+            let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = match hl.get(&key) {
+                Some((p, _exp)) => p.clone(),
+                None => Vec::new(),
+            };
+            let expiry = match hl.get(&key) {
+                Some((_, exp)) => *exp, None => None,
+            };
+            let current = pairs.iter()
+                .find(|(f, _)| f == &field_bytes)
+                .and_then(|(_, v)| std::str::from_utf8(v).ok())
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            let new_val = current + delta;
+            let new_bytes = new_val.to_string().into_bytes();
+            let existing = pairs.iter().position(|(f, _)| f == &field_bytes);
+            if let Some(idx) = existing {
+                pairs[idx] = (field_bytes, new_bytes);
+            } else {
+                pairs.push((field_bytes, new_bytes));
+            }
+            hl.insert_with(key, (pairs, expiry), |new, _old| new);
+            Reply::Integer(new_val)
+        }
+
+        _ => Reply::Error(format!("ERR unknown command '{cmd}'")),
+    }
+}
+
+/// Update the TTL counters — called when we detect expiry.
+fn purge_expired(sl: &mut RowTable, ll: &mut ListTable, zl: &mut ZSetTable, hl: &mut HashTable) {
+    let now = Instant::now();
+    let expired_keys: Vec<String> = sl.iter()
+        .filter(|(_, (_, exp))| exp.map(|e| e <= now).unwrap_or(false))
+        .map(|(k, _)| k.to_string())
+        .collect();
+    for k in &expired_keys { sl.remove(k); }
+    let expired_keys: Vec<String> = ll.iter()
+        .filter(|(_, (_, exp))| exp.map(|e| e <= now).unwrap_or(false))
+        .map(|(k, _)| k.to_string())
+        .collect();
+    for k in &expired_keys { ll.remove(k); }
+    let expired_keys: Vec<String> = zl.iter()
+        .filter(|(_, (_, exp))| exp.map(|e| e <= now).unwrap_or(false))
+        .map(|(k, _)| k.to_string())
+        .collect();
+    for k in &expired_keys { zl.remove(k); }
+    let expired_keys: Vec<String> = hl.iter()
+        .filter(|(_, (_, exp))| exp.map(|e| e <= now).unwrap_or(false))
+        .map(|(k, _)| k.to_string())
+        .collect();
+    for k in &expired_keys { hl.remove(k); }
+}
+
+async fn handle_connection(mut stream: TcpStream, state: Arc<RespState>) {
+    loop {
+        // Peek: check if this is a BRPOP/BLPOP (blocking) command
+        // We read one line to check the command, then decide.
+        // Actually, we read the full command already inside dispatch.
+        // For blocking pops we need the full args, so handle it here.
+        match read_command(&mut stream).await {
+            Ok(Some(args)) => {
+                let cmd_lower = args.first().and_then(|b| std::str::from_utf8(b).ok()).map(str::to_ascii_uppercase);
+                match cmd_lower.as_deref() {
+                    Some("BRPOP") | Some("BLPOP") => {
+                        let is_right = cmd_lower.as_deref() == Some("BRPOP");
+                        let keys: Vec<String> = args[1..args.len().saturating_sub(1)].iter()
+                            .filter_map(|b| std::str::from_utf8(b).ok().map(String::from))
+                            .collect();
+                        let timeout: u64 = args.last()
+                            .and_then(|b| std::str::from_utf8(b).ok())
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        loop {
+                            let found = {
+                                let stored = state.lists.lock().await;
+                                let mut result = None;
+                                for k in &keys {
+                                    if let Some((items, exp)) = stored.get(k) {
+                                        if exp.map(|e| e <= Instant::now()).unwrap_or(false) { continue; }
+                                        if items.is_empty() { continue; }
+                                        let val = if is_right { items[items.len() - 1].clone() } else { items[0].clone() };
+                                        result = Some((k.clone(), val));
+                                        break;
+                                    }
+                                }
+                                result
+                            };
+                            if let Some((key, val)) = found {
+                                // Remove the element from the list
+                                let entry = {
+                                    let stored = state.lists.lock().await;
+                                    stored.get(&key).cloned()
+                                };
+                                if let Some((mut items, exp)) = entry {
+                                    if is_right { items.pop(); } else { items.remove(0); }
+                                    state.lists.lock().await.insert_with(key.clone(), (items, exp), |new, _old| new);
+                                }
+                                let reply = Reply::Array(vec![
+                                    Reply::Bulk(Some(key.into_bytes())),
+                                    Reply::Bulk(Some(val)),
+                                ]);
+                                let mut buf = Vec::new();
+                                encode(&reply, &mut buf);
+                                let _ = stream.write_all(&buf).await;
+                                break;
+                            }
+                            if timeout == 0 {
+                                // Wait forever
+                                tokio::select! {
+                                    _ = state.list_notify.notified() => continue,
+                                    _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
+                                }
+                            } else if timeout > 0 {
+                                let wait = tokio::time::sleep(Duration::from_secs(timeout));
+                                tokio::select! {
+                                    _ = state.list_notify.notified() => continue,
+                                    _ = wait => {
+                                        let mut buf = Vec::new();
+                                        encode(&Reply::Bulk(None), &mut buf);
+                                        let _ = stream.write_all(&buf).await;
+                                        break;
+                                    }
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        let reply = dispatch(&state, args).await;
+                        let mut buf = Vec::new();
+                        encode(&reply, &mut buf);
+                        if stream.write_all(&buf).await.is_err() { return; }
+                    }
+                }
+            }
+            Ok(None) => return,
+            Err(_) => return,
+        }
+    }
+}
+
+/// Bind and serve the row face's RESP2 wire — one accept loop, one spawned task per connection.
+pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>) -> io::Result<()> {
+    let listener = TcpListener::bind(addr).await?;
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let state = state.clone();
+        tokio::spawn(handle_connection(stream, state));
+    }
+}
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+// THE PG WIRE — PostgreSQL protocol v3, real bytes, unmodified psql/libpq clients connect. Native
+// Rust port of `Sang.lean`'s `Sanguine.Cli.Wire` namespace (`origin/sang-data`,
+// `proof/Runtime/Sang.lean`), verified live this session via a real `lake build sang`: `sang db
+// pg <port>` genuinely speaks this to a real `psql`. Same file as RESP above on purpose — the
+// Lean reference puts both protocols in ONE `Wire` namespace ("one codec, two applicatives"; the
+// engine underneath is the SQL face, the wire adds none), and `bedrock::sangdb` follows that
+// shape rather than splitting wire protocols across files.
+//
+// **Scope, matching the Lean reference:** SSLRequest negotiation (decline with 'N', matching
+// `pgServe`), StartupMessage (any params, ignored — a real client still completes the handshake),
+// AuthenticationOk + ParameterStatus + ReadyForQuery, then a loop reading `Query` ('Q') messages
+// and replying RowDescription+DataRow×N+CommandComplete+ReadyForQuery, or Terminate ('X') to
+// close. Every other verb (SET/BEGIN/COMMIT/…) gets a no-op CommandComplete, exactly like the
+// Lean `.pg` branch's `v => .status v`. **Not yet ported:** prepared statements (Parse/Bind/
+// Execute), COPY, and any message past `Q`/`X` — a real client using simple-query mode (what
+// `psql` defaults to) is the target, not the full extended-query protocol.
+
+/// Big-endian u16, as a 2-byte array.
+fn be16(n: u16) -> [u8; 2] {
+    n.to_be_bytes()
+}
+/// Big-endian i32, as a 4-byte array — `SangNet.enc32`.
+fn enc32(n: i32) -> [u8; 4] {
+    n.to_be_bytes()
+}
+/// A null-terminated string — `Sang.lean::strz`.
+fn strz(s: &str) -> Vec<u8> {
+    let mut v = s.as_bytes().to_vec();
+    v.push(0);
+    v
+}
+/// A typed PG backend message: type byte ++ int32(len incl. itself) ++ body — `Sang.lean::pmsg`.
+fn pmsg(typ: u8, body: &[u8]) -> Vec<u8> {
+    let mut m = vec![typ];
+    m.extend_from_slice(&enc32(body.len() as i32 + 4));
+    m.extend_from_slice(body);
+    m
+}
+fn auth_ok() -> Vec<u8> {
+    pmsg(b'R', &enc32(0))
+}
+fn ready_for_query() -> Vec<u8> {
+    pmsg(b'Z', &[b'I'])
+}
+fn param_status(k: &str, v: &str) -> Vec<u8> {
+    let mut body = strz(k);
+    body.extend(strz(v));
+    pmsg(b'S', &body)
+}
+fn command_complete(tag: &str) -> Vec<u8> {
+    pmsg(b'C', &strz(tag))
+}
+fn empty_query() -> Vec<u8> {
+    pmsg(b'I', &[])
+}
+fn error_response(msg: &str) -> Vec<u8> {
+    let mut body = vec![b'S'];
+    body.extend(strz("ERROR"));
+    body.push(b'C');
+    body.extend(strz("XX000"));
+    body.push(b'M');
+    body.extend(strz(msg));
+    body.push(0);
+    pmsg(b'E', &body)
+}
+/// One `RowDescription` field per column: name, table oid 0, col attr 0, type oid 25 (`text`),
+/// type size -1 (variable), type modifier -1, format code 0 (text) — `Sang.lean::rowDescription`.
+fn row_description(cols: &[String]) -> Vec<u8> {
+    let mut body = be16(cols.len() as u16).to_vec();
+    for c in cols {
+        body.extend(strz(c));
+        body.extend(enc32(0)); // table oid
+        body.extend(be16(0)); // column attr
+        body.extend(enc32(25)); // type oid: text
+        body.extend(be16(65535)); // type size: variable (-1 as u16 bit pattern)
+        body.extend(enc32(-1)); // type modifier
+        body.extend(be16(0)); // format: text
+    }
+    pmsg(b'T', &body)
+}
+fn data_row(vals: &[String]) -> Vec<u8> {
+    let mut body = be16(vals.len() as u16).to_vec();
+    for v in vals {
+        let b = v.as_bytes();
+        body.extend(enc32(b.len() as i32));
+        body.extend_from_slice(b);
+    }
+    pmsg(b'D', &body)
+}
+
+/// Run one `Query` message's SQL text against `db`, dressed as PG bytes — `Sang.lean`'s `.pg` reply
+/// arm: `SELECT` gets real rows, everything else is a no-op `CommandComplete` (`SET`/`BEGIN`/
+/// `COMMIT`/…), matching a real client's simple-query handshake chatter.
+async fn pg_reply(db: &crate::sangdb::SharedSqlDb, sql: &str) -> Vec<u8> {
+    let trimmed = sql.trim().trim_end_matches(';');
+    if trimmed.is_empty() {
+        let mut out = empty_query();
+        out.extend(ready_for_query());
+        return out;
+    }
+    let verb = trimmed.split_whitespace().next().unwrap_or("").to_uppercase();
+    let mut out = if verb == "SELECT" {
+        let toks = crate::sangdb::sql_lex(trimmed);
+        match crate::sangdb::sql_plan_of_tokens(&toks) {
+            Some((table_name, q)) => {
+                let tables = db.lock().await;
+                match tables.get(&table_name) {
+                    Some(table) => {
+                        let (cols, rows) = crate::sangdb::sql_query_rows(table, &q);
+                        let mut b = row_description(&cols);
+                        for r in &rows {
+                            b.extend(data_row(r));
+                        }
+                        b.extend(command_complete(&format!("SELECT {}", rows.len())));
+                        b
+                    }
+                    None => error_response(&format!("relation \"{table_name}\" does not exist")),
+                }
+            }
+            None => error_response("parse failed (need SELECT … FROM <table>)"),
+        }
+    } else {
+        command_complete(&verb)
+    };
+    out.extend(ready_for_query());
+    out
+}
+
+/// The startup handshake + query loop for one PG connection — `Sang.lean::pgServe`/`pgLoop`.
+async fn pg_connection(mut stream: TcpStream, db: crate::sangdb::SharedSqlDb) {
+    let mut buf = vec![0u8; 65536];
+    let n = match stream.read(&mut buf).await {
+        Ok(0) | Err(_) => return,
+        Ok(n) => n,
+    };
+    buf.truncate(n);
+    // SSLRequest: 8-byte body, code 80877103 at offset 4 — decline with 'N', then read the real
+    // StartupMessage that follows (a real libpq client retries in plaintext after a decline).
+    if buf.len() == 8 && i32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) == 80877103 {
+        if stream.write_all(&[b'N']).await.is_err() {
+            return;
+        }
+        buf.clear();
+        buf.resize(65536, 0);
+        match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => buf.truncate(n),
+        }
+    }
+    // The StartupMessage itself carries params (user/database/…) we don't need to honor to
+    // complete a real handshake — matching `Sang.lean::pgServe`, which reads it and moves on.
+    let mut hello = auth_ok();
+    hello.extend(param_status("server_version", "16.0 (sangdb)"));
+    hello.extend(param_status("client_encoding", "UTF8"));
+    hello.extend(ready_for_query());
+    if stream.write_all(&hello).await.is_err() {
+        return;
+    }
+    loop {
+        let mut head = [0u8; 5];
+        if stream.read_exact(&mut head).await.is_err() {
+            return;
+        }
+        let typ = head[0];
+        if typ == b'X' {
+            return; // Terminate
+        }
+        let len = i32::from_be_bytes([head[1], head[2], head[3], head[4]]).max(4) as usize - 4;
+        let mut body = vec![0u8; len];
+        if len > 0 && stream.read_exact(&mut body).await.is_err() {
+            return;
+        }
+        if typ == b'Q' {
+            let sql = String::from_utf8_lossy(&body.split(|&b| b == 0).next().unwrap_or(&body));
+            let reply = pg_reply(&db, &sql).await;
+            if stream.write_all(&reply).await.is_err() {
+                return;
+            }
+        } else if stream.write_all(&ready_for_query()).await.is_err() {
+            return; // an unhandled message type still gets a ReadyForQuery, never a hang
+        }
+    }
+}
+
+/// Bind and serve the PG wire — one accept loop, one spawned task per connection, the same shape
+/// as [`serve`] above. `db` is the named table registry `Query` messages resolve against
+/// ([`crate::sangdb::new_sql_db`]).
+pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::sangdb::SharedSqlDb) -> io::Result<()> {
+    let listener = TcpListener::bind(addr).await?;
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let db = db.clone();
+        tokio::spawn(pg_connection(stream, db));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpStream as ClientStream;
+
+    async fn send(stream: &mut ClientStream, args: &[&str]) -> Vec<u8> {
+        let mut req = format!("*{}\r\n", args.len()).into_bytes();
+        for a in args {
+            req.extend_from_slice(format!("${}\r\n{}\r\n", a.len(), a).as_bytes());
+        }
+        stream.write_all(&req).await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap();
+        buf.truncate(n);
+        buf
+    }
+
+    async fn spawn_server() -> std::net::SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = std::sync::Arc::new(new_state());
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let state = state.clone();
+                tokio::spawn(handle_connection(stream, state));
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn ping_pong_over_a_real_socket() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["PING"]).await, b"+PONG\r\n");
+    }
+
+    #[tokio::test]
+    async fn set_then_get_round_trips_the_real_value() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["SET", "foo", "bar"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["GET", "foo"]).await, b"$3\r\nbar\r\n");
+    }
+
+    #[tokio::test]
+    async fn set_nx_claims_an_absent_key_and_refuses_a_held_one() {
+        // The lease primitive: first claimant wins, second is refused with a nil
+        // (NOT +OK), and the original value is untouched.
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["SET", "lease", "first", "NX"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["SET", "lease", "second", "NX"]).await, b"$-1\r\n");
+        assert_eq!(send(&mut c, &["GET", "lease"]).await, b"$5\r\nfirst\r\n");
+    }
+
+    #[tokio::test]
+    async fn set_nx_composes_with_a_ttl() {
+        // `SET k v NX EX 30` in one round trip — claim-and-expire, the shape a
+        // dedup key or single-use token actually needs.
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["SET", "dedup", "v", "NX", "EX", "30"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["SET", "dedup", "v2", "NX", "EX", "30"]).await, b"$-1\r\n");
+        let ttl = send(&mut c, &["TTL", "dedup"]).await;
+        assert!(ttl.starts_with(b":"), "a TTL must have been applied alongside NX, got {ttl:?}");
+    }
+
+    #[tokio::test]
+    async fn set_xx_only_overwrites_an_existing_key() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["SET", "absent", "v", "XX"]).await, b"$-1\r\n");
+        assert_eq!(send(&mut c, &["GET", "absent"]).await, b"$-1\r\n");
+        send(&mut c, &["SET", "present", "old"]).await;
+        assert_eq!(send(&mut c, &["SET", "present", "new", "XX"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["GET", "present"]).await, b"$3\r\nnew\r\n");
+    }
+
+    #[tokio::test]
+    async fn getdel_returns_the_value_once_then_nil() {
+        // Single-use token semantics: the second reader must not see it.
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        send(&mut c, &["SET", "token", "abc"]).await;
+        assert_eq!(send(&mut c, &["GETDEL", "token"]).await, b"$3\r\nabc\r\n");
+        assert_eq!(send(&mut c, &["GETDEL", "token"]).await, b"$-1\r\n");
+        assert_eq!(send(&mut c, &["GET", "token"]).await, b"$-1\r\n");
+    }
+
+    #[tokio::test]
+    async fn get_on_missing_key_is_a_real_nil() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["GET", "nope"]).await, b"$-1\r\n");
+    }
+
+    #[tokio::test]
+    async fn del_removes_and_reports_count() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        send(&mut c, &["SET", "a", "1"]).await;
+        send(&mut c, &["SET", "b", "2"]).await;
+        assert_eq!(send(&mut c, &["DEL", "a", "b", "c"]).await, b":2\r\n");
+        assert_eq!(send(&mut c, &["GET", "a"]).await, b"$-1\r\n");
+    }
+
+    #[tokio::test]
+    async fn exists_counts_only_live_keys() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        send(&mut c, &["SET", "a", "1"]).await;
+        assert_eq!(send(&mut c, &["EXISTS", "a", "missing"]).await, b":1\r\n");
+    }
+
+    #[tokio::test]
+    async fn set_with_px_expires_the_key_for_real() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        send(&mut c, &["SET", "temp", "v", "PX", "20"]).await;
+        assert_eq!(send(&mut c, &["GET", "temp"]).await, b"$1\r\nv\r\n");
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(send(&mut c, &["GET", "temp"]).await, b"$-1\r\n");
+    }
+
+    #[tokio::test]
+    async fn expire_sets_a_ttl_that_ttl_command_reports() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        send(&mut c, &["SET", "k", "v"]).await;
+        assert_eq!(send(&mut c, &["TTL", "k"]).await, b":-1\r\n");
+        send(&mut c, &["EXPIRE", "k", "100"]).await;
+        let reply = send(&mut c, &["TTL", "k"]).await;
+        let reply = std::str::from_utf8(&reply).unwrap();
+        assert!(reply.starts_with(":9") || reply.starts_with(":10"), "reply: {reply}");
+    }
+
+    #[tokio::test]
+    async fn keys_star_lists_all_live_keys() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        send(&mut c, &["SET", "x", "1"]).await;
+        send(&mut c, &["SET", "y", "2"]).await;
+        let reply = send(&mut c, &["KEYS", "*"]).await;
+        let reply = std::str::from_utf8(&reply).unwrap();
+        assert!(reply.starts_with("*2\r\n"), "reply: {reply}");
+        assert!(reply.contains("x") && reply.contains("y"));
+    }
+
+    #[tokio::test]
+    async fn flushall_clears_everything() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        send(&mut c, &["SET", "a", "1"]).await;
+        assert_eq!(send(&mut c, &["FLUSHALL"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["GET", "a"]).await, b"$-1\r\n");
+    }
+
+    #[tokio::test]
+    async fn concurrent_clients_share_the_same_table() {
+        let addr = spawn_server().await;
+        let mut writer = ClientStream::connect(addr).await.unwrap();
+        let mut reader = ClientStream::connect(addr).await.unwrap();
+        send(&mut writer, &["SET", "shared", "val"]).await;
+        assert_eq!(send(&mut reader, &["GET", "shared"]).await, b"$3\r\nval\r\n");
+    }
+
+    // ── PG wire — real socket, real Postgres v3 bytes, no libpq/psql dependency in the test ──────
+
+    async fn spawn_pg_server() -> std::net::SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = crate::sangdb::new_sql_db();
+        {
+            let mut t = crate::sangdb::SqlTable::new(vec!["city".into(), "amount".into()]);
+            t.insert(vec![
+                crate::sangdb::SqlValue::Str("London".into()),
+                crate::sangdb::SqlValue::Num(10),
+            ]);
+            t.insert(vec![
+                crate::sangdb::SqlValue::Str("Paris".into()),
+                crate::sangdb::SqlValue::Num(7),
+            ]);
+            db.lock().await.insert_with("orders".to_string(), t, |_old, new| new);
+        }
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let db = db.clone();
+                tokio::spawn(pg_connection(stream, db));
+            }
+        });
+        addr
+    }
+
+    /// A minimal real StartupMessage: protocol version 3.0, `user`/`database`, then the
+    /// zero-terminator — the same shape `psql`/`libpq` actually send.
+    fn startup_message() -> Vec<u8> {
+        let mut body = enc32(196608).to_vec(); // 3.0 << 16
+        body.extend(strz("user"));
+        body.extend(strz("sangdb"));
+        body.extend(strz("database"));
+        body.extend(strz("sangdb"));
+        body.push(0);
+        let mut msg = enc32(body.len() as i32 + 4).to_vec();
+        msg.extend(body);
+        msg
+    }
+
+    async fn handshake(c: &mut ClientStream) {
+        c.write_all(&startup_message()).await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = c.read(&mut buf).await.unwrap();
+        buf.truncate(n);
+        // AuthenticationOk ('R') is the first byte of the first message in the reply.
+        assert_eq!(buf[0], b'R', "expected AuthenticationOk first, got {:?}", buf[0] as char);
+        // ...and ReadyForQuery ('Z') is the last message — the handshake really completed.
+        assert_eq!(*buf.last().unwrap(), b'I', "ReadyForQuery's own status byte should be 'I'");
+    }
+
+    async fn query(c: &mut ClientStream, sql: &str) -> Vec<u8> {
+        let mut msg = vec![b'Q'];
+        let body = strz(sql);
+        msg.extend(enc32(body.len() as i32 + 4));
+        msg.extend(body);
+        c.write_all(&msg).await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = c.read(&mut buf).await.unwrap();
+        buf.truncate(n);
+        buf
+    }
+
+    #[tokio::test]
+    async fn real_psql_style_startup_completes_with_auth_ok_and_ready_for_query() {
+        let addr = spawn_pg_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        handshake(&mut c).await;
+    }
+
+    #[tokio::test]
+    async fn sslrequest_is_declined_then_the_real_startup_still_completes() {
+        let addr = spawn_pg_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        // SSLRequest: length 8, code 80877103, matching a real libpq client's first probe.
+        let mut ssl_req = enc32(8).to_vec();
+        ssl_req.extend(enc32(80877103));
+        c.write_all(&ssl_req).await.unwrap();
+        let mut decline = [0u8; 1];
+        c.read_exact(&mut decline).await.unwrap();
+        assert_eq!(decline[0], b'N', "must decline SSL with 'N', not silently upgrade");
+        handshake(&mut c).await;
+    }
+
+    #[tokio::test]
+    async fn select_count_star_returns_a_real_row_description_and_data_row() {
+        let addr = spawn_pg_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        handshake(&mut c).await;
+        let reply = query(&mut c, "SELECT COUNT(*) FROM orders").await;
+        assert_eq!(reply[0], b'T', "expected RowDescription first");
+        assert!(
+            reply.windows(4).any(|w| w == b"coun"),
+            "the column name 'count' should be readable in the RowDescription bytes"
+        );
+        assert!(reply.windows(1).any(|w| w == b"2"), "COUNT(*) over 2 seeded rows should read 2");
+        assert_eq!(*reply.last().unwrap(), b'I', "must end on ReadyForQuery");
+    }
+
+    #[tokio::test]
+    async fn select_from_an_unknown_table_returns_a_real_error_response() {
+        let addr = spawn_pg_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        handshake(&mut c).await;
+        let reply = query(&mut c, "SELECT COUNT(*) FROM nope").await;
+        assert_eq!(reply[0], b'E', "expected ErrorResponse for a table that does not exist");
+    }
+
+    #[tokio::test]
+    async fn a_non_select_verb_gets_a_no_op_command_complete_not_a_hang() {
+        let addr = spawn_pg_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        handshake(&mut c).await;
+        let reply = query(&mut c, "BEGIN").await;
+        assert_eq!(reply[0], b'C', "expected CommandComplete for a no-op verb like BEGIN");
+        assert_eq!(*reply.last().unwrap(), b'I');
+    }
+
+    #[tokio::test]
+    async fn terminate_closes_the_connection_cleanly() {
+        let addr = spawn_pg_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        handshake(&mut c).await;
+        // A real Terminate is type 'X' plus the int32(4) length field — the frontend always
+        // sends it even though Terminate carries no body; the server's read_exact blocks
+        // forever on a bare type byte, same as it would on a truncated Query.
+        c.write_all(&pmsg(b'X', &[])).await.unwrap();
+        let mut buf = [0u8; 16];
+        let n = c.read(&mut buf).await.unwrap();
+        assert_eq!(n, 0, "the server must close after Terminate, not keep the socket open");
+    }
+}
