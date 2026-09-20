@@ -8,14 +8,17 @@ edition = "2021"
 # reappearing, not a new invention. `kleis`, `bedrock`, `biota`, and `syndesi` are meant to depend
 # on this crate directly rather than reaching through bedrock for it.
 #
-# `meili`, `s3`, `crud`, `http` build on bedrock's hand-rolled HTTP wire types (`Router`/
-# `Request`/`Response`/`Method`/`StatusCode`/`PathParams`, textually spliced into bedrock's crate
-# root via `include!("native_lib.rs")` — also backs bedrock's own S3 gateway/Proxy). This mirrors
-# the pre-2026-07-10 shape verbatim: "sangdb keeps the faces, bedrock keeps the wire" as two
-# crates with a path dependency. One-directional (sangdb -> bedrock for wire types only); bedrock
-# does not depend back on this crate, so there's no cycle. `default-features = false` to avoid
-# bedrock's federation/serve/appfold feature weight — the wire types are unconditionally compiled
-# regardless of features.
+# `meili`, `s3`, `crud`, `http` are NOT here — they build on bedrock's hand-rolled HTTP wire types
+# (`Router`/`Request`/`Response`/`Method`/`StatusCode`/`PathParams`, spliced into bedrock's crate
+# root via `include!("native_lib.rs")` — also backs bedrock's own S3 gateway/Proxy). A prior pass
+# had this crate depend on bedrock for just those types (sangdb -> bedrock, one-directional) — but
+# bedrock's OWN internals (17 files: ontology/store/mod.rs where OntologyStore = Lorelake lives,
+# native_lib.rs, appfold.rs, domain.rs, platform.rs, ...) depend on crate::sangdb:: too, so making
+# bedrock re-export this crate instead of keeping a local copy needs bedrock -> sangdb, which
+# together with sangdb -> bedrock is a real cycle, not an artifact of how the extraction was cut.
+# Reverted: this crate has zero bedrock dependency; `meili`/`s3`/`crud`/`http` stay bedrock-local
+# (bedrock/src/sangdb/{meili,s3,crud,http}.rs, unchanged, still using crate::Router etc because
+# they still live inside bedrock) alongside a `pub use sangdb::*;` re-export of everything here.
 #
 # Dependency versions below were matched against bedrock's own Cargo.toml for consistency, but
 # this crate's dependency list has NOT been compiler-verified — it was built from a `use`-
@@ -25,7 +28,6 @@ edition = "2021"
 [dependencies]
 hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["codec", "derive", "validate", "base32", "hex", "base64", "rustls-provider", "syncfold"] }
 transport = { git = "https://github.com/webfold-ai/transport" }
-bedrock = { git = "https://gitlab.example.invalid/twn/webfold/bedrock.git", branch = "main", default-features = false }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"

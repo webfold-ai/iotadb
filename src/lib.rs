@@ -138,13 +138,12 @@ pub mod partition;
 pub mod resp;
 pub mod raw_sync;
 
-// `meili`/`s3`/`crud`/`http` use bedrock's `Router`/`Request`/`Response`/`Method`/`StatusCode`/
-// `PathParams` (via the `bedrock` dependency above) rather than a local copy — that framework is
-// general-purpose (also backs bedrock's own S3 gateway/Proxy), so vendoring it here would
-// duplicate code bedrock still needs. One-directional dependency, no cycle: bedrock does not
-// depend back on this crate.
-pub mod meili;
-pub mod s3;
+// `meili`/`s3` (and `crud`/`http` below) are NOT enabled here — see the Cargo.toml header for
+// why (they'd need bedrock's Router/Request/Response, and bedrock needs this crate's Lorelake/
+// Db/Model, so both directions together is a real cycle). They stay bedrock-local instead:
+// bedrock/src/sangdb/{meili,s3,crud,http}.rs, re-exporting the rest of this crate alongside them.
+// pub mod meili;
+// pub mod s3;
 
 /// Landing a Prisma/Neon/Upstash/Vercel SaaS app on sangdb: the shared 95% of that migration
 /// (field-name reconciliation, scalar coercion, per-table parity accounting), so a new app
@@ -160,11 +159,8 @@ pub mod otlp;
 /// used by the ThingsBoard/SCADA edge for gateway publish + edge-broker subscribe.
 pub mod mqtt;
 
-/// `crud` — `sangdb_crud_for_collection!` macro + the per-collection HTTP handler generator
-/// over a `SharedSqlDb`. The collapse target for the per-app CRUD scaffolding that used
-/// to live in opsfold (crm's `register_full_mirror` was 1659 lines of identical
-/// `crm_list_route`/`crm_crud_routes` invocations).
-pub mod crud;
+// `crud` stays bedrock-local too — see the note above `meili`/`s3`.
+// pub mod crud;
 
 /// Durable workflow matching and replay, owned by the SangDB workflow
 /// workflow feature. The event log is persisted through this module's KV face.
@@ -1252,9 +1248,11 @@ mod versioned_tests {
 // Consolidated in-crate per Lucas's directive -- "sangdb keeps the faces, bedrock keeps the wire"
 // is now literally one crate, not a path dependency between two.)
 
-/// The real wire: bedrock's `Router` (via the `bedrock` dependency above) over the column/fold
-/// face (list tables, read rows, ingest more).
-pub mod http;
+// The real wire: bedrock's `Router` over the column/fold face — stays bedrock-local, see the
+// note above `meili`/`s3`. Literally retracing history twice over now: the doc comment above
+// this one says sangdb and its "wire" were two crates with a path dependency before the
+// 2026-07-10 merge collapsed them; this module staying in bedrock is that boundary holding.
+// pub mod http;
 /// The dual-mode client (`SangDbClient` trait + `EmbeddedSangDb`) — lifted from
 /// syndesi's `src/sangdb.rs` (2026-08-05) so every fold consumer shares one
 /// client: check/write/delete rel tuples (Zanzibar-compatible), KV, session
