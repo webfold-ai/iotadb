@@ -4,7 +4,7 @@
 //!
 //! An app built the usual way — Next.js on Vercel, Postgres on Neon, Redis on Upstash, Prisma as
 //! the ORM — migrates to sangdb by exporting its tables as JSON and mapping each row onto a
-//! [`Model`](crate::sangdb::orm::Model). That mapping is 95% the same every time: reconcile the field names,
+//! [`Model`](crate::orm::Model). That mapping is 95% the same every time: reconcile the field names,
 //! coerce the JSON scalars, and account for every row so nothing vanishes quietly.
 //!
 //! That 95% was written by hand inside `opsfold`'s `crm` module, and again in outline for
@@ -257,7 +257,7 @@ pub fn coerce_f64(row: &SyntaxTerm, key: &str) -> Option<f64> {
 
 /// The contract one migrated type implements: map an exported row to an instance, or reject it.
 ///
-/// Deliberately NOT bound to [`Model`](crate::sangdb::orm::Model). Mapping a row and persisting a row are
+/// Deliberately NOT bound to [`Model`](crate::orm::Model). Mapping a row and persisting a row are
 /// separate concerns, and binding them would make the mapping untestable without a store — the
 /// hand-written version required a live `SharedDb` to exercise a pure function.
 pub trait FromPrismaRow: Sized {
@@ -350,17 +350,17 @@ macro_rules! from_prisma {
     // `$t:ident` rather than `$t:ty`: macro follow-set rules forbid any fragment but `ident`
     // before a `{`, and the struct-literal constructor needs expression position.
     ($t:ident { $($f:ident),* $(,)? }) => {
-        impl $crate::sangdb::prisma::FromPrismaRow for $t {
+        impl $crate::prisma::FromPrismaRow for $t {
             fn from_prisma_row(
-                row: &$crate::sangdb::prisma::__ht::SyntaxTerm,
+                row: &$crate::prisma::__ht::SyntaxTerm,
             ) -> ::core::option::Option<Self> {
                 // Reject anything that is not an object outright: a bare scalar where a row was
                 // expected must be a rejection, not a struct of zero values.
-                if !$crate::sangdb::prisma::is_object(row) {
+                if !$crate::prisma::is_object(row) {
                     return ::core::option::Option::None;
                 }
                 ::core::option::Option::Some($t {
-                    $($f: $crate::sangdb::prisma::Coerce::coerce(
+                    $($f: $crate::prisma::Coerce::coerce(
                         row, ::core::stringify!($f))?,)*
                 })
             }

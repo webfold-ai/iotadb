@@ -923,7 +923,7 @@ impl WebSangDb {
 // ── Manual JSON encoder/decoder (no serde) ─────────────────────────────
 
 fn encode_web_packet(p: &WebPacket) -> String {
-    use crate::sangdb::http::json_escape;
+    use crate::http::json_escape;
     let mut out = String::from("{\"nodes\":{");
     let mut first = true;
     for (k, v) in p.nodes.iter() {

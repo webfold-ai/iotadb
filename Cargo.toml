@@ -31,6 +31,15 @@ transport = { git = "https://github.com/webfold-ai/transport" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"
+# mqtt.rs talks TLS to the ThingsBoard/SCADA edge broker and names these three crates directly
+# (`rustls::ClientConfig`, `tokio_rustls::TlsConnector`, `rustls_native_certs::load_native_certs`).
+# They came with bedrock while this was a module inside it and were not carried across by the
+# extraction; `pub mod mqtt` is unconditional, so without them the crate does not build at all.
+# Versions and features track bedrock's own declarations so the two cannot pick different
+# rustls providers in one graph -- mqtt.rs installs the ring provider explicitly.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -108,7 +108,7 @@
 
 use super::lsh::LshIndex;
 use super::{IndexInput, IndexKind};
-use crate::sangdb::partition::PartitionStats;
+use crate::partition::PartitionStats;
 // THE FACE. Serialization is one operation under three knobs — predictor (Being `B`), layout,
 // coder (Null `U`) — and `hashtrinity::codec` is the lift of bincode/bitcode/compactly/rkyv/prost/
 // abomonation that holds all three. Everything persisted below routes through it. What used to be
@@ -3609,7 +3609,7 @@ mod tests {
     /// it exactly as the writer did.
     #[test]
     fn a_vec_segments_zone_prunes_it_from_the_manifest_alone() {
-        use crate::sangdb::partition::Op;
+        use crate::partition::Op;
         let dim = 64;
         let mut c: VectorCollection<u64> = VectorCollection::new(Metric::Cosine);
         for (i, v) in seeded_dim(10, dim) {

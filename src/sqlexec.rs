@@ -6,7 +6,7 @@
 //! GATE: `cargo test -p bedrock sqlexec` — round-trip INSERT→SELECT, UPDATE, DELETE,
 //! CREATE TABLE, migration-style ALTER ADD COLUMN. SYNTHETIC until wired to Prisma live.
 
-use crate::sangdb::{sql_lex, sql_plan_of_tokens, sql_query_rows, SqlTable, SqlValue};
+use crate::{sql_lex, sql_plan_of_tokens, sql_query_rows, SqlTable, SqlValue};
 use hashtrinity::Table;
 
 /// Execute one batch of statements (whitespace-separated, `;`-delimited, no trailing

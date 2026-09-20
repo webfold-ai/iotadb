@@ -1882,7 +1882,7 @@ fn sql_eval_predicates(
     table: &SqlTable,
     wh: &[SqlWhere],
     params: &mut std::slice::Iter<'_, SqlValue>,
-) -> Result<Vec<(usize, SqlOp, SqlValue)>, SqlExecError> {
+) -> std::result::Result<Vec<(usize, SqlOp, SqlValue)>, SqlExecError> {
     let mut preds = Vec::with_capacity(wh.len());
     for w in wh {
         let idx = table
@@ -1897,7 +1897,7 @@ fn sql_row_matches(row: &[SqlValue], preds: &[(usize, SqlOp, SqlValue)]) -> bool
     preds.iter().all(|(i, op, lit)| op.test(&row[*i], lit))
 }
 
-fn exec_insert_into(table: &mut SqlTable, plan: &InsertPlan, params: &mut std::slice::Iter<'_, SqlValue>) -> Result<SqlExec, SqlExecError> {
+fn exec_insert_into(table: &mut SqlTable, plan: &InsertPlan, params: &mut std::slice::Iter<'_, SqlValue>) -> std::result::Result<SqlExec, SqlExecError> {
     let columns = plan.columns.clone().unwrap_or_else(|| table.columns.clone());
     if columns.len() != plan.values.len() {
         return Err(SqlExecError::ColumnCount {
@@ -1921,7 +1921,7 @@ fn exec_update_rows(
     set: &[(String, String)],
     wh: &[SqlWhere],
     params: &mut std::slice::Iter<'_, SqlValue>,
-) -> Result<SqlExec, SqlExecError> {
+) -> std::result::Result<SqlExec, SqlExecError> {
     // SET precedes WHERE in token order, so SET's params are consumed before WHERE's — matching
     // sqlx's left-to-right positional bind for the same statement text.
     let mut set_resolved = Vec::with_capacity(set.len());
@@ -1954,7 +1954,7 @@ fn exec_delete_rows(
     table: &mut SqlTable,
     wh: &[SqlWhere],
     params: &mut std::slice::Iter<'_, SqlValue>,
-) -> Result<SqlExec, SqlExecError> {
+) -> std::result::Result<SqlExec, SqlExecError> {
     let preds = sql_eval_predicates(table, wh, params)?;
     let matching: Vec<u64> = table
         .rows
@@ -1975,7 +1975,7 @@ fn exec_select_rows(
     wh: &[SqlWhere],
     limit: Option<usize>,
     params: &mut std::slice::Iter<'_, SqlValue>,
-) -> Result<SqlExec, SqlExecError> {
+) -> std::result::Result<SqlExec, SqlExecError> {
     let preds = sql_eval_predicates(table, wh, params)?;
     let want_all = columns.len() == 1 && columns[0] == "*";
     let (out_columns, col_indices): (Vec<String>, Vec<usize>) = if want_all {
@@ -2003,7 +2003,7 @@ fn exec_select_rows(
 /// to [`sql_run`]'s analytical face. `?` placeholders bind positionally against `params`, left to
 /// right through the statement text (`SET` before `WHERE`, `WHERE` before `LIMIT`), matching
 /// `sqlx`'s convention — the contract `tas-data-sql-local` already speaks.
-pub async fn sql_exec(db: &SharedSqlDb, sql: &str, params: &[SqlValue]) -> Result<SqlExec, SqlExecError> {
+pub async fn sql_exec(db: &SharedSqlDb, sql: &str, params: &[SqlValue]) -> std::result::Result<SqlExec, SqlExecError> {
     let toks = sql_lex(sql);
     if toks.is_empty() {
         return Err(SqlExecError::Parse(sql.to_string()));
@@ -3016,12 +3016,12 @@ mod column_fold_tests {
 //   replica's chunks is bit-exact restitution to the honest total, not a heuristic reconciliation.
 //
 // Persistence today is whatever `crate::sangdb`'s own `Store` gives — an in-memory `Table`,
-// durable via `crate::sangdb::seal`/`open_seed`'s whole-directory `.seed` snapshot (shelling to
+// durable via `crate::seal`/`open_seed`'s whole-directory `.seed` snapshot (shelling to
 // `sang clone`/`unclone`). This module adds no NEW disk format; it adds the content-addressed
 // chunking + version/diff layer sangdb doesn't have, on top of the persistence sangdb already
 // does.
 
-use crate::sangdb::partition::{Op, PartitionStats};
+use crate::partition::{Op, PartitionStats};
 use hashtrinity::crypto::{blake3, to_hex};
 use std::future::Future;
 use std::sync::OnceLock;
@@ -3236,7 +3236,7 @@ impl ChunkStore {
 // atomic by content-addressing — every data chunk, every index segment and the manifest are
 // immutable objects named by their own hash, so a crash mid-commit leaves unreferenced objects,
 // never a torn one, and the single mutable step is the ref pointer swap (`refs.put`), which
-// `crate::sangdb::Versioned<Lorelake>` already makes a publish-a-new-snapshot operation. A WAL
+// `crate::Versioned<Lorelake>` already makes a publish-a-new-snapshot operation. A WAL
 // exists to protect an in-place mutation; there is no in-place mutation here to protect. Adding
 // one would be the second mechanism for a property the first already has.
 //
@@ -3543,7 +3543,7 @@ pub struct Lorelake {
     /// Ontology count face: `(dim, key)` → `CountStat`. The B/U accumulator.
     pub counts: Table<crate::ontology::RowKey, crate::ontology::CountStat>,
     /// Ontology stream face: append-only `OntologyEvent` log.
-    pub log: crate::sangdb::Log<crate::ontology::OntologyEvent>,
+    pub log: crate::Log<crate::ontology::OntologyEvent>,
 }
 
 impl Lorelake {
@@ -3632,7 +3632,7 @@ impl Lorelake {
             edges: Table::new(),
             posting: Table::new(),
             counts: Table::new(),
-            log: crate::sangdb::Log::new(),
+            log: crate::Log::new(),
         }
     }
 
@@ -4844,7 +4844,7 @@ mod lorelake_core_tests {
     /// straight back out of the assembled blob.
     #[test]
     fn a_real_posting_index_and_vector_column_ship_inside_one_artifact() {
-        use crate::sangdb::vector::{CodeBits, Metric, QuantIndex, VectorCollection};
+        use crate::vector::{CodeBits, Metric, QuantIndex, VectorCollection};
 
         let docs: Vec<(u64, &str)> = vec![
             (0, "the quick brown fox"),
@@ -4951,7 +4951,7 @@ mod lorelake_core_tests {
 // shape) is the checkpoint's config, itself data, and is Lean's job (inference), not storage's.
 // Named as the next slice, not silently skipped.
 
-use crate::sangdb::codebook::{assign, fit, Codebook};
+use crate::codebook::{assign, fit, Codebook};
 
 // ── a minimal JSON reader for the safetensors header (no serde: the header is one flat object of
 //    objects with three known keys per entry — a general parser buys nothing but a dependency) ──
@@ -5662,7 +5662,7 @@ mod lorelake_chunk_cache_tests {
 // The archiving/unarchiving face for large datasets (the RSNA knee 247 GiB zip first). The
 // dataset is split into **per-study shards**; each shard is the study's DICOMs kept
 // COMPRESSED (zip-entry deflate bytes — 247 GiB stored, not the 570 GiB uncompressed), split
-// into content-defined chunks ([`crate::sangdb::chunk`]) and stored through a
+// into content-defined chunks ([`crate::chunk`]) and stored through a
 // [`ChunkBackend`]. The manifest (study → entries → chunk hashes) is the portable descriptor.
 //
 // **Why content-addressing makes migration trivial:** a chunk's key IS its BLAKE3 hash, so
@@ -5676,7 +5676,9 @@ mod lorelake_chunk_cache_tests {
 // - **B/U** = the byte accumulator (compressed bytes chunked — the flow)
 // - **self** = the manifest (the dataset turned on itself — its own index)
 
-use crate::Error;
+// No `use crate::Error` here: this section was its own module before it was flattened into
+// the crate root, where `Error` (line 44) is already in scope. Re-importing it shadows the
+// definition with itself and E0255s the whole file.
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -6273,7 +6275,7 @@ impl<'a> DatasetStore<'a> {
     }
 
     /// Creates a new dataset by committing an empty root manifest. Errors if it already exists.
-    pub fn create(&mut self, id: &str) -> Result<(), DatasetError> {
+    pub fn create(&mut self, id: &str) -> std::result::Result<(), DatasetError> {
         let dataset = self.dataset_ref(id);
         if self.lake.resolve_ref(&dataset).is_some() {
             return Err(DatasetError::AlreadyExists(id.into()));
@@ -6299,7 +6301,7 @@ impl<'a> DatasetStore<'a> {
         manifest: &[u8],
         author: impl Into<String>,
         message: impl Into<String>,
-    ) -> Result<String, DatasetError> {
+    ) -> std::result::Result<String, DatasetError> {
         if !self.exists(id) {
             return Err(DatasetError::NotFound(id.into()));
         }
@@ -6317,7 +6319,7 @@ impl<'a> DatasetStore<'a> {
         parents: Vec<String>,
         author: impl Into<String>,
         message: impl Into<String>,
-    ) -> Result<String, DatasetError> {
+    ) -> std::result::Result<String, DatasetError> {
         if !self.exists(id) {
             return Err(DatasetError::NotFound(id.into()));
         }
@@ -6330,7 +6332,7 @@ impl<'a> DatasetStore<'a> {
     }
 
     /// Reads the current head manifest bytes.
-    pub fn head_manifest(&self, id: &str) -> Result<Vec<u8>, DatasetError> {
+    pub fn head_manifest(&self, id: &str) -> std::result::Result<Vec<u8>, DatasetError> {
         let hash = self.head_hash(id)?;
         self.lake
             .checkout(&hash)
@@ -6338,7 +6340,7 @@ impl<'a> DatasetStore<'a> {
     }
 
     /// Returns the head version hash.
-    pub fn head_hash(&self, id: &str) -> Result<String, DatasetError> {
+    pub fn head_hash(&self, id: &str) -> std::result::Result<String, DatasetError> {
         self.lake
             .resolve_ref(&self.dataset_ref(id))
             .ok_or_else(|| DatasetError::NotFound(id.into()))
@@ -6355,7 +6357,7 @@ impl<'a> DatasetStore<'a> {
     }
 
     /// Returns the revision log oldest-first as [`DatasetLogEntry`]s for BOM assembly.
-    pub fn log(&self, id: &str) -> Result<Vec<DatasetLogEntry>, DatasetError> {
+    pub fn log(&self, id: &str) -> std::result::Result<Vec<DatasetLogEntry>, DatasetError> {
         if !self.exists(id) {
             return Err(DatasetError::NotFound(id.into()));
         }
@@ -6394,22 +6396,22 @@ impl<'a> DatasetStore<'a> {
     /// Renders the dataset's attested revision log as a sealed AI BOM.
     ///
     /// The log is reversed to oldest-first (Lorelake returns newest-first) and translated into
-    /// [`crate::sangdb::bom::CorpusLogEntry`]s, then sealed through
-    /// [`crate::sangdb::bom::bom_from_log`]. `inputs`, `code`, `model`, `environment`,
+    /// [`crate::bom::CorpusLogEntry`]s, then sealed through
+    /// [`crate::bom::bom_from_log`]. `inputs`, `code`, `model`, `environment`,
     /// `evidence`, and `licenses` are caller-supplied; the attestation trail is derived from the
     /// log itself. This is the DVC→BOM bridge: the version graph and its Notes become the bill of
     /// materials.
     pub fn render_bom(
         &self,
         id: &str,
-        inputs: Vec<crate::sangdb::bom::BomInput>,
-        code: Vec<crate::sangdb::bom::BomCode>,
-        model: Option<crate::sangdb::bom::BomModel>,
-        environment: Option<crate::sangdb::bom::BomEnvironment>,
-        evidence: Vec<crate::sangdb::bom::BomEvidence>,
+        inputs: Vec<crate::bom::BomInput>,
+        code: Vec<crate::bom::BomCode>,
+        model: Option<crate::bom::BomModel>,
+        environment: Option<crate::bom::BomEnvironment>,
+        evidence: Vec<crate::bom::BomEvidence>,
         licenses: Vec<String>,
-    ) -> Result<crate::sangdb::bom::BomArtifact, DatasetError> {
-        use crate::sangdb::bom::{bom_from_log, BomArtifact, CorpusLogEntry};
+    ) -> std::result::Result<crate::bom::BomArtifact, DatasetError> {
+        use crate::bom::{bom_from_log, BomArtifact, CorpusLogEntry};
         let mut entries: Vec<CorpusLogEntry> = self
             .log(id)?
             .iter()
@@ -6450,7 +6452,7 @@ impl<'a> DatasetStore<'a> {
         dataset_id: &str,
         author: impl Into<String>,
         message: impl Into<String>,
-    ) -> Result<(), DatasetError> {
+    ) -> std::result::Result<(), DatasetError> {
         let head = self.head_hash(dataset_id)?;
         let note = Note::new(message).by(author);
         self.lake.annotate(&head, note);
@@ -6465,7 +6467,7 @@ impl<'a> DatasetStore<'a> {
         labels: &[u8],
         author: impl Into<String>,
         message: impl Into<String>,
-    ) -> Result<String, DatasetError> {
+    ) -> std::result::Result<String, DatasetError> {
         if !self.exists(id) {
             return Err(DatasetError::NotFound(id.into()));
         }
@@ -6653,7 +6655,7 @@ mod lorelake_dataset_tests {
 
     #[test]
     fn render_bom_bridges_dvc_to_bom() {
-        use crate::sangdb::bom::{BomEnvironment, BomEvidence, BomInput, BomModel};
+        use crate::bom::{BomEnvironment, BomEvidence, BomInput, BomModel};
         let mut h = Harness::new();
         let mut store = h.store("datasets");
         let _ = store.create("ds1");
@@ -6670,7 +6672,7 @@ mod lorelake_dataset_tests {
                 "ds1",
                 vec![BomInput {
                     revision_id: "parent-rev".into(),
-                    kind: crate::sangdb::bom::ArtifactKind::Media,
+                    kind: crate::bom::ArtifactKind::Media,
                     digest: d,
                 }],
                 vec![],
@@ -6703,7 +6705,7 @@ mod lorelake_dataset_tests {
         assert_eq!(bom.revision_id, v2);
         assert_eq!(bom.attestation.len(), 3);
         let json = bom.to_json();
-        assert!(crate::sangdb::bom::BomArtifact::from_json(&json).is_ok());
+        assert!(crate::bom::BomArtifact::from_json(&json).is_ok());
     }
 }
 
@@ -7186,7 +7188,7 @@ pub fn load_from_dir(
         edges: Table::new(),
         posting: Table::new(),
         counts: Table::new(),
-        log: crate::sangdb::Log::new(),
+        log: crate::Log::new(),
     }))
 }
 
@@ -7209,7 +7211,7 @@ pub fn history(lake: &Lorelake, ref_name: &str) -> Vec<LogEntry> {
 #[cfg(test)]
 mod lorelake_persist_tests {
     use super::*;
-    use crate::sangdb::Received;
+    use crate::Received;
 
     fn tmpdir(name: &str) -> PathBuf {
         // `/tmp` is tmpfs here — a lake written there is written to RAM. `/var/tmp` is disk,
@@ -7422,7 +7424,7 @@ mod lorelake_persist_tests {
         let disk = load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
         let outcomes = b.absorb(&disk);
         assert_eq!(b.resolve_ref("docs").as_deref(), Some(a_head.as_str()), "B fast-forwarded");
-        assert!(outcomes.iter().any(|(n, o)| n == "docs" && *o == crate::sangdb::Received::FastForwarded));
+        assert!(outcomes.iter().any(|(n, o)| n == "docs" && *o == crate::Received::FastForwarded));
         assert_eq!(
             String::from_utf8_lossy(&b.checkout(&a_head).unwrap()),
             "A extended the document",
@@ -7842,8 +7844,8 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// | [`Db::get`] (by primary key)        | STORE / point lookup | **B**   | `Table::get` — O(1) coordinate read     |
 /// | [`Db::filter`] (`WHERE`)            | SELECT               | **NB**  | scan `Table::iter`, keep the matches   |
 /// | [`Db::group_sum`] (`GROUP BY`)      | FOLD                 | **B/U** | the keyed counter (`add`), order-free  |
-/// | [`Db::search`]/[`search_prefix`](Db::search_prefix) | posting/membership | — | `crate::sangdb::PostingIndex` (inverted index + trie), cached |
-/// | [`Db::nearest`]/[`k_nearest`](Db::k_nearest) | vector/resonance (ANN) | — | `crate::sangdb::lsh::LshIndex`, cached |
+/// | [`Db::search`]/[`search_prefix`](Db::search_prefix) | posting/membership | — | `crate::PostingIndex` (inverted index + trie), cached |
+/// | [`Db::nearest`]/[`k_nearest`](Db::k_nearest) | vector/resonance (ANN) | — | `crate::lsh::LshIndex`, cached |
 /// | [`Db::delete`]                       | —                    | —       | `Table::remove` (the bijection face)   |
 ///
 /// **Where the Lean is.** Get/filter/group_sum/search below cite
@@ -8027,12 +8029,12 @@ pub trait Model: CollapseElem + Clone + Send + Sync + 'static {
 #[derive(Default)]
 pub struct Db {
     tables: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId has no safe injective integer projection (block comment above).
-    /// Cached `crate::sangdb::PostingIndex<M::Key>` per model `TypeId`, native-target only — see the
+    /// Cached `crate::PostingIndex<M::Key>` per model `TypeId`, native-target only — see the
     /// module doc's caching note. Absent (never built) or invalidated (stale after a write) both
     /// read as "not in the map", so a lookup miss just means "build it".
     #[cfg(not(target_arch = "wasm32"))]
     posting_cache: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId key — see the block comment above.
-    /// Cached `crate::sangdb::KdTree<M::Key>` per model `TypeId`, same caching rule as `posting_cache`.
+    /// Cached `crate::KdTree<M::Key>` per model `TypeId`, same caching rule as `posting_cache`.
     #[cfg(not(target_arch = "wasm32"))]
     vector_cache: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId key — see the block comment above.
 }
@@ -8149,12 +8151,12 @@ impl Db {
     /// Build (if not already cached) or reuse `M`'s posting index, tokenizing every row via
     /// `text_of`. Kept private: callers go through [`search`](Self::search)/
     /// [`search_prefix`](Self::search_prefix), which turn the returned ids back into rows.
-    fn posting_index<M: Model>(&mut self, text_of: impl Fn(&M) -> &str) -> &crate::sangdb::PostingIndex<M::Key> {
+    fn posting_index<M: Model>(&mut self, text_of: impl Fn(&M) -> &str) -> &crate::PostingIndex<M::Key> {
         let ty = TypeId::of::<M>();
         if !self.posting_cache.contains_key(&ty) {
             let rows: Vec<(M::Key, String)> =
                 self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (k.clone(), text_of(v).to_string())).collect());
-            let idx = crate::sangdb::PostingIndex::build(rows.iter().map(|(k, t)| (k.clone(), t.as_str())));
+            let idx = crate::PostingIndex::build(rows.iter().map(|(k, t)| (k.clone(), t.as_str())));
             self.posting_cache.insert(ty, Box::new(idx));
         }
         self.posting_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds PostingIndex<M::Key>")
@@ -8162,19 +8164,19 @@ impl Db {
 
     /// Build (if not already cached) or reuse `M`'s vector index, embedding every row via `vec_of`.
     /// Kept private: callers go through [`nearest`](Self::nearest)/[`k_nearest`](Self::k_nearest).
-    fn vector_index<M: Model>(&mut self, vec_of: impl Fn(&M) -> &[f32]) -> &crate::sangdb::lsh::LshIndex<M::Key> {
+    fn vector_index<M: Model>(&mut self, vec_of: impl Fn(&M) -> &[f32]) -> &crate::lsh::LshIndex<M::Key> {
         let ty = TypeId::of::<M>();
         if !self.vector_cache.contains_key(&ty) {
             let pts: Vec<(Vec<f32>, M::Key)> =
                 self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (vec_of(v).to_vec(), k.clone())).collect());
-            let idx = crate::sangdb::lsh::LshIndex::build(pts);
+            let idx = crate::lsh::LshIndex::build(pts);
             self.vector_cache.insert(ty, Box::new(idx));
         }
         self.vector_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds LshIndex<M::Key>")
     }
 
     /// **The posting/membership face (sangdb face 2).** Tokenizes every row's `text_of` text into a
-    /// real inverted index + prefix trie (`crate::sangdb::PostingIndex`) instead of scanning every row for
+    /// real inverted index + prefix trie (`crate::PostingIndex`) instead of scanning every row for
     /// every query — the index is built on first use and cached until the next `create`/`delete` on
     /// `M` invalidates it (see the module doc), so a repeated `search` against an unchanged table
     /// reuses the built structure rather than rescanning.
@@ -8190,7 +8192,7 @@ impl Db {
     }
 
     /// Prefix variant of [`search`](Self::search): every row containing a token starting with
-    /// `prefix`, read off the same cached [`crate::sangdb::PostingIndex`]'s trie.
+    /// `prefix`, read off the same cached [`crate::PostingIndex`]'s trie.
     pub async fn search_prefix<M: Model>(&mut self, text_of: impl Fn(&M) -> &str, prefix: &str) -> Vec<M> {
         let ids = self.posting_index::<M>(text_of).search_prefix(prefix);
         let mut out = Vec::with_capacity(ids.len());
@@ -8203,7 +8205,7 @@ impl Db {
     }
 
     /// **The vector/resonance-nearest face (sangdb face 3, ANN).** Builds (or reuses) a multi-table
-    /// LSH index (`crate::sangdb::lsh::LshIndex`, on the `LSHRecall`/`CosineRecall` primitives
+    /// LSH index (`crate::lsh::LshIndex`, on the `LSHRecall`/`CosineRecall` primitives
     /// `modelfold::arch::speclane` proves) over `vec_of`'s embedding of every row, cached the same way
     /// [`search`](Self::search)'s posting index is — repeated `nearest`/`k_nearest` calls against an
     /// unchanged table are sub-linear instead of a fresh linear scan each time.
@@ -8579,7 +8581,7 @@ fn execute_query<R>(
     rows: impl Iterator<Item = R>,
     q: &SqlQuery,
     column: impl Fn(&R, &str) -> Option<SqlValue>,
-) -> Result<(Vec<String>, Vec<Vec<String>>), SqlExecError> {
+) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), SqlExecError> {
     if q.agg != "count" && q.val_col.is_none() {
         return Err(SqlExecError::Parse(format!("sql: {} needs a value column", q.agg)));
     }
@@ -8595,7 +8597,7 @@ fn execute_query<R>(
         matched.push(r);
     }
 
-    let val_of = |r: &R| -> Result<i64, SqlExecError> {
+    let val_of = |r: &R| -> std::result::Result<i64, SqlExecError> {
         if q.agg == "count" {
             return Ok(1);
         }
@@ -8688,7 +8690,7 @@ impl Db {
     /// Execute a SQL `SELECT` against `M`'s table — the SAME `get`/`filter`/`group_sum` faces
     /// this file already states as the collapse, reached from a query STRING instead of a typed
     /// closure. See [`execute_query`] for the shared filter/fold/sort/limit core.
-    pub async fn sql<M: SqlColumns>(&self, query: &str) -> Result<(Vec<String>, Vec<Vec<String>>), SqlExecError> {
+    pub async fn sql<M: SqlColumns>(&self, query: &str) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), SqlExecError> {
         let toks = sql_lex(query);
         let (table, q) = sql_plan_of_tokens(&toks).ok_or_else(|| SqlExecError::Parse("sql: missing FROM <table>".into()))?;
         if table != M::TABLE {
@@ -9821,28 +9823,35 @@ pub mod catalogue {
             // data-shaped — EMBEDDED, not read from disk. The example loaded these through a
             // workspace-relative path, which is only correct when the binary runs from the
             // workspace root; from any other cwd the catalogue silently vanished from the union.
+            //
+            // These paths are `../assets/`, inside this crate, and must stay that way. While
+            // sangdb lived at `bedrock/sangdb/` they were `../../assets/`, reaching up into
+            // bedrock's root — which survived the extraction as a path that escapes the repo
+            // entirely, so every consumer fetching this crate over git failed to compile with
+            // "couldn't read .../src/../../assets/ontologies/UNIVERSAL_ONTOLOGY.json".
+            // The files are ~307 KB total and now ship with the crate.
             insert("universal", || {
                 json_catalogue(
                     "universal",
-                    include_str!("../../assets/ontologies/UNIVERSAL_ONTOLOGY.json"),
+                    include_str!("../assets/ontologies/UNIVERSAL_ONTOLOGY.json"),
                 )
             });
             insert("medical", || {
                 json_catalogue(
                     "medical",
-                    include_str!("../../assets/ontologies/MEDICAL_ONTOLOGY.json"),
+                    include_str!("../assets/ontologies/MEDICAL_ONTOLOGY.json"),
                 )
             });
             insert("manufacturing", || {
                 json_catalogue(
                     "manufacturing",
-                    include_str!("../../assets/ontologies/MANUFACTURING_ONTOLOGY.json"),
+                    include_str!("../assets/ontologies/MANUFACTURING_ONTOLOGY.json"),
                 )
             });
             insert("grid", || {
                 json_catalogue(
                     "grid",
-                    include_str!("../../assets/ontologies/GRID_ONTOLOGY.json"),
+                    include_str!("../assets/ontologies/GRID_ONTOLOGY.json"),
                 )
             });
             // investfold owns the market domain but depends on bedrock, so it can never be a
@@ -9852,7 +9861,7 @@ pub mod catalogue {
             insert("market", || {
                 json_catalogue(
                     "market",
-                    include_str!("../../assets/ontologies/MARKET_ONTOLOGY.json"),
+                    include_str!("../assets/ontologies/MARKET_ONTOLOGY.json"),
                 )
             });
 

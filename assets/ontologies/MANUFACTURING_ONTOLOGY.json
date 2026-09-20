@@ -1,0 +1,121 @@
+{
+  "ontology_id": "process_manufacturing",
+  "ontology_name": "Process Manufacturing Ontology",
+  "description": "Manufacturing domain ontology for process-plant sensor data and maintenance documents. Extends the universal ontology (UNIVERSAL_ONTOLOGY.json) with plant/equipment/sensor/health types aligned with ISO 13374 (condition monitoring) and ISA-95 (enterprise-control integration).",
+  "spaces": [
+    {"space_id": "ai4i2020", "name": "AI4I 2020 Predictive Maintenance", "description": "UCI ML Repository — 10 000 rows, 4 sensor channels, real failure labels across 3 product types (L/M/H)"},
+    {"space_id": "cmapss_turbofan", "name": "CMAPSS Turbofan", "description": "NASA C-MAPSS turbofan engine degradation — 21 sensors, run-to-failure, 4 sub-datasets"},
+    {"space_id": "smart_factory", "name": "Smart Factory", "description": "Generic process manufacturing plant — pumps, compressors, reactors, conveyors"}
+  ],
+  "value_types": [
+    {"value_type_id": "sensor_kind", "name": "SensorKind", "base_type": "String", "description": "temperature | pressure | vibration | current | flow | rpm | torque | tool_wear"},
+    {"value_type_id": "sensor_unit", "name": "SensorUnit", "base_type": "String", "description": "K | bar | g | A | L/min | rpm | N·m | min"},
+    {"value_type_id": "equipment_type", "name": "EquipmentType", "base_type": "String", "description": "transformer | turbine | pump | compressor | motor | reactor | cnc_machine"},
+    {"value_type_id": "plant_type", "name": "PlantType", "base_type": "String", "description": "chemical | petrochemical | steel | automotive | pharmaceutical | semiconductor"},
+    {"value_type_id": "health_state", "name": "HealthState", "base_type": "String", "description": "normal | degraded | warning | critical | unknown"},
+    {"value_type_id": "maintenance_action", "name": "MaintenanceAction", "base_type": "String", "description": "inspect | lubricate | replace | recalibrate | rebuild | shutdown"}
+  ],
+  "object_types": [
+    {
+      "object_type_id": "process_plant", "name": "ProcessPlant",
+      "description": "A manufacturing facility. ISA-95 Site. The container for Equipment.",
+      "extends": "entity",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "String"}},
+        {"property_type_id": "plant_type", "name": "plant_type", "field_type": {"type": "String"}},
+        {"property_type_id": "location_id", "name": "location_id", "field_type": {"type": "String"}},
+        {"property_type_id": "operator", "name": "operator", "field_type": {"type": "String"}}
+      ]
+    },
+    {
+      "object_type_id": "equipment", "name": "Equipment",
+      "description": "A production unit monitored by sensors. ISA-95 Work Unit. The target of health assessment.",
+      "extends": "entity",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "String"}},
+        {"property_type_id": "equipment_type", "name": "equipment_type", "field_type": {"type": "String"}},
+        {"property_type_id": "rated_power_kw", "name": "rated_power_kw", "field_type": {"type": "Number"}},
+        {"property_type_id": "installed_date", "name": "installed_date", "field_type": {"type": "Date"}},
+        {"property_type_id": "plant_id", "name": "plant_id", "field_type": {"type": "String"}}
+      ]
+    },
+    {
+      "object_type_id": "process_sensor", "name": "ProcessSensor",
+      "description": "A measurement device on equipment. SSN/SOSA Device. One sensor kind per device.",
+      "extends": "sensor",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "sensor_kind", "name": "sensor_kind", "field_type": {"type": "String"}},
+        {"property_type_id": "unit", "name": "unit", "field_type": {"type": "String"}},
+        {"property_type_id": "equipment_id", "name": "equipment_id", "field_type": {"type": "String"}}
+      ]
+    },
+    {
+      "object_type_id": "process_measurement", "name": "ProcessMeasurement",
+      "description": "A time-series reading from a process sensor. SAREF Observation. The Data face.",
+      "extends": "measurement",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "timestamp", "name": "timestamp", "field_type": {"type": "Date"}},
+        {"property_type_id": "value", "name": "value", "field_type": {"type": "Number"}},
+        {"property_type_id": "sensor_id", "name": "sensor_id", "field_type": {"type": "String"}},
+        {"property_type_id": "unit", "name": "unit", "field_type": {"type": "String"}},
+        {"property_type_id": "quality", "name": "quality", "field_type": {"type": "String"}}
+      ]
+    },
+    {
+      "object_type_id": "process_forecast", "name": "ProcessForecast",
+      "description": "A model forecast for equipment sensors. The Logic face.",
+      "extends": "forecast",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "issue_time", "name": "issue_time", "field_type": {"type": "Date"}},
+        {"property_type_id": "horizon_steps", "name": "horizon_steps", "field_type": {"type": "Number"}},
+        {"property_type_id": "equipment_id", "name": "equipment_id", "field_type": {"type": "String"}},
+        {"property_type_id": "model_name", "name": "model_name", "field_type": {"type": "String"},
+         "description": "castfold | directfold | ridgefolf | persistence | climatology"}
+      ]
+    },
+    {
+      "object_type_id": "equipment_health", "name": "EquipmentHealth",
+      "description": "Health assessment from the anomaly model. ISO 13374 State Detection. The Signal face.",
+      "extends": "entity",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "equipment_id", "name": "equipment_id", "field_type": {"type": "String"}},
+        {"property_type_id": "timestamp", "name": "timestamp", "field_type": {"type": "Date"}},
+        {"property_type_id": "anomaly_score", "name": "anomaly_score", "field_type": {"type": "Number"}},
+        {"property_type_id": "health_state", "name": "health_state", "field_type": {"type": "String"},
+         "description": "normal | degraded | critical — from anomaly_score vs threshold"}
+      ]
+    }
+  ],
+  "link_types": [
+    {"link_type_id": "contains", "name": "contains", "source_type": "process_plant", "target_type": "equipment", "cardinality": "ONE_TO_MANY"},
+    {"link_type_id": "instrumented_by", "name": "instrumentedBy", "source_type": "equipment", "target_type": "process_sensor", "cardinality": "ONE_TO_MANY"},
+    {"link_type_id": "observes", "name": "observes", "source_type": "process_sensor", "target_type": "process_measurement", "cardinality": "ONE_TO_MANY"},
+    {"link_type_id": "forecasts_health", "name": "forecastsHealth", "source_type": "process_forecast", "target_type": "equipment", "cardinality": "MANY_TO_ONE"},
+    {"link_type_id": "assesses", "name": "assesses", "source_type": "equipment_health", "target_type": "equipment", "cardinality": "MANY_TO_ONE"},
+    {"link_type_id": "upstream_of", "name": "upstreamOf", "source_type": "equipment", "target_type": "equipment", "cardinality": "MANY_TO_MANY", "description": "Production flow — upstream failure cascades downstream"}
+  ],
+  "action_types": [
+    {"action_type_id": "flag_anomaly", "name": "FlagAnomaly",
+     "parameters": [
+       {"name": "equipment_id", "data_type": "string"},
+       {"name": "anomaly_score", "data_type": "double"},
+       {"name": "health_state", "data_type": "string"}
+     ],
+     "description": "Triggered when anomaly_score exceeds threshold. Emits EquipmentHealth."
+    },
+    {"action_type_id": "schedule_maintenance", "name": "ScheduleMaintenance",
+     "parameters": [
+       {"name": "equipment_id", "data_type": "string"},
+       {"name": "maintenance_type", "data_type": "string"},
+       {"name": "reason", "data_type": "string"}
+     ],
+     "description": "Triggers a maintenance work order based on health assessment."
+    }
+  ]
+}

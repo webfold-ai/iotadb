@@ -1,0 +1,254 @@
+{
+  "ontology_id": "market",
+  "name": "Market Ontology",
+  "description": "The investment-research domain of investfold: instruments, providers, data fields, the portfolio, and the quant actions — one browsable schema, no code change per concept.",
+  "spaces": [
+    {"space_id": "equity", "name": "Equity", "description": "Stocks and their data (yahoo, sec, finra)"},
+    {"space_id": "derivatives", "name": "Derivatives", "description": "Options and futures (cboe)"},
+    {"space_id": "fx", "name": "Forex", "description": "Currency pairs (yahoo, fred)"},
+    {"space_id": "crypto", "name": "Crypto", "description": "Digital assets (binance)"},
+    {"space_id": "macro", "name": "Macro", "description": "Economy series (fred)"},
+    {"space_id": "news", "name": "News", "description": "Headlines and their search faces (yahoo-news, marketwatch)"},
+    {"space_id": "portfolio", "name": "Portfolio", "description": "Accounts, activities, lots, holdings"}
+  ],
+  "object_types": [
+    {
+      "object_type_id": "instrument",
+      "name": "Instrument",
+      "description": "The base tradable — every class (equity, etf, forex, index, crypto, economy series) is one of these read at its coordinates.",
+      "space_id": "equity",
+      "property_types": [
+        {"property_type_id": "symbol", "name": "symbol", "description": "The ticker", "field_type": {"type": "string"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "description": "Human name", "field_type": {"type": "string"}},
+        {"property_type_id": "class", "name": "class", "description": "equity|etf|forex|index|crypto|economy|options", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "currency", "name": "currency", "description": "ISO 4217", "field_type": {"type": "string"}}
+      ]
+    },
+    {
+      "object_type_id": "provider",
+      "name": "Provider",
+      "description": "A keyless data source — one row, never code: base URL, classes served, the cut's transport negotiation.",
+      "space_id": "equity",
+      "property_types": [
+        {"property_type_id": "name", "name": "name", "description": "yahoo|binance|fred|yahoo-news|marketwatch|cboe-options|sec|finra", "field_type": {"type": "string"}, "required": true, "primary_key": true},
+        {"property_type_id": "base", "name": "base", "description": "The base URL", "field_type": {"type": "url"}, "required": true},
+        {"property_type_id": "classes", "name": "classes", "description": "The asset classes served", "field_type": {"type": "string"}},
+        {"property_type_id": "keyless", "name": "keyless", "description": "No API key required", "field_type": {"type": "boolean"}, "required": true}
+      ]
+    },
+    {
+      "object_type_id": "kline",
+      "name": "Kline",
+      "description": "One OHLCV bar — the row face's stored series, the fold's input unit.",
+      "space_id": "equity",
+      "property_types": [
+        {"property_type_id": "symbol", "name": "symbol", "description": "The instrument", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "interval", "name": "interval", "description": "1m|5m|1h|1d|1wk", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "ts", "name": "ts", "description": "Bar open time, ms", "field_type": {"type": "number"}, "required": true},
+        {"property_type_id": "open", "name": "open", "field_type": {"type": "number"}},
+        {"property_type_id": "high", "name": "high", "field_type": {"type": "number"}},
+        {"property_type_id": "low", "name": "low", "field_type": {"type": "number"}},
+        {"property_type_id": "close", "name": "close", "field_type": {"type": "number"}},
+        {"property_type_id": "volume", "name": "volume", "field_type": {"type": "number"}}
+      ]
+    },
+    {
+      "object_type_id": "option_contract",
+      "name": "OptionContract",
+      "description": "A listed option — OCC symbol, strike, expiry, and the greeks cboe's delayed quotes carry.",
+      "space_id": "derivatives",
+      "property_types": [
+        {"property_type_id": "occ", "name": "occ", "description": "The OCC symbol", "field_type": {"type": "string"}, "required": true, "primary_key": true},
+        {"property_type_id": "option_type", "name": "option_type", "description": "C|P", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "strike", "name": "strike", "field_type": {"type": "number"}, "required": true},
+        {"property_type_id": "expiration", "name": "expiration", "field_type": {"type": "date"}, "required": true},
+        {"property_type_id": "iv", "name": "iv", "description": "Implied volatility", "field_type": {"type": "number"}},
+        {"property_type_id": "delta", "name": "delta", "field_type": {"type": "number"}},
+        {"property_type_id": "open_interest", "name": "open_interest", "field_type": {"type": "number"}}
+      ]
+    },
+    {
+      "object_type_id": "news_item",
+      "name": "NewsItem",
+      "description": "A headline in the corpus — posting and vector faces read it.",
+      "space_id": "news",
+      "property_types": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "number"}, "required": true, "primary_key": true},
+        {"property_type_id": "title", "name": "title", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "url", "name": "url", "field_type": {"type": "url"}},
+        {"property_type_id": "source", "name": "source", "field_type": {"type": "string"}},
+        {"property_type_id": "ts", "name": "ts", "field_type": {"type": "date"}}
+      ]
+    },
+    {
+      "object_type_id": "watchlist",
+      "name": "Watchlist",
+      "description": "The edge face — list membership over instruments.",
+      "space_id": "equity",
+      "property_types": [
+        {"property_type_id": "list", "name": "list", "field_type": {"type": "string"}, "required": true, "primary_key": true},
+        {"property_type_id": "symbol", "name": "symbol", "field_type": {"type": "string"}, "required": true}
+      ]
+    },
+    {
+      "object_type_id": "account",
+      "name": "Account",
+      "description": "A portfolio account (wealthfolio's model).",
+      "space_id": "portfolio",
+      "property_types": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "number"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "currency", "name": "currency", "field_type": {"type": "string"}}
+      ]
+    },
+    {
+      "object_type_id": "activity",
+      "name": "Activity",
+      "description": "A transaction — one of the 14 types, each with its impact table (cash/holdings/cost-basis/net-contribution).",
+      "space_id": "portfolio",
+      "property_types": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "number"}, "required": true, "primary_key": true},
+        {"property_type_id": "account", "name": "account", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "asset", "name": "asset", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "activity_type", "name": "activity_type", "description": "buy|sell|split|deposit|withdrawal|transfer_in|transfer_out|dividend|interest|credit|fee|tax|adjustment|unknown", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "quantity", "name": "quantity", "field_type": {"type": "number"}},
+        {"property_type_id": "unit_price", "name": "unit_price", "field_type": {"type": "number"}},
+        {"property_type_id": "date", "name": "date", "field_type": {"type": "date"}, "required": true}
+      ]
+    },
+    {
+      "object_type_id": "holding",
+      "name": "Holding",
+      "description": "A position's live read — quantity, cost basis, market value, realized/unrealized P&L.",
+      "space_id": "portfolio",
+      "property_types": [
+        {"property_type_id": "account", "name": "account", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "asset", "name": "asset", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "quantity", "name": "quantity", "field_type": {"type": "number"}},
+        {"property_type_id": "cost_basis", "name": "cost_basis", "field_type": {"type": "number"}},
+        {"property_type_id": "market_value", "name": "market_value", "field_type": {"type": "number"}},
+        {"property_type_id": "unrealized", "name": "unrealized", "field_type": {"type": "number"}}
+      ]
+    },
+    {
+      "object_type_id": "lot",
+      "name": "Lot",
+      "description": "A FIFO cost-basis lot — immutable original, prorated remaining (wealthfolio's discipline).",
+      "space_id": "portfolio",
+      "property_types": [
+        {"property_type_id": "account", "name": "account", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "asset", "name": "asset", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "acquisition", "name": "acquisition", "field_type": {"type": "date"}, "required": true},
+        {"property_type_id": "remaining", "name": "remaining", "field_type": {"type": "number"}},
+        {"property_type_id": "original", "name": "original", "field_type": {"type": "number"}},
+        {"property_type_id": "cost_basis", "name": "cost_basis", "field_type": {"type": "number"}}
+      ]
+    },
+    {
+      "object_type_id": "strategy",
+      "name": "Strategy",
+      "description": "A catalogue strategy in generalized form — feature + combine + gate.",
+      "space_id": "equity",
+      "property_types": [
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "string"}, "required": true, "primary_key": true},
+        {"property_type_id": "class", "name": "class", "field_type": {"type": "string"}},
+        {"property_type_id": "published", "name": "published", "description": "The published Sharpe on its own data", "field_type": {"type": "number"}},
+        {"property_type_id": "feature", "name": "feature", "description": "momentum|reversal|lowvol|seasonality|range|volume|trend|rank|carry", "field_type": {"type": "string"}},
+        {"property_type_id": "combine", "name": "combine", "description": "sign|inverse|soft", "field_type": {"type": "string"}}
+      ]
+    }
+  ],
+  "link_types": [
+    {"link_type_id": "provider_serves", "name": "serves", "description": "A provider serves an instrument class", "from_object_type_id": "provider", "to_object_type_id": "instrument", "cardinality": "many_to_many"},
+    {"link_type_id": "lists_symbol", "name": "lists", "description": "A watchlist lists an instrument", "from_object_type_id": "watchlist", "to_object_type_id": "instrument", "cardinality": "many_to_many"},
+    {"link_type_id": "kline_of", "name": "kline of", "description": "A kline belongs to an instrument", "from_object_type_id": "kline", "to_object_type_id": "instrument", "cardinality": "many_to_one"},
+    {"link_type_id": "news_about", "name": "news about", "description": "A headline mentions an instrument", "from_object_type_id": "news_item", "to_object_type_id": "instrument", "cardinality": "many_to_many"},
+    {"link_type_id": "account_holds", "name": "holds", "description": "An account holds holdings", "from_object_type_id": "account", "to_object_type_id": "holding", "cardinality": "one_to_many"},
+    {"link_type_id": "holding_of", "name": "holding of", "description": "A holding is of an instrument", "from_object_type_id": "holding", "to_object_type_id": "instrument", "cardinality": "many_to_one"},
+    {"link_type_id": "lot_of", "name": "lot of", "description": "A lot is of an instrument", "from_object_type_id": "lot", "to_object_type_id": "instrument", "cardinality": "many_to_one"},
+    {"link_type_id": "activity_on", "name": "activity on", "description": "An activity trades an instrument", "from_object_type_id": "activity", "to_object_type_id": "instrument", "cardinality": "many_to_one"},
+    {"link_type_id": "strategy_trades", "name": "trades", "description": "A strategy trades an instrument", "from_object_type_id": "strategy", "to_object_type_id": "instrument", "cardinality": "many_to_many"}
+  ],
+  "action_types": [
+    {
+      "action_type_id": "fetch_price",
+      "name": "Fetch Price",
+      "description": "Fetch and store a kline series (the one outbound cut).",
+      "parameters": [
+        {"property_type_id": "symbol", "name": "symbol", "description": "The instrument", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "interval", "name": "interval", "field_type": {"type": "string"}},
+        {"property_type_id": "provider", "name": "provider", "field_type": {"type": "string"}}
+      ],
+      "effects": [
+        {"create_object": {"object_type_id": "kline"}}
+      ],
+      "rules": ["keyless providers only"]
+    },
+    {
+      "action_type_id": "buy",
+      "name": "Buy",
+      "description": "Post a buy activity and open a FIFO lot.",
+      "parameters": [
+        {"property_type_id": "account", "name": "account", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "asset", "name": "asset", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "quantity", "name": "quantity", "field_type": {"type": "number"}, "required": true},
+        {"property_type_id": "unit_price", "name": "unit_price", "field_type": {"type": "number"}, "required": true},
+        {"property_type_id": "fee", "name": "fee", "field_type": {"type": "number"}}
+      ],
+      "effects": [
+        {"create_object": {"object_type_id": "activity"}}
+      ],
+      "rules": ["FIFO cost basis"]
+    },
+    {
+      "action_type_id": "sell",
+      "name": "Sell",
+      "description": "Post a sell activity and reduce FIFO lots (proportional proration).",
+      "parameters": [
+        {"property_type_id": "account", "name": "account", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "asset", "name": "asset", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "quantity", "name": "quantity", "field_type": {"type": "number"}, "required": true},
+        {"property_type_id": "unit_price", "name": "unit_price", "field_type": {"type": "number"}, "required": true}
+      ],
+      "effects": [
+        {"create_object": {"object_type_id": "activity"}}
+      ],
+      "rules": ["FIFO cost basis"]
+    },
+    {
+      "action_type_id": "add_to_watchlist",
+      "name": "Add to Watchlist",
+      "description": "Link a symbol into a watchlist (the edge face).",
+      "parameters": [
+        {"property_type_id": "list", "name": "list", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "symbol", "name": "symbol", "field_type": {"type": "string"}, "required": true}
+      ],
+      "effects": [
+        {"add_link": {"link_type_id": "lists_symbol"}}
+      ],
+      "rules": []
+    },
+    {
+      "action_type_id": "run_strategy",
+      "name": "Run Strategy",
+      "description": "Replay a catalogue strategy over an instrument's bars (the market folds).",
+      "parameters": [
+        {"property_type_id": "strategy", "name": "strategy", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "symbol", "name": "symbol", "field_type": {"type": "string"}, "required": true},
+        {"property_type_id": "class", "name": "class", "field_type": {"type": "string"}}
+      ],
+      "effects": [],
+      "rules": ["gated by the rho2 forecastability law"]
+    },
+    {
+      "action_type_id": "execute_query",
+      "name": "Execute Query",
+      "description": "Run a SELECT over the five faces (dbx surface).",
+      "parameters": [
+        {"property_type_id": "sql", "name": "sql", "field_type": {"type": "string"}, "required": true}
+      ],
+      "effects": [],
+      "rules": ["SELECT subset only"]
+    }
+  ]
+}

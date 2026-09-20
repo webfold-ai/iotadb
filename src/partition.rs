@@ -38,7 +38,7 @@
 //!    [`PartitionedColumn::scan_where`] wires this into an actual query path: prune, then decode
 //!    and test only the partitions pruning could not rule out.
 
-use crate::sangdb::{find_boundaries, ChunkStore};
+use crate::{find_boundaries, ChunkStore};
 use hashtrinity::Table;
 
 // ── the packed row format — byte-for-byte `proof/Runtime/SangDb.lean`'s `packCol`/`getU64` ────────   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`

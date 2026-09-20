@@ -962,7 +962,7 @@ fn data_row(vals: &[String]) -> Vec<u8> {
 /// Run one `Query` message's SQL text against `db`, dressed as PG bytes — `Sang.lean`'s `.pg` reply
 /// arm: `SELECT` gets real rows, everything else is a no-op `CommandComplete` (`SET`/`BEGIN`/
 /// `COMMIT`/…), matching a real client's simple-query handshake chatter.
-async fn pg_reply(db: &crate::sangdb::SharedSqlDb, sql: &str) -> Vec<u8> {
+async fn pg_reply(db: &crate::SharedSqlDb, sql: &str) -> Vec<u8> {
     let trimmed = sql.trim().trim_end_matches(';');
     if trimmed.is_empty() {
         let mut out = empty_query();
@@ -971,13 +971,13 @@ async fn pg_reply(db: &crate::sangdb::SharedSqlDb, sql: &str) -> Vec<u8> {
     }
     let verb = trimmed.split_whitespace().next().unwrap_or("").to_uppercase();
     let mut out = if verb == "SELECT" {
-        let toks = crate::sangdb::sql_lex(trimmed);
-        match crate::sangdb::sql_plan_of_tokens(&toks) {
+        let toks = crate::sql_lex(trimmed);
+        match crate::sql_plan_of_tokens(&toks) {
             Some((table_name, q)) => {
                 let tables = db.lock().await;
                 match tables.get(&table_name) {
                     Some(table) => {
-                        let (cols, rows) = crate::sangdb::sql_query_rows(table, &q);
+                        let (cols, rows) = crate::sql_query_rows(table, &q);
                         let mut b = row_description(&cols);
                         for r in &rows {
                             b.extend(data_row(r));
@@ -998,7 +998,7 @@ async fn pg_reply(db: &crate::sangdb::SharedSqlDb, sql: &str) -> Vec<u8> {
 }
 
 /// The startup handshake + query loop for one PG connection — `Sang.lean::pgServe`/`pgLoop`.
-async fn pg_connection(mut stream: TcpStream, db: crate::sangdb::SharedSqlDb) {
+async fn pg_connection(mut stream: TcpStream, db: crate::SharedSqlDb) {
     let mut buf = vec![0u8; 65536];
     let n = match stream.read(&mut buf).await {
         Ok(0) | Err(_) => return,
@@ -1055,8 +1055,8 @@ async fn pg_connection(mut stream: TcpStream, db: crate::sangdb::SharedSqlDb) {
 
 /// Bind and serve the PG wire — one accept loop, one spawned task per connection, the same shape
 /// as [`serve`] above. `db` is the named table registry `Query` messages resolve against
-/// ([`crate::sangdb::new_sql_db`]).
-pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::sangdb::SharedSqlDb) -> io::Result<()> {
+/// ([`crate::new_sql_db`]).
+pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     loop {
         let (stream, _) = listener.accept().await?;
@@ -1238,16 +1238,16 @@ mod tests {
     async fn spawn_pg_server() -> std::net::SocketAddr {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let db = crate::sangdb::new_sql_db();
+        let db = crate::new_sql_db();
         {
-            let mut t = crate::sangdb::SqlTable::new(vec!["city".into(), "amount".into()]);
+            let mut t = crate::SqlTable::new(vec!["city".into(), "amount".into()]);
             t.insert(vec![
-                crate::sangdb::SqlValue::Str("London".into()),
-                crate::sangdb::SqlValue::Num(10),
+                crate::SqlValue::Str("London".into()),
+                crate::SqlValue::Num(10),
             ]);
             t.insert(vec![
-                crate::sangdb::SqlValue::Str("Paris".into()),
-                crate::sangdb::SqlValue::Num(7),
+                crate::SqlValue::Str("Paris".into()),
+                crate::SqlValue::Num(7),
             ]);
             db.lock().await.insert_with("orders".to_string(), t, |_old, new| new);
         }

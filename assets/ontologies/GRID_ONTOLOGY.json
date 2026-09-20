@@ -1,0 +1,210 @@
+{
+  "ontology_id": "electric_grid",
+  "ontology_name": "Electric Grid Ontology",
+  "description": "Standards-compliant grid ontology aligned with SEPA AWP v8.0, NISTIR 7628, CIM/IEC 61970, SAREF4GRID, and OEO. Seven NIST domains mapped to ObjectTypes, LinkTypes, ActionTypes.",
+  "spaces": [
+    {"space_id": "aemo_nem", "name": "AEMO NEM", "description": "Australian Energy Market Operator — National Electricity Market"},
+    {"space_id": "sdwpf", "name": "SDWPF Wind", "description": "KDD Cup 2022 wind farm SCADA data (134 turbines, China)"},
+    {"space_id": "dkasc", "name": "DKASC Solar", "description": "Desert Knowledge Australia Solar Centre (13 PV plants)"}
+  ],
+  "object_types": [
+    {
+      "object_type_id": "generator",
+      "name": "Generator",
+      "description": "A generating unit — wind turbine, solar panel, gas/coal/hydro generator. Maps to CIM GeneratingUnit, OEO Generator, SEPA LogicalActor.",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "String"}},
+        {"property_type_id": "fuel_type", "name": "fuel_type", "field_type": {"type": "String"}, "description": "wind, solar, gas, coal, hydro, nuclear, biomass"},
+        {"property_type_id": "capacity_mw", "name": "capacity_mw", "field_type": {"type": "Number"}, "description": "Installed capacity in MW"},
+        {"property_type_id": "nist_domain", "name": "nist_domain", "field_type": {"type": "String"}, "description": "BulkGeneration | Transmission | Distribution | Customer | Operations | Markets | ServiceProvider"},
+        {"property_type_id": "location", "name": "location", "field_type": {"type": "String"}},
+        {"property_type_id": "operator", "name": "operator", "field_type": {"type": "String"}},
+        {"property_type_id": "commission_date", "name": "commission_date", "field_type": {"type": "Date"}}
+      ]
+    },
+    {
+      "object_type_id": "substation",
+      "name": "Substation",
+      "description": "An electrical substation. Maps to CIM Substation, SAREF4GRID GridConnectionPoint.",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "String"}},
+        {"property_type_id": "voltage_kv", "name": "voltage_kv", "field_type": {"type": "Number"}},
+        {"property_type_id": "region", "name": "region", "field_type": {"type": "String"}},
+        {"property_type_id": "nist_domain", "name": "nist_domain", "field_type": {"type": "String"}}
+      ]
+    },
+    {
+      "object_type_id": "transmission_line",
+      "name": "TransmissionLine",
+      "description": "A transmission or distribution line. Maps to CIM ACLineSegment, OEO GridConnection.",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "String"}},
+        {"property_type_id": "voltage_kv", "name": "voltage_kv", "field_type": {"type": "Number"}},
+        {"property_type_id": "length_km", "name": "length_km", "field_type": {"type": "Number"}},
+        {"property_type_id": "from_substation", "name": "from_substation", "field_type": {"type": "String"}},
+        {"property_type_id": "to_substation", "name": "to_substation", "field_type": {"type": "String"}}
+      ]
+    },
+    {
+      "object_type_id": "measurement",
+      "name": "Measurement",
+      "description": "A time-series measurement at a point in the grid. Maps to Brick Sensor/Point, SAREF Observation, SEAS Measurement.",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "timestamp", "name": "timestamp", "field_type": {"type": "Date"}},
+        {"property_type_id": "value", "name": "value", "field_type": {"type": "Number"}},
+        {"property_type_id": "unit", "name": "unit", "field_type": {"type": "String"}, "description": "MW, kV, A, Hz, $/MWh, degC"},
+        {"property_type_id": "quality", "name": "quality", "field_type": {"type": "String"}, "description": "good, suspect, bad, calculated, estimated"},
+        {"property_type_id": "source", "name": "source", "field_type": {"type": "String"}}
+      ]
+    },
+    {
+      "object_type_id": "market",
+      "name": "Market",
+      "description": "An electricity market — spot, day-ahead, ancillary services, capacity. Maps to EMO Market, ELMO Market.",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "String"}},
+        {"property_type_id": "market_type", "name": "market_type", "field_type": {"type": "String"}, "description": "spot, day_ahead, ancillary, capacity, retail"},
+        {"property_type_id": "region", "name": "region", "field_type": {"type": "String"}},
+        {"property_type_id": "timezone", "name": "timezone", "field_type": {"type": "String"}},
+        {"property_type_id": "clearing_price", "name": "clearing_price", "field_type": {"type": "Number"}}
+      ]
+    },
+    {
+      "object_type_id": "actor",
+      "name": "Actor",
+      "description": "A grid actor — market operator, generator owner, retailer, aggregator, customer. Maps to SEPA Actor, NIST domain actors.",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "name", "name": "name", "field_type": {"type": "String"}},
+        {"property_type_id": "actor_type", "name": "actor_type", "field_type": {"type": "String"}, "description": "market_operator, generator_owner, retailer, aggregator, customer, transmission_operator, distribution_operator"},
+        {"property_type_id": "nist_domain", "name": "nist_domain", "field_type": {"type": "String"}},
+        {"property_type_id": "region", "name": "region", "field_type": {"type": "String"}}
+      ]
+    },
+    {
+      "object_type_id": "forecast",
+      "name": "Forecast",
+      "description": "A model forecast — demand, wind, solar, price. The Logic face's output, consumable by Action face via check_threshold.",
+      "properties": [
+        {"property_type_id": "id", "name": "id", "field_type": {"type": "String"}, "required": true, "primary_key": true},
+        {"property_type_id": "issue_time", "name": "issue_time", "field_type": {"type": "Date"}},
+        {"property_type_id": "horizon_minutes", "name": "horizon_minutes", "field_type": {"type": "Number"}},
+        {"property_type_id": "forecast_type", "name": "forecast_type", "field_type": {"type": "String"}, "description": "demand, wind_power, solar_pv, price, wind_speed, ghi"},
+        {"property_type_id": "target", "name": "target", "field_type": {"type": "String"}, "description": "Which entity this forecasts (generator_id, region_id)"},
+        {"property_type_id": "values_json", "name": "values_json", "field_type": {"type": "Text"}, "description": "JSON array of forecast values"},
+        {"property_type_id": "model", "name": "model", "field_type": {"type": "String"}, "description": "castfold, persistence, climatology"}
+      ]
+    }
+  ],
+  "link_types": [
+    {
+      "link_type_id": "connects_to",
+      "name": "connectsTo",
+      "description": "Electrical connectivity between equipment. Maps to CIM connectivity, SAREF4GRID EnergyFlow.",
+      "source_type": "substation",
+      "target_type": "transmission_line",
+      "cardinality": "MANY_TO_MANY"
+    },
+    {
+      "link_type_id": "feeds_into",
+      "name": "feedsInto",
+      "description": "Power flow from generator into substation or grid. Maps to OEO feedsInto.",
+      "source_type": "generator",
+      "target_type": "substation",
+      "cardinality": "MANY_TO_ONE"
+    },
+    {
+      "link_type_id": "measured_by",
+      "name": "measuredBy",
+      "description": "A generator or substation has measurements. Maps to Brick hasPoint, SAREF makesMeasurement.",
+      "source_type": "generator",
+      "target_type": "measurement",
+      "cardinality": "ONE_TO_MANY"
+    },
+    {
+      "link_type_id": "forecasts",
+      "name": "forecasts",
+      "description": "A forecast targets a generator or region. The Logic face's output.",
+      "source_type": "forecast",
+      "target_type": "generator",
+      "cardinality": "MANY_TO_ONE"
+    },
+    {
+      "link_type_id": "operates",
+      "name": "operates",
+      "description": "An actor operates equipment. Maps to SEPA provides/consumes.",
+      "source_type": "actor",
+      "target_type": "generator",
+      "cardinality": "MANY_TO_MANY"
+    },
+    {
+      "link_type_id": "trades_in",
+      "name": "tradesIn",
+      "description": "An actor participates in a market. Maps to EMO Player→Market, SEPA isPartyTo.",
+      "source_type": "actor",
+      "target_type": "market",
+      "cardinality": "MANY_TO_MANY"
+    },
+    {
+      "link_type_id": "located_in",
+      "name": "locatedIn",
+      "description": "Spatial containment. Maps to SEPA locatedIn, OEO locatedIn.",
+      "source_type": "generator",
+      "target_type": "substation",
+      "cardinality": "MANY_TO_ONE"
+    }
+  ],
+  "action_types": [
+    {
+      "action_type_id": "dispatch_alert",
+      "name": "DispatchAlert",
+      "description": "Alert when forecast demand exceeds a threshold — triggers reserve procurement or load shedding.",
+      "parameters": [
+        {"name": "region", "data_type": "string"},
+        {"name": "threshold_mw", "data_type": "double"},
+        {"name": "forecast_peak_mw", "data_type": "double"}
+      ]
+    },
+    {
+      "action_type_id": "adjust_reserve",
+      "name": "AdjustReserve",
+      "description": "Commit or release reserve capacity based on forecast tightness.",
+      "parameters": [
+        {"name": "region", "data_type": "string"},
+        {"name": "reserve_mw", "data_type": "double"}
+      ]
+    },
+    {
+      "action_type_id": "price_settlement",
+      "name": "PriceSettlement",
+      "description": "Calculate and distribute market settlement based on actual vs forecast.",
+      "parameters": [
+        {"name": "market_id", "data_type": "string"},
+        {"name": "interval", "data_type": "string"},
+        {"name": "pool_price", "data_type": "double"}
+      ]
+    },
+    {
+      "action_type_id": "load_shed",
+      "name": "LoadShed",
+      "description": "Instruct load shedding when supply cannot meet demand.",
+      "parameters": [
+        {"name": "region", "data_type": "string"},
+        {"name": "shed_mw", "data_type": "double"}
+      ]
+    }
+  ],
+  "value_types": [
+    {"value_type_id": "fuel_type", "name": "FuelType", "description": "Generator fuel: wind, solar, gas, coal, hydro, nuclear, biomass, geothermal, pumped_hydro, battery", "base_type": "String"},
+    {"value_type_id": "nist_domain", "name": "NISTDomain", "description": "NISTIR 7628 domains", "base_type": "String"},
+    {"value_type_id": "unit", "name": "Unit", "description": "Measurement unit: MW, kV, A, Hz, $/MWh, degC, m/s, W/m²", "base_type": "String"},
+    {"value_type_id": "market_type", "name": "MarketType", "description": "spot, day_ahead, ancillary, capacity, retail, intraday", "base_type": "String"},
+    {"value_type_id": "actor_type", "name": "ActorType", "description": "market_operator, generator_owner, retailer, aggregator, customer, transmission_operator, distribution_operator, der_provider", "base_type": "String"},
+    {"value_type_id": "forecast_type", "name": "ForecastType", "description": "demand, wind_power, solar_pv, price, wind_speed, ghi, temperature", "base_type": "String"}
+  ]
+}
