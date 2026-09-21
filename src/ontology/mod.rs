@@ -66,6 +66,13 @@ pub use store::*;
 pub mod dbx;
 pub use dbx::*;
 
+/// Relationships/Tuple -- moved verbatim from bedrock's native_lib.rs (2026-09-21), where it
+/// lived unnoticed as the "Sangdb/Authzed face" despite provenance/twin_edge below already
+/// depending on it here. Flattened like dbx/foundry: provenance's own code calls it bare
+/// (Relationships, not relationships::Relationships).
+mod relationships;
+pub use relationships::*;
+
 /// The reflective face: object types generated from registered sangorm models
 /// (`reflect_object_types`), overlaid onto the static core (`overlay_reflected`), emitted as
 /// merged JSON (`emit_merged`) — this is how `UNIVERSAL_ONTOLOGY_REFLECTED.json` stays in sync
@@ -643,7 +650,7 @@ impl Standing {
 /// borrow of it would only make callers fight the borrow checker for no added meaning.
 pub mod provenance {
     use super::{Policy, Standing, SOURCE_OF, SUPERSEDED_BY, TAGGED};
-    use crate::Relationship;
+    use crate::{Relationship, Relationships};
     use std::collections::BTreeSet;
 
     /// Record that an episode supports a fact, with the reason it was extracted.
@@ -1434,7 +1441,7 @@ mod tests {
 mod provenance_tests {
     use super::provenance::*;
     use super::{Policy, Standing, SOURCE_OF, SUPERSEDED_BY};
-    use crate::Relationship;
+    use crate::{Relationship, Relationships};
 
     /// The scenario the talk opens with: one fact, three sources, one of them a patient-typed
     /// intake chat.

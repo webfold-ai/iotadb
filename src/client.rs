@@ -862,14 +862,14 @@ pub struct WebResponse {
 /// Web protocol client — connects to sangDB over plain HTTP JSON.
 pub struct WebSangDb {
     base_url: String,
-    client: crate::Client,
+    client: transport::http_client::Client,
 }
 
 impl WebSangDb {
     pub fn new(base_url: &str) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
-            client: crate::Client::new(),
+            client: transport::http_client::Client::new(),
         }
     }
 
@@ -923,7 +923,7 @@ impl WebSangDb {
 // ── Manual JSON encoder/decoder (no serde) ─────────────────────────────
 
 fn encode_web_packet(p: &WebPacket) -> String {
-    use crate::http::json_escape;
+    use crate::json_escape;
     let mut out = String::from("{\"nodes\":{");
     let mut first = true;
     for (k, v) in p.nodes.iter() {

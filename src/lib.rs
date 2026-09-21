@@ -1257,6 +1257,24 @@ mod versioned_tests {
 // this one says sangdb and its "wire" were two crates with a path dependency before the
 // 2026-07-10 merge collapsed them; this module staying in bedrock is that boundary holding.
 // pub mod http;
+// json_escape vendored locally (matches sangdb-fix's own resolution of this same gap) since
+// bedrock's http module is gone now too (deleted 2026-09-21) -- nowhere left to reach it from.
+pub(crate) fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 /// The dual-mode client (`SangDbClient` trait + `EmbeddedSangDb`) — lifted from
 /// syndesi's `src/sangdb.rs` (2026-08-05) so every fold consumer shares one
 /// client: check/write/delete rel tuples (Zanzibar-compatible), KV, session
@@ -1988,7 +2006,7 @@ fn exec_select_rows(
         let indices = columns
             .iter()
             .map(|c| table.col_index(c).ok_or_else(|| SqlExecError::NoSuchColumn(c.clone())))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         (columns.to_vec(), indices)
     };
     let mut rows: Vec<Vec<SqlValue>> = table

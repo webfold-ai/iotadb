@@ -30,7 +30,7 @@ use hashtrinity::Table;
 pub fn serialize_kv(table: &Table<String, i64>) -> Vec<u8> {
     let mut out = Vec::new();
     for (k, v) in table.iter() {
-        let key = crate::http::json_escape(k.as_str());
+        let key = crate::json_escape(k.as_str());
         out.extend_from_slice(format!("{{\"k\":{key},\"v\":{v}}}\n").as_bytes());
     }
     out
