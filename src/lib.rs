@@ -132,6 +132,7 @@ pub mod ontology;
 // Flattened to the crate root: this crate's own pre-existing catalogue/sangorm_onto code
 // (below) references FieldType/ObjectType/foundry/etc bare (crate::X), not crate::ontology::X.
 pub use ontology::*;
+pub mod experiment;
 pub mod bom;
 pub mod codebook;
 pub mod gossip;

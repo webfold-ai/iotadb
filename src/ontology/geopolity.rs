@@ -2158,7 +2158,7 @@ mod tests {
 
     #[test]
     fn the_geopolity_ontology_loads_into_the_store_as_rows() {
-        let mut store = bedrock::ontology::OntologyStore::with_ontology_defaults();
+        let mut store = crate::OntologyStore::with_ontology_defaults();
         store.load_ontology(&geopolity_ontology());
         for id in [
             "geopolity.locus",
@@ -2168,7 +2168,7 @@ mod tests {
         ] {
             assert!(
                 store
-                    .get_row::<bedrock::ontology::ObjectType>("object_type", id)
+                    .get_row::<crate::ontology::ObjectType>("object_type", id)
                     .is_some(),
                 "{id} did not land"
             );
