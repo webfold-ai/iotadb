@@ -1,4 +1,4 @@
-# Harness — make Coord externally reachable from the sangdb crate root
+# Harness — Vendor sangdb's ontology assets into the crate and fix include_str paths that escaped the repo after extraction
 
 repo: /home/user/projects/sangdb · phase: Planning
 

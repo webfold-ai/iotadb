@@ -128,6 +128,10 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
         .unwrap_or(0)
 }
 
+pub mod ontology;
+// Flattened to the crate root: this crate's own pre-existing catalogue/sangorm_onto code
+// (below) references FieldType/ObjectType/foundry/etc bare (crate::X), not crate::ontology::X.
+pub use ontology::*;
 pub mod bom;
 pub mod codebook;
 pub mod gossip;
@@ -8492,6 +8496,45 @@ impl RelGraph {
         false
     }
 
+    /// Nodes reachable from `start` in EXACTLY `depth` hops under `relation` — a level frontier,
+    /// not cumulative, and never including `start` itself (depth 0 is the empty set by this
+    /// method's contract). Unlike [`check`](RelGraph::check), which is a single existential
+    /// boolean over an unbounded userset expansion, this walks literal same-relation edges
+    /// level-by-level and returns the whole frontier at the requested depth — what an exact-depth
+    /// BFS query (e.g. `openai/graphwalks`) needs and `check` cannot answer.
+    ///
+    /// Deliberately narrower than `check`: it does not follow `#`-suffixed userset references,
+    /// only literal member strings under `{node}#{relation}` — a plain directed-graph edge
+    /// `u -> v` is `relate(ns, u, relation, v)`, one call, no userset indirection required. A
+    /// one-hop reverse-edge relation (`relate(ns, v, "{relation}_rev", u)` per edge) plus
+    /// `reachable_at_depth(ns, target, "{relation}_rev", 1)` gives parent/predecessor lookup for
+    /// free, with no separate method needed.
+    pub fn reachable_at_depth(&self, ns: &str, start: &str, relation: &str, depth: usize) -> Vec<String> {
+        if depth == 0 {
+            return Vec::new();
+        }
+        let mut frontier: std::collections::HashSet<String> = std::collections::HashSet::from([start.to_string()]);
+        let mut visited: std::collections::HashSet<String> = frontier.clone();
+        for _ in 0..depth {
+            let mut next: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for node in &frontier {
+                let key = format!("{node}#{relation}");
+                if let Some(members) = self.edges.get_at((ns, key.as_str())) {
+                    for m in members.split(' ').filter(|s| !s.is_empty()) {
+                        if !visited.contains(m) {
+                            next.insert(m.to_string());
+                        }
+                    }
+                }
+            }
+            visited.extend(next.iter().cloned());
+            frontier = next;
+        }
+        let mut out: Vec<String> = frontier.into_iter().collect();
+        out.sort();
+        out
+    }
+
     /// Serialize to plain text — one `key\tvalue` line per edge, `key` = `{ns}\u{1}{object}#
     /// {relation}` (this struct's own storage key, see [`rel_key`]), `value` the space-joined
     /// subject list. Not the on-disk `.rel` KV format `SangDb` uses (that's per-namespace,
@@ -9049,6 +9092,36 @@ mod sangorm_tests {
         g.relate("acl", "a", "r", "b#r");
         g.relate("acl", "b", "r", "a#r");
         assert!(!g.check("acl", "a", "r", "user:nobody"));
+    }
+
+    #[test]
+    fn reachable_at_depth_returns_the_exact_level_frontier() {
+        // a -> b -> c -> d, a plain directed chain (no userset `#` indirection needed)
+        let mut g = RelGraph::new();
+        g.relate("graph", "a", "edge", "b");
+        g.relate("graph", "b", "edge", "c");
+        g.relate("graph", "c", "edge", "d");
+        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 0), Vec::<String>::new());
+        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 1), vec!["b".to_string()]);
+        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 2), vec!["c".to_string()]);
+        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 3), vec!["d".to_string()]);
+        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 4), Vec::<String>::new());
+    }
+
+    #[test]
+    fn reachable_at_depth_one_hop_on_a_reverse_relation_gives_parents() {
+        let mut g = RelGraph::new();
+        g.relate("graph", "x", "edge", "y");
+        g.relate("graph", "y", "edge_rev", "x");
+        // a self-loop must not make a node its own parent
+        g.relate("graph", "y", "edge", "y");
+        g.relate("graph", "y", "edge_rev", "y");
+        let parents: Vec<String> = g
+            .reachable_at_depth("graph", "y", "edge_rev", 1)
+            .into_iter()
+            .filter(|n| n != "y")
+            .collect();
+        assert_eq!(parents, vec!["x".to_string()]);
     }
 
     #[test]

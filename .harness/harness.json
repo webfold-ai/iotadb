@@ -1,5 +1,5 @@
 {
-  "task": "make Coord externally reachable from the sangdb crate root",
+  "task": "Vendor sangdb's ontology assets into the crate and fix include_str paths that escaped the repo after extraction",
   "repo_root": "/home/user/projects/sangdb",
   "created_by": "syndesi harness",
   "phase": "Planning",
@@ -186,8 +186,8 @@
       "blocking": true
     }
   ],
-  "created_unix": 1789815720,
-  "task_hash": "5313bcc1e062c1ca",
+  "created_unix": 1789890864,
+  "task_hash": "eba5904c0fb11e34",
   "sources": [
     {
       "path": "/home/user/.config/opencode/AGENTS.md",
