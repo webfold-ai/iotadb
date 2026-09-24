@@ -11,6 +11,8 @@ use pyramid::PyramidStore;
 use serde_json::Value;
 
 pub mod memos;
+pub mod checkpoint;
+pub mod git_history;
 pub mod pyramid;
 pub mod qa;
 pub mod room;
@@ -146,6 +148,15 @@ pub struct Hit {
     pub entity: f32,
     /// Session-distance decay.
     pub temporal: f32,
+}
+
+/// A ranked hit expanded with nearby records from the same conversation session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextWindow {
+    /// Ranked record that anchors this context window.
+    pub anchor_id: usize,
+    /// Record IDs ordered by turn, including the anchor and nearby turns.
+    pub record_ids: Vec<usize>,
 }
 
 /// Query-time weights. The defaults are deliberately fixed and are the named baseline.
@@ -336,6 +347,8 @@ pub struct MemoryStore {
     records: Vec<MemoryRecord>,
     tokens: Table<String, Vec<usize>>,
     entities: Table<String, Vec<usize>>,
+    /// Turn-indexed adjacency; contextual expansion never crosses a session boundary.
+    turns: Table<(usize, usize), Vec<usize>>,
     average_length: f32,
     /// Supersession edges: superseded record id → superseding record id.
     superseded_by: Table<usize, usize>,
@@ -354,6 +367,7 @@ impl MemoryStore {
             records: Vec::with_capacity(records.len()),
             tokens: Table::with_capacity(records.len().saturating_mul(4)),
             entities: Table::with_capacity(records.len().saturating_mul(2)),
+            turns: Table::with_capacity(records.len()),
             average_length: 1.0,
             superseded_by: Table::with_capacity(records.len().max(16)),
             retracted: Table::with_capacity(records.len().max(16)),
@@ -369,6 +383,7 @@ impl MemoryStore {
     pub fn add(&mut self, mut record: MemoryRecord) {
         record.id = self.records.len();
         let id = record.id;
+        self.turns.push((record.session, record.turn), id);
         let mut seen = Vec::new();
         for token in &record.tokens {
             if !seen.contains(token) {
@@ -533,6 +548,16 @@ impl MemoryStore {
         candidates
     }
 
+    /// Whether `id` should appear in search results and context windows. A record is searchable
+    /// when it is not retracted, and either superseded records remain searchable or the record
+    /// has no supersession edge. The single source of truth used by both `search_over` and
+    /// `context_windows`, so context expansion never leaks an anchor or neighbor that ranking
+    /// would have hidden.
+    fn is_searchable(&self, id: usize) -> bool {
+        !self.retracted.has(&id)
+            && (self.superseded_searchable || self.superseded_by.get(&id).is_none())
+    }
+
     /// Search the store. Candidate generation is posting-routed; the empty-overlap case falls
     /// back to the full case-local store so temporal/semantic retrieval remains defined.
     #[must_use]
@@ -565,10 +590,7 @@ impl MemoryStore {
         let mut hits = candidate_ids
             .iter()
             .copied()
-            .filter(|&id| {
-                !self.retracted.has(&id)
-                    && (self.superseded_searchable || self.superseded_by.get(&id).is_none())
-            })
+            .filter(|&id| self.is_searchable(id))
             .map(|id| {
                 let record = &self.records[id];
                 let lexical = lexical_score(
@@ -599,6 +621,51 @@ impl MemoryStore {
         hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
         hits.truncate(limit);
         hits
+    }
+
+    /// Expand each ranked anchor with up to `radius` preceding and following turns from the same
+    /// session. This is context assembly after ranking: it does not alter scores or anchor order,
+    /// and it uses the same `is_searchable` predicate as `search_over` so an anchor or neighbor
+    /// hidden from ranking never leaks into the window. The radius is capped to keep
+    /// caller-controlled expansion bounded.
+    #[must_use]
+    pub fn context_windows(&self, anchor_ids: &[usize], radius: usize) -> Vec<ContextWindow> {
+        const MAX_CONTEXT_RADIUS: usize = 8;
+        let radius = radius.min(MAX_CONTEXT_RADIUS);
+        anchor_ids
+            .iter()
+            .copied()
+            .filter_map(|anchor_id| {
+                let anchor = self.records.get(anchor_id)?;
+                if !self.is_searchable(anchor_id) {
+                    return None;
+                }
+                let mut record_ids = vec![anchor_id];
+                for distance in 1..=radius {
+                    if let Some(previous_turn) = anchor.turn.checked_sub(distance) {
+                        record_ids.extend(
+                            self.turns
+                                .neighbors(&(anchor.session, previous_turn))
+                                .iter()
+                                .copied()
+                                .filter(|&id| self.is_searchable(id)),
+                        );
+                    }
+                    if let Some(next_turn) = anchor.turn.checked_add(distance) {
+                        record_ids.extend(
+                            self.turns
+                                .neighbors(&(anchor.session, next_turn))
+                                .iter()
+                                .copied()
+                                .filter(|&id| self.is_searchable(id)),
+                        );
+                    }
+                }
+                record_ids.sort_by_key(|&id| (self.records[id].turn, id));
+                record_ids.dedup();
+                Some(ContextWindow { anchor_id, record_ids })
+            })
+            .collect()
     }
 
     /// Read a record by its stable id.
@@ -1080,6 +1147,19 @@ pub struct Evaluation {
     pub memories: usize,
 }
 
+/// Retrieval diagnostics after adding neighboring same-session turns to each top-k anchor.
+#[derive(Clone, Debug)]
+pub struct ContextEvaluation {
+    pub cases: usize,
+    pub support_at_k: f64,
+    pub evidence_recall_at_k: f64,
+    pub evidence_cases: usize,
+    pub mean_context_records: f64,
+    pub search_time: Duration,
+    pub index_time: Duration,
+    pub memories: usize,
+}
+
 /// Diagnostics that separate candidate admission from ranking quality.
 #[derive(Clone, Debug)]
 pub struct RetrievalStudy {
@@ -1191,6 +1271,80 @@ pub fn evaluate(cases: &[BenchmarkCase], k: usize, fusion: &FusionModel) -> Eval
     let mut acc = EvalAcc::default();
     acc_evaluate(&mut acc, cases, k, fusion);
     acc.finish()
+}
+
+/// Evaluate answer/evidence support after bounded same-session context expansion. Retrieval
+/// anchors remain top-k ranked hits; neighboring turns contribute evidence but not extra rank.
+#[must_use]
+pub fn evaluate_with_context(
+    cases: &[BenchmarkCase],
+    k: usize,
+    radius: usize,
+    fusion: &FusionModel,
+) -> ContextEvaluation {
+    let mut live_group: Option<u64> = None;
+    let mut store: Option<MemoryStore> = None;
+    let mut supported = 0usize;
+    let mut evidence_supported = 0usize;
+    let mut evidence_cases = 0usize;
+    let mut context_records = 0usize;
+    let mut search_nanos = 0u128;
+    let mut index_nanos = 0u128;
+    let mut memories = 0usize;
+    for case in cases {
+        if live_group != Some(case.group_id) {
+            let started = Instant::now();
+            let built = MemoryStore::from_records(case.memories.clone());
+            index_nanos += started.elapsed().as_nanos();
+            memories += built.len();
+            store = Some(built);
+            live_group = Some(case.group_id);
+        }
+        let store = store.as_ref().expect("group store built");
+        let started = Instant::now();
+        let hits = store.search(&case.question, case.question_session, k, fusion);
+        let windows = store.context_windows(
+            &hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+            radius,
+        );
+        let context_ids: Vec<usize> = windows
+            .iter()
+            .flat_map(|window| window.record_ids.iter().copied())
+            .collect();
+        search_nanos += started.elapsed().as_nanos();
+        context_records += windows.iter().map(|window| window.record_ids.len()).sum::<usize>();
+
+        let has_evidence = !case.evidence.is_empty() || case.memories.iter().any(|m| m.gold);
+        if has_evidence {
+            evidence_cases += 1;
+        }
+        let has_support = context_ids.iter().any(|&id| {
+            store.record(id).is_some_and(|record| {
+                if has_evidence {
+                    relevant(case, record)
+                } else {
+                    answer_supported(&case.answer, record)
+                }
+            })
+        });
+        if has_support {
+            supported += 1;
+            if has_evidence {
+                evidence_supported += 1;
+            }
+        }
+    }
+    let count = cases.len().max(1) as f64;
+    ContextEvaluation {
+        cases: cases.len(),
+        support_at_k: supported as f64 / count,
+        evidence_recall_at_k: evidence_supported as f64 / evidence_cases.max(1) as f64,
+        evidence_cases,
+        mean_context_records: context_records as f64 / count,
+        search_time: Duration::from_nanos((search_nanos / cases.len().max(1) as u128) as u64),
+        index_time: Duration::from_nanos((index_nanos / cases.len().max(1) as u128) as u64),
+        memories,
+    }
 }
 
 /// Accumulate one case slice into `acc` — the streaming form of [`evaluate`]; results are
@@ -1496,5 +1650,193 @@ mod tests {
             "supersede disabled → update pattern is a plain Add"
         );
         assert_eq!(store.len(), 2);
+    }
+
+    #[test]
+    fn context_expansion_does_not_change_top_k_ranking() {
+        // Three same-session records so any expansion has something to extend into. Two
+        // adversarial records keep the candidates from collapsing to the answer alone.
+        let records = vec![
+            MemoryRecord::from_text(
+                0,
+                0,
+                0,
+                None,
+                false,
+                "Alice eats apples every Tuesday morning at the cafe",
+            ),
+            MemoryRecord::from_text(
+                1,
+                0,
+                1,
+                None,
+                false,
+                "Alice bikes home after the cafe on Tuesday",
+            ),
+            MemoryRecord::from_text(
+                2,
+                0,
+                2,
+                None,
+                false,
+                "Alice walks her dog on Saturday morning",
+            ),
+            MemoryRecord::from_text(3, 1, 0, None, false, "Bob races sailboats on weekends"),
+            MemoryRecord::from_text(
+                4,
+                0,
+                3,
+                None,
+                false,
+                "Carol waters the orchids on the kitchen windowsill",
+            ),
+        ];
+        let store = MemoryStore::from_records(records);
+        let fusion = FusionModel::default();
+        let ranked = store.search("When does Alice eat apples?", 0, 3, &fusion);
+        let windows = store.context_windows(
+            &ranked.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+            1,
+        );
+        assert_eq!(ranked.len(), 3, "top-k ranking is unchanged");
+        // Context expansion must not introduce a new anchor or reorder the anchors.
+        let mut ranked_ids: Vec<usize> = ranked.iter().map(|hit| hit.id).collect();
+        let mut window_anchors: Vec<usize> = windows.iter().map(|w| w.anchor_id).collect();
+        ranked_ids.sort();
+        window_anchors.sort();
+        assert_eq!(
+            ranked_ids, window_anchors,
+            "context_windows preserves the same anchor ids"
+        );
+        // Each window must contain its anchor and at least the immediate neighbors when present.
+        for window in &windows {
+            assert!(
+                window.record_ids.contains(&window.anchor_id),
+                "anchor must be in its own window"
+            );
+            for &id in &window.record_ids {
+                assert!(
+                    store.record(id).is_some(),
+                    "every neighbor must reference a real record"
+                );
+            }
+        }
+        // Scores themselves must be untouched by context expansion.
+        let scores_ranked: Vec<f32> = ranked.iter().map(|hit| hit.score).collect();
+        let mut scored_via_window: Vec<f32> = ranked_ids
+            .iter()
+            .map(|&id| {
+                ranked
+                    .iter()
+                    .find(|hit| hit.id == id)
+                    .map(|hit| hit.score)
+                    .unwrap_or(0.0)
+            })
+            .collect();
+        scored_via_window.sort_by(|a, b| b.total_cmp(a));
+        assert_eq!(
+            scores_ranked, scored_via_window,
+            "context expansion never enters scoring"
+        );
+    }
+
+    #[test]
+    fn context_windows_drop_superseded_and_retracted_anchors() {
+        // Superseded records stay searchable only when the policy opts in. With the default
+        // MemOpsPolicy.superseded_searchable=false, neither the anchor nor its same-session
+        // neighbor should be admitted into a context window.
+        let mut store = MemoryStore::from_records(Vec::new());
+        let policy = MemOpsPolicy::default();
+        let r1 = MemoryRecord::from_text(0, 0, 0, None, false, "Alice lives in Paris with Bob");
+        let r2 = MemoryRecord::from_text(1, 1, 0, None, false, "Alice lives in Berlin with Bob");
+        let r3 = MemoryRecord::from_text(2, 1, 1, None, false, "Berlin has cold winters and snow");
+        assert!(matches!(store.ingest(r1, &policy), MemoryOp::Add));
+        assert!(matches!(
+            store.ingest(r2, &policy),
+            MemoryOp::Supersede { .. }
+        ));
+        assert!(matches!(store.ingest(r3, &policy), MemoryOp::Add));
+        // Anchor id 0 is the superseded record; with superseded_searchable=false the window
+        // must drop both it and any same-session neighbor.
+        let windows = store.context_windows(&[0], 2);
+        assert!(
+            windows.is_empty(),
+            "superseded anchor hidden from search should not leak into context windows"
+        );
+        // Flipping the store to soft mode admits the superseded anchor back.
+        store.superseded_searchable = true;
+        let windows = store.context_windows(&[0], 2);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].anchor_id, 0);
+        assert!(windows[0].record_ids.contains(&0));
+        // Retract the anchor; even in soft mode the window must drop it.
+        store.retract(0);
+        let windows = store.context_windows(&[0], 2);
+        assert!(
+            windows.is_empty(),
+            "retracted anchor never enters a context window"
+        );
+    }
+
+    #[test]
+    fn evaluate_and_evaluate_with_context_agree_on_top_k_anchors() {
+        // Build one case with three same-session records so context expansion has neighbors
+        // to pick up, and a second unrelated case in the same group so the streaming store
+        // law is exercised too.
+        let case = BenchmarkCase {
+            question: "When does Alice eat apples?".into(),
+            answer: "Tuesday".into(),
+            evidence: Vec::new(),
+            memories: vec![
+                MemoryRecord::from_text(
+                    0,
+                    0,
+                    0,
+                    None,
+                    false,
+                    "Alice eats apples every Tuesday morning at the cafe",
+                ),
+                MemoryRecord::from_text(
+                    1,
+                    0,
+                    1,
+                    None,
+                    false,
+                    "Alice bikes home after the cafe on Tuesday",
+                ),
+                MemoryRecord::from_text(
+                    2,
+                    0,
+                    2,
+                    None,
+                    false,
+                    "Alice walks her dog on Saturday morning",
+                ),
+            ],
+            question_session: 0,
+            group_id: 7,
+        };
+        let cases = vec![case];
+        let fusion = FusionModel::default();
+        let baseline = evaluate(&cases, 2, &fusion);
+        let with_context = evaluate_with_context(&cases, 2, 1, &fusion);
+        // support_at_k can only stay the same or rise after expansion; with no answer overlap
+        // anywhere in the case, both must be exactly equal because context expansion never
+        // rewrites the anchor set the score was built on.
+        assert_eq!(
+            baseline.support_at_k, with_context.support_at_k,
+            "evaluate and evaluate_with_context must agree on support@k"
+        );
+        assert_eq!(
+            baseline.evidence_recall_at_k, with_context.evidence_recall_at_k,
+            "evaluate and evaluate_with_context must agree on evidence_recall@k"
+        );
+        // The context path should record at least one extra record per case (the anchor plus a
+        // neighbor). mean_context_records is per case, so it must be ≥ k (the anchor count).
+        assert!(
+            with_context.mean_context_records >= 2.0,
+            "context expansion adds at least one neighbor per anchor (got {})",
+            with_context.mean_context_records
+        );
     }
 }

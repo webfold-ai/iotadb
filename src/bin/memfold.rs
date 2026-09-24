@@ -30,6 +30,8 @@ use std::path::PathBuf;
 use hashtrinity::codec::msgpack;
 use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
 use kleis::kvlog::Kvlog;
+use memoryfold::git_history;
+use memoryfold::room::core::RoomStore;
 use memoryfold::{FusionModel, MemoryRecord, MemoryStore, Weights};
 use serde_json::{json, Value};
 
@@ -279,6 +281,156 @@ fn cmd_stats() -> Result<(), String> {
     Ok(())
 }
 
+fn zoetrope_inventory() -> Result<String, String> {
+    let output = std::process::Command::new("gateway")
+        .args(["zoetrope", "--list"])
+        .output()
+        .map_err(|e| format!("gateway zoetrope --list: {e}; use --inventory FILE"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "gateway zoetrope --list: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|e| e.to_string())
+}
+
+fn cmd_history(args: &[String]) -> Result<(), String> {
+    let action = args.first().map(String::as_str).unwrap_or("help");
+    if matches!(action, "help" | "--help" | "-h") {
+        println!("memfold history checkpoint [--session PROVIDER:ID]\nmemfold history attach COMMIT --session PROVIDER:ID\nmemfold history list | show COMMIT | search QUERY | source-search QUERY\nmemfold history why FILE LINE | explain FILE LINE | install-hook\nmemfold history handoff --from PROVIDER:SESSION --name NAME [--source REF] [--launch]\nmemfold history file-room COMMIT --room ROOM --repo-id ID\noptions: --repo PATH --inventory FILE --room-store DIR");
+        return Ok(());
+    }
+    let mut repo = std::env::current_dir().map_err(|e| e.to_string())?;
+    let mut inventory_file = std::env::var_os("MEMFOLD_ZOETROPE_INVENTORY").map(PathBuf::from);
+    let mut room = None;
+    let mut repo_id = None;
+    let mut room_store = None;
+    let mut session = None;
+    let mut fork_name = None;
+    let mut source_ref = None;
+    let mut fork_root = None;
+    let mut fork_prompt = None;
+    let mut launch_fork = false;
+    let mut asserted = Vec::new();
+    let mut positional = Vec::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--repo" | "--inventory" | "--session" | "--room" | "--repo-id" | "--room-store" | "--from" | "--name" | "--source" | "--root" | "--prompt" => {
+                let option = args[i].as_str();
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| format!("{option} needs a value"))?;
+                match option {
+                    "--repo" => repo = PathBuf::from(value),
+                    "--inventory" => inventory_file = Some(PathBuf::from(value)),
+                    "--session" => asserted.push(value.clone()),
+                    "--room" => room = Some(value.clone()),
+                    "--repo-id" => repo_id = Some(value.clone()),
+                    "--room-store" => room_store = Some(PathBuf::from(value)),
+                    "--from" => session = Some(value.clone()),
+                    "--name" => fork_name = Some(value.clone()),
+                    "--source" => source_ref = Some(value.clone()),
+                    "--root" => fork_root = Some(PathBuf::from(value)),
+                    "--prompt" => fork_prompt = Some(value.clone()),
+                    _ => unreachable!(),
+                }
+            }
+            "--launch" => launch_fork = true,
+            value => positional.push(value.to_string()),
+        }
+        i += 1;
+    }
+    let inventory = || -> Result<String, String> {
+        if let Some(file) = &inventory_file {
+            if file.as_os_str() == "-" {
+                let mut contents = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut contents)
+                    .map_err(|e| e.to_string())?;
+                Ok(contents)
+            } else {
+                std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))
+            }
+        } else {
+            zoetrope_inventory()
+        }
+    };
+    let value = match action {
+        "checkpoint" => serde_json::to_value(git_history::checkpoint(&repo, &inventory()?, &asserted)?).map_err(|e| e.to_string())?,
+        "attach" => serde_json::to_value(git_history::attach(&repo, positional.first().ok_or("attach needs COMMIT")?, &inventory()?, &asserted)?).map_err(|e| e.to_string())?,
+        "list" => serde_json::to_value(git_history::list(&repo)?).map_err(|e| e.to_string())?,
+        "show" => serde_json::to_value(git_history::read_checkpoint(&repo, positional.first().ok_or("show needs a commit")?)?).map_err(|e| e.to_string())?,
+        "search" => serde_json::to_value(git_history::search(&repo, &positional.join(" "))?).map_err(|e| e.to_string())?,
+        "source-search" => serde_json::to_value(git_history::search_source(&repo, &inventory()?, &positional.join(" "), 20)?).map_err(|e| e.to_string())?,
+        "why" => {
+            let file = positional.first().ok_or("why needs FILE LINE")?;
+            let line = positional.get(1).ok_or("why needs FILE LINE")?.parse::<u32>().map_err(|e| e.to_string())?;
+            serde_json::to_value(git_history::why(&repo, file, line)?).map_err(|e| e.to_string())?
+        }
+        "explain" => {
+            let file = positional.first().ok_or("explain needs FILE LINE")?;
+            let line = positional.get(1).ok_or("explain needs FILE LINE")?.parse::<u32>().map_err(|e| e.to_string())?;
+            serde_json::to_value(git_history::explain_line(&repo, file, line)?).map_err(|e| e.to_string())?
+        }
+        "install-hook" => {
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+            json!({"hook": git_history::install_post_commit_hook(&repo, &executable)?.display().to_string()})
+        }
+        "handoff" => {
+            let session = session.ok_or("handoff needs --from PROVIDER:SESSION")?;
+            let name = fork_name.ok_or("handoff needs --name NAME")?;
+            let mut command = std::process::Command::new("gateway");
+            command.args([
+                "zoetrope",
+                "fork",
+                "--from",
+                session.as_str(),
+                "--name",
+                name.as_str(),
+            ]);
+            if let Some(source) = source_ref {
+                command.args(["--source", source.as_str()]);
+            }
+            let root = fork_root.unwrap_or(git_history::repo_root(&repo).map_err(|e| e.to_string())?);
+            command.arg("--root").arg(root);
+            if launch_fork {
+                command.arg("--launch");
+            }
+            if let Some(prompt) = fork_prompt {
+                command.args(["--prompt", prompt.as_str()]);
+            }
+            let output = command.output().map_err(|e| format!("gateway zoetrope fork: {e}"))?;
+            if !output.status.success() {
+                return Err(format!("gateway zoetrope fork: {}", String::from_utf8_lossy(&output.stderr)));
+            }
+            print!("{}", String::from_utf8(output.stdout).map_err(|e| e.to_string())?);
+            return Ok(());
+        }
+        "file-room" => {
+            let checkpoint = git_history::read_checkpoint(&repo, positional.first().ok_or("file-room needs a commit")?)?;
+            let room = room.ok_or("file-room needs --room ROOM")?;
+            let repo_id = repo_id.ok_or("file-room needs --repo-id ID")?;
+            let data_dir = room_store.unwrap_or_else(store_dir);
+            let mut store = RoomStore::open(data_dir);
+            let metadata = serde_json::to_string(&checkpoint).map_err(|e| e.to_string())?;
+            let checkpoint_ref = format!("refs/memoryfold/checkpoints/{}", checkpoint.commit);
+            let at = chrono::DateTime::parse_from_rfc3339(&checkpoint.created_at)
+                .map_err(|e| e.to_string())?.timestamp().max(0) as u64;
+            let drawer = memoryfold::checkpoint::file_git_checkpoint(
+                &mut store, &room, &repo_id, &checkpoint_ref, &metadata, "", at
+            ).map_err(|e| e.to_string())?;
+            json!({"drawer": drawer.id, "commit": checkpoint.commit, "room": room})
+        }
+        _ => return Err("history commands: checkpoint, attach, list, show COMMIT, search QUERY, source-search QUERY, why FILE LINE, explain FILE LINE, handoff, install-hook, file-room COMMIT --room ROOM --repo-id ID; options: --repo PATH --inventory FILE --session PROVIDER:ID --room-store DIR".into()),
+    };
+    println!("{value}");
+    Ok(())
+}
+
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("help");
@@ -287,12 +439,14 @@ fn main() {
         "add" => cmd_add(rest),
         "retrieve" | "search" => cmd_retrieve(rest),
         "stats" => cmd_stats(),
+        "history" => cmd_history(rest),
         _ => {
             eprintln!(
                 "memfold — local kleis(sangdb)/hashtrinity fused-retrieval memory (O(1) .kvlog append)\n  \
                  memfold add [--session N] [--source ID] \"text\"   (or stdin)\n  \
                  memfold retrieve \"query\" [--k N]\n  \
-                 memfold stats"
+                 memfold stats\n  \
+                 memfold history help"
             );
             std::process::exit(if cmd == "help" { 0 } else { 2 });
         }
