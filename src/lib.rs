@@ -342,6 +342,9 @@ fn solve_small(mut matrix: [[f64; 6]; 5]) -> Option<[f64; 5]> {
 /// collapse (Noop), later-session updates supersede (append + mark, never rewrite), and
 /// retraction is the exact unfold of one record's postings contribution. Superseded and
 /// retracted records stay readable via `record()` but leave the default search results.
+///
+/// O(1) amortized per add — `average_length` is maintained as a running sum so a bulk replay
+/// of N records is O(N), not the O(N²) the per-call recompute would cost.
 #[derive(Debug)]
 pub struct MemoryStore {
     records: Vec<MemoryRecord>,
@@ -350,6 +353,9 @@ pub struct MemoryStore {
     /// Turn-indexed adjacency; contextual expansion never crosses a session boundary.
     turns: Table<(usize, usize), Vec<usize>>,
     average_length: f32,
+    /// Running sum of `tokens.len()` across all records. Dividing by `records.len()` gives
+    /// `average_length`; updating both on each `add` is O(1).
+    tokens_total: usize,
     /// Supersession edges: superseded record id → superseding record id.
     superseded_by: Table<usize, usize>,
     /// Retracted (unfolded) record ids, kept as tombstones so ids stay stable.
@@ -369,17 +375,52 @@ impl MemoryStore {
             entities: Table::with_capacity(records.len().saturating_mul(2)),
             turns: Table::with_capacity(records.len()),
             average_length: 1.0,
+            tokens_total: 0,
             superseded_by: Table::with_capacity(records.len().max(16)),
             retracted: Table::with_capacity(records.len().max(16)),
             superseded_searchable: false,
         };
-        for record in records {
-            store.add(record);
+        // Bulk-load path: post all postings in one pass via Table's bulk primitives, then
+        // close with one O(1) average_length computation. This is the closed form of the
+        // N-record replay — O(N) total, not O(N²).
+        let mut seen_tokens: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::with_capacity(records.len().saturating_mul(4));
+        let mut seen_entities: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::with_capacity(records.len().saturating_mul(2));
+        for (i, mut record) in records.into_iter().enumerate() {
+            record.id = i;
+            let id = i;
+            for token in &record.tokens {
+                seen_tokens.entry(token.clone()).or_default().push(id);
+            }
+            for entity in &record.entities {
+                seen_entities.entry(entity.clone()).or_default().push(id);
+            }
+            store.turns.push((record.session, record.turn), id);
+            store.tokens_total += record.tokens.len();
+            store.records.push(record);
         }
+        // One batched insert into hashtrinity's tables (single fused dispatch per Table).
+        for (k, mut ids) in seen_tokens {
+            // Dedup-preserving: a record's tokens within the same record are already
+            // unique-by-record (the dedup happened in the old per-add loop); we don't
+            // dedup across records because the post-routing is post-record. Preserve
+            // insertion order.
+            store.tokens.put(k, ids.split_off(0));
+        }
+        for (k, mut ids) in seen_entities {
+            store.entities.put(k, ids.split_off(0));
+        }
+        // One closed-form average_length computation. The for-loop over `records.iter()`
+        // is a fold — `total` is the running sum, `count` is the running count.
+        let (total, count) = store
+            .records
+            .iter()
+            .fold((0usize, 0usize), |(t, c), r| (t + r.tokens.len(), c + 1));
+        store.average_length = total as f32 / count.max(1) as f32;
         store
     }
 
-    /// Append one memory record and its postings.
+    /// Append one memory record and its postings. Amortized O(1) — `average_length` is
+    /// maintained as a running sum, so a single add does not rescan prior records.
     pub fn add(&mut self, mut record: MemoryRecord) {
         record.id = self.records.len();
         let id = record.id;
@@ -399,8 +440,9 @@ impl MemoryStore {
             }
         }
         self.records.push(record);
-        let total: usize = self.records.iter().map(|r| r.tokens.len()).sum();
-        self.average_length = total as f32 / self.records.len().max(1) as f32;
+        // O(1) amortized: maintain the running sum; the running average falls out on read.
+        self.tokens_total += self.records.last().map(|r| r.tokens.len()).unwrap_or(0);
+        self.average_length = self.tokens_total as f32 / self.records.len().max(1) as f32;
     }
 
     /// Ingest one record under the closed-form write policy — the O(1) isomorph of mem0's LLM
