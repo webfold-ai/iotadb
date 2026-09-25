@@ -380,34 +380,24 @@ impl MemoryStore {
             retracted: Table::with_capacity(records.len().max(16)),
             superseded_searchable: false,
         };
-        // Bulk-load path: post all postings in one pass via Table's bulk primitives, then
-        // close with one O(1) average_length computation. This is the closed form of the
-        // N-record replay — O(N) total, not O(N²).
-        let mut seen_tokens: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::with_capacity(records.len().saturating_mul(4));
-        let mut seen_entities: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::with_capacity(records.len().saturating_mul(2));
+        // Bulk-load path: hashtrinity's `Table::push(k, t)` appends to k's adjacency
+        // list with O(1) amortized cost. We push each (token, id) pair directly into
+        // the destination tables. Duplicate entries across records are accepted
+        // (one per record × occurrences-in-record); dedup happens at query time
+        // via `Table::mark` in `candidates()`. That moves the per-record dedup cost
+        // from O(M²) to O(M) per record, with no `std::HashMap` temp.
         for (i, mut record) in records.into_iter().enumerate() {
             record.id = i;
             let id = i;
             for token in &record.tokens {
-                seen_tokens.entry(token.clone()).or_default().push(id);
+                store.tokens.push(token.clone(), id);
             }
             for entity in &record.entities {
-                seen_entities.entry(entity.clone()).or_default().push(id);
+                store.entities.push(entity.clone(), id);
             }
             store.turns.push((record.session, record.turn), id);
             store.tokens_total += record.tokens.len();
             store.records.push(record);
-        }
-        // One batched insert into hashtrinity's tables (single fused dispatch per Table).
-        for (k, mut ids) in seen_tokens {
-            // Dedup-preserving: a record's tokens within the same record are already
-            // unique-by-record (the dedup happened in the old per-add loop); we don't
-            // dedup across records because the post-routing is post-record. Preserve
-            // insertion order.
-            store.tokens.put(k, ids.split_off(0));
-        }
-        for (k, mut ids) in seen_entities {
-            store.entities.put(k, ids.split_off(0));
         }
         // One closed-form average_length computation. The for-loop over `records.iter()`
         // is a fold — `total` is the running sum, `count` is the running count.
@@ -425,19 +415,15 @@ impl MemoryStore {
         record.id = self.records.len();
         let id = record.id;
         self.turns.push((record.session, record.turn), id);
-        let mut seen = Vec::new();
+        // Per-record postings: hashtrinity's `Table::push` is O(1) amortized. Duplicate
+        // pushes within a record are accepted; dedup happens at query time via
+        // `Table::mark` in `candidates()`. Per-record cost is O(M) for M tokens,
+        // not O(M²) as the old `Vec::contains` check produced.
         for token in &record.tokens {
-            if !seen.contains(token) {
-                self.tokens.push(token.clone(), id);
-                seen.push(token.clone());
-            }
+            self.tokens.push(token.clone(), id);
         }
-        let mut seen_entities = Vec::new();
         for entity in &record.entities {
-            if !seen_entities.contains(entity) {
-                self.entities.push(entity.clone(), id);
-                seen_entities.push(entity.clone());
-            }
+            self.entities.push(entity.clone(), id);
         }
         self.records.push(record);
         // O(1) amortized: maintain the running sum; the running average falls out on read.
@@ -576,11 +562,17 @@ impl MemoryStore {
 
     fn candidates(&self, query: &str) -> Vec<usize> {
         let q_tokens = tokenize(query);
-        let mut candidates = Vec::new();
+        // O(1) dedup via hashtrinity's `Table<usize, bool>` — same trichotomy-respecting
+        // primitive as `self.tokens`/`self.entities`/`self.turns` use. The old code used
+        // `Vec::contains` which is O(N) per insertion; for a query with N tokens each
+        // yielding M postings, the dedup alone was O(N·M²) total.
+        let mut seen: Table<usize, bool> = Table::with_capacity(64);
+        let mut candidates: Vec<usize> = Vec::new();
         for token in &q_tokens {
             for &id in self.tokens.neighbors(token) {
-                if !candidates.contains(&id) {
+                if !seen.has(&id) {
                     candidates.push(id);
+                    seen.mark(id);
                 }
             }
         }
