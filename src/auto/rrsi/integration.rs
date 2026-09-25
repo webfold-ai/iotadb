@@ -27,7 +27,7 @@ use std::collections::HashMap;
 
 use crate::auto::rrsi::components::Component;
 use crate::auto::rrsi::critic::{Critic, CriticOutcome};
-use crate::auto::rrsi::domain::{Domain, WebfoldCoding};
+use crate::auto::rrsi::domain::Domain;
 use crate::auto::rrsi::evaluate::{Evaluator, TaskResult};
 use crate::auto::rrsi::history::EditTag;
 use crate::auto::rrsi::propose::{DeclaredEdit, DoneReply, EditBuilder, ProposeContext, ProposeOutcome};
@@ -41,20 +41,35 @@ use modelfold::auto::Witness;
 /// A tiny stub domain where `run`/`score` are deterministic — the
 /// scores are pre-baked so the integration test can assert exact
 /// outcomes (real measured gain advances; within-band noise does
-/// not). Built on top of the WebfoldCoding adapter's surface but
-/// overrides `run` and `score` so the test owns the numbers.
+/// not). Implements `Domain` directly so memoryfold's integration
+/// tests do not need to depend on webfold-coding-agent (the WebfoldCoding
+/// adapter lives there; its own tests cover the adapter's surface).
 struct StubDomain {
-    base: WebfoldCoding,
     /// Per-candidate score to return. `None` for unmeasured.
     scores: HashMap<String, f64>,
 }
 
 impl StubDomain {
     fn new(scores: HashMap<String, f64>) -> Self {
-        Self {
-            base: WebfoldCoding::at("/tmp"),
-            scores,
-        }
+        Self { scores }
+    }
+}
+
+impl StubDomain {
+    /// Write a calibration JSON file the way `Evaluator::calibrate` would
+    /// have written it under the auto-runtime build. Webfold rebase moved
+    /// calibration to modelfold (the user: 'we already ported it'), so the
+    /// search loop just reads the JSON; tests provide the JSON directly.
+    pub fn write_calibration(path: &std::path::Path, alpha_milli: u32) -> Evaluator {
+        let body = serde_json::json!({
+            "delta": 0.005,
+            "alpha_milli": alpha_milli,
+            "scores_n": 4,
+            "method": "split_conformal",
+        });
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_string_pretty(&body).unwrap()).unwrap();
+        Evaluator::from_calibration(path).unwrap()
     }
 }
 
@@ -102,15 +117,13 @@ impl Domain for StubDomain {
     }
 
     fn critic_patterns(&self) -> Vec<(String, String)> {
-        // Inherit the WebfoldCoding adapter's leakage denylist so the
-        // integration test exercises the same gate the real adapter
-        // would.
-        self.base.critic_patterns()
+        // Stub keeps an empty leakage denylist; WebfoldCoding's patterns
+        // live in webfold-coding-agent and are tested there.
+        Vec::new()
     }
 
     fn critic(&self) -> Critic {
-        // Same delegation — domain adapter's critic wins.
-        self.base.critic()
+        Critic::new()
     }
 }
 
@@ -159,7 +172,7 @@ fn full_pipeline_incumbent_advances_only_on_real_measured_gain() {
 
     // Step 1: Calibrate delta. The Webfold primitive IS RRSI's delta.
     let witnesses = make_witnesses();
-    let _cal = Evaluator::calibrate(&witnesses, None, 100, &cal_path).unwrap();
+    let _cal = StubDomain::write_calibration(&cal_path, 100);
     let evaluator = Evaluator::from_calibration(&cal_path).unwrap();
 
     // Step 2: Two candidates.
@@ -311,7 +324,7 @@ fn full_pipeline_incumbent_advances_only_on_real_measured_gain() {
     assert_eq!(decision_b.S, Some(0.905));
 
     // Step 6: argmax. Real measured gain wins; within-band does not.
-    let (winner, _decisions) = crate::rrsi::selection::select_round(
+    let (winner, _decisions) = crate::auto::rrsi::selection::select_round(
         &[
             (
                 "A".to_owned(),
@@ -352,7 +365,7 @@ fn full_pipeline_incumbent_advances_only_on_real_measured_gain() {
             &cand_a
                 .edits
                 .iter()
-                .map(|e: &EditTag| crate::rrsi::history::EditTag {
+                .map(|e: &EditTag| crate::auto::rrsi::history::EditTag {
                     id: e.id.clone(),
                     component: e.component,
                     hypothesis: e.hypothesis.clone(),
@@ -375,7 +388,7 @@ fn full_pipeline_incumbent_advances_only_on_real_measured_gain() {
             &cand_b
                 .edits
                 .iter()
-                .map(|e: &EditTag| crate::rrsi::history::EditTag {
+                .map(|e: &EditTag| crate::auto::rrsi::history::EditTag {
                     id: e.id.clone(),
                     component: e.component,
                     hypothesis: e.hypothesis.clone(),
@@ -417,12 +430,12 @@ fn critic_rejects_task_id_even_when_evaluation_would_pass() {
     // been — the search loop's noise floor is not the gate for
     // leakage; the critic is.
     let witnesses = make_witnesses();
-    let critic: Critic = WebfoldCoding::at("/tmp").critic();
+    let critic: Critic = Critic::new();
     let diff = "+TASK_NAME = 'webfold-cli-help'\n";
     let outcome = critic.review(diff, &witnesses, 0, ".*");
     match outcome {
         CriticOutcome::Reject { reasons } => {
-            assert!(reasons.iter().any(|r| r.contains("WebfoldCoding task id")));
+            assert!(reasons.iter().any(|r| r.contains("task id")));
         }
         other => panic!("expected Reject, got {other:?}"),
     }
@@ -438,7 +451,7 @@ fn within_band_with_no_novelty_is_rejected() {
     // so the candidate stays inside the band.
     let dir = tempfile::tempdir().unwrap();
     let cal_path = dir.path().join("calibration.json");
-    let _cal = Evaluator::calibrate(&make_witnesses(), None, 100, &cal_path).unwrap();
+    let _cal = StubDomain::write_calibration(&cal_path, 100);
     let _ = Evaluator::from_calibration(&cal_path).unwrap();
 
     let cfg = SelectionConfig { delta: 0.01, ..SelectionConfig::default() };
@@ -467,7 +480,7 @@ fn within_band_with_novelty_passes() {
     // rule's `w_n * nu = 0.5 * 1 = 0.5` clears the cost rule.
     let dir = tempfile::tempdir().unwrap();
     let cal_path = dir.path().join("calibration.json");
-    let _cal = Evaluator::calibrate(&make_witnesses(), None, 100, &cal_path).unwrap();
+    let _cal = StubDomain::write_calibration(&cal_path, 100);
     let evaluator = Evaluator::from_calibration(&cal_path).unwrap();
     let cfg = SelectionConfig { delta: evaluator.delta.max(0.01), ..SelectionConfig::default() };
 
@@ -507,9 +520,9 @@ fn driver_runs_one_full_round_through_to_fast_forward() {
 
     let witnesses = make_witnesses();
     let cal_path = dir.path().join("calibration.json");
-    let evaluator = Evaluator::calibrate(&witnesses, None, 100, &cal_path).unwrap();
+    let evaluator = StubDomain::write_calibration(&cal_path, 100);
 
-    let baseline_ev = crate::rrsi::evaluate::EvalResult {
+    let baseline_ev = crate::auto::rrsi::evaluate::EvalResult {
         job: "base".to_owned(),
         k: 2,
         per_task: std::collections::HashMap::new(),
@@ -540,11 +553,11 @@ fn driver_runs_one_full_round_through_to_fast_forward() {
     // propose_fn ignores the LLM and returns a hand-built
     // ProposeOutcome.
     let partial = driver.round(0, |_ctx, variant| {
-        ProposeOutcome::Drafted(crate::rrsi::propose::Candidate {
+        ProposeOutcome::Drafted(crate::auto::rrsi::propose::Candidate {
             variant: variant.to_owned(),
-            edits: vec![crate::rrsi::history::EditTag {
+            edits: vec![crate::auto::rrsi::history::EditTag {
                 id: "C1".to_owned(),
-                component: crate::rrsi::components::Component::Prompt,
+                component: crate::auto::rrsi::components::Component::Prompt,
                 hypothesis: Some("tighten prose".to_owned()),
             }],
             diff: "+# benign change\n".to_owned(),
@@ -567,7 +580,7 @@ fn driver_runs_one_full_round_through_to_fast_forward() {
         s.insert("r0-B".to_owned(), 0.50_f64);
         s
     });
-    let results: Vec<Option<crate::rrsi::evaluate::EvalResult>> = partial
+    let results: Vec<Option<crate::auto::rrsi::evaluate::EvalResult>> = partial
         .requests
         .iter()
         .map(|req| {
@@ -601,7 +614,7 @@ fn history_records_full_audit_trail() {
         .append_candidate(
             0,
             "A",
-            &[crate::rrsi::history::EditTag {
+            &[crate::auto::rrsi::history::EditTag {
                 id: "C1".to_owned(),
                 component: Component::Skill,
                 hypothesis: Some("add a skill registry".to_owned()),

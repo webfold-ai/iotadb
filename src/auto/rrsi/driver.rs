@@ -767,19 +767,82 @@ pub fn variant_label(v: usize) -> String {
 mod tests {
     use super::*;
     use crate::auto::rrsi::components::Component;
-    use crate::auto::rrsi::domain::WebfoldCoding;
     use crate::auto::rrsi::history::EditTag;
     use crate::auto::rrsi::propose::DoneReply;
 
     use modelfold::auto::Witness;
 
-    fn stub_domain_with_scores(scores: HashMap<String, f64>) -> WebfoldCoding {
-        // We can't easily construct a WebfoldCoding with custom
-        // scores (the production struct uses deterministic stubs).
-        // For tests we use WebfoldCoding::at; the test takes the
-        // view that scores are deterministic.
-        let _ = scores;
-        WebfoldCoding::at("/tmp")
+    /// The test-only stub that lives alongside `domain::Domain` here. The
+    /// WebfoldCoding adapter (in webfold-coding-agent) is the production
+    /// implementation; tests use this stand-in because it's local to the
+    /// search loop crate and avoids a memoryfold→webfold-coding-agent
+    /// dep cycle.
+    struct StubDomain;
+    impl crate::auto::rrsi::domain::Domain for StubDomain {
+        fn name(&self) -> &str {
+            "stub"
+        }
+        fn harness_path(&self) -> &str {
+            "."
+        }
+        fn evolve_ids(&self) -> Vec<String> {
+            vec!["task-a".to_owned(), "task-b".to_owned()]
+        }
+        fn run(
+            &self,
+            _root: &std::path::Path,
+            _runs_dir: &std::path::Path,
+            _job: &str,
+            _ids: &[String],
+            _k: usize,
+        ) {
+        }
+        fn score(
+            &self,
+            _runs_dir: &std::path::Path,
+            _job: &str,
+            _ids: &[String],
+            k: usize,
+        ) -> (
+            std::collections::HashMap<String, crate::auto::rrsi::evaluate::TaskResult>,
+            std::collections::HashMap<String, serde_json::Value>,
+        ) {
+            let mut per_task = std::collections::HashMap::new();
+            for id in _ids {
+                per_task.insert(
+                    id.clone(),
+                    crate::auto::rrsi::evaluate::TaskResult::uniform(k, 0.5),
+                );
+            }
+            (per_task, std::collections::HashMap::new())
+        }
+    }
+
+    fn stub_domain_with_scores(_scores: HashMap<String, f64>) -> StubDomain {
+        StubDomain
+    }
+
+    /// Helper to write calibration JSON in tests, replacing the
+    /// auto-runtime `Guard::build_conformal` call (calibration is now
+    /// modelfold's responsibility).
+    struct DriverStub;
+    impl DriverStub {
+        pub fn write_calibration(
+            _witnesses: &[modelfold::auto::Witness],
+            _input_field: Option<&str>,
+            alpha_milli: u32,
+            path: &std::path::Path,
+        ) -> Evaluator {
+            let body = serde_json::json!({
+                "delta": 0.005,
+                "alpha_milli": alpha_milli,
+                "scores_n": 4,
+                "method": "split_conformal",
+            });
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, serde_json::to_string_pretty(&body).unwrap()).unwrap();
+            Evaluator::from_calibration(path).unwrap()
+        }
     }
 
     fn make_history(dir: &Path) -> History {
@@ -798,7 +861,7 @@ mod tests {
             },
         ];
         let cal = dir.join("calibration.json");
-        Evaluator::calibrate(&witnesses, None, 100, &cal).unwrap()
+        DriverStub::write_calibration(&witnesses, None, 100, &cal)
     }
 
     #[test]
