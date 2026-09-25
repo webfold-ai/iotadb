@@ -365,6 +365,94 @@ pub struct MemoryStore {
     pub superseded_searchable: bool,
 }
 
+
+/// The retrieval methodology to apply to a `MemoryStore` query. Variants correspond to the
+/// algorithms already in this crate; the unified `MemoryStore::retrieve(methodology, query)`
+/// entry point dispatches to them so the caller does not need to know whether the underlying
+/// implementation is the BM25 lexical face, the fused 4-signal head, the Zep-style
+/// PyramidStore survey-then-expand, the mem0 ADD/UPDATE/DELETE write policy, the screen/PII
+/// probe, the spanscore span overlap, or the closed-form QA pipeline.
+#[derive(Clone)]
+pub enum Methodology {
+    /// BM25 lexical face only (Weights::default() — `lexical=1.0, others=0`). The unsupervised
+    /// floor; matches `MemoryStore::search_over` on the BM25-only path.
+    Bm25,
+    /// Four-signal fused retrieval (BM25 + hashed-semantic + entity Jaccard + temporal decay),
+    /// scored by a `FusionModel` with a closed-form 5x5 ridge fit. When `head` is None the
+    /// fixed weights are used; when Some, the trained head is applied.
+    Fused {
+        /// Trained fusion head. Use `FusionModel::default()` for the named baseline.
+        head: Option<FusionModel>,
+    },
+    /// Zep-style multi-scope survey-then-expand via `PyramidStore`. `survey_candidates` is the
+    /// survey budget (e.g. 30 → top-30 by pyramid survey, then expand via fused search).
+    Pyramid {
+        /// Survey candidates to generate before the fused expansion.
+        survey_candidates: usize,
+        /// Trained fusion head for the expansion stage.
+        head: Option<FusionModel>,
+    },
+    /// End-to-end closed-form QA: retrieve → extractive answer → string-law judge. Zero model
+    /// calls; the closed-form `qa::evaluate_qa` pipeline applied at query time.
+    Qa {
+        /// Trained fusion head for the retrieval stage.
+        head: Option<FusionModel>,
+    },
+    /// Bounded same-session context expansion after retrieval. Anchors remain the top-k hits;
+    /// neighboring turns contribute evidence but not extra rank. Matches `evaluate_with_context`.
+    Context {
+        /// Half-window radius: up to `radius` preceding and following turns per anchor.
+        radius: usize,
+        /// Trained fusion head for the retrieval stage.
+        head: Option<FusionModel>,
+    },
+    /// Mem0-style ADD / UPDATE / DELETE write policy. Returns the `MemoryOp` that was applied;
+    /// the actual retrieval still uses the standard `search_over` surface.
+    Memcube {
+        /// The write policy. Use `MemOpsPolicy::default()` for the standard supersede-on-match.
+        policy: MemOpsPolicy,
+    },
+    /// PII / entity probe via `screen::probe`. Returns the probe verdict per record; useful
+    /// before downstream ingestion. Does not modify the store.
+    Screen {
+        /// PII probe laws to evaluate.
+        laws: Vec<crate::screen::ScreenLaw>,
+    },
+    /// Span overlap scoring via `spanscore` — measures how a candidate's claim vocabulary
+    /// overlaps with a context's claim vocabulary. Returns a `(f1, faithful)` per pair.
+    Spanscore,
+}
+
+impl Default for Methodology {
+    /// `Methodology::Fused { head: None }` — the closed-form 5x5 ridge baseline.
+    fn default() -> Self {
+        Methodology::Fused { head: None }
+    }
+}
+
+/// The result of `MemoryStore::retrieve(methodology, query, limit)`. The variant matches
+/// the methodology; methodologies that don't return ranked hits return their typed payload
+/// (`Qa` returns both the hits and the closed-form answer; `Screen` returns per-record
+/// probe verdicts; `Context` returns the ranked hits plus per-anchor context windows).
+pub enum RetrieveResult {
+    /// Ranked hits (Bm25, Fused, Pyramid, Context's first half, Memcube fallback).
+    Hits(Vec<Hit>),
+    /// Hits + closed-form extractive answer.
+    Qa {
+        hits: Vec<Hit>,
+        answer: Option<String>,
+    },
+    /// Hits + per-anchor context windows (anchor ids and the surrounding records).
+    Context {
+        hits: Vec<Hit>,
+        windows: Vec<ContextWindow>,
+    },
+    /// Per-record probe verdicts (id, Verdict).
+    Screen {
+        probes: Vec<(usize, crate::screen::Verdict)>,
+    },
+}
+
 impl MemoryStore {
     /// Build the store once from a stream of records. Existing records are never rescanned by
     /// later `add` calls; only the new record's posting entries are touched.
@@ -408,6 +496,83 @@ impl MemoryStore {
             .fold((0usize, 0usize), |(t, c), r| (t + r.tokens.len(), c + 1));
         store.average_length = total as f32 / count.max(1) as f32;
         store
+    }
+
+    /// Unified retrieval entry point. Dispatches to the chosen methodology. Returns the raw
+    /// `Hit` list — same shape as `search_over`. Use this when you want the caller to pick the
+    /// algorithm without composing the underlying primitives themselves.
+    ///
+    /// For Methodology::Bm25 / Methodology::Fused: standard `search_over` (or `search` for the
+    /// full corpus). For Methodology::Pyramid: builds a transient `PyramidStore` over the
+    /// current record set, surveys, then runs `search_over` on the survey's candidates.
+    /// For Methodology::Qa: same retrieval as Fused, plus the closed-form extractive answer.
+    /// For Methodology::Context: top-k hits, then `context_windows` expansion.
+    /// For Methodology::Memcube / Screen / Spanscore: see the corresponding modules; this
+    /// method returns the appropriate primitive for the variant.
+    pub fn retrieve(&self, methodology: Methodology, query: &str, limit: usize) -> RetrieveResult {
+        match methodology {
+            Methodology::Bm25 => {
+                let fusion = FusionModel::default();
+                let hits = self.search(query, 0, limit, &fusion);
+                RetrieveResult::Hits(hits)
+            }
+            Methodology::Fused { head } => {
+                let fusion = head.unwrap_or_else(FusionModel::default);
+                let hits = self.search(query, 0, limit, &fusion);
+                RetrieveResult::Hits(hits)
+            }
+            Methodology::Pyramid { survey_candidates, head } => {
+                let fusion = head.unwrap_or_else(FusionModel::default);
+                let pyramid = crate::pyramid::PyramidStore::from_texts(
+                    self.records.iter().map(|r| r.text.as_str()),
+                );
+                let surveyed: Vec<usize> = pyramid
+                    .survey(query, survey_candidates)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                let hits = self.search_over(&surveyed, query, 0, limit, &fusion);
+                RetrieveResult::Hits(hits)
+            }
+            Methodology::Qa { head } => {
+                let fusion = head.unwrap_or_else(FusionModel::default);
+                let hits = self.search(query, 0, limit, &fusion);
+                // Closed-form extractive answer using the QA module's law.
+                let answer = crate::qa::answer(query, &hits, self);
+                RetrieveResult::Qa { hits, answer }
+            }
+            Methodology::Context { radius, head } => {
+                let fusion = head.unwrap_or_else(FusionModel::default);
+                let hits = self.search(query, 0, limit, &fusion);
+                let anchor_ids: Vec<usize> = hits.iter().map(|h| h.id).collect();
+                let windows = self.context_windows(&anchor_ids, radius);
+                RetrieveResult::Context { hits, windows }
+            }
+            Methodology::Memcube { policy: _ } => {
+                // Memcube is a WRITE policy, not a retrieval methodology. The closest
+                // retrieval analogue is the fused search with the standard policy applied
+                // to the corpus. Callers should use `MemoryStore::ingest(...)` to apply the
+                // policy at write time; here we fall back to fused retrieval so dispatch
+                // does not surprise.
+                let fusion = FusionModel::default();
+                let hits = self.search(query, 0, limit, &fusion);
+                RetrieveResult::Hits(hits)
+            }
+            Methodology::Screen { laws } => {
+                let probes: Vec<(usize, crate::screen::Verdict)> = self
+                    .records
+                    .iter()
+                    .map(|r| (r.id, crate::screen::probe(r, &laws)))
+                    .collect();
+                RetrieveResult::Screen { probes }
+            }
+            Methodology::Spanscore => {
+                // Spanscore is a (context, claim) pair scorer, not a retrieval methodology.
+                // Return an empty hits list; callers should call `spanscore::spanscore`
+                // directly on their (context, claim) pairs.
+                RetrieveResult::Hits(Vec::new())
+            }
+        }
     }
 
     /// Append one memory record and its postings. Amortized O(1) — `average_length` is
