@@ -23,6 +23,7 @@ sha2 = "0.10"
 chrono = "0.4"
 # RRSI search loop deps (used by memoryfold::auto::rrsi).
 regex = "1"
+guardfold = { path = "../guardfold" }
 thiserror = "2"
 tempfile = "3"
 sangsec = { git = "https://gitlab.example.invalid/twn/webfold/sangsec.git", branch = "main" }

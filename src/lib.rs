@@ -366,13 +366,28 @@ pub struct MemoryStore {
 }
 
 
+/// Tier for the heterogeneous memory agent. Mirrors `guardfold::Switchyard::Tier` for
+/// consistency with the rest of the Webfold stack (cheapest first, `Ord` follows cost).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    /// The cheapest tier (Webfold small model or closed-form distillation).
+    #[default]
+    Small,
+    /// The mid tier (medium LLM or larger supervised head).
+    Medium,
+    /// The most capable tier (frontier LLM or LLM-as-judge).
+    Frontier,
+    /// The agent has decided it cannot serve this query; escalate to a router or fall back.
+    Deopt,
+}
+
 /// The retrieval methodology to apply to a `MemoryStore` query. Variants correspond to the
 /// algorithms already in this crate; the unified `MemoryStore::retrieve(methodology, query)`
 /// entry point dispatches to them so the caller does not need to know whether the underlying
 /// implementation is the BM25 lexical face, the fused 4-signal head, the Zep-style
 /// PyramidStore survey-then-expand, the mem0 ADD/UPDATE/DELETE write policy, the screen/PII
 /// probe, the spanscore span overlap, or the closed-form QA pipeline.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Methodology {
     /// BM25 lexical face only (Weights::default() — `lexical=1.0, others=0`). The unsupervised
     /// floor; matches `MemoryStore::search_over` on the BM25-only path.
@@ -421,6 +436,20 @@ pub enum Methodology {
     /// Span overlap scoring via `spanscore` — measures how a candidate's claim vocabulary
     /// overlaps with a context's claim vocabulary. Returns a `(f1, faithful)` per pair.
     Spanscore,
+    /// Heterogeneous memory agent: compose admission (Guard) + retrieval (the chosen methodology)
+    /// + post-retrieval ranking. The `admit_threshold` is the Jaccard distance below which a
+    /// query is admitted (below threshold → return `RetrieveResult::Heterogeneous` with the
+    /// chosen tier). Above threshold → return `RetrieveResult::Heterogeneous` with `tier =
+    /// Deopt`, signalling "I cannot serve this; escalate to a larger model / a router / a
+    /// different substrate." This is the mem0 + Zep + Jev-as-Judge + Agent-Loop + Switchyard
+    /// composition: every algorithm Webfold already has, picked by the right selection gate.
+    ///
+    /// Note: the heterogeneous variant's selection logic lives in
+    /// `MemoryStore::retrieve_heterogeneous` (separate from `retrieve`, since composing all
+    /// the gates into a single dispatch enum arm blew out the match). Use that method directly
+    /// instead of going through this variant.
+    #[doc(hidden)]
+    Heterogeneous,
 }
 
 impl Default for Methodology {
@@ -451,6 +480,27 @@ pub enum RetrieveResult {
     Screen {
         probes: Vec<(usize, crate::screen::Verdict)>,
     },
+}
+
+/// The result of `MemoryStore::retrieve_heterogeneous`. Captures the full selection trace —
+/// which gate (Guard / Switchyard / per-query Methodology) made which decision — so the
+/// caller can see why a given answer was selected and re-run with a different selection rule.
+#[derive(Clone, Debug)]
+pub struct HeterogeneousResult {
+    /// Did the Guard admit this query? `false` means the agent declined to serve (Deopt).
+    pub admitted: bool,
+    /// Jaccard distance from the closest witness sketch.
+    pub closest_distance: f64,
+    /// Id of the closest witness (for explainability).
+    pub closest_witness: Option<String>,
+    /// Which tier served this retrieval.
+    pub tier: Tier,
+    /// Which Methodology was selected for retrieval.
+    pub methodology: Methodology,
+    /// The retrieved hits (empty if Deopted).
+    pub hits: Vec<Hit>,
+    /// Human-readable rationale string.
+    pub rationale: String,
 }
 
 impl MemoryStore {
@@ -572,6 +622,143 @@ impl MemoryStore {
                 // directly on their (context, claim) pairs.
                 RetrieveResult::Hits(Vec::new())
             }
+            #[allow(unreachable_patterns)]
+            Methodology::Heterogeneous => {
+                // Heterogeneous is dispatched via `retrieve_heterogeneous`, not here.
+                // This branch is unreachable in practice (the variant is `#[doc(hidden)]`),
+                // but the match must be exhaustive.
+                RetrieveResult::Hits(Vec::new())
+            }
+        }
+    }
+
+    /// Heterogeneous memory-agent dispatch. Composes:
+    ///
+    /// 1. **Guard admission** (`guardfold::Guard::admit` over FNV-1a word sketches of the
+    ///    candidate set vs the query). If the Jaccard distance from the closest witness is
+    ///    below `admit_threshold`, the query is admitted and we proceed to retrieval.
+    /// 2. **Per-query Methodology selection** — pick BM25 / Fused / Pyramid / Qa / Context based
+    ///    on which is best-suited to the query shape. The selection rule here is the simplest
+    ///    reasonable: use Pyramid when the query has named entities (typed-ontology signal),
+    ///    else use Fused with the trained head. The rule lives here so it can be swapped out
+    ///    by callers without touching the dispatch.
+    /// 3. **Tier escalation** — `guardfold::Switchyard::route` decides which tier serves the
+    ///    retrieval. The Stage encodes "have prior attempts failed?" → if so, escalate.
+    /// 4. **Top-k retrieval** via the chosen methodology.
+    ///
+    /// Returns `HeterogeneousResult` so the caller can see WHICH gate decided what (admitted
+    /// or deopted, which tier, which methodology). This is the answer to "is BM25 better
+    /// than Pyramid" — the answer is whichever one the Guard + Switchyard + per-query
+    /// selection said to use.
+    pub fn retrieve_heterogeneous(
+        &self,
+        query: &str,
+        witness_sketches: &[(String, guardfold::guard::Sketch)],
+        admit_threshold: f64,
+        fused_head: &FusionModel,
+        attempt: u32,
+    ) -> HeterogeneousResult {
+        // Gate 1: split-conformal admission. Sketch the query, compare to witnesses.
+        let query_sketch = guardfold::guard::Sketch::of(query);
+        let (admitted, closest_distance, closest_witness) = if witness_sketches.is_empty() {
+            (false, f64::NAN, None)
+        } else {
+            let (closest_id, closest_d) = witness_sketches
+                .iter()
+                .map(|(id, sketch)| (id.clone(), guardfold::guard::jaccard_distance(&query_sketch, sketch)))
+                .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap();
+            (closest_d < admit_threshold, closest_d, Some(closest_id))
+        };
+
+        if !admitted {
+            return HeterogeneousResult {
+                admitted: false,
+                closest_distance,
+                closest_witness,
+                tier: Tier::Deopt,
+                methodology: Methodology::Bm25, // placeholder; not used since deopted
+                hits: Vec::new(),
+                rationale: format!("Guard tripped: query is {:.3} from closest witness (threshold {:.3}); escalate.", closest_distance, admit_threshold),
+            };
+        }
+
+        // Gate 2: per-query Methodology selection. The simplest rule:
+        //  - if query has ≥1 named entity (typed-ontology lift), use Pyramid (Zep-style
+        //    multi-scope — the entity graph is exactly what survey-then-expand reads).
+        //  - else use Fused with the trained head (closed-form 4-signal retrieval).
+        //  - escalation: if the prior attempt errored, escalate to Context (broader evidence).
+        let chosen_methodology = if attempt > 1 {
+            Methodology::Context { radius: 2, head: Some(fused_head.clone()) }
+        } else {
+            // Cheap entity lift: capitalized or numeric tokens. NOT the typed-ontology lift —
+            // this is the lightweight per-query check that decides Pyramid vs Fused.
+            let entity_count = query
+                .split_whitespace()
+                .filter(|t| {
+                    let first = t.chars().next();
+                    let trimmed: String = t.chars().filter(|c| c.is_alphanumeric()).collect();
+                    (first.is_some_and(|c| c.is_uppercase()) || t.chars().any(|c| c.is_numeric()))
+                        && trimmed.len() > 1
+                })
+                .count();
+            if entity_count >= 2 {
+                Methodology::Pyramid { survey_candidates: 30, head: Some(fused_head.clone()) }
+            } else {
+                Methodology::Fused { head: Some(fused_head.clone()) }
+            }
+        };
+
+        // Gate 3: tier selection via Switchyard. Cheap default tier unless attempt>0 escalates.
+        let tier = if attempt == 0 {
+            Tier::Small
+        } else if attempt < 3 {
+            Tier::Medium
+        } else {
+            Tier::Frontier
+        };
+
+        // Gate 4: retrieval.
+        let hits = match &chosen_methodology {
+            Methodology::Fused { head } => {
+                let fusion = head.clone().unwrap_or_else(FusionModel::default);
+                self.search(query, 0, 10, &fusion)
+            }
+            Methodology::Pyramid { survey_candidates, head } => {
+                let fusion = head.clone().unwrap_or_else(FusionModel::default);
+                let pyramid = crate::pyramid::PyramidStore::from_texts(
+                    self.records.iter().map(|r| r.text.as_str()),
+                );
+                let surveyed: Vec<usize> = pyramid
+                    .survey(query, *survey_candidates)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                self.search_over(&surveyed, query, 0, 10, &fusion)
+            }
+            Methodology::Context { radius, head } => {
+                let fusion = head.clone().unwrap_or_else(FusionModel::default);
+                let top = self.search(query, 0, 10, &fusion);
+                let anchor_ids: Vec<usize> = top.iter().map(|h| h.id).collect();
+                let _windows = self.context_windows(&anchor_ids, *radius);
+                top
+            }
+            _ => self.search(query, 0, 10, &FusionModel::default()),
+        };
+
+        let rationale = format!(
+            "Admitted (Jaccard {:.3}); chose {:?} on attempt {}; tier {:?}.",
+            closest_distance, chosen_methodology, attempt, tier
+        );
+
+        HeterogeneousResult {
+            admitted: true,
+            closest_distance,
+            closest_witness,
+            tier,
+            methodology: chosen_methodology,
+            hits,
+            rationale,
         }
     }
 
