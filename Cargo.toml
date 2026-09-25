@@ -10,6 +10,10 @@ x-rust-standard-profile = "L2"
 
 [dependencies]
 hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64", "syntax"] }
+# modelfold: the RRSI search loop substrate — `auto::contract::{regex_scope_check,
+# differential_replay}` are the per-trial correctness check and leakage screen
+# RRSI reuses. Webfold rebase of the auto repo.
+modelfold = { path = "../modelfold" }
 # kleis: the sangdb spec twin — append-only `.kvlog` AOF (readable by `sang db kv`) + rel graph
 # face. default = [] (zero external deps). Path dep: both remotes are currently access-gated.
 kleis = { path = "/home/user/projects/kleis" }
@@ -17,6 +21,10 @@ serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 chrono = "0.4"
+# RRSI search loop deps (used by memoryfold::auto::rrsi).
+regex = "1"
+thiserror = "2"
+tempfile = "3"
 sangsec = { git = "https://gitlab.example.invalid/twn/webfold/sangsec.git", branch = "main" }
 # regex/checksum/identity passes only — the NER pass pulls gline-rs/ort (ONNX) and is a
 # deployment-time option; the screen's deterministic layer does not need it.

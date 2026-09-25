@@ -79,6 +79,15 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 [[package]]
 name = "cast-cli-macro"
 version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "cast-cli-macro"
+version = "0.1.0"
 source = "git+https://gitlab.example.invalid/twn/webfold/modelfold.git?branch=main#d133c1a1610d6f4d5b111ab8f3f62d0595f2fe9a"
 dependencies = [
  "proc-macro2",
@@ -213,6 +222,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -273,6 +288,11 @@ dependencies = [
  "libc",
  "r-efi",
 ]
+
+[[package]]
+name = "guardfold"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/guardfold#e8125d937bcc407852920b328b3c02dd262354e0"
 
 [[package]]
 name = "hashtrinity"
@@ -379,6 +399,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -424,11 +450,15 @@ dependencies = [
  "chrono",
  "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
  "kleis",
+ "modelfold 0.1.0",
  "pii-core",
+ "regex",
  "sangsec",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -445,9 +475,23 @@ dependencies = [
 [[package]]
 name = "modelfold"
 version = "0.1.0"
+dependencies = [
+ "cast-cli-macro 0.1.0",
+ "guardfold",
+ "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
+ "libc",
+ "rayon",
+ "serde",
+ "serde_json",
+ "transcode",
+]
+
+[[package]]
+name = "modelfold"
+version = "0.1.0"
 source = "git+https://gitlab.example.invalid/twn/webfold/modelfold.git?branch=main#d133c1a1610d6f4d5b111ab8f3f62d0595f2fe9a"
 dependencies = [
- "cast-cli-macro",
+ "cast-cli-macro 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/modelfold.git?branch=main)",
  "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
  "libc",
  "rayon",
@@ -644,6 +688,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustix"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+dependencies = [
+ "bitflags 2.13.2",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rustls"
 version = "0.23.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -693,7 +750,7 @@ dependencies = [
  "hex",
  "indymilter",
  "mail-parser",
- "modelfold",
+ "modelfold 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/modelfold.git?branch=main)",
  "regex",
  "serde",
  "serde_json",
@@ -851,6 +908,39 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.3",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "thiserror"
+version = "2.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
 ]
 
 [[package]]
@@ -1206,10 +1296,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[patch.unused]]
-name = "sangdb"
-version = "0.1.0"
-
-[[patch.unused]]
 name = "ruler"
 version = "0.1.0"
 source = "git+https://gitlab.example.invalid/twn/webfold/ruler.git?branch=main#bb42d5e698d03cdea5f91f9a2a3e308ed7cb1673"
+
+[[patch.unused]]
+name = "sangdb"
+version = "0.1.0"

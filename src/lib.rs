@@ -11,6 +11,7 @@ use pyramid::PyramidStore;
 use serde_json::Value;
 
 pub mod memos;
+pub mod auto;
 pub mod checkpoint;
 pub mod git_history;
 pub mod pyramid;
