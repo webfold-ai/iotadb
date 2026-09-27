@@ -35,6 +35,7 @@ use crate::auto::rrsi::schedule::edit_budget;
 use crate::auto::rrsi::selection::{judge, SelectionConfig};
 use crate::auto::rrsi::history::Outcome;
 use crate::auto::rrsi::History;
+use crate::json_compat::{jbool, jnum, jobj, jstr, to_json, Value};
 
 use modelfold::auto::Witness;
 
@@ -61,14 +62,14 @@ impl StubDomain {
     /// calibration to modelfold (the user: 'we already ported it'), so the
     /// search loop just reads the JSON; tests provide the JSON directly.
     pub fn write_calibration(path: &std::path::Path, alpha_milli: u32) -> Evaluator {
-        let body = serde_json::json!({
-            "delta": 0.005,
-            "alpha_milli": alpha_milli,
-            "scores_n": 4,
-            "method": "split_conformal",
-        });
+        let body = jobj(vec![
+            ("delta", jnum(0.005)),
+            ("alpha_milli", jnum(alpha_milli)),
+            ("scores_n", jnum(4)),
+            ("method", jstr("split_conformal")),
+        ]);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, serde_json::to_string_pretty(&body).unwrap()).unwrap();
+        std::fs::write(path, to_json(&body)).unwrap();
         Evaluator::from_calibration(path).unwrap()
     }
 }
@@ -92,7 +93,7 @@ impl Domain for StubDomain {
         job: &str,
         ids: &[String],
         k: usize,
-    ) -> (HashMap<String, TaskResult>, HashMap<String, serde_json::Value>) {
+    ) -> (HashMap<String, TaskResult>, HashMap<String, Value>) {
         let mut per_task = HashMap::new();
         let score = self.scores.get(job).copied().unwrap_or(0.5);
         for id in ids {
@@ -107,9 +108,9 @@ impl Domain for StubDomain {
                 },
             );
         }
-        let extra: HashMap<String, serde_json::Value> = [
-            ("job".to_owned(), serde_json::json!(job)),
-            ("stub".to_owned(), serde_json::json!(true)),
+        let extra: HashMap<String, Value> = [
+            ("job".to_owned(), jstr(job)),
+            ("stub".to_owned(), jbool(true)),
         ]
         .into_iter()
         .collect();

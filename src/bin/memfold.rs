@@ -32,8 +32,8 @@ use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
 use kleis::kvlog::Kvlog;
 use memoryfold::git_history;
 use memoryfold::room::core::RoomStore;
+use memoryfold::json_compat::{jarr, jbool, jnum, jobj, jstr, to_json};
 use memoryfold::{FusionModel, MemoryRecord, MemoryStore, Weights};
-use serde_json::{json, Value};
 
 const NS: &str = "memory";
 
@@ -188,8 +188,13 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
 
     println!(
         "{}",
-        json!({"ok": true, "id": turn, "count": turn + 1, "entities": mr.entities.len(),
-               "store": store_dir().display().to_string()})
+        to_json(&jobj(vec![
+            ("ok", jbool(true)),
+            ("id", jnum(turn)),
+            ("count", jnum(turn + 1)),
+            ("entities", jnum(mr.entities.len())),
+            ("store", jstr(store_dir().display().to_string())),
+        ]))
     );
     Ok(())
 }
@@ -225,7 +230,14 @@ fn cmd_retrieve(args: &[String]) -> Result<(), String> {
         }
     }
     if rows.is_empty() {
-        println!("{}", json!({"query": query, "hits": [], "note": "store empty"}));
+        println!(
+            "{}",
+            to_json(&jobj(vec![
+                ("query", jstr(&query)),
+                ("hits", jarr(vec![])),
+                ("note", jstr("store empty")),
+            ]))
+        );
         return Ok(());
     }
     rows.sort_by_key(|(t, _)| *t);
@@ -242,21 +254,21 @@ fn cmd_retrieve(args: &[String]) -> Result<(), String> {
     let fusion = FusionModel::with_weights(Weights::hybrid_control());
     let vantage = ordered.len();
     let hits = store.search(&query, vantage, k, &fusion);
-    let out: Vec<Value> = hits
+    let out = hits
         .iter()
         .map(|h| {
-            json!({
-                "id": h.id,
-                "score": h.score,
-                "lexical": h.lexical,
-                "semantic": h.semantic,
-                "entity": h.entity,
-                "temporal": h.temporal,
-                "text": ordered.get(h.id).map(|r| r.text.as_str()).unwrap_or(""),
-            })
+            jobj(vec![
+                ("id", jnum(h.id)),
+                ("score", jnum(h.score)),
+                ("lexical", jnum(h.lexical)),
+                ("semantic", jnum(h.semantic)),
+                ("entity", jnum(h.entity)),
+                ("temporal", jnum(h.temporal)),
+                ("text", jstr(ordered.get(h.id).map(|r| r.text.as_str()).unwrap_or(""))),
+            ])
         })
         .collect();
-    println!("{}", json!({"query": query, "hits": out}));
+    println!("{}", to_json(&jobj(vec![("query", jstr(&query)), ("hits", jarr(out))])));
     Ok(())
 }
 
@@ -270,13 +282,16 @@ fn cmd_stats() -> Result<(), String> {
         .unwrap_or(0);
     println!(
         "{}",
-        json!({
-            "store": dir.display().to_string(),
-            "count": read_count(),
-            "memory_kvlog_bytes": mem_bytes,
-            "rel_kvlog_bytes": rel_bytes,
-            "backend": "kleis sangdb .kvlog AOF (S/D lines) — O(1) append, sang-db-kv readable"
-        })
+        to_json(&jobj(vec![
+            ("store", jstr(dir.display().to_string())),
+            ("count", jnum(read_count())),
+            ("memory_kvlog_bytes", jnum(mem_bytes)),
+            ("rel_kvlog_bytes", jnum(rel_bytes)),
+            (
+                "backend",
+                jstr("kleis sangdb .kvlog AOF (S/D lines) — O(1) append, sang-db-kv readable"),
+            ),
+        ]))
     );
     Ok(())
 }
@@ -359,25 +374,28 @@ fn cmd_history(args: &[String]) -> Result<(), String> {
         }
     };
     let value = match action {
-        "checkpoint" => serde_json::to_value(git_history::checkpoint(&repo, &inventory()?, &asserted)?).map_err(|e| e.to_string())?,
-        "attach" => serde_json::to_value(git_history::attach(&repo, positional.first().ok_or("attach needs COMMIT")?, &inventory()?, &asserted)?).map_err(|e| e.to_string())?,
-        "list" => serde_json::to_value(git_history::list(&repo)?).map_err(|e| e.to_string())?,
-        "show" => serde_json::to_value(git_history::read_checkpoint(&repo, positional.first().ok_or("show needs a commit")?)?).map_err(|e| e.to_string())?,
-        "search" => serde_json::to_value(git_history::search(&repo, &positional.join(" "))?).map_err(|e| e.to_string())?,
-        "source-search" => serde_json::to_value(git_history::search_source(&repo, &inventory()?, &positional.join(" "), 20)?).map_err(|e| e.to_string())?,
+        "checkpoint" => to_json(&git_history::checkpoint(&repo, &inventory()?, &asserted)?),
+        "attach" => to_json(&git_history::attach(&repo, positional.first().ok_or("attach needs COMMIT")?, &inventory()?, &asserted)?),
+        "list" => to_json(&git_history::list(&repo)?),
+        "show" => to_json(&git_history::read_checkpoint(&repo, positional.first().ok_or("show needs a commit")?)?),
+        "search" => to_json(&git_history::search(&repo, &positional.join(" "))?),
+        "source-search" => to_json(&git_history::search_source(&repo, &inventory()?, &positional.join(" "), 20)?),
         "why" => {
             let file = positional.first().ok_or("why needs FILE LINE")?;
             let line = positional.get(1).ok_or("why needs FILE LINE")?.parse::<u32>().map_err(|e| e.to_string())?;
-            serde_json::to_value(git_history::why(&repo, file, line)?).map_err(|e| e.to_string())?
+            to_json(&git_history::why(&repo, file, line)?)
         }
         "explain" => {
             let file = positional.first().ok_or("explain needs FILE LINE")?;
             let line = positional.get(1).ok_or("explain needs FILE LINE")?.parse::<u32>().map_err(|e| e.to_string())?;
-            serde_json::to_value(git_history::explain_line(&repo, file, line)?).map_err(|e| e.to_string())?
+            to_json(&git_history::explain_line(&repo, file, line)?)
         }
         "install-hook" => {
             let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            json!({"hook": git_history::install_post_commit_hook(&repo, &executable)?.display().to_string()})
+            to_json(&jobj(vec![(
+                "hook",
+                jstr(git_history::install_post_commit_hook(&repo, &executable)?.display().to_string()),
+            )]))
         }
         "handoff" => {
             let session = session.ok_or("handoff needs --from PROVIDER:SESSION")?;
@@ -415,14 +433,18 @@ fn cmd_history(args: &[String]) -> Result<(), String> {
             let repo_id = repo_id.ok_or("file-room needs --repo-id ID")?;
             let data_dir = room_store.unwrap_or_else(store_dir);
             let mut store = RoomStore::open(data_dir);
-            let metadata = serde_json::to_string(&checkpoint).map_err(|e| e.to_string())?;
+            let metadata = to_json(&checkpoint);
             let checkpoint_ref = format!("refs/memoryfold/checkpoints/{}", checkpoint.commit);
             let at = chrono::DateTime::parse_from_rfc3339(&checkpoint.created_at)
                 .map_err(|e| e.to_string())?.timestamp().max(0) as u64;
             let drawer = memoryfold::checkpoint::file_git_checkpoint(
                 &mut store, &room, &repo_id, &checkpoint_ref, &metadata, "", at
             ).map_err(|e| e.to_string())?;
-            json!({"drawer": drawer.id, "commit": checkpoint.commit, "room": room})
+            to_json(&jobj(vec![
+                ("drawer", jstr(drawer.id)),
+                ("commit", jstr(checkpoint.commit)),
+                ("room", jstr(room)),
+            ]))
         }
         _ => return Err("history commands: checkpoint, attach, list, show COMMIT, search QUERY, source-search QUERY, why FILE LINE, explain FILE LINE, handoff, install-hook, file-room COMMIT --room ROOM --repo-id ID; options: --repo PATH --inventory FILE --session PROVIDER:ID --room-store DIR".into()),
     };

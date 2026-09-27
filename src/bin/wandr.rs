@@ -19,7 +19,7 @@
 //!           --runs-dir /home/user-admin/wandr-runs/ \
 //!           --binary wandr-abm --limit 1
 
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -115,7 +115,7 @@ fn parse_wandr_output(stdout: &str, stderr: &str, m: &mut Metrics) {
     // WANDR's verifier writes wandr_metrics.json per trial; read most recent
     for line in stdout.lines().chain(stderr.lines()) {
         if line.starts_with('{') && line.contains("soft_f1") {
-            if let Ok(v) = serde_json::from_str::<Value>(line) {
+            if let Ok(v) = parse_json::<Value>(line) {
                 accumulate(m, &v);
             }
         }
@@ -124,7 +124,7 @@ fn parse_wandr_output(stdout: &str, stderr: &str, m: &mut Metrics) {
     let metric_files = ["wandr_metrics.json", "result.json"];
     for f in metric_files {
         if let Ok(s) = std::fs::read_to_string(format!("/home/user-admin/wandr-runs/{f}")) {
-            if let Ok(v) = serde_json::from_str::<Value>(&s) {
+            if let Ok(v) = parse_json::<Value>(&s) {
                 accumulate(m, &v);
                 m.runs += 1;
             }

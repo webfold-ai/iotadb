@@ -39,30 +39,27 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use hashtrinity::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
+use hashtrinity::Term;
 
 use crate::auto::rrsi::components::Component;
+use crate::json_compat::{parse_json, to_json, Value};
 
 /// The one honest outcome of a measured edit — recorded verbatim in the
 /// history so the prompt payload and the post-hoc audit agree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     /// H_0 baseline, recorded at t=0 with `delta_S = None`.
-    #[serde(rename = "BASELINE")]
     Baseline,
     /// The candidate's evaluation cleared every gate and was fast-forwarded.
-    #[serde(rename = "ACCEPTED")]
     Accepted,
     /// Admissible but lost the argmax to another candidate in the round.
-    #[serde(rename = "LOST")]
     Lost,
     /// Refused by the selection side (noise floor, cost rule, within-band,
     /// or domain guards). No fast-forward.
-    #[serde(rename = "REJECTED")]
     Rejected,
     /// Critic reject / smoke fail / invalid evaluation — no measurement;
     /// does not enter `T_t` or `g_t`.
-    #[serde(rename = "NOT_EVALUATED")]
     NotEvaluated,
 }
 
@@ -78,6 +75,44 @@ impl Outcome {
             Outcome::Accepted | Outcome::Lost | Outcome::Rejected
         )
     }
+
+    /// The bare uppercase wire string — the audit trail's JSONL format
+    /// predates this port and is bit-for-bit load-bearing across process
+    /// restarts, so this (not `#[derive(Term)]`'s externally-tagged
+    /// `{"Accepted": null}` shape) is the wire form.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Outcome::Baseline => "BASELINE",
+            Outcome::Accepted => "ACCEPTED",
+            Outcome::Lost => "LOST",
+            Outcome::Rejected => "REJECTED",
+            Outcome::NotEvaluated => "NOT_EVALUATED",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "BASELINE" => Some(Outcome::Baseline),
+            "ACCEPTED" => Some(Outcome::Accepted),
+            "LOST" => Some(Outcome::Lost),
+            "REJECTED" => Some(Outcome::Rejected),
+            "NOT_EVALUATED" => Some(Outcome::NotEvaluated),
+            _ => None,
+        }
+    }
+}
+
+impl AsTerm for Outcome {
+    fn to_term(&self) -> SyntaxTerm {
+        AsTerm::to_term(&self.as_str().to_string())
+    }
+
+    fn from_term(term: &SyntaxTerm) -> Result<Self, SyntaxError> {
+        let s = String::from_term(term)?;
+        Outcome::parse(&s).ok_or_else(|| SyntaxError::new(format!("unknown outcome {s:?}")))
+    }
 }
 
 /// One JSONL record — one row per edit in `L_t`.
@@ -87,7 +122,7 @@ impl Outcome {
 /// of the candidate that became `H_{t+1}`). `bundle` records how many
 /// edits were co-shipped in this candidate — so a `bundle = b_t` record
 /// is unambiguous evidence about multiple components at once.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Term)]
 pub struct Record {
     /// Round index `t_i`.
     pub t: usize,
@@ -95,20 +130,16 @@ pub struct Record {
     pub variant: String,
     /// Per-edit id within the candidate (e.g. `"C1"`, `"C2"`); `None` for
     /// the baseline row.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_id: Option<String>,
     /// Component tag `l_i` (validated against `K` on parse).
     pub component: Component,
     /// One-sentence mechanism + why it should move the score.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hypothesis: Option<String>,
     /// Measured score gain `Delta S_i` (`S' - S_t`); `None` for
     /// pre-measurement rows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta_S: Option<f64>,
     /// Measured relative cost change `Delta C_i` (`(C' - C_t) / C_t`);
     /// `None` for pre-measurement rows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta_C: Option<f64>,
     /// The acceptance indicator `a_i` (1 only for the edits of the
     /// candidate that became `H_{t+1}`).
@@ -118,11 +149,9 @@ pub struct Record {
     /// The candidate's absolute score `S'`; `None` for pre-measurement
     /// rows. Useful for OOD auditing — `S'` itself is the truth, not
     /// `delta_S`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub S: Option<f64>,
     /// The candidate's absolute cost `C'`; `None` for pre-measurement
     /// rows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub C: Option<f64>,
     /// Number of edits in the candidate that produced this record. The
     /// size of the bundle the edit was co-shipped with.
@@ -130,7 +159,6 @@ pub struct Record {
     /// Free-form detail (truncated to 600 chars at write time); the
     /// selection-side reason for `REJECTED`, the gate-failure reason
     /// for `NOT_EVALUATED`, `"H_0 baseline"` for `BASELINE`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
@@ -209,7 +237,7 @@ impl History {
             if trimmed.is_empty() {
                 continue;
             }
-            match serde_json::from_str::<Record>(trimmed) {
+            match parse_json::<Record>(trimmed) {
                 Ok(rec) => out.push(rec),
                 Err(e) => {
                     let msg = format!("line {}: {e}", line_no + 1);
@@ -237,8 +265,7 @@ impl History {
             .append(true)
             .open(&self.path)
             .map_err(HistoryError::Io)?;
-        let line = serde_json::to_string(rec).map_err(HistoryError::Serialize)?;
-        writeln!(file, "{line}").map_err(HistoryError::Io)?;
+        writeln!(file, "{}", to_json(rec)).map_err(HistoryError::Io)?;
         Ok(())
     }
 
@@ -340,8 +367,7 @@ impl History {
             .open(&self.path)
             .map_err(HistoryError::Io)?;
         for rec in &kept {
-            let line = serde_json::to_string(rec).map_err(HistoryError::Serialize)?;
-            writeln!(file, "{line}").map_err(HistoryError::Io)?;
+            writeln!(file, "{}", to_json(rec)).map_err(HistoryError::Io)?;
         }
         Ok(())
     }
@@ -519,8 +545,9 @@ pub struct AcceptedEdit {
     pub delta_S: Option<f64>,
 }
 
-/// A compact view of one record, for the proposer's prompt payload.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// A compact view of one record, for the proposer's prompt payload. Built by hand in
+/// `propose::to_prompt_payload` (field-by-field, not a generic serialize) — no `AsTerm` needed.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecordView {
     pub t: usize,
     pub variant: String,
@@ -559,7 +586,7 @@ pub enum HistoryError {
     #[error("history io: {0}")]
     Io(#[from] std::io::Error),
     #[error("history record not valid json: {0}")]
-    Serialize(#[from] serde_json::Error),
+    Serialize(String),
     #[error("history file could not be parsed: {0}")]
     Parse(String),
 }
@@ -768,7 +795,7 @@ mod tests {
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(lines.len(), 2);
         for (line, rec) in lines.iter().zip(written.iter()) {
-            let parsed: Record = serde_json::from_str(line).unwrap();
+            let parsed: Record = parse_json(line).unwrap();
             assert_eq!(&parsed, rec);
         }
     }

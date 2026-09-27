@@ -5,7 +5,9 @@
 //! output. Zoetrope supplies session identity; this module accepts its JSON
 //! inventory and does not invent another agent transcript format.
 
-use serde::{Deserialize, Serialize};
+use crate::json_compat::{parse_json, to_json, Value};
+use hashtrinity::codec::syntax::{field, AsTerm, SyntaxError, SyntaxTerm};
+use hashtrinity::Term;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
@@ -19,7 +21,7 @@ const MAX_INVENTORY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CHANGED_FILES: usize = 10_000;
 const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Term, PartialEq, Eq)]
 pub struct SessionEvidence {
     pub provider: String,
     pub session_id: String,
@@ -32,7 +34,7 @@ pub struct SessionEvidence {
     pub event_count: usize,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Term)]
 pub struct Checkpoint {
     pub version: u32,
     pub commit: String,
@@ -44,7 +46,7 @@ pub struct Checkpoint {
     pub sessions: Vec<SessionEvidence>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Term)]
 pub struct LineExplanation {
     pub file: String,
     pub line: u32,
@@ -57,18 +59,72 @@ pub struct LineExplanation {
     pub checkpoint: Option<Checkpoint>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 struct ZoetropeSession {
     id: String,
     provider: String,
     directory: String,
     source_path: String,
     updated_at: Option<String>,
-    #[serde(default)]
-    timeline: Vec<serde_json::Value>,
+    /// Missing `timeline` in the Zoetrope response means no turns recorded yet, not a parse
+    /// error — `#[derive(Term)]`'s generated `Vec<_>` decode has no notion of a field default
+    /// (a missing list is a hard error, matching every OTHER required field), so this one field
+    /// gets a hand-written `AsTerm` impl instead of the derive.
+    timeline: Vec<Value>,
 }
 
-#[derive(Deserialize)]
+fn opt_str_to_term(v: &Option<String>) -> SyntaxTerm {
+    match v {
+        Some(s) => AsTerm::to_term(s),
+        None => SyntaxTerm::Nb,
+    }
+}
+
+fn opt_str_from_term(term: &SyntaxTerm) -> Result<Option<String>, SyntaxError> {
+    match term {
+        SyntaxTerm::Nb => Ok(None),
+        t => String::from_term(t).map(Some),
+    }
+}
+
+impl AsTerm for ZoetropeSession {
+    fn to_term(&self) -> SyntaxTerm {
+        SyntaxTerm::Bu(vec![
+            ("id".to_string(), AsTerm::to_term(&self.id)),
+            ("provider".to_string(), AsTerm::to_term(&self.provider)),
+            ("directory".to_string(), AsTerm::to_term(&self.directory)),
+            ("source_path".to_string(), AsTerm::to_term(&self.source_path)),
+            ("updated_at".to_string(), opt_str_to_term(&self.updated_at)),
+            (
+                "timeline".to_string(),
+                SyntaxTerm::Fourth(self.timeline.iter().map(AsTerm::to_term).collect()),
+            ),
+        ])
+    }
+
+    fn from_term(term: &SyntaxTerm) -> Result<Self, SyntaxError> {
+        let SyntaxTerm::Bu(fields) = term else {
+            return Err(SyntaxError::new("expected a B/U object"));
+        };
+        let timeline = match field(fields, "timeline") {
+            Some(SyntaxTerm::Fourth(items)) => {
+                items.iter().map(Value::from_term).collect::<Result<Vec<_>, _>>()?
+            }
+            Some(SyntaxTerm::Nb) | None => Vec::new(),
+            Some(_) => return Err(SyntaxError::new("timeline must be a list")),
+        };
+        Ok(ZoetropeSession {
+            id: String::from_term(field(fields, "id").unwrap_or(&SyntaxTerm::Nb))?,
+            provider: String::from_term(field(fields, "provider").unwrap_or(&SyntaxTerm::Nb))?,
+            directory: String::from_term(field(fields, "directory").unwrap_or(&SyntaxTerm::Nb))?,
+            source_path: String::from_term(field(fields, "source_path").unwrap_or(&SyntaxTerm::Nb))?,
+            updated_at: opt_str_from_term(field(fields, "updated_at").unwrap_or(&SyntaxTerm::Nb))?,
+            timeline,
+        })
+    }
+}
+
+#[derive(Term)]
 struct Inventory {
     sessions: Vec<ZoetropeSession>,
 }
@@ -200,7 +256,7 @@ fn inventory(response: &str) -> Result<Vec<ZoetropeSession>, String> {
     if response.len() > MAX_INVENTORY_BYTES {
         return Err("Zoetrope session inventory exceeds 32 MiB".into());
     }
-    let sessions = serde_json::from_str::<Inventory>(response)
+    let sessions = parse_json::<Inventory>(response)
         .map_err(|e| format!("Zoetrope session inventory: {e}"))?
         .sessions;
     if sessions.len() > MAX_SESSIONS {
@@ -412,7 +468,7 @@ fn store_checkpoint(
         changed_files,
         sessions,
     };
-    let body = serde_json::to_vec_pretty(&checkpoint).map_err(|e| e.to_string())?;
+    let body = to_json(&checkpoint).into_bytes();
     let oid = git_stdin(&repo, &["hash-object", "-w", "--stdin"], &body)?
         .trim()
         .to_owned();
@@ -443,7 +499,7 @@ pub fn read_checkpoint(path: &Path, commitish: &str) -> Result<Checkpoint, Strin
     let ref_name = format!("{REF_PREFIX}/{}", commit.trim());
     let body = git(&repo, &["cat-file", "blob", &ref_name])?;
     let result: Checkpoint =
-        serde_json::from_str(&body).map_err(|e| format!("checkpoint JSON: {e}"))?;
+        parse_json(&body).map_err(|e| format!("checkpoint JSON: {e}"))?;
     if result.version != 1 || result.commit != commit.trim() {
         return Err("checkpoint version or commit did not match the Git ref".into());
     }
@@ -457,7 +513,7 @@ pub fn list(path: &Path) -> Result<Vec<Checkpoint>, String> {
     for reference in refs.lines() {
         let body = git(&repo, &["cat-file", "blob", reference])?;
         let checkpoint: Checkpoint =
-            serde_json::from_str(&body).map_err(|e| format!("{reference}: {e}"))?;
+            parse_json(&body).map_err(|e| format!("{reference}: {e}"))?;
         out.push(checkpoint);
     }
     out.sort_by(|a, b| {

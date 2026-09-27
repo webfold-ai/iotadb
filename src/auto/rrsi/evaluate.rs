@@ -36,10 +36,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use hashtrinity::codec::syntax::{AsTerm, SyntaxError};
+use hashtrinity::Term;
 use modelfold::auto::contract::{differential_replay, Verdict};
 use modelfold::auto::Witness;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use crate::json_compat::{map_from_term, map_to_term, num_from_term, num_to_term, opt_from_term, opt_to_term, parse_json, to_json, TermExt, Value};
 
 /// One task's trial outcomes — the atomic unit of [`EvalResult`].
 ///
@@ -52,14 +53,52 @@ use serde_json::{json, Value};
 /// of trials that should have been there but were not (crash /
 /// timeout / infrastructure failure — they contribute reward 0.0
 /// with the FULL denominator, never an absent slot).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TaskResult {
     pub rewards: Vec<f64>,
     pub weights: Vec<f64>,
     pub tokens: Vec<Option<f64>>,
     pub missing: usize,
-    #[serde(default)]
     pub extra: HashMap<String, Value>,
+}
+
+/// Hand-written, not `#[derive(Term)]` — `extra: HashMap<String, Value>` has no blanket
+/// `AsTerm` (orphan rule; see `json_compat::map_to_term`/`map_from_term`), and a missing
+/// `extra` key decodes as empty rather than an error (the prior `#[serde(default)]` behavior).
+impl AsTerm for TaskResult {
+    fn to_term(&self) -> hashtrinity::codec::syntax::SyntaxTerm {
+        Value::Bu(vec![
+            ("rewards".to_string(), self.rewards.to_term()),
+            ("weights".to_string(), self.weights.to_term()),
+            (
+                "tokens".to_string(),
+                Value::Fourth(self.tokens.iter().map(opt_to_term).collect()),
+            ),
+            ("missing".to_string(), num_to_term(self.missing)),
+            ("extra".to_string(), map_to_term(&self.extra)),
+        ])
+    }
+
+    fn from_term(term: &Value) -> Result<Self, SyntaxError> {
+        let Value::Bu(fields) = term else {
+            return Err(SyntaxError::new("expected a B/U object"));
+        };
+        let get = |key: &str| hashtrinity::codec::syntax::field(fields, key).cloned().unwrap_or(Value::Nb);
+        let tokens = match get("tokens") {
+            Value::Fourth(items) => items.iter().map(opt_from_term).collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(SyntaxError::new("tokens must be a list")),
+        };
+        Ok(TaskResult {
+            rewards: Vec::from_term(&get("rewards"))?,
+            weights: Vec::from_term(&get("weights"))?,
+            tokens,
+            missing: num_from_term(&get("missing"))?,
+            extra: match hashtrinity::codec::syntax::field(fields, "extra") {
+                Some(t) => map_from_term(t)?,
+                None => HashMap::new(),
+            },
+        })
+    }
 }
 
 impl TaskResult {
@@ -98,7 +137,7 @@ impl TaskResult {
 /// (Algorithm 1 line 5). The per-task `TaskResult`s are kept in
 /// `per_task` so a post-hoc per-task analysis (regression attribution,
 /// OOD auditing) can recover the trial-level signal.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EvalResult {
     pub job: String,
     pub k: usize,
@@ -115,8 +154,47 @@ pub struct EvalResult {
     /// Domain aggregates (e.g. pass counts in coding, criteria
     /// fractions in Harvey LAB) — opaque to the loop, opaque to
     /// selection, opaque to history; recorded for audit only.
-    #[serde(default)]
     pub extra: HashMap<String, Value>,
+}
+
+/// Hand-written for the same reason as `TaskResult`: raw `HashMap` fields (`per_task`, `extra`)
+/// have no blanket `AsTerm`.
+impl AsTerm for EvalResult {
+    fn to_term(&self) -> hashtrinity::codec::syntax::SyntaxTerm {
+        Value::Bu(vec![
+            ("job".to_string(), self.job.to_term()),
+            ("k".to_string(), num_to_term(self.k)),
+            ("per_task".to_string(), map_to_term(&self.per_task)),
+            ("S".to_string(), self.S.to_term()),
+            ("C".to_string(), opt_to_term(&self.C)),
+            ("n_expected".to_string(), num_to_term(self.n_expected)),
+            ("missing".to_string(), num_to_term(self.missing)),
+            ("extra".to_string(), map_to_term(&self.extra)),
+        ])
+    }
+
+    fn from_term(term: &Value) -> Result<Self, SyntaxError> {
+        let Value::Bu(fields) = term else {
+            return Err(SyntaxError::new("expected a B/U object"));
+        };
+        let get = |key: &str| hashtrinity::codec::syntax::field(fields, key).cloned().unwrap_or(Value::Nb);
+        Ok(EvalResult {
+            job: String::from_term(&get("job"))?,
+            k: num_from_term(&get("k"))?,
+            per_task: match hashtrinity::codec::syntax::field(fields, "per_task") {
+                Some(t) => map_from_term(t)?,
+                None => HashMap::new(),
+            },
+            S: f64::from_term(&get("S"))?,
+            C: opt_from_term(&get("C"))?,
+            n_expected: num_from_term(&get("n_expected"))?,
+            missing: num_from_term(&get("missing"))?,
+            extra: match hashtrinity::codec::syntax::field(fields, "extra") {
+                Some(t) => map_from_term(t)?,
+                None => HashMap::new(),
+            },
+        })
+    }
 }
 
 /// Fold per-task trial records into `S_hat` and `C_hat`. RRSI's
@@ -180,9 +258,8 @@ pub fn relative_cost_change(C_cand: Option<f64>, C_inc: Option<f64>) -> f64 {
 /// for resume-safety. RRSI's `Run.round` writes `decisions.json`,
 /// `eval.json`, `analysis_report.json`, `directives.json`, etc.;
 /// `RoundArtifacts` is the Rust-side counterpart of those JSON files.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Term)]
 pub struct RoundArtifacts {
-    #[serde(default)]
     pub t: usize,
     pub b_t: usize,
     pub delta_t: f64,
@@ -196,14 +273,14 @@ pub struct RoundArtifacts {
 /// A prune entry serialized as it appears in `directives.json` —
 /// the proposer's view of `B_t`. Mirrors
 /// [`crate::rrsi::history::PruneEntry`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Term)]
 pub struct PruneEntryJSON {
     pub component: String,
     pub recent_best_gain: Option<f64>,
     pub accepted_edits_in_incumbent: Vec<AcceptedEditJSON>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Term)]
 pub struct AcceptedEditJSON {
     pub t: usize,
     pub edit_id: Option<String>,
@@ -240,7 +317,7 @@ impl Evaluator {
     pub fn from_calibration(calibration_path: impl Into<PathBuf>) -> Result<Self, EvaluateError> {
         let path = calibration_path.into();
         let text = fs::read_to_string(&path).map_err(EvaluateError::Io)?;
-        let value: Value = serde_json::from_str(&text).map_err(EvaluateError::Json)?;
+        let value: Value = parse_json(&text).map_err(EvaluateError::Json)?;
         let delta = value
             .get("delta")
             .and_then(Value::as_f64)
@@ -314,8 +391,7 @@ impl Evaluator {
     pub fn write_artifacts(&self, dir: &Path, artifacts: &RoundArtifacts) -> Result<(), EvaluateError> {
         fs::create_dir_all(dir).map_err(EvaluateError::Io)?;
         let path = dir.join("round.json");
-        let body = serde_json::to_string_pretty(artifacts).map_err(EvaluateError::Json)?;
-        fs::write(&path, body).map_err(EvaluateError::Io)?;
+        fs::write(&path, to_json(artifacts)).map_err(EvaluateError::Io)?;
         Ok(())
     }
 }
@@ -326,7 +402,7 @@ pub enum EvaluateError {
     #[error("evaluate io: {0}")]
     Io(#[from] std::io::Error),
     #[error("evaluate json: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(String),
     #[error("calibration file is missing field `{field}`")]
     MissingField { field: String },
 }
@@ -334,6 +410,15 @@ pub enum EvaluateError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn calibration_json(delta: f64) -> String {
+        to_json(&crate::json_compat::jobj(vec![
+            ("delta", crate::json_compat::jnum(delta)),
+            ("alpha_milli", crate::json_compat::jnum(100)),
+            ("scores_n", crate::json_compat::jnum(4)),
+            ("method", crate::json_compat::jstr("split_conformal")),
+        ]))
+    }
 
     fn witnesses(n: usize) -> Vec<Witness> {
         (0..n)
@@ -449,13 +534,7 @@ mod tests {
         // form directly.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("calibration.json");
-        let body = json!({
-            "delta": 0.42,
-            "alpha_milli": 100,
-            "scores_n": 4,
-            "method": "split_conformal",
-        });
-        fs::write(&path, serde_json::to_string(&body).unwrap()).unwrap();
+        fs::write(&path, calibration_json(0.42)).unwrap();
         let ev = Evaluator::from_calibration(&path).unwrap();
         assert_eq!(ev.delta, 0.42);
         assert!(ev.delta >= 0.0);
@@ -465,13 +544,7 @@ mod tests {
     fn from_calibration_round_trips_delta() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("calibration.json");
-        let body = json!({
-            "delta": 0.13,
-            "alpha_milli": 100,
-            "scores_n": 4,
-            "method": "split_conformal",
-        });
-        fs::write(&path, serde_json::to_string(&body).unwrap()).unwrap();
+        fs::write(&path, calibration_json(0.13)).unwrap();
         let cal = Evaluator::from_calibration(&path).unwrap();
         let loaded = Evaluator::from_calibration(&path).unwrap();
         assert_eq!(cal.delta, loaded.delta);
@@ -499,8 +572,7 @@ mod tests {
         // then `score`, then `aggregate`. Test it with closures.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("calibration.json");
-        let body = json!({"delta": 0.005, "alpha_milli": 100, "scores_n": 4, "method": "split_conformal"});
-        fs::write(&path, serde_json::to_string(&body).unwrap()).unwrap();
+        fs::write(&path, calibration_json(0.005)).unwrap();
         let ev_run = Evaluator::from_calibration(&path).unwrap();
         let ids = vec!["t1".to_owned(), "t2".to_owned()];
         let result = ev_run.fold_round(
@@ -532,8 +604,7 @@ mod tests {
     fn write_artifacts_persists_round_json() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("calibration.json");
-        let body = json!({"delta": 0.005, "alpha_milli": 100, "scores_n": 4, "method": "split_conformal"});
-        fs::write(&path, serde_json::to_string(&body).unwrap()).unwrap();
+        fs::write(&path, calibration_json(0.005)).unwrap();
         let ev = Evaluator::from_calibration(&path).unwrap();
         let mut per_task = HashMap::new();
         per_task.insert("t1".to_owned(), TaskResult::uniform(2, 1.0));
@@ -549,9 +620,9 @@ mod tests {
         };
         ev.write_artifacts(dir.path(), &round).unwrap();
         let raw = fs::read_to_string(dir.path().join("round.json")).unwrap();
-        let body: Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(body["t"], 0);
-        assert_eq!(body["b_t"], 4);
-        assert_eq!(body["delta_t"], 0.005);
+        let body: Value = parse_json(&raw).unwrap();
+        assert_eq!(body.get("t").and_then(Value::as_f64), Some(0.0));
+        assert_eq!(body.get("b_t").and_then(Value::as_f64), Some(4.0));
+        assert_eq!(body.get("delta_t").and_then(Value::as_f64), Some(0.005));
     }
 }

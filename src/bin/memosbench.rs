@@ -7,7 +7,7 @@
 use hashtrinity::Table;
 use memoryfold::memos::{MemCube, MemCubeConfig, MemoryKind, SessionTurn};
 use memoryfold::{qa::judge, FusionModel, MemOpsPolicy, MemoryOp, MemoryRecord};
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -43,12 +43,15 @@ fn main() {
     let policy = MemOpsPolicy::default();
     let fusion = FusionModel::default();
 
-    let values = serde_json::Deserializer::from_reader(reader).into_iter::<Value>();
-    for value in values {
+    for line in reader.lines() {
+        let line = line.unwrap_or_else(|error| fail(&path, error));
+        if line.trim().is_empty() {
+            continue;
+        }
         if limit_users.is_some_and(|limit| metrics.users >= limit) {
             break;
         }
-        let user = value.unwrap_or_else(|error| fail(&path, error));
+        let user: Value = parse_json(&line).unwrap_or_else(|error| fail(&path, error));
         process_user(&user, &policy, &fusion, &mut metrics);
     }
 

@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::auto::rrsi::components::Component;
+use crate::json_compat::Value;
 use crate::auto::rrsi::critic::Critic;
 use crate::auto::rrsi::evaluate::{aggregate, EvalResult, TaskResult};
 use crate::auto::rrsi::history::EditTag;
@@ -79,7 +80,7 @@ pub trait Domain {
         job: &str,
         ids: &[String],
         k: usize,
-    ) -> (HashMap<String, TaskResult>, HashMap<String, serde_json::Value>);
+    ) -> (HashMap<String, TaskResult>, HashMap<String, Value>);
 
     /// Non-compensatory acceptance checks. A non-empty return blocks
     /// the candidate regardless of `S'` — RRSI §3.3 "domain guards".

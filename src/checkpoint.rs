@@ -3,8 +3,8 @@
 //! Git owns the checkpoint and native agent stores own transcripts. This module
 //! files only bounded provenance coordinates through the existing room drawer.
 
+use crate::json_compat::{jarr, jnum, jobj, jopt, jstr, parse_json, to_json, TermExt, Value};
 use crate::room::core::{Drawer, RoomError, RoomStore};
-use serde_json::{json, Value};
 
 fn invalid(reason: &str) -> RoomError {
     RoomError::DrawerDenied(format!("invalid Git checkpoint: {reason}"))
@@ -28,11 +28,11 @@ pub fn file_git_checkpoint(
     if metadata_json.len() > 2 * 1024 * 1024 {
         return Err(invalid("metadata exceeds 2 MiB"));
     }
-    let value: Value =
-        serde_json::from_str(metadata_json).map_err(|_| invalid("metadata is not JSON"))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| invalid("metadata is not an object"))?;
+    let value: Value = parse_json(metadata_json).map_err(|_| invalid("metadata is not JSON"))?;
+    if !matches!(value, Value::Bu(_)) {
+        return Err(invalid("metadata is not an object"));
+    }
+    let object = &value;
     let commit = object
         .get("commit")
         .and_then(Value::as_str)
@@ -89,27 +89,35 @@ pub fn file_git_checkpoint(
             {
                 return Err(invalid("session coordinate is empty or too long"));
             }
-            Ok(json!({
-                "provider": provider,
-                "session_id": session_id,
-                "link": session.get("link").and_then(Value::as_str),
-                "source_sha256": session.get("source_sha256").and_then(Value::as_str),
-                "source_bytes": session.get("source_bytes").and_then(Value::as_u64),
-            }))
+            Ok(jobj(vec![
+                ("provider", jstr(provider)),
+                ("session_id", jstr(session_id)),
+                ("link", jopt(session.get("link").and_then(Value::as_str).map(jstr))),
+                (
+                    "source_sha256",
+                    jopt(session.get("source_sha256").and_then(Value::as_str).map(jstr)),
+                ),
+                (
+                    "source_bytes",
+                    jopt(session.get("source_bytes").and_then(Value::as_u64).map(jnum)),
+                ),
+            ]))
         })
         .collect();
-    let body = json!({
-        "kind": "git-agent-checkpoint",
-        "repo_id": repo_id,
-        "checkpoint_ref": checkpoint_ref,
-        "commit": commit,
-        "parent": object.get("parent").and_then(Value::as_str),
-        "branch": object.get("branch").and_then(Value::as_str),
-        "created_at": object.get("created_at").and_then(Value::as_str),
-        "changed_files": files,
-        "sessions": session_refs?,
-    })
-    .to_string();
+    let body = to_json(&jobj(vec![
+        ("kind", jstr("git-agent-checkpoint")),
+        ("repo_id", jstr(repo_id)),
+        ("checkpoint_ref", jstr(checkpoint_ref)),
+        ("commit", jstr(commit)),
+        ("parent", jopt(object.get("parent").and_then(Value::as_str).map(jstr))),
+        ("branch", jopt(object.get("branch").and_then(Value::as_str).map(jstr))),
+        (
+            "created_at",
+            jopt(object.get("created_at").and_then(Value::as_str).map(jstr)),
+        ),
+        ("changed_files", jarr(files.clone())),
+        ("sessions", jarr(session_refs?)),
+    ]));
     store.put_drawer(
         room_id,
         &format!("git-checkpoint:{commit}"),
@@ -134,13 +142,15 @@ mod tests {
             .unwrap();
         let commit = "a".repeat(40);
         let reference = format!("refs/syndesi/checkpoints/{commit}");
-        let metadata = json!({
+        let metadata = format!(
+            r#"{{
             "version": 1,
-            "commit": commit,
+            "commit": "{commit}",
             "changed_files": ["src/parse.rs"],
-            "sessions": [{"provider":"codex","session_id":"session-1","source_sha256":"digest","transcript":"secret prompt"}],
-            "transcript": "secret prompt",
-        }).to_string();
+            "sessions": [{{"provider":"codex","session_id":"session-1","source_sha256":"digest","transcript":"secret prompt"}}],
+            "transcript": "secret prompt"
+        }}"#
+        );
         let drawer = file_git_checkpoint(
             &mut store,
             "repo",
@@ -172,9 +182,9 @@ mod tests {
     #[test]
     fn ref_must_match_commit() {
         let mut store = RoomStore::open(std::env::temp_dir());
+        let commit = "a".repeat(40);
         let metadata =
-            json!({"version":1,"commit":"a".repeat(40),"changed_files":[],"sessions":[]})
-                .to_string();
+            format!(r#"{{"version":1,"commit":"{commit}","changed_files":[],"sessions":[]}}"#);
         assert!(file_git_checkpoint(
             &mut store,
             "repo",

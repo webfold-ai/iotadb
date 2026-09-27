@@ -21,7 +21,7 @@
 //! `as_str` mapping is the single source of truth — every JSONL record,
 //! every prompt payload, every prompt-derived recovery uses it.
 
-use serde::{Deserialize, Serialize};
+use hashtrinity::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
 
 /// The fixed vocabulary `K` of editable harness components
 /// (RRSI §3.1, `rrsi/components.py:K`).
@@ -34,8 +34,7 @@ use serde::{Deserialize, Serialize};
 /// `"client_tool"`, etc.). The JSON a hand-rolled proposer sends back
 /// over the action protocol never capitalizes; the audit trail's JSONL
 /// never capitalizes either. PascalCase is for Rust code only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Component {
     /// model-facing text edit (prompt prose, README, comment-as-doc).
     Prompt,
@@ -98,6 +97,21 @@ impl Component {
     #[must_use]
     pub fn is_structural(&self) -> bool {
         K_STR.contains(self)
+    }
+}
+
+/// Bare lowercase snake_case string — `as_str`/`parse` are the wire-form source of truth
+/// (existing JSONL audit trails already use this shape; the externally-tagged `{"Variant":
+/// null}` shape `#[derive(Term)]` would otherwise produce is a different, incompatible wire
+/// format for a unit-only enum like this one).
+impl AsTerm for Component {
+    fn to_term(&self) -> SyntaxTerm {
+        AsTerm::to_term(&self.as_str().to_string())
+    }
+
+    fn from_term(term: &SyntaxTerm) -> Result<Self, SyntaxError> {
+        let s = String::from_term(term)?;
+        Component::parse(&s).ok_or_else(|| SyntaxError::new(format!("unknown component {s:?}")))
     }
 }
 

@@ -805,7 +805,7 @@ mod tests {
             k: usize,
         ) -> (
             std::collections::HashMap<String, crate::auto::rrsi::evaluate::TaskResult>,
-            std::collections::HashMap<String, serde_json::Value>,
+            std::collections::HashMap<String, crate::json_compat::Value>,
         ) {
             let mut per_task = std::collections::HashMap::new();
             for id in _ids {
@@ -833,14 +833,14 @@ mod tests {
             alpha_milli: u32,
             path: &std::path::Path,
         ) -> Evaluator {
-            let body = serde_json::json!({
-                "delta": 0.005,
-                "alpha_milli": alpha_milli,
-                "scores_n": 4,
-                "method": "split_conformal",
-            });
+            let body = crate::json_compat::jobj(vec![
+                ("delta", crate::json_compat::jnum(0.005)),
+                ("alpha_milli", crate::json_compat::jnum(alpha_milli)),
+                ("scores_n", crate::json_compat::jnum(4)),
+                ("method", crate::json_compat::jstr("split_conformal")),
+            ]);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, serde_json::to_string_pretty(&body).unwrap()).unwrap();
+            std::fs::write(path, crate::json_compat::to_json(&body)).unwrap();
             Evaluator::from_calibration(path).unwrap()
         }
     }

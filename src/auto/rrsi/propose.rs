@@ -35,10 +35,12 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+use hashtrinity::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
+use hashtrinity::Term;
 
 use crate::auto::rrsi::components::{Component, K};
 use crate::auto::rrsi::history::{EditTag, PruneEntry, RecordView};
+use crate::json_compat::{jarr, jnum, jobj, jopt, jstr, opt_from_term, opt_to_term, parse_json, TermExt, Value};
 
 /// The bundle the proposer hands to the LLM. Mirrors `rrsi.propose`:
 /// `F_t` (analyst report), `L_t` (rendered history), `b_t` (annealed
@@ -72,69 +74,75 @@ impl ProposeContext {
     /// ordering, compact form). Auditable.
     #[must_use]
     pub fn to_prompt_payload(&self) -> String {
-        let mut payload = serde_json::Map::new();
-        payload.insert("t".into(), serde_json::json!(self.t));
-        payload.insert("b_t".into(), serde_json::json!(self.b_t));
-        payload.insert("reserved_slots".into(), serde_json::json!(self.reserved_slots));
-        payload.insert(
-            "untried".into(),
-            serde_json::json!(self.untried.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
-        );
-        payload.insert("analyst_summary".into(), serde_json::json!(self.analyst_summary));
-        payload.insert("delta".into(), serde_json::json!(self.delta));
-        payload.insert("S_star".into(), serde_json::json!(self.S_star));
-        payload.insert(
-            "history".into(),
-            serde_json::json!(self
-                .history
+        let history = jarr(
+            self.history
                 .iter()
-                .map(|r| serde_json::json!({
-                    "t": r.t,
-                    "variant": r.variant,
-                    "edit_id": r.edit_id,
-                    "component": r.component.as_str(),
-                    "hypothesis": r.hypothesis,
-                    "delta_S": r.delta_S,
-                    "delta_C": r.delta_C,
-                    "accepted": r.accepted,
-                    "outcome": r.outcome,
-                    "bundle": r.bundle,
-                    "detail": r.detail,
-                }))
-                .collect::<Vec<_>>()),
+                .map(|r| {
+                    jobj(vec![
+                        ("t", jnum(r.t)),
+                        ("variant", jstr(&r.variant)),
+                        ("edit_id", jopt(r.edit_id.as_deref().map(jstr))),
+                        ("component", jstr(r.component.as_str())),
+                        ("hypothesis", jopt(r.hypothesis.as_deref().map(jstr))),
+                        ("delta_S", jopt(r.delta_S.map(jnum))),
+                        ("delta_C", jopt(r.delta_C.map(jnum))),
+                        ("accepted", crate::json_compat::jbool(r.accepted)),
+                        ("outcome", jstr(r.outcome.as_str())),
+                        ("bundle", jnum(r.bundle)),
+                        ("detail", jopt(r.detail.as_deref().map(jstr))),
+                    ])
+                })
+                .collect(),
         );
-        payload.insert(
-            "prune_set".into(),
-            serde_json::json!(self
-                .prune_set
+        let prune_set = jarr(
+            self.prune_set
                 .iter()
-                .map(|p| serde_json::json!({
-                    "component": p.component.as_str(),
-                    "recent_best_gain": p.recent_best_gain,
-                    "accepted_edits": p.accepted_edits_in_incumbent.iter().map(|e| {
-                        serde_json::json!({
-                            "t": e.t,
-                            "edit_id": e.edit_id,
-                            "hypothesis": e.hypothesis,
-                            "delta_S": e.delta_S,
-                        })
-                    }).collect::<Vec<_>>(),
-                }))
-                .collect::<Vec<_>>()),
+                .map(|p| {
+                    let accepted_edits = jarr(
+                        p.accepted_edits_in_incumbent
+                            .iter()
+                            .map(|e| {
+                                jobj(vec![
+                                    ("t", jnum(e.t)),
+                                    ("edit_id", jopt(e.edit_id.as_deref().map(jstr))),
+                                    ("hypothesis", jopt(e.hypothesis.as_deref().map(jstr))),
+                                    ("delta_S", jopt(e.delta_S.map(jnum))),
+                                ])
+                            })
+                            .collect(),
+                    );
+                    jobj(vec![
+                        ("component", jstr(p.component.as_str())),
+                        ("recent_best_gain", jnum(p.recent_best_gain)),
+                        ("accepted_edits", accepted_edits),
+                    ])
+                })
+                .collect(),
         );
-        // components vocabulary — the proposer is told "edit `component`
-        // from this list".
-        payload.insert(
-            "components".into(),
-            serde_json::json!(K.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
-        );
-        serde_json::to_string(&Value::Object(payload)).expect("json serialization cannot fail")
+        let payload = jobj(vec![
+            ("t", jnum(self.t)),
+            ("b_t", jnum(self.b_t)),
+            ("reserved_slots", jnum(self.reserved_slots)),
+            (
+                "untried",
+                jarr(self.untried.iter().map(|c| jstr(c.as_str())).collect()),
+            ),
+            ("analyst_summary", jstr(&self.analyst_summary)),
+            ("delta", jnum(self.delta)),
+            ("S_star", jnum(self.S_star)),
+            ("history", history),
+            ("prune_set", prune_set),
+            // components vocabulary — the proposer is told "edit `component`
+            // from this list".
+            ("components", jarr(K.iter().map(|c| jstr(c.as_str())).collect())),
+        ]);
+        crate::json_compat::to_json(&payload)
     }
 }
 
 /// One edit declared by the proposer in its `done(edits=[...])` reply.
 /// Validated against [`K`] before it enters the [`Candidate`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredEdit {
     /// Per-edit id within the candidate (e.g. `"C1"`, `"C2"`).
     pub id: String,
@@ -143,32 +151,74 @@ pub struct DeclaredEdit {
     /// One-sentence mechanism + why it should move the score.
     pub hypothesis: String,
     /// Failure mode / capability gap / habit the edit targets.
-    #[serde(default)]
     pub targets_mode: Option<String>,
     /// Task ids the edit predicts it will affect.
-    #[serde(default)]
     pub predicted_affected: Vec<String>,
     /// Trigger condition — the exact checkable condition under which
     /// the mechanism activates. `"always"` is almost never right.
-    #[serde(default)]
     pub trigger_condition: Option<String>,
     /// Three-part counterfactual: corrective (which cited failing
     /// tasks would have moved), preservative (which success habits
     /// this could disrupt and why it won't), transfer (why it
     /// generalizes).
-    #[serde(default)]
     pub retroactive_check: Option<String>,
     /// What could break outside `predicted_affected`.
-    #[serde(default)]
     pub regression_risk: Option<String>,
     /// Why a plain instruction edit would NOT fix this (or, for a
     /// prompt edit, why prose IS the right lever).
-    #[serde(default)]
     pub why_not_lower_lever: Option<String>,
 }
 
+/// Hand-written, not `#[derive(Term)]`: `predicted_affected: Vec<String>` needs the prior
+/// `#[serde(default)]` behavior (an LLM reply omitting the field decodes as empty, not a hard
+/// parse error — `#[derive(Term)]`'s `Vec<_>` shape has no field-default support, same issue as
+/// `git_history::ZoetropeSession::timeline`).
+impl AsTerm for DeclaredEdit {
+    fn to_term(&self) -> SyntaxTerm {
+        SyntaxTerm::Bu(vec![
+            ("id".to_string(), self.id.to_term()),
+            ("component".to_string(), self.component.to_term()),
+            ("hypothesis".to_string(), self.hypothesis.to_term()),
+            ("targets_mode".to_string(), opt_to_term(&self.targets_mode)),
+            (
+                "predicted_affected".to_string(),
+                SyntaxTerm::Fourth(self.predicted_affected.iter().map(AsTerm::to_term).collect()),
+            ),
+            ("trigger_condition".to_string(), opt_to_term(&self.trigger_condition)),
+            ("retroactive_check".to_string(), opt_to_term(&self.retroactive_check)),
+            ("regression_risk".to_string(), opt_to_term(&self.regression_risk)),
+            ("why_not_lower_lever".to_string(), opt_to_term(&self.why_not_lower_lever)),
+        ])
+    }
+
+    fn from_term(term: &SyntaxTerm) -> Result<Self, SyntaxError> {
+        let SyntaxTerm::Bu(fields) = term else {
+            return Err(SyntaxError::new("expected a B/U object"));
+        };
+        let get = |key: &str| hashtrinity::codec::syntax::field(fields, key).cloned().unwrap_or(SyntaxTerm::Nb);
+        let predicted_affected = match hashtrinity::codec::syntax::field(fields, "predicted_affected") {
+            Some(SyntaxTerm::Fourth(items)) => {
+                items.iter().map(String::from_term).collect::<Result<Vec<_>, _>>()?
+            }
+            Some(SyntaxTerm::Nb) | None => Vec::new(),
+            Some(_) => return Err(SyntaxError::new("predicted_affected must be a list")),
+        };
+        Ok(DeclaredEdit {
+            id: String::from_term(&get("id"))?,
+            component: Component::from_term(&get("component"))?,
+            hypothesis: String::from_term(&get("hypothesis"))?,
+            targets_mode: opt_from_term(&get("targets_mode"))?,
+            predicted_affected,
+            trigger_condition: opt_from_term(&get("trigger_condition"))?,
+            retroactive_check: opt_from_term(&get("retroactive_check"))?,
+            regression_risk: opt_from_term(&get("regression_risk"))?,
+            why_not_lower_lever: opt_from_term(&get("why_not_lower_lever"))?,
+        })
+    }
+}
+
 /// The proposer's `done()` reply — one candidate's edit list + summary.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Term)]
 pub struct DoneReply {
     pub summary: String,
     pub edits: Vec<DeclaredEdit>,
@@ -186,15 +236,15 @@ impl DoneReply {
         // object extraction (RRSI's parser does the same — JSON is
         // sometimes wrapped in a fence by an upstream tool).
         let trimmed = text.trim();
-        let value: serde_json::Value =
-            serde_json::from_str(trimmed).map_err(|e| ProposeError::BadJson {
-                detail: format!("strict parse: {e}"),
-            })?;
-        let obj = value
-            .as_object()
-            .ok_or_else(|| ProposeError::BadJson {
+        let value: Value = parse_json(trimmed).map_err(|e| ProposeError::BadJson {
+            detail: format!("strict parse: {e}"),
+        })?;
+        if !value.is_object() {
+            return Err(ProposeError::BadJson {
                 detail: "done reply is not a JSON object".to_owned(),
-            })?;
+            });
+        }
+        let obj = &value;
         if obj.get("action").and_then(Value::as_str) != Some("done") {
             return Err(ProposeError::NotDone);
         }
@@ -210,13 +260,13 @@ impl DoneReply {
             .ok_or_else(|| ProposeError::MissingField {
                 field: "edits".to_owned(),
             })?;
-        let edits: Vec<DeclaredEdit> = serde_json::from_value(edits_val.clone())
+        let edits: Vec<DeclaredEdit> = <Vec<DeclaredEdit> as AsTerm>::from_term(edits_val)
             .map_err(|e| ProposeError::BadJson {
-                detail: format!("edits parse: {e}"),
+                detail: format!("edits parse: {}", e.msg),
             })?;
         // Per-edit validation: every declared edit must carry a
         // non-empty `id` and `hypothesis`; the `component` is
-        // already validated by serde's enum decoder.
+        // already validated by Component::from_term.
         for e in &edits {
             if e.id.is_empty() {
                 return Err(ProposeError::EmptyField { field: "id".to_owned() });
@@ -346,7 +396,7 @@ impl<'a> EditBuilder<'a> {
             };
         }
         // 3. Component tag validity — every declared `component` is
-        //    already validated by serde's enum decoder against `K`,
+        //    already validated by Component::from_term against `K`,
         //    but we also assert uniqueness of ids (a duplicate id
         //    would silently merge two edits in the audit trail).
         let mut seen_ids = HashSet::new();
@@ -420,10 +470,6 @@ pub enum ProposeError {
     #[error("proposer: empty field `{field}`")]
     EmptyField { field: String },
 }
-
-// serde_json::Value re-export under a private alias so the imports
-// stay tidy. Not `pub use` — the public surface is the typed API.
-use serde_json::Value;
 
 #[cfg(test)]
 mod tests {
@@ -609,7 +655,7 @@ mod tests {
 
     #[test]
     fn parse_done_reply_rejects_unknown_component() {
-        // serde's enum decoder refuses a non-K string with a json error.
+        // Component::from_term refuses a non-K string with a parse error.
         let text = r#"{"action": "done", "summary": "ok", "edits": [
             {"id": "C1", "component": "totally_not_a_component", "hypothesis": "h"}
         ]}"#;

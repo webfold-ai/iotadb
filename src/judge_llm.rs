@@ -128,19 +128,26 @@ punctuation.";
     }
 
     fn build_request_body(model: &str, candidate: &str, gold: &str) -> String {
-        serde_json::json!({
-            "model": model,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": format!("Candidate:\n{candidate}\n\nGold:\n{gold}")},
-            ],
-        })
-        .to_string()
+        use crate::json_compat::{jarr, jnum, jobj, jstr, to_json};
+        to_json(&jobj(vec![
+            ("model", jstr(model)),
+            ("temperature", jnum(0)),
+            (
+                "messages",
+                jarr(vec![
+                    jobj(vec![("role", jstr("system")), ("content", jstr(SYSTEM_PROMPT))]),
+                    jobj(vec![
+                        ("role", jstr("user")),
+                        ("content", jstr(format!("Candidate:\n{candidate}\n\nGold:\n{gold}"))),
+                    ]),
+                ]),
+            ),
+        ]))
     }
 
     fn extract_assistant_content(body: &str) -> Option<String> {
-        let value: serde_json::Value = serde_json::from_str(body).ok()?;
+        use crate::json_compat::{parse_json, TermExt, Value};
+        let value: Value = parse_json(body).ok()?;
         value
             .get("choices")?
             .as_array()?

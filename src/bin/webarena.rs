@@ -12,7 +12,7 @@
 //! fold's bedrock action loop.
 
 use memoryfold::qa::judge;
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, to_json, TermExt, Value};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -41,7 +41,7 @@ fn main() {
         if line.trim().is_empty() {
             continue;
         }
-        let row: Value = match serde_json::from_str(&line) {
+        let row: Value = match parse_json::<Value>(&line) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("skip line {}: {}", line_no + 1, e);
@@ -68,8 +68,8 @@ fn main() {
 fn process_task(row: &Value, m: &mut Metrics) {
     m.tasks += 1;
     // Final state vs gold state — task-specific JSON equality.
-    let final_state = row.get("final_state").map(|v| v.to_string()).unwrap_or_default();
-    let gold_state = row.get("gold_state").map(|v| v.to_string()).unwrap_or_default();
+    let final_state = row.get("final_state").map(to_json).unwrap_or_default();
+    let gold_state = row.get("gold_state").map(to_json).unwrap_or_default();
     let verdict = judge(&final_state, &gold_state);
     if verdict.supported || verdict.f1 >= 0.5 {
         m.completed += 1;

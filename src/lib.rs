@@ -8,12 +8,13 @@
 
 use hashtrinity::Table;
 use pyramid::PyramidStore;
-use serde_json::Value;
+use json_compat::{parse_json, TermExt, Value};
 
 pub mod memos;
 pub mod auto;
 pub mod checkpoint;
 pub mod git_history;
+pub mod json_compat;
 pub mod pyramid;
 pub mod qa;
 pub mod room;
@@ -1234,7 +1235,7 @@ pub fn load_cases(path: &str) -> Result<Vec<BenchmarkCase>, String> {
     let mut cases = Vec::new();
     if trimmed.starts_with('[') {
         let value: Value =
-            serde_json::from_str(trimmed).map_err(|e| format!("parse {path}: {e}"))?;
+            parse_json::<Value>(trimmed).map_err(|e| format!("parse {path}: {e}"))?;
         if let Some(items) = value.as_array() {
             for (group_id, item) in items.iter().enumerate() {
                 extend_cases(item, &mut cases, group_id as u64);
@@ -1242,7 +1243,7 @@ pub fn load_cases(path: &str) -> Result<Vec<BenchmarkCase>, String> {
         }
     } else if trimmed.starts_with('{') {
         let value: Value =
-            serde_json::from_str(trimmed).map_err(|e| format!("parse {path}: {e}"))?;
+            parse_json::<Value>(trimmed).map_err(|e| format!("parse {path}: {e}"))?;
         extend_cases(&value, &mut cases, 0);
     } else {
         for (group_id, line) in text
@@ -1251,7 +1252,7 @@ pub fn load_cases(path: &str) -> Result<Vec<BenchmarkCase>, String> {
             .enumerate()
         {
             let value: Value =
-                serde_json::from_str(line).map_err(|e| format!("parse JSONL: {e}"))?;
+                parse_json::<Value>(line).map_err(|e| format!("parse JSONL: {e}"))?;
             extend_cases(&value, &mut cases, group_id as u64);
         }
     }
@@ -1274,7 +1275,7 @@ pub fn for_each_group(path: &str, mut f: impl FnMut(u64, &[BenchmarkCase])) -> R
             continue;
         }
         let value: Value =
-            serde_json::from_str(&line).map_err(|e| format!("parse JSONL :{line_no}: {e}"))?;
+            parse_json::<Value>(&line).map_err(|e| format!("parse JSONL :{line_no}: {e}"))?;
         let group_id = line_no as u64;
         if current_group != Some(group_id) && !group_cases.is_empty() {
             f(current_group.expect("group set"), &group_cases);
@@ -1368,13 +1369,13 @@ fn evidence_ids(value: &Value) -> Vec<String> {
 }
 
 fn find_string(value: &Value, keys: &[&str]) -> Option<String> {
-    if let Some(object) = value.as_object() {
+    if value.is_object() {
         for key in keys {
-            if let Some(text) = object.get(*key).and_then(Value::as_str) {
+            if let Some(text) = value.get(key).and_then(Value::as_str) {
                 return Some(text.to_string());
             }
         }
-        for child in object.values() {
+        for child in value.values() {
             if let Some(found) = find_string(child, keys) {
                 return Some(found);
             }
@@ -1390,15 +1391,15 @@ fn find_string(value: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn find_answer(value: &Value) -> Option<String> {
-    if let Some(object) = value.as_object() {
+    if value.is_object() {
         for key in ["answer", "target", "gold"] {
-            if let Some(candidate) = object.get(key) {
+            if let Some(candidate) = value.get(key) {
                 if let Some(text) = scalar_text(candidate) {
                     return Some(text);
                 }
             }
         }
-        for child in object.values() {
+        for child in value.values() {
             if let Some(found) = find_answer(child) {
                 return Some(found);
             }
@@ -1414,73 +1415,71 @@ fn find_answer(value: &Value) -> Option<String> {
 }
 
 fn scalar_text(value: &Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        Value::Bool(boolean) => Some(boolean.to_string()),
-        _ => None,
+    if let Some(text) = value.as_str() {
+        return Some(text.to_string());
     }
+    if let Some(number) = value.as_f64() {
+        return Some(number.to_string());
+    }
+    value.as_bool().map(|boolean| boolean.to_string())
 }
 
 fn collect_messages(value: &Value, session: usize, out: &mut Vec<MemoryRecord>) {
-    match value {
-        Value::Array(items) => {
-            let nested_sessions = items.iter().any(Value::is_array);
-            for (index, item) in items.iter().enumerate() {
-                let child_session = if nested_sessions {
-                    session + index
-                } else {
-                    session
-                };
-                collect_messages(item, child_session, out);
-            }
-        }
-        Value::Object(object) => {
-            let text = object
-                .get("content")
-                .or_else(|| object.get("text"))
-                .or_else(|| object.get("utterance"))
-                .and_then(Value::as_str);
-            if let Some(text) = text {
-                let speaker = object
-                    .get("role")
-                    .or_else(|| object.get("speaker"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("memory");
-                let combined = format!("{speaker}: {text}");
-                let source_id = object
-                    .get("dia_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let gold = object
-                    .get("has_answer")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                out.push(record_from_fields(
-                    out.len(),
-                    session,
-                    out.len(),
-                    source_id,
-                    gold,
-                    combined,
-                ));
+    if let Some(items) = value.as_array() {
+        let nested_sessions = items.iter().any(Value::is_array);
+        for (index, item) in items.iter().enumerate() {
+            let child_session = if nested_sessions {
+                session + index
             } else {
-                for (key, child) in object {
-                    if !matches!(
-                        key.as_str(),
-                        "question" | "answer" | "query" | "target" | "gold" | "evidence"
-                    ) {
-                        let child_session = key
-                            .strip_prefix("session_")
-                            .and_then(|value| value.split('_').next())
-                            .and_then(|value| value.parse::<usize>().ok())
-                            .unwrap_or(session);
-                        collect_messages(child, child_session, out);
-                    }
+                session
+            };
+            collect_messages(item, child_session, out);
+        }
+    } else if value.is_object() {
+        let object = value;
+        let text = object
+            .get("content")
+            .or_else(|| object.get("text"))
+            .or_else(|| object.get("utterance"))
+            .and_then(Value::as_str);
+        if let Some(text) = text {
+            let speaker = object
+                .get("role")
+                .or_else(|| object.get("speaker"))
+                .and_then(Value::as_str)
+                .unwrap_or("memory");
+            let combined = format!("{speaker}: {text}");
+            let source_id = object
+                .get("dia_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let gold = object
+                .get("has_answer")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            out.push(record_from_fields(
+                out.len(),
+                session,
+                out.len(),
+                source_id,
+                gold,
+                combined,
+            ));
+        } else {
+            for (key, child) in object.entries() {
+                if !matches!(
+                    key.as_str(),
+                    "question" | "answer" | "query" | "target" | "gold" | "evidence"
+                ) {
+                    let child_session = key
+                        .strip_prefix("session_")
+                        .and_then(|value| value.split('_').next())
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or(session);
+                    collect_messages(child, child_session, out);
                 }
             }
         }
-        _ => {}
     }
 }
 
@@ -1947,11 +1946,17 @@ mod tests {
 
     #[test]
     fn longmemeval_shape_loads() {
-        let value = serde_json::json!({
-            "question": "Where does Alice work?",
-            "answer": "Acme",
-            "haystack_sessions": [[{"role":"user","content":"Alice works at Acme"}]]
-        });
+        let value = json_compat::jobj(vec![
+            ("question", json_compat::jstr("Where does Alice work?")),
+            ("answer", json_compat::jstr("Acme")),
+            (
+                "haystack_sessions",
+                json_compat::jarr(vec![json_compat::jarr(vec![json_compat::jobj(vec![
+                    ("role", json_compat::jstr("user")),
+                    ("content", json_compat::jstr("Alice works at Acme")),
+                ])])]),
+            ),
+        ]);
         let case = case_from_json(&value).expect("case");
         assert_eq!(case.memories.len(), 1);
         assert!(answer_supported(&case.answer, &case.memories[0]));
