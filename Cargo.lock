@@ -292,6 +292,10 @@ dependencies = [
 [[package]]
 name = "guardfold"
 version = "0.1.0"
+
+[[package]]
+name = "guardfold"
+version = "0.1.0"
 source = "git+https://github.com/webfold-ai/guardfold#e8125d937bcc407852920b328b3c02dd262354e0"
 
 [[package]]
@@ -448,6 +452,7 @@ name = "memoryfold"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "guardfold 0.1.0",
  "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
  "kleis",
  "modelfold 0.1.0",
@@ -477,7 +482,7 @@ name = "modelfold"
 version = "0.1.0"
 dependencies = [
  "cast-cli-macro 0.1.0",
- "guardfold",
+ "guardfold 0.1.0 (git+https://github.com/webfold-ai/guardfold)",
  "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
  "libc",
  "rayon",
@@ -1296,10 +1301,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[patch.unused]]
-name = "sangdb"
-version = "0.1.0"
-
-[[patch.unused]]
 name = "ruler"
 version = "0.1.0"
 source = "git+https://gitlab.example.invalid/twn/webfold/ruler.git?branch=main#bb42d5e698d03cdea5f91f9a2a3e308ed7cb1673"
+
+[[patch.unused]]
+name = "sangdb"
+version = "0.1.0"

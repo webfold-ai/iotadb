@@ -119,10 +119,12 @@ pub mod core {
     }
 
     use hashtrinity::Table;
+    use kleis::kvlog::Kvlog;
+    use serde::{Deserialize, Serialize};
 
     // ── room kinds ────────────────────────────────────────────────────────
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub enum RoomKind {
         Person,
         Pod,
@@ -158,7 +160,7 @@ pub mod core {
 
     // ── the room record ───────────────────────────────────────────────────
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct Grant {
         pub subject: String,
         pub capability: String,
@@ -166,7 +168,7 @@ pub mod core {
         pub revoked: bool,
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct Run {
         pub id: String,
         pub room_id: String,
@@ -181,7 +183,7 @@ pub mod core {
         pub train_id: String,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub enum RunStatus {
         Running,
         Succeeded,
@@ -209,7 +211,7 @@ pub mod core {
         }
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct Decision {
         pub id: String,
         pub kind: String,
@@ -217,7 +219,7 @@ pub mod core {
         pub at: u64,
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct Finding {
         pub id: String,
         pub run_id: String,
@@ -225,7 +227,7 @@ pub mod core {
         pub at: u64,
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct Correction {
         pub id: String,
         pub run_id: String,
@@ -240,7 +242,7 @@ pub mod core {
     /// the store, so the same body filed in two rooms is one object. Reading a
     /// manifest therefore costs no content bytes — which is what lets a scoped
     /// search prune a subtree without opening it.
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct Drawer {
         /// The content address — BLAKE3 of the body, hex. Dedup by hash.
         pub id: String,
@@ -263,7 +265,7 @@ pub mod core {
     /// the fold is order-free and replaying it is free. The empty stat is the
     /// natural zero (`min_at = u64::MAX`, `max_at = 0`) — but no caller needs
     /// it, because [`DrawerStats::of`] seeds from the first value.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub struct DrawerStats {
         pub min_at: u64,
         pub max_at: u64,
@@ -393,7 +395,7 @@ pub mod core {
     /// A room's head — `room.tsv` only. Identity, place in the tree, and the
     /// rolled-up bounds of every drawer in its subtree. This is the partition
     /// metadata a prune is allowed to read.
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct RoomHead {
         pub id: String,
         pub title: String,
@@ -402,26 +404,26 @@ pub mod core {
         pub stats: DrawerStats,
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct KeyEntry {
         pub name: String,
         pub value: String,
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct Cron {
         pub id: String,
         pub schedule: String,
         pub command: String,
     }
 
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct InstalledTool {
         pub id: String,
         pub version: String,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     pub enum TrainStatus {
         Scheduled,
         Arrived,
@@ -446,7 +448,7 @@ pub mod core {
     /// The release train — the kairos and arete instruments. Runs board a
     /// train; the train arrives on its date; the Ship gate closes when the
     /// run's train has arrived and the claim survived the refuter.
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, Serialize, Deserialize)]
     pub struct Train {
         pub id: String,
         pub date: u64,
@@ -663,25 +665,15 @@ pub mod core {
         /// partition metadata `scoped_search` prunes from; it touches no
         /// manifest and no verbatim byte.
         pub fn load_head(&self, id: &str) -> Result<RoomHead, RoomError> {
-            let line = fs::read_to_string(self.room_dir(id).join("room.tsv"))
-                .map_err(RoomError::Io)?
-                .lines()
-                .next()
-                .map(split_line)
-                .unwrap_or_default();
-            Ok(RoomHead {
-                id: field(&line, 0).unwrap_or(id).to_string(),
-                title: field(&line, 1).unwrap_or(id).to_string(),
-                kind: RoomKind::parse(field(&line, 2).unwrap_or("person")),
-                parent_id: field(&line, 3).unwrap_or("").to_string(),
-                stats: DrawerStats {
-                    min_at: field(&line, 4)
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(u64::MAX),
-                    max_at: parse_u64(field(&line, 5)),
-                    mask: parse_u64(field(&line, 6)),
-                },
-            })
+            let dir = self.room_dir(id);
+            if !dir.exists() {
+                return Err(RoomError::NotFound(id.to_string()));
+            }
+            let kv = Kvlog::open(&dir, "room").map_err(RoomError::Io)?;
+            match kv.get("head") {
+                Some(json) => serde_json::from_str(json).map_err(json_err),
+                None => Err(RoomError::NotFound(id.to_string())),
+            }
         }
 
         pub fn load_room(&self, id: &str) -> Result<Room, RoomError> {
@@ -689,125 +681,41 @@ pub mod core {
             let head = self.load_head(id)?;
             let mut room = Room::new(head.id, head.title, head.kind, head.parent_id);
             room.stats = head.stats;
-            for row in read_rows(&dir.join("drawers.tsv"))? {
-                let drawer = Drawer {
-                    id: field(&row, 0).unwrap_or("").to_string(),
-                    room_id: field(&row, 1).unwrap_or(id).to_string(),
-                    title: field(&row, 2).unwrap_or("").to_string(),
-                    run_id: field(&row, 3).unwrap_or("").to_string(),
-                    at: parse_u64(field(&row, 4)),
-                    mask: parse_u64(field(&row, 5)),
-                    len: parse_u64(field(&row, 6)),
-                };
-                if !drawer.id.is_empty() {
-                    // The merge is idempotent, so re-folding the local manifest
-                    // on every load is free — and it keeps the recorded bounds a
-                    // true over-approximation even if a head was written by an
-                    // older build that had no stats columns.
-                    room.stats = room.stats.merge(DrawerStats::of(drawer.at, drawer.mask));
-                    room.drawers.put(drawer.id.clone(), drawer);
-                }
+
+            for drawer in load_table::<Drawer>(&dir, "drawers")? {
+                // The merge is idempotent, so re-folding the local manifest
+                // on every load is free — and it keeps the recorded bounds a
+                // true over-approximation even if a head was written by an
+                // older build that had no stats columns.
+                room.stats = room.stats.merge(DrawerStats::of(drawer.at, drawer.mask));
+                room.drawers.put(drawer.id.clone(), drawer);
             }
-            for row in read_rows(&dir.join("grants.tsv"))? {
-                let grant = Grant {
-                    subject: field(&row, 0).unwrap_or("").to_string(),
-                    capability: field(&row, 1).unwrap_or("").to_string(),
-                    granted_by: field(&row, 2).unwrap_or("").to_string(),
-                    revoked: parse_bool(field(&row, 3)),
-                };
-                if !grant.subject.is_empty() && !grant.capability.is_empty() {
-                    room.grants.put(grant_identity(&grant), grant);
-                }
+            for grant in load_table::<Grant>(&dir, "grants")? {
+                room.grants.put(grant_identity(&grant), grant);
             }
-            for row in read_rows(&dir.join("runs.tsv"))? {
-                let run = Run {
-                    id: field(&row, 0).unwrap_or("").to_string(),
-                    room_id: field(&row, 1).unwrap_or(id).to_string(),
-                    arc: field(&row, 2).unwrap_or("").to_string(),
-                    claim: field(&row, 3).unwrap_or("").to_string(),
-                    parent_run_id: field(&row, 4).unwrap_or("").to_string(),
-                    status: RunStatus::parse(field(&row, 5).unwrap_or("running")),
-                    started_at: parse_u64(field(&row, 6)),
-                    finished_at: parse_u64(field(&row, 7)),
-                    cost_cents: parse_u64(field(&row, 8)),
-                    summary: field(&row, 9).unwrap_or("").to_string(),
-                    train_id: field(&row, 10).unwrap_or("").to_string(),
-                };
-                if !run.id.is_empty() {
-                    room.runs.put(run.id.clone(), run);
-                }
+            for run in load_table::<Run>(&dir, "runs")? {
+                room.runs.put(run.id.clone(), run);
             }
-            for row in read_rows(&dir.join("decisions.tsv"))? {
-                let decision = Decision {
-                    id: field(&row, 0).unwrap_or("").to_string(),
-                    kind: field(&row, 1).unwrap_or("").to_string(),
-                    text: field(&row, 2).unwrap_or("").to_string(),
-                    at: parse_u64(field(&row, 3)),
-                };
-                if !decision.id.is_empty() {
-                    room.decisions.put(decision.id.clone(), decision);
-                }
+            for decision in load_table::<Decision>(&dir, "decisions")? {
+                room.decisions.put(decision.id.clone(), decision);
             }
-            for row in read_rows(&dir.join("findings.tsv"))? {
-                let finding = Finding {
-                    id: field(&row, 0).unwrap_or("").to_string(),
-                    run_id: field(&row, 1).unwrap_or("").to_string(),
-                    text: field(&row, 2).unwrap_or("").to_string(),
-                    at: parse_u64(field(&row, 3)),
-                };
-                if !finding.id.is_empty() {
-                    room.findings.put(finding.id.clone(), finding);
-                }
+            for finding in load_table::<Finding>(&dir, "findings")? {
+                room.findings.put(finding.id.clone(), finding);
             }
-            for row in read_rows(&dir.join("corrections.tsv"))? {
-                let correction = Correction {
-                    id: field(&row, 0).unwrap_or("").to_string(),
-                    run_id: field(&row, 1).unwrap_or("").to_string(),
-                    text: field(&row, 2).unwrap_or("").to_string(),
-                    at: parse_u64(field(&row, 3)),
-                };
-                if !correction.id.is_empty() {
-                    room.corrections.put(correction.id.clone(), correction);
-                }
+            for correction in load_table::<Correction>(&dir, "corrections")? {
+                room.corrections.put(correction.id.clone(), correction);
             }
-            for row in read_rows(&dir.join("keychain.tsv"))? {
-                let entry = KeyEntry {
-                    name: field(&row, 0).unwrap_or("").to_string(),
-                    value: field(&row, 1).unwrap_or("").to_string(),
-                };
-                if !entry.name.is_empty() {
-                    room.keychain.put(entry.name.clone(), entry);
-                }
+            for entry in load_table::<KeyEntry>(&dir, "keychain")? {
+                room.keychain.put(entry.name.clone(), entry);
             }
-            for row in read_rows(&dir.join("crons.tsv"))? {
-                let cron = Cron {
-                    id: field(&row, 0).unwrap_or("").to_string(),
-                    schedule: field(&row, 1).unwrap_or("").to_string(),
-                    command: field(&row, 2).unwrap_or("").to_string(),
-                };
-                if !cron.id.is_empty() {
-                    room.crons.put(cron.id.clone(), cron);
-                }
+            for cron in load_table::<Cron>(&dir, "crons")? {
+                room.crons.put(cron.id.clone(), cron);
             }
-            for row in read_rows(&dir.join("tools.tsv"))? {
-                let tool = InstalledTool {
-                    id: field(&row, 0).unwrap_or("").to_string(),
-                    version: field(&row, 1).unwrap_or("").to_string(),
-                };
-                if !tool.id.is_empty() {
-                    room.tools.put(tool.id.clone(), tool);
-                }
+            for tool in load_table::<InstalledTool>(&dir, "tools")? {
+                room.tools.put(tool.id.clone(), tool);
             }
-            for row in read_rows(&dir.join("trains.tsv"))? {
-                let train = Train {
-                    id: field(&row, 0).unwrap_or("").to_string(),
-                    date: parse_u64(field(&row, 1)),
-                    status: TrainStatus::parse(field(&row, 2).unwrap_or("scheduled")),
-                    finished_at: parse_u64(field(&row, 3)),
-                };
-                if !train.id.is_empty() {
-                    room.trains.put(train.id.clone(), train);
-                }
+            for train in load_table::<Train>(&dir, "trains")? {
+                room.trains.put(train.id.clone(), train);
             }
             Ok(room)
         }
@@ -815,124 +723,29 @@ pub mod core {
         pub fn save_room(&self, room: &Room) -> Result<(), RoomError> {
             let dir = self.room_dir(&room.id);
             fs::create_dir_all(&dir)?;
-            fs::write(
-                dir.join("room.tsv"),
-                format!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                    enc(&room.id),
-                    enc(&room.title),
-                    enc(room.kind.as_str()),
-                    enc(&room.parent_id),
-                    room.stats.min_at,
-                    room.stats.max_at,
-                    room.stats.mask
-                ),
-            )?;
-            write_rows(
-                &dir.join("drawers.tsv"),
-                room.drawers.iter().map(|(_, d)| {
-                    vec![
-                        d.id.clone(),
-                        d.room_id.clone(),
-                        d.title.clone(),
-                        d.run_id.clone(),
-                        d.at.to_string(),
-                        d.mask.to_string(),
-                        d.len.to_string(),
-                    ]
-                }),
-            )?;
-            write_rows(
-                &dir.join("grants.tsv"),
-                room.grants.iter().map(|(_, g)| {
-                    vec![
-                        g.subject.clone(),
-                        g.capability.clone(),
-                        g.granted_by.clone(),
-                        bool_s(g.revoked).to_string(),
-                    ]
-                }),
-            )?;
-            write_rows(
-                &dir.join("runs.tsv"),
-                room.runs.iter().map(|(_, r)| {
-                    vec![
-                        r.id.clone(),
-                        r.room_id.clone(),
-                        r.arc.clone(),
-                        r.claim.clone(),
-                        r.parent_run_id.clone(),
-                        r.status.as_str().to_string(),
-                        r.started_at.to_string(),
-                        r.finished_at.to_string(),
-                        r.cost_cents.to_string(),
-                        r.summary.clone(),
-                        r.train_id.clone(),
-                    ]
-                }),
-            )?;
-            write_rows(
-                &dir.join("decisions.tsv"),
-                room.decisions.iter().map(|(_, d)| {
-                    vec![
-                        d.id.clone(),
-                        d.kind.clone(),
-                        d.text.clone(),
-                        d.at.to_string(),
-                    ]
-                }),
-            )?;
-            write_rows(
-                &dir.join("findings.tsv"),
-                room.findings.iter().map(|(_, f)| {
-                    vec![
-                        f.id.clone(),
-                        f.run_id.clone(),
-                        f.text.clone(),
-                        f.at.to_string(),
-                    ]
-                }),
-            )?;
-            write_rows(
-                &dir.join("corrections.tsv"),
-                room.corrections.iter().map(|(_, c)| {
-                    vec![
-                        c.id.clone(),
-                        c.run_id.clone(),
-                        c.text.clone(),
-                        c.at.to_string(),
-                    ]
-                }),
-            )?;
-            write_rows(
-                &dir.join("keychain.tsv"),
-                room.keychain
-                    .iter()
-                    .map(|(_, k)| vec![k.name.clone(), k.value.clone()]),
-            )?;
-            write_rows(
-                &dir.join("crons.tsv"),
-                room.crons
-                    .iter()
-                    .map(|(_, c)| vec![c.id.clone(), c.schedule.clone(), c.command.clone()]),
-            )?;
-            write_rows(
-                &dir.join("tools.tsv"),
-                room.tools
-                    .iter()
-                    .map(|(_, t)| vec![t.id.clone(), t.version.clone()]),
-            )?;
-            write_rows(
-                &dir.join("trains.tsv"),
-                room.trains.iter().map(|(_, t)| {
-                    vec![
-                        t.id.clone(),
-                        t.date.to_string(),
-                        t.status.as_str().to_string(),
-                        t.finished_at.to_string(),
-                    ]
-                }),
-            )?;
+
+            let head = RoomHead {
+                id: room.id.clone(),
+                title: room.title.clone(),
+                kind: room.kind,
+                parent_id: room.parent_id.clone(),
+                stats: room.stats,
+            };
+            let mut head_kv = Kvlog::open(&dir, "room").map_err(RoomError::Io)?;
+            head_kv
+                .set("head", &serde_json::to_string(&head).map_err(json_err)?)
+                .map_err(RoomError::Io)?;
+
+            save_table(&dir, "drawers", room.drawers.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "grants", room.grants.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "runs", room.runs.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "decisions", room.decisions.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "findings", room.findings.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "corrections", room.corrections.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "keychain", room.keychain.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "crons", room.crons.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "tools", room.tools.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(&dir, "trains", room.trains.iter().map(|(k, v)| (k.clone(), v)))?;
             Ok(())
         }
 
@@ -956,9 +769,9 @@ pub mod core {
             }
             let head = self.load_head(room_id)?;
             let mut local = false;
-            for row in read_rows(&self.room_dir(room_id).join("grants.tsv"))? {
-                if field(&row, 0) == Some(subject) && field(&row, 1) == Some(capability) {
-                    local = !parse_bool(field(&row, 3));
+            for grant in load_table::<Grant>(&self.room_dir(room_id), "grants")? {
+                if grant.subject == subject && grant.capability == capability {
+                    local = !grant.revoked;
                     break;
                 }
             }
@@ -1749,94 +1562,45 @@ pub mod core {
         )
     }
 
-    // ── tsv helpers (mirrors of company.rs) ────────────────────────────────
+    // ── kleis-backed table helpers ──────────────────────────────────────────
+    // Each room table (drawers, grants, runs, ...) is one `Kvlog` collection —
+    // `<room_dir>/<table>.kvlog` — keyed by row identity, valued by JSON. This
+    // preserves the original per-table file split (so `check`'s grants-only
+    // read still never opens the drawer manifest) while persisting through
+    // kleis's sangdb-spec-compatible AOF instead of hand-rolled TSV.
 
-    fn read_rows(path: &Path) -> io::Result<Vec<Vec<String>>> {
-        match fs::read_to_string(path) {
-            Ok(s) => Ok(s.lines().map(split_line).collect()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e),
-        }
+    fn json_err(e: serde_json::Error) -> RoomError {
+        RoomError::Io(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
     }
 
-    fn split_line(line: &str) -> Vec<String> {
-        line.split('\t').map(dec).collect()
+    fn load_table<V: for<'de> Deserialize<'de>>(dir: &Path, coll: &str) -> Result<Vec<V>, RoomError> {
+        let kv = Kvlog::open(dir, coll).map_err(RoomError::Io)?;
+        kv.keys()
+            .filter_map(|k| kv.get(k))
+            .map(|json| serde_json::from_str(json).map_err(json_err))
+            .collect()
     }
 
-    fn field<'a>(row: &'a [String], i: usize) -> Option<&'a str> {
-        row.get(i).map(String::as_str)
-    }
-
-    fn enc(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        for c in s.chars() {
-            match c {
-                '\\' => out.push_str("\\\\"),
-                '\t' => out.push_str("\\t"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                c => out.push(c),
+    fn save_table<'a, V: Serialize + 'a>(
+        dir: &Path,
+        coll: &str,
+        current: impl Iterator<Item = (String, &'a V)>,
+    ) -> Result<(), RoomError> {
+        let mut kv = Kvlog::open(dir, coll).map_err(RoomError::Io)?;
+        let existing: Vec<String> = kv.keys().cloned().collect();
+        let current: Vec<(String, String)> = current
+            .map(|(k, v)| Ok::<_, RoomError>((k, serde_json::to_string(v).map_err(json_err)?)))
+            .collect::<Result<_, _>>()?;
+        let current_keys: std::collections::HashSet<&String> = current.iter().map(|(k, _)| k).collect();
+        for k in existing {
+            if !current_keys.contains(&k) {
+                kv.del(&k).map_err(RoomError::Io)?;
             }
         }
-        out
-    }
-
-    fn dec(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        let mut chars = s.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('t') => out.push('\t'),
-                    Some('n') => out.push('\n'),
-                    Some('r') => out.push('\r'),
-                    Some('\\') => out.push('\\'),
-                    Some(other) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-                    None => out.push('\\'),
-                }
-            } else {
-                out.push(c);
-            }
+        for (k, json) in current {
+            kv.set(&k, &json).map_err(RoomError::Io)?;
         }
-        out
-    }
-
-    fn bool_s(v: bool) -> &'static str {
-        if v {
-            "true"
-        } else {
-            "false"
-        }
-    }
-
-    fn parse_bool(v: Option<&str>) -> bool {
-        matches!(v, Some("true" | "1" | "yes"))
-    }
-
-    fn parse_u64(v: Option<&str>) -> u64 {
-        v.and_then(|s| s.parse().ok()).unwrap_or(0)
-    }
-
-    fn write_rows<I>(path: &Path, rows: I) -> io::Result<()>
-    where
-        I: IntoIterator,
-        I::Item: IntoIterator<Item = String>,
-    {
-        let mut lines: Vec<String> = rows
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(|f| enc(&f))
-                    .collect::<Vec<_>>()
-                    .join("\t")
-            })
-            .collect();
-        lines.sort();
-        lines.push(String::new());
-        fs::write(path, lines.join("\n"))
+        Ok(())
     }
 
     // ── tests ─────────────────────────────────────────────────────────────
