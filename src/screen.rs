@@ -14,6 +14,7 @@ use crate::MemoryRecord;
 use hashtrinity::Table;
 
 /// One screen law: a pure predicate on the record's text plus a rule id for the reject cell.
+#[derive(Clone, Debug)]
 pub struct ScreenLaw {
     pub id: &'static str,
     pub pattern: &'static str,
