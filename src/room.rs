@@ -118,13 +118,13 @@ pub mod core {
         out
     }
 
-    use hashtrinity::Table;
+    use hashtrinity::codec::syntax::{parse_surface, render_surface, AsTerm, Surface, SyntaxError};
+    use hashtrinity::{Table, Term};
     use kleis::kvlog::Kvlog;
-    use serde::{Deserialize, Serialize};
 
     // ── room kinds ────────────────────────────────────────────────────────
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Term)]
     pub enum RoomKind {
         Person,
         Pod,
@@ -160,7 +160,7 @@ pub mod core {
 
     // ── the room record ───────────────────────────────────────────────────
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct Grant {
         pub subject: String,
         pub capability: String,
@@ -168,7 +168,7 @@ pub mod core {
         pub revoked: bool,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct Run {
         pub id: String,
         pub room_id: String,
@@ -183,7 +183,7 @@ pub mod core {
         pub train_id: String,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Term)]
     pub enum RunStatus {
         Running,
         Succeeded,
@@ -211,7 +211,7 @@ pub mod core {
         }
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct Decision {
         pub id: String,
         pub kind: String,
@@ -219,7 +219,7 @@ pub mod core {
         pub at: u64,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct Finding {
         pub id: String,
         pub run_id: String,
@@ -227,7 +227,7 @@ pub mod core {
         pub at: u64,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct Correction {
         pub id: String,
         pub run_id: String,
@@ -242,7 +242,7 @@ pub mod core {
     /// the store, so the same body filed in two rooms is one object. Reading a
     /// manifest therefore costs no content bytes — which is what lets a scoped
     /// search prune a subtree without opening it.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Debug, PartialEq, Eq, Term)]
     pub struct Drawer {
         /// The content address — BLAKE3 of the body, hex. Dedup by hash.
         pub id: String,
@@ -265,7 +265,7 @@ pub mod core {
     /// the fold is order-free and replaying it is free. The empty stat is the
     /// natural zero (`min_at = u64::MAX`, `max_at = 0`) — but no caller needs
     /// it, because [`DrawerStats::of`] seeds from the first value.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Term)]
     pub struct DrawerStats {
         pub min_at: u64,
         pub max_at: u64,
@@ -395,7 +395,7 @@ pub mod core {
     /// A room's head — `room.tsv` only. Identity, place in the tree, and the
     /// rolled-up bounds of every drawer in its subtree. This is the partition
     /// metadata a prune is allowed to read.
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct RoomHead {
         pub id: String,
         pub title: String,
@@ -404,26 +404,26 @@ pub mod core {
         pub stats: DrawerStats,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct KeyEntry {
         pub name: String,
         pub value: String,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct Cron {
         pub id: String,
         pub schedule: String,
         pub command: String,
     }
 
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct InstalledTool {
         pub id: String,
         pub version: String,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Term)]
     pub enum TrainStatus {
         Scheduled,
         Arrived,
@@ -448,7 +448,7 @@ pub mod core {
     /// The release train — the kairos and arete instruments. Runs board a
     /// train; the train arrives on its date; the Ship gate closes when the
     /// run's train has arrived and the claim survived the refuter.
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Clone, Debug, Term)]
     pub struct Train {
         pub id: String,
         pub date: u64,
@@ -671,7 +671,9 @@ pub mod core {
             }
             let kv = Kvlog::open(&dir, "room").map_err(RoomError::Io)?;
             match kv.get("head") {
-                Some(json) => serde_json::from_str(json).map_err(json_err),
+                Some(json) => parse_surface(Surface::Json, json)
+                    .map_err(json_err)
+                    .and_then(|term| RoomHead::from_term(&term).map_err(json_err)),
                 None => Err(RoomError::NotFound(id.to_string())),
             }
         }
@@ -733,7 +735,7 @@ pub mod core {
             };
             let mut head_kv = Kvlog::open(&dir, "room").map_err(RoomError::Io)?;
             head_kv
-                .set("head", &serde_json::to_string(&head).map_err(json_err)?)
+                .set("head", &render_surface(&head.to_term(), Surface::Json))
                 .map_err(RoomError::Io)?;
 
             save_table(&dir, "drawers", room.drawers.iter().map(|(k, v)| (k.clone(), v)))?;
@@ -1569,19 +1571,23 @@ pub mod core {
     // read still never opens the drawer manifest) while persisting through
     // kleis's sangdb-spec-compatible AOF instead of hand-rolled TSV.
 
-    fn json_err(e: serde_json::Error) -> RoomError {
-        RoomError::Io(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+    fn json_err(e: SyntaxError) -> RoomError {
+        RoomError::Io(io::Error::new(io::ErrorKind::InvalidData, e.msg))
     }
 
-    fn load_table<V: for<'de> Deserialize<'de>>(dir: &Path, coll: &str) -> Result<Vec<V>, RoomError> {
+    fn load_table<V: AsTerm>(dir: &Path, coll: &str) -> Result<Vec<V>, RoomError> {
         let kv = Kvlog::open(dir, coll).map_err(RoomError::Io)?;
         kv.keys()
             .filter_map(|k| kv.get(k))
-            .map(|json| serde_json::from_str(json).map_err(json_err))
+            .map(|json| {
+                parse_surface(Surface::Json, json)
+                    .map_err(json_err)
+                    .and_then(|term| V::from_term(&term).map_err(json_err))
+            })
             .collect()
     }
 
-    fn save_table<'a, V: Serialize + 'a>(
+    fn save_table<'a, V: AsTerm + 'a>(
         dir: &Path,
         coll: &str,
         current: impl Iterator<Item = (String, &'a V)>,
@@ -1589,8 +1595,8 @@ pub mod core {
         let mut kv = Kvlog::open(dir, coll).map_err(RoomError::Io)?;
         let existing: Vec<String> = kv.keys().cloned().collect();
         let current: Vec<(String, String)> = current
-            .map(|(k, v)| Ok::<_, RoomError>((k, serde_json::to_string(v).map_err(json_err)?)))
-            .collect::<Result<_, _>>()?;
+            .map(|(k, v)| (k, render_surface(&v.to_term(), Surface::Json)))
+            .collect();
         let current_keys: std::collections::HashSet<&String> = current.iter().map(|(k, _)| k).collect();
         for k in existing {
             if !current_keys.contains(&k) {

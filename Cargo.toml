@@ -9,7 +9,7 @@ description = "Fold-native episodic memory retrieval and held-out benchmark runn
 x-rust-standard-profile = "L2"
 
 [dependencies]
-hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64", "syntax"] }
+hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64", "syntax", "derive"] }
 # modelfold: the RRSI search loop substrate — `auto::contract::{regex_scope_check,
 # differential_replay}` are the per-trial correctness check and leakage screen
 # RRSI reuses. Webfold rebase of the auto repo.
