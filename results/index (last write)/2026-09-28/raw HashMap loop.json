@@ -1,0 +1,35 @@
+{
+  "manifest": {
+    "host": "native",
+    "os": "Linux",
+    "arch": "x86_64",
+    "cpu_count": 16,
+    "mem_bytes": 0,
+    "rustc_version": "see scripts/lock-deps.sh",
+    "crate_versions": [],
+    "start_iso": "2026-09-28T00:00:00Z",
+    "surface": "HashtrinityTable",
+    "commit": null
+  },
+  "scenario": {
+    "name": "raw HashMap loop",
+    "n": 0,
+    "warmup_ms": 0,
+    "measurement_ms": 0,
+    "notes": null
+  },
+  "summary": {
+    "kind": "time",
+    "unit": "ns",
+    "min": 1580613.516512314,
+    "mean": 1646025.634166666,
+    "median": 1661530.4583333335,
+    "p95": 1646025.634166666,
+    "p99": 1646025.634166666,
+    "stddev": 65412.11765435194,
+    "n": 50,
+    "crdt_property_held": null
+  },
+  "competing_log": null,
+  "schema_version": 1
+}

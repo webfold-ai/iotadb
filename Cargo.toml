@@ -6,6 +6,7 @@ members = [
     "crates/sangdb-bench-store",
     "crates/sangdb-bench-replication",
     "crates/sangdb-bench-eval",
+    "crates/sangdb-bench-h2h",
     "crates/sangdb-bench-bin",
 ]
 

@@ -1,0 +1,35 @@
+{
+  "manifest": {
+    "host": "native",
+    "os": "Linux",
+    "arch": "x86_64",
+    "cpu_count": 16,
+    "mem_bytes": 0,
+    "rustc_version": "see scripts/lock-deps.sh",
+    "crate_versions": [],
+    "start_iso": "2026-09-28T00:00:00Z",
+    "surface": "HashtrinityTable",
+    "commit": null
+  },
+  "scenario": {
+    "name": "hashtrinity group_by",
+    "n": 0,
+    "warmup_ms": 0,
+    "measurement_ms": 0,
+    "notes": null
+  },
+  "summary": {
+    "kind": "time",
+    "unit": "ns",
+    "min": 2402388.548193504,
+    "mean": 2599313.43125,
+    "median": 2597505.125,
+    "p95": 2599313.43125,
+    "p99": 2599313.43125,
+    "stddev": 196924.88305649572,
+    "n": 50,
+    "crdt_property_held": null
+  },
+  "competing_log": null,
+  "schema_version": 1
+}

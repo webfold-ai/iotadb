@@ -34,11 +34,98 @@ name = "ontology_merge"
 path = "benches/ontology_merge.rs"
 harness = false
 
+# ── incumbent comparisons migrated from hashtrinity-vs-specialized-maps ─────
+# These are the actual incumbent benches the user ran:
+#   comprehensive.rs            → std::HashMap + hashbrown (the same data shape)
+#   vs_alternatives.rs          → BTreeMap + phf + IndexMap + micromap
+#   vs_concurrent.rs            → DashMap + Flurry + Papaya + Flashmap
+#   vs_entropymap.rs            → entropy-map (Cloudflare MPHF)
+#   vs_entropymap_categorical.rs→ entropy-map on enum keys
+#   vs_dtoa.rs                  → dtoa/itoa/std::fmt serialization
+#   loop_vs_trinity.rs          → raw HashMap loop vs fold-ext
+# All gated behind a single "migrated-hashtrinity-bench" feature on the
+# h2h crate so the workspace builds cold without these crates.
+
+# ── migrated from autofold/standalone/hashtrinity/benches ─────────────────────
 [dev-dependencies]
 # Tests + benches use these to drive the primitives directly.
 sangdb-bench-crdt = { path = "../sangdb-bench-crdt" }
 sangdb-bench-store = { path = "../sangdb-bench-store" }
 sangdb-bench-replication = { path = "../sangdb-bench-replication" }
+sangdb-bench-h2h = { path = "../sangdb-bench-h2h" }
 sangdb = { path = "/home/user/projects/sangdb" }
 hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main" }
 criterion = { version = "0.5", features = ["html_reports"] }
+hashbrown = "0.15"
+foldhash = "0.1"
+phf = { version = "0.11", features = ["macros"] }
+indexmap = "2.7"
+micromap = "0.3"
+dashmap = "6.2"
+flurry = "0.5"
+papaya = "0.2"
+flashmap = "0.2"
+entropy-map = "1.1"
+# vs_dtoa (migrated from autofold/hashtrinity/benches)
+ryu = "1.0"
+itoa = "1.0"
+
+# Per-database dev-deps gated behind features so the workspace
+# builds cold without spinning up an entire Kafka cluster.
+# To enable: cargo bench --features "sangdb-bench-bin/h2h-all"
+# or pick one: --features "sangdb-bench-bin/h2h-duckdb"
+
+[features]
+default = []
+h2h-duckdb = []
+h2h-postgres = []
+h2h-redis = []
+h2h-kafka = []
+h2h-s3 = []
+h2h-hnsw = []
+h2h-clickhouse = []
+h2h-all = ["h2h-duckdb", "h2h-postgres", "h2h-redis",
+           "h2h-kafka", "h2h-s3", "h2h-hnsw", "h2h-clickhouse"]
+
+
+[[bench]]
+name = "vs_duckdb"
+path = "benches/vs_duckdb.rs"
+harness = false
+required-features = ["h2h-duckdb"]
+
+[[bench]]
+name = "vs_postgres"
+path = "benches/vs_postgres.rs"
+harness = false
+required-features = ["h2h-postgres"]
+
+[[bench]]
+name = "vs_redis"
+path = "benches/vs_redis.rs"
+harness = false
+required-features = ["h2h-redis"]
+
+[[bench]]
+name = "vs_kafka"
+path = "benches/vs_kafka.rs"
+harness = false
+required-features = ["h2h-kafka"]
+
+[[bench]]
+name = "vs_s3"
+path = "benches/vs_s3.rs"
+harness = false
+required-features = ["h2h-s3"]
+
+[[bench]]
+name = "vs_huggingface"
+path = "benches/vs_huggingface.rs"
+harness = false
+required-features = ["h2h-hnsw"]
+
+[[bench]]
+name = "vs_clickhouse"
+path = "benches/vs_clickhouse.rs"
+harness = false
+required-features = ["h2h-clickhouse"]

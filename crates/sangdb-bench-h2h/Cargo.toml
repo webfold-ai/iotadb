@@ -1,0 +1,103 @@
+[package]
+name = "sangdb-bench-h2h"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+sangdb.workspace = true
+hashtrinity = { git = "https://gitlab.example.invalid/twn/webfold/hashtrinity.git", branch = "main", features = ["codec"] }
+sangdb-bench-core = { path = "../sangdb-bench-core" }
+criterion = { version = "0.5", features = ["html_reports"] }
+
+# Map incumbents (vs_alternatives.rs, vs_concurrent.rs, vs_entropymap*.rs,
+# comprehensive.rs, vs_dtoa.rs, loop_vs_trinity.rs).
+hashbrown = "0.15"
+foldhash = "0.1"
+phf = { version = "0.11", features = ["macros"] }
+indexmap = "2.7"
+micromap = "0.3"
+dashmap = "6.2"
+flurry = "0.5"
+papaya = "0.2"
+flashmap = "0.2"
+entropy-map = "1.1"
+
+# SQL / analytical incumbents (vs_duckdb.rs, vs_clickhouse.rs)
+duckdb = { version = "1.4", optional = true, features = ["bundled"] }
+clickhouse = { version = "0.13", optional = true }
+
+# KV
+redis = { version = "0.27", optional = true, features = ["tokio-comp", "aio"] }
+
+# Postgres wire-protocol
+tokio-postgres = { version = "0.7", optional = true }
+
+# Kafka
+rdkafka = { version = "0.36", optional = true, features = ["cmake-build"] }
+
+# S3
+aws-config = { version = "1", optional = true }
+aws-sdk-s3 = { version = "1", optional = true }
+
+# Vector search
+hnsw_rs = { version = "0.3", optional = true }
+
+ryu = "1.0"
+
+itoa = "1.0"
+
+[features]
+default = []
+duckdb = ["dep:duckdb"]
+clickhouse = ["dep:clickhouse"]
+postgres = ["dep:tokio-postgres"]
+redis = ["dep:redis"]
+kafka = ["dep:rdkafka"]
+s3 = ["dep:aws-config", "dep:aws-sdk-s3"]
+hnsw = ["dep:hnsw_rs"]
+
+[[bench]]
+name = "comprehensive"
+path = "benches/comprehensive.rs"
+harness = false
+
+[[bench]]
+name = "encircle"
+path = "benches/encircle.rs"
+harness = false
+
+[[bench]]
+name = "vs_alternatives"
+path = "benches/vs_alternatives.rs"
+harness = false
+
+[[bench]]
+name = "vs_concurrent"
+path = "benches/vs_concurrent.rs"
+harness = false
+
+[[bench]]
+name = "vs_entropymap"
+path = "benches/vs_entropymap.rs"
+harness = false
+
+[[bench]]
+name = "vs_entropymap_categorical"
+path = "benches/vs_entropymap_categorical.rs"
+harness = false
+
+[[bench]]
+name = "vs_dtoa"
+path = "benches/vs_dtoa.rs"
+harness = false
+
+[[bench]]
+name = "loop_vs_trinity"
+path = "benches/loop_vs_trinity.rs"
+harness = false
+
+[[example]]
+name = "groupby_clickhouse"
+path = "examples/groupby_clickhouse.rs"
