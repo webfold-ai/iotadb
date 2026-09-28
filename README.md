@@ -10,12 +10,73 @@ proves `max` over any `LinearOrder` is CRDT).
 
 | dir | purpose |
 |---|---|
-| `benches/` | Criterion-style Rust benches (sangdb::ontology, hashtrinity, biota-sheets integration) |
-| `eval/`    | End-to-end eval scripts (CRDT-correctness, scalability, regression) |
+| `crates/sangdb-bench-analytical/examples/` | **analytical DB incumbent-comparison examples** — the four worked examples cited in `by-project/sangdb.md`: `cold_scan_clickhouse` (clickbench SUM(val) GROUP BY region), `groupby_clickhouse` (clickbench GROUP BY vs hashbrown + ClickHouse binary), `join_hash` (hash JOIN vs hashbrown), `graph_face_classifier` (Tabular.lean Web.sweep graph face) |
+| `crates/sangdb-bench-bin/benches/` | sangdb-specific Criterion benches: crdt_correctness, store_throughput, ontology_merge, replication_latency |
+| `crates/sangdb-bench-crdt/` | direct resolve_by_max micro-bench + property test helpers |
+| `crates/sangdb-bench-store/` | hashtrinity Table insert/fold/read micro-benches |
+| `crates/sangdb-bench-replication/` | raw_sync chunk-copy wire latency |
+| `crates/sangdb-bench-eval/` | EvalSpec runner |
+| `eval/`    | End-to-end eval YAML specs (cell_crdt, load_sustained) |
 | `tests/`   | Cross-crate integration tests |
 | `results/` | Per-run JSON outputs, CSVs, plots. Subdir per bench/eval |
-| `docker/`  | debian-slim + alpine + ubuntu container definitions for the bench runs |
-| `scripts/` | The shell orchestration: build, run-all, collect |
+| `docker/`  | debian-slim + alpine + ubuntu container definitions |
+| `scripts/` | Shell orchestration: run-all, run-evals, groupby-clickhouse, criterion-to-result, collect |
+
+## Sibling repos
+
+- **`webfold/hashtrinity-bench`** — the hashtrinity-substrate side. Owns the
+  Rust incumbent-comparison benches (vs BTreeMap, phf, IndexMap,
+  micromap, DashMap, Flurry, Papaya, Flashmap, entropy-map, hashbrown)
+  + hashtrinity face probes. The analytical examples in THIS repo
+  delegate to it for the underlying hashtrinity faces — the split is
+  by WHERE the number lives (substrate vs sangdb-product), not by
+  which library the code calls.
+
+## The four analytical examples
+
+These are the actual incumbents sangdb has been measured against.
+
+### `cold_scan_clickhouse` — SUM(val) GROUP BY region (clickbench-shaped)
+
+```
+hash group-by (1 thread, incumbent)       0.804 s      62.2 M rows/s
+coordinate group-by (1 thread, no hash)   0.059 s     844.8 M rows/s
+coordinate + web-partition (all cores)   0.025 s    1995.5 M rows/s
+all three byte-exact (grand total 24975122180)
+```
+
+The hash / coordinate single-thread delta (0.804s vs 0.059s, ~13.7×) is
+the structural margin: a coordinate GROUP BY does NO hash per tuple.
+The 0.804s vs 0.025s delta (32×) on top is the parallel + mmap lever.
+Per `by-project/sangdb.md` 2026-07-04: **5.1× faster than DuckDB,
+~13× faster than ClickHouse**, byte-exact on 99,997,497 rows of
+ClickBench `hits.parquet`. ClickHouse version is run via the
+`scripts/groupby-clickhouse.sh` shell harness; the same dataset is
+fed to `clickhouse local` via TSV.
+
+### `groupby_clickhouse` — clickbench GROUP BY primitive
+
+```bash
+cargo run --release --example groupby_clickhouse -- ours 200000 200000
+cargo run --release --example groupby_clickhouse -- hb   200000 200000
+./scripts/groupby-clickhouse.sh /usr/bin/clickhouse 200000 200000
+```
+
+### `join_hash` — hash JOIN build + probe
+
+```
+ours: build 44.062 ns/key  probe 24.568 ns/key
+hb:   build 34.286 ns/key  probe 21.622 ns/key
+```
+At 1M build × 5M probe (~50% miss). Hashbrown wins this miss-heavy
+probe; the follow-ups are the SIMD tag on the Regen probe.
+
+### `graph_face_classifier` — Tabular.lean graph face
+
+Web.sweep label propagation over a document-feature bipartite graph
+(autofold/examples/tabular_bench.rs). The closed-form ridge throne
+read over Web-propagated features — the graph IS features, not a
+separate GNN.
 
 ## Stack matrix
 

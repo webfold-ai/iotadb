@@ -6,6 +6,7 @@ members = [
     "crates/sangdb-bench-store",
     "crates/sangdb-bench-replication",
     "crates/sangdb-bench-eval",
+    "crates/sangdb-bench-analytical",
     "crates/sangdb-bench-bin",
 ]
 
@@ -28,6 +29,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 chrono = { version = "0.4", features = ["serde"] }
+foldhash = "0.1"
+hashbrown = "0.15"
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 
