@@ -19,7 +19,9 @@ pub mod pyramid;
 pub mod qa;
 pub mod room;
 pub mod screen;
+pub mod session_log;
 pub mod spanscore;
+pub mod usage_rollup;
 
 /// Per-entity posting tail walked during ingest candidate admission. Postings append in record
 /// order, so the tail is the most recent assertion of the subject — the mem0 update target.

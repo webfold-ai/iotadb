@@ -17,6 +17,11 @@ modelfold = { path = "../modelfold" }
 # kleis: the sangdb spec twin — append-only `.kvlog` AOF (readable by `sang db kv`) + rel graph
 # face. default = [] (zero external deps). Path dep: both remotes are currently access-gated.
 kleis = { path = "/home/user/projects/kleis" }
+# sangdb — the substrate's canonical datastore. usage_rollup rides its
+# count face (fold_count / read_count / merge_counts). The row face
+# (put_row/get_row) and the chunk store are also what session_log uses
+# when the caller opts into a persistent store.
+sangdb = { path = "/home/user/projects/sangdb" }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
