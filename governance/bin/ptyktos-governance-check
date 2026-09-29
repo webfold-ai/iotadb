@@ -1,0 +1,539 @@
+#!/usr/bin/env bash
+# webfold-governance-check: enforces the DoD standard extracted in governance/STANDARD.md
+# from Webfold/webfold PR #3 (feat/dod-acceptance-criteria-governance). Runnable from any
+# repo root, or against any repo via --repo. Bash does the argv hand-off; python3 does the
+# structural checks, exactly the split tools/webfold/check.sh itself uses for its own
+# perimeter audit.
+set -euo pipefail
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "webfold-governance-check: python3 is required and was not found on PATH" >&2
+    exit 2
+fi
+
+exec python3 - "$@" <<'PYEOF'
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+BLOCKING = "blocking"
+WARN_DEFAULT = "warn"
+
+def read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+class Check:
+    def __init__(self, id_, name, mode):
+        self.id = id_
+        self.name = name
+        self.mode = mode          # "blocking" or "warn"
+        self.status = "SKIP"      # PASS | FAIL | WARN | SKIP | N/A
+        self.details = []
+        self.evidence = []
+
+    def add(self, line):
+        self.details.append(line)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "name": self.name,
+            "mode": self.mode,
+            "status": self.status,
+            "details": self.details,
+            "evidence": self.evidence,
+        }
+
+    def fails_build(self, strict_warn=False):
+        if self.status == "FAIL":
+            return True
+        if self.status == "WARN" and self.mode == BLOCKING:
+            return True
+        if self.status == "WARN" and strict_warn:
+            return True
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Check (a): AGENTS.md Definition of Done section, five-pillar structure
+# ---------------------------------------------------------------------------
+
+DOD_PILLAR_PATTERNS = {
+    "primary-artifact-grounding": r"artifact grounding|primary artifact",
+    "non-vacuous-complexity-bounds": r"non-vacuous|complexity (bound|guarantee)",
+    "formal-verification": r"\baeneas\b|\blean\s*4\b|formal verification",
+    "falsifiable-mutation-controls": r"mutation control|falsifiab",
+    "clean-pass-perimeter-performance": r"clean system pass|trusted perimeter|measured efficiency|perimeter bound",
+}
+
+def check_agents_dod(repo):
+    c = Check("a", "agents_dod", BLOCKING)
+    path = os.path.join(repo, "AGENTS.md")
+    text = read_text(path)
+    if text is None:
+        c.status = "FAIL"
+        c.add("AGENTS.md not found at repo root")
+        return c
+
+    if not re.search(r"definition of done", text, re.I):
+        c.status = "FAIL"
+        c.add("no 'Definition of Done' section header found in AGENTS.md")
+        return c
+
+    pillar_headings = sorted(set(re.findall(r"pillar\s*([0-9]+)", text, re.I)))
+    c.evidence.append(f"pillar-numbered headings found: {pillar_headings or 'none'}")
+
+    missing = []
+    for key, pattern in DOD_PILLAR_PATTERNS.items():
+        if re.search(pattern, text, re.I):
+            c.evidence.append(f"pillar category present: {key}")
+        else:
+            missing.append(key)
+
+    if missing:
+        c.status = "FAIL"
+        c.add("AGENTS.md is missing DoD pillar categories: " + ", ".join(missing))
+    else:
+        c.status = "PASS"
+        c.add("AGENTS.md has a Definition of Done section covering all five DoD pillar categories")
+    return c
+
+
+# ---------------------------------------------------------------------------
+# Check (b): proof/ + lakefile.lean, 0 axioms / 0 sorries, lake build if available
+# ---------------------------------------------------------------------------
+
+def check_proof(repo, lake_timeout):
+    c = Check("b", "formal_verification", BLOCKING)
+    proof_dir = os.path.join(repo, "proof")
+    if not os.path.isdir(proof_dir):
+        c.status = "FAIL"
+        c.add("proof/ directory not found")
+        return c
+
+    lakefile = os.path.join(proof_dir, "lakefile.lean")
+    if not os.path.isfile(lakefile):
+        c.status = "FAIL"
+        c.add("proof/lakefile.lean not found")
+        return c
+    c.evidence.append("proof/lakefile.lean present")
+
+    lean_files = []
+    for root, _dirs, files in os.walk(proof_dir):
+        if os.sep + ".lake" + os.sep in root + os.sep:
+            continue
+        for f in files:
+            if f.endswith(".lean"):
+                lean_files.append(os.path.join(root, f))
+
+    sorry_hits = []
+    axiom_hits = []
+    for lf in lean_files:
+        text = read_text(lf) or ""
+        for i, line in enumerate(text.splitlines(), start=1):
+            stripped = line.split("--", 1)[0]
+            if re.search(r"\bsorry\b", stripped):
+                sorry_hits.append(f"{os.path.relpath(lf, repo)}:{i}")
+            if re.search(r"^\s*axiom\b", stripped) or re.search(r"\baxiom\b", stripped):
+                axiom_hits.append(f"{os.path.relpath(lf, repo)}:{i}")
+
+    if sorry_hits:
+        c.add(f"'sorry' found in {len(sorry_hits)} location(s): {', '.join(sorry_hits[:10])}")
+    if axiom_hits:
+        c.add(f"'axiom' found in {len(axiom_hits)} location(s): {', '.join(axiom_hits[:10])}")
+
+    lake_path = shutil.which("lake")
+    lake_ok = None
+    if lake_path:
+        try:
+            proc = subprocess.run(
+                ["lake", "build"],
+                cwd=proof_dir,
+                capture_output=True,
+                text=True,
+                timeout=lake_timeout,
+            )
+            lake_ok = proc.returncode == 0
+            tail = "\n".join((proc.stdout + proc.stderr).splitlines()[-15:])
+            c.evidence.append(f"lake build exit={proc.returncode}; tail:\n{tail}")
+            if not lake_ok:
+                c.add("lake build exited nonzero")
+        except subprocess.TimeoutExpired:
+            lake_ok = False
+            c.add(f"lake build timed out after {lake_timeout}s")
+    else:
+        c.evidence.append("SKIP: lake not installed in current environment; proof build deferred (matches tools/*/check.sh's own SKIP behavior)")
+
+    if sorry_hits or axiom_hits or lake_ok is False:
+        c.status = "FAIL"
+    else:
+        c.status = "PASS"
+        if lake_ok is None:
+            c.add("PASS with lake build unverified (lake not installed) — 0 sorry / 0 axiom by grep only")
+        else:
+            c.add("lake build exit 0, 0 sorry, 0 axiom across proof/*.lean")
+    return c
+
+
+# ---------------------------------------------------------------------------
+# Check (c): tools/<name>/check.sh references fmt, clippy -D warnings, cargo test, proof gate
+# ---------------------------------------------------------------------------
+
+def find_tool_scripts(repo, script_name, tool_name):
+    tools_dir = os.path.join(repo, "tools")
+    found = []
+    if tool_name:
+        p = os.path.join(tools_dir, tool_name, script_name)
+        if os.path.isfile(p):
+            found.append(p)
+        return found
+    if not os.path.isdir(tools_dir):
+        return found
+    for entry in sorted(os.listdir(tools_dir)):
+        p = os.path.join(tools_dir, entry, script_name)
+        if os.path.isfile(p):
+            found.append(p)
+    return found
+
+def check_check_sh(repo, tool_name):
+    c = Check("c", "check_sh_gate", BLOCKING)
+    scripts = find_tool_scripts(repo, "check.sh", tool_name)
+    if not scripts:
+        c.status = "FAIL"
+        c.add("no tools/<name>/check.sh found" + (f" (tool_name={tool_name})" if tool_name else ""))
+        return c
+
+    required = {
+        "fmt": r"cargo\s+fmt",
+        "clippy_deny_warnings": r"clippy[^\n]*-D\s+warnings|clippy[^\n]*--deny[= ]warnings",
+        "cargo_test": r"cargo\s+test",
+        "proof_gate": r"lake\s+build|proof/|proof\b",
+    }
+    all_ok = True
+    for script in scripts:
+        text = read_text(script) or ""
+        missing = [k for k, pat in required.items() if not re.search(pat, text, re.I)]
+        rel = os.path.relpath(script, repo)
+        if missing:
+            all_ok = False
+            c.add(f"{rel}: missing references: {', '.join(missing)}")
+        else:
+            c.evidence.append(f"{rel}: references fmt, clippy -D warnings, cargo test, and the proof gate")
+
+    c.status = "PASS" if all_ok else "FAIL"
+    return c
+
+
+# ---------------------------------------------------------------------------
+# Check (d): tools/<name>/controls.sh implements BASELINE GREEN -> MUTANT RED -> RESTORE GREEN
+# ---------------------------------------------------------------------------
+
+def check_controls_sh(repo, tool_name):
+    c = Check("d", "negative_mutation_controls", BLOCKING)
+    scripts = find_tool_scripts(repo, "controls.sh", tool_name)
+    if not scripts:
+        c.status = "FAIL"
+        c.add("no tools/<name>/controls.sh found" + (f" (tool_name={tool_name})" if tool_name else ""))
+        return c
+
+    all_ok = True
+    for script in scripts:
+        text = read_text(script) or ""
+        rel = os.path.relpath(script, repo)
+        has_mutant = bool(re.search(r"mutant|mutation", text, re.I))
+        has_restore = bool(re.search(r"restore", text, re.I)) and bool(
+            re.search(r"\bcp\b|\bmv\b|git\s+checkout|git\s+restore", text)
+        )
+        has_red_green = bool(re.search(r"\bRED\b", text)) and bool(re.search(r"\bGREEN\b", text))
+        missing = []
+        if not has_mutant:
+            missing.append("no mutant/mutation language found")
+        if not has_restore:
+            missing.append("no restore step with an actual file-restore command (cp/mv/git checkout) found")
+        if not has_red_green:
+            missing.append("no explicit RED/GREEN falsifiability markers found")
+        if missing:
+            all_ok = False
+            c.add(f"{rel}: {'; '.join(missing)}")
+        else:
+            c.evidence.append(f"{rel}: implements BASELINE GREEN -> MUTANT RED -> RESTORE GREEN pattern")
+
+    c.status = "PASS" if all_ok else "FAIL"
+    return c
+
+
+# ---------------------------------------------------------------------------
+# Check (e): exempt.txt-aware file-length / dir-fanout perimeter audit
+# ---------------------------------------------------------------------------
+
+def parse_exempt(repo):
+    file_exempt = {}
+    dir_exempt = {}
+    path = os.path.join(repo, "exempt.txt")
+    text = read_text(path)
+    if text is None:
+        return file_exempt, dir_exempt, False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 3)
+        if len(parts) >= 3:
+            kind, target, limit_str = parts[0], parts[1], parts[2]
+            try:
+                limit = int(limit_str)
+            except ValueError:
+                continue
+            if kind == "file-length":
+                file_exempt[target] = limit
+            elif kind == "dir-fanout":
+                dir_exempt[target] = limit
+    return file_exempt, dir_exempt, True
+
+def check_perimeter(repo, src_dir, src_ext, file_limit, dir_limit):
+    c = Check("e", "perimeter_audit", BLOCKING)
+    src_path = os.path.join(repo, src_dir)
+    if not os.path.isdir(src_path):
+        c.status = "N/A"
+        c.add(f"no '{src_dir}/' directory to audit — check not applicable to this repo layout")
+        return c
+
+    file_exempt, dir_exempt, exempt_found = parse_exempt(repo)
+    c.evidence.append("exempt.txt found and parsed" if exempt_found else "no exempt.txt — default limits apply everywhere")
+
+    violations = []
+    for root, _dirs, files in os.walk(src_path):
+        rel_root = os.path.relpath(root, repo)
+        matching = [f for f in files if f.endswith(src_ext)]
+        for f in matching:
+            rel_path = os.path.join(rel_root, f)
+            full_path = os.path.join(root, f)
+            with open(full_path, "r", encoding="utf-8", errors="ignore") as fh:
+                lines = sum(1 for _ in fh)
+            limit = file_exempt.get(rel_path, file_limit)
+            if lines > limit:
+                violations.append(f"File {rel_path} exceeds limit: {lines} lines (ceiling {limit})")
+        count = len(matching)
+        limit = dir_exempt.get(rel_root, dir_limit)
+        if count > limit:
+            violations.append(f"Directory {rel_root} exceeds fanout: {count} files (ceiling {limit})")
+
+    if violations:
+        c.status = "FAIL"
+        for v in violations:
+            c.add(v)
+    else:
+        c.status = "PASS"
+        c.add(f"structural perimeter bounds satisfied under '{src_dir}/' (file<={file_limit}, fanout<={dir_limit}, exempt.txt-aware)")
+    return c
+
+
+# ---------------------------------------------------------------------------
+# Check (f): claims discipline in README.md + docs/
+# ---------------------------------------------------------------------------
+
+CLAIM_PATTERN = re.compile(r"\d+(?:\.\d+)?\s*[xX]\b|\d+(?:\.\d+)?\s*%|\bpercent\b|\bfaster\b|\bspeedup\b", re.I)
+# Evidence pointers include explicit grade words (RESULTS/MEASURED/tested/benchmark) AND the
+# raw shape of a reproducible timing table (hyperfine-style "Time (mean" blocks, wall/CPU
+# time, run counts) — a claim sitting directly under its own benchmark output is evidenced
+# even if nobody wrote the word "measured" next to it.
+EVIDENCE_PATTERN = re.compile(
+    r"RESULTS|MEASURED|measured|tested|benchmark|bench/|evidence"
+    r"|hyperfine|Time \(mean|wall.?time|CPU time|Range \(min",
+    re.I,
+)
+
+def scan_claims_in_file(repo, path):
+    entries = []
+    text = read_text(path)
+    if text is None:
+        return entries
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if CLAIM_PATTERN.search(line):
+            window = lines[max(0, i - 8) : min(len(lines), i + 5)]
+            if not EVIDENCE_PATTERN.search("\n".join(window)):
+                entries.append({
+                    "file": os.path.relpath(path, repo),
+                    "line": i + 1,
+                    "text": line.strip()[:200],
+                })
+    return entries
+
+def check_claims(repo, strict):
+    c = Check("f", "claims_discipline", WARN_DEFAULT if not strict else BLOCKING)
+    candidates = []
+    readme = os.path.join(repo, "README.md")
+    if os.path.isfile(readme):
+        candidates.append(readme)
+    docs_dir = os.path.join(repo, "docs")
+    if os.path.isdir(docs_dir):
+        for root, _dirs, files in os.walk(docs_dir):
+            for f in files:
+                if f.lower().endswith(".md"):
+                    candidates.append(os.path.join(root, f))
+
+    if not candidates:
+        c.status = "N/A"
+        c.add("no README.md or docs/ found to scan for performance claims")
+        return c
+
+    unverified = []
+    for path in candidates:
+        unverified.extend(scan_claims_in_file(repo, path))
+
+    c.evidence.append(f"scanned {len(candidates)} file(s) for performance-claim shapes (Nx, N%, faster, speedup)")
+    if unverified:
+        c.status = "FAIL" if strict else "WARN"
+        for u in unverified:
+            c.add(f"UNVERIFIED-CLAIM {u['file']}:{u['line']}: {u['text']}")
+    else:
+        c.status = "PASS"
+        c.add("every performance-claim-shaped line has a sibling evidence pointer nearby")
+    c.unverified_claims = unverified
+    return c
+
+
+# ---------------------------------------------------------------------------
+# Check (g): Arc Block on recent commits touching src/ or Cargo.toml
+# ---------------------------------------------------------------------------
+
+def check_arc_block(repo, n_commits, strict):
+    c = Check("g", "arc_block", WARN_DEFAULT if not strict else BLOCKING)
+    # .git is a directory in a normal checkout but a *file* (gitdir pointer) inside a
+    # git worktree — os.path.isdir() alone misclassifies every worktree as "not a repo".
+    if not os.path.exists(os.path.join(repo, ".git")):
+        c.status = "N/A"
+        c.add("not a git repository (no .git) — Arc Block check requires commit history")
+        return c
+
+    try:
+        proc = subprocess.run(
+            ["git", "log", f"-n{n_commits}", "--pretty=%H", "--", "src", "Cargo.toml"],
+            cwd=repo, capture_output=True, text=True, timeout=30,
+        )
+    except (subprocess.TimeoutExpired, OSError) as e:
+        c.status = "N/A"
+        c.add(f"git log failed: {e}")
+        return c
+
+    shas = [s for s in proc.stdout.splitlines() if s.strip()]
+    if not shas:
+        c.status = "N/A"
+        c.add(f"no commits in the last {n_commits} touching src/ or Cargo.toml")
+        return c
+
+    missing = []
+    for sha in shas:
+        msg_proc = subprocess.run(
+            ["git", "log", "-1", "--pretty=%B", sha], cwd=repo, capture_output=True, text=True, timeout=10,
+        )
+        msg = msg_proc.stdout
+        has_scope = bool(re.search(r"^SCOPE:", msg, re.M))
+        has_register = bool(re.search(r"^REGISTER:", msg, re.M))
+        has_gate = bool(re.search(r"^GATE:", msg, re.M))
+        if not (has_scope and has_register and has_gate):
+            lack = [n for n, v in (("SCOPE:", has_scope), ("REGISTER:", has_register), ("GATE:", has_gate)) if not v]
+            missing.append(f"{sha[:10]}: missing {', '.join(lack)}")
+
+    c.evidence.append(f"checked {len(shas)} commit(s) touching src/ or Cargo.toml (window={n_commits})")
+    if missing:
+        c.status = "FAIL" if strict else "WARN"
+        for m in missing:
+            c.add(f"ARC-BLOCK-MISSING {m}")
+    else:
+        c.status = "PASS"
+        c.add("all scanned commits touching src/ or Cargo.toml carry SCOPE:/REGISTER:/GATE:")
+    return c
+
+
+# ---------------------------------------------------------------------------
+# CLI / orchestration
+# ---------------------------------------------------------------------------
+
+def main():
+    ap = argparse.ArgumentParser(prog="webfold-governance-check")
+    ap.add_argument("--repo", default=".", help="target repo root (default: cwd)")
+    ap.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    ap.add_argument("--tool-name", default=None, help="override tools/<name> auto-detection")
+    ap.add_argument("--src-dir", default="src", help="source tree to perimeter-audit (default: src)")
+    ap.add_argument("--src-ext", default=".rs", help="source file extension to audit (default: .rs)")
+    ap.add_argument("--file-length-limit", type=int, default=1500)
+    ap.add_argument("--dir-fanout-limit", type=int, default=12)
+    ap.add_argument("--arc-commits", type=int, default=20, help="commit window for Arc Block check")
+    ap.add_argument("--lake-timeout", type=int, default=300, help="seconds before lake build is treated as a failure")
+    ap.add_argument("--strict", action="store_true", help="escalate both claims and Arc Block warn-checks to hard failures")
+    ap.add_argument("--strict-claims", action="store_true")
+    ap.add_argument("--strict-arc", action="store_true")
+    ap.add_argument("--skip-agents", action="store_true")
+    ap.add_argument("--skip-proof", action="store_true")
+    ap.add_argument("--skip-check-sh", action="store_true")
+    ap.add_argument("--skip-controls-sh", action="store_true")
+    ap.add_argument("--skip-perimeter", action="store_true")
+    ap.add_argument("--skip-claims", action="store_true")
+    ap.add_argument("--skip-arc", action="store_true")
+    args = ap.parse_args()
+
+    repo = os.path.abspath(args.repo)
+    strict_claims = args.strict or args.strict_claims
+    strict_arc = args.strict or args.strict_arc
+
+    checks = []
+
+    def run(flag_skip, fn, id_, name, mode):
+        if flag_skip:
+            c = Check(id_, name, mode)
+            c.status = "SKIP"
+            c.add("skipped via flag")
+            checks.append(c)
+        else:
+            checks.append(fn())
+
+    run(args.skip_agents, lambda: check_agents_dod(repo), "a", "agents_dod", BLOCKING)
+    run(args.skip_proof, lambda: check_proof(repo, args.lake_timeout), "b", "formal_verification", BLOCKING)
+    run(args.skip_check_sh, lambda: check_check_sh(repo, args.tool_name), "c", "check_sh_gate", BLOCKING)
+    run(args.skip_controls_sh, lambda: check_controls_sh(repo, args.tool_name), "d", "negative_mutation_controls", BLOCKING)
+    run(args.skip_perimeter, lambda: check_perimeter(repo, args.src_dir, args.src_ext, args.file_length_limit, args.dir_fanout_limit), "e", "perimeter_audit", BLOCKING)
+    run(args.skip_claims, lambda: check_claims(repo, strict_claims), "f", "claims_discipline", WARN_DEFAULT)
+    run(args.skip_arc, lambda: check_arc_block(repo, args.arc_commits, strict_arc), "g", "arc_block", WARN_DEFAULT)
+
+    failing = [c for c in checks if c.fails_build()]
+    exit_code = 1 if failing else 0
+
+    if args.json:
+        out = {
+            "repo": repo,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "checks": [c.to_dict() for c in checks],
+            "exit_code": exit_code,
+        }
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"=== webfold-governance-check: {repo} ===")
+        for c in checks:
+            marker = {"PASS": "PASS", "FAIL": "FAIL", "WARN": "WARN", "SKIP": "SKIP", "N/A": "N/A "}[c.status]
+            print(f"[{c.id}] {c.name:<28} {marker}")
+            for d in c.details:
+                print(f"      - {d}")
+        blocking_total = sum(1 for c in checks if c.mode == BLOCKING)
+        blocking_pass = sum(1 for c in checks if c.mode == BLOCKING and c.status in ("PASS", "N/A", "SKIP"))
+        print(f"--- blocking checks: {blocking_pass}/{blocking_total} ---")
+        if failing:
+            print(f"RESULT: FAIL ({len(failing)} check(s) failing) — exit 1")
+        else:
+            print("RESULT: PASS — exit 0")
+
+    sys.exit(exit_code)
+
+if __name__ == "__main__":
+    main()
+PYEOF

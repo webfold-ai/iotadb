@@ -1,0 +1,23 @@
+{
+ "_comment": "Every failed or blocked run gets an entry: what was attempted, the exact error, and the next action. A missing entry + a missing result is how the audit catches silently-skipped work.",
+ "entries": [
+  {
+   "id": "FL-001",
+   "date": "2026-09-29",
+   "peer": "victoriametrics",
+   "what": "first run: queries returned 0 groups",
+   "cause": "instant queries evaluated at wall-clock now; fixture timestamps are a fixed 2024 epoch",
+   "fix": "pin time=<fixture-end> on all instant queries",
+   "class": "methodology bug (harness, not peer)"
+  },
+  {
+   "id": "FL-002",
+   "date": "2026-09-29",
+   "peer": "victoriametrics",
+   "what": "queries still 0 groups after time pin",
+   "cause": "import-204 is NOT query-visible: in-memory parts flush on a tick (default 5s) and instant-query index propagation lags further",
+   "fix": "-inmemoryDataFlushInterval=200ms + bounded visibility polls; delays recorded as first-class results (ack_visibility_delay_s, instant_query_visibility_delay_s)",
+   "class": "C3/R1 FINDING (peer characteristic): VM ACK boundary != query-visible boundary; measured 1.9s series-visible, 54.5s instant-query-visible (variance run-to-run 3s..54s) \u2014 sangdb's Log ACK is per-record and synchronous-visible by comparison"
+  }
+ ]
+}
