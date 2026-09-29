@@ -1,32 +1,42 @@
-# sangdb-bench competitive peers — Quickwit & VictoriaMetrics
+# sangdb-bench competitive peers — Quickwit, VictoriaMetrics, OpenFGA, Lakekeeper
 
-Peer comparisons + parity contracts for sangdb's **log/metrics store faces**: the
-posting face (BM25/`WHERE` scan — the lifted meilisearch/es) vs **Quickwit**, and the
-column face (incremental+exact GROUP BY) vs **VictoriaMetrics**, over the
-log-search and metrics-aggregation workloads that the observability plane
-(`webfold-api/docs/PLATFORM-PLANE.md` §2) assigns to sangdb.
+Peer comparisons + parity contracts for four of sangdb's **five faces** (`src/lib.rs`'s
+"row/column/posting/vector/edge" table): the posting face (BM25/`WHERE` scan — the lifted
+meilisearch/es) vs **Quickwit**, the column face (incremental+exact GROUP BY) vs
+**VictoriaMetrics**, the edge face (Zanzibar-compatible ReBAC) vs **OpenFGA**, and — as a
+capability-gap reference, not a parity check — the lakehouse-catalog operation Lakekeeper
+provides and sangdb does not yet implement.
 
 Pattern, contract, and governance are copied from `webfold-bench/bench/competitive/`
 (same authors, same rules). The DoD standard lives at `governance/STANDARD.md`;
 `governance/bin/webfold-governance-check` enforces it.
 
-## Why these two peers
+## Why these four peers
 
-The platform-plane decision (2026-09-29) made sangdb the v1 telemetry store and named
-Quickwit (logs) + VictoriaMetrics (metrics) as the **escalation paths with triggers**.
-That decision is only as good as the measurements behind it — these peers exist to
-produce the numbers the escalation triggers need, and to pin the wire contracts
-sangdb must speak so the swap, if it ever happens, is a config act.
+Two different sourcing rules, stated per-peer in `TECHNOLOGIES.md`:
+
+- **Quickwit + VictoriaMetrics**: the platform-plane decision (2026-09-29) made sangdb
+  the v1 telemetry store and named these as the **escalation paths with triggers**. These
+  peers produce the numbers the escalation triggers need, and pin the wire contracts
+  sangdb must speak so the swap, if it ever happens, is a config act.
+- **OpenFGA + Lakekeeper**: not chosen from alternatives — both are **already-adopted
+  dependencies** in this stack. `lakehouse-deploy/TENANCY.md` runs Lakekeeper as the
+  Iceberg REST catalog, and Lakekeeper's own authz backend is OpenFGA. Pinning their wire
+  behavior here is prep for the day a native sangdb face might replace either; for
+  Lakekeeper specifically, that face doesn't exist yet (CONTRACTS.md C5), so this is a
+  documented gap, not a measured parity claim.
 
 ## Layout
 
 | path | what it covers |
 |---|---|
-| `CONTRACTS.md` | the two parity contracts (log-search wire, metrics wire) + the robustness contract |
-| `TECHNOLOGIES.md` | peer technology map (Quickwit, VictoriaMetrics; rejected peers: Loki/OpenObserve — AGPL) |
+| `CONTRACTS.md` | five contracts (log-search, metrics, authz-check, catalog-ops-reference) + the shared robustness contract |
+| `TECHNOLOGIES.md` | peer technology map (Quickwit, VictoriaMetrics, OpenFGA, Lakekeeper; rejected peers, per-peer) |
 | `upstreams.json` | pinned upstream revisions + container digests |
 | `quickwit/` | Quickwit peer adapter: ingest + search workloads, REPORT skeleton |
 | `victoriametrics/` | VictoriaMetrics peer adapter: remote-write + query workloads |
+| `openfga/` | OpenFGA peer adapter: tuple-write + Check/ListObjects workloads (`model.json` is the authorization model) |
+| `lakekeeper/` | Lakekeeper peer adapter: `docker-compose.yml` (postgres + S3 + catalog + migrate — heavier than a single `docker run`, see its own comment) + namespace/table/commit workload |
 | `contract_checks/` | wire-conformance scripts (runnable against sangdb endpoints once the wire adapters land) |
 | `robustness/` | failure-tolerance tests: SIGKILL recovery, malformed-input poison handling, storage pressure |
 | `capabilities/` | capability probe matrix (what each system can/cannot do — qualitative lane) |
@@ -57,6 +67,13 @@ not built** (tracked in `RECORDING-STATUS.md`); until they land, `contract_check
 scripts run in `--peer-only` mode to capture the reference wire behavior, and sangdb
 numbers are native-face numbers. No claim in RESULTS.md may call parity "wire-level"
 until `contract_checks/` passes both sides.
+
+C4 (OpenFGA) has a **different-shaped** gap from C1/C2: sangdb's own edge-face API
+(`Check`/`Write`/`LookupResources`) already exists in `src/client.rs` — what's missing is
+a compiled `sang` binary in the harness environment, not a missing native face. C5
+(Lakekeeper) has no gap to close at all in the C1/C2/C4 sense: there is no native catalog
+face, so C5 records peer-only measured behavior and says so explicitly — it will never
+say "wire-level" or "native-vs-peer" until a native face exists to compare against.
 
 ## Formal verification (DoD Pillar 3)
 

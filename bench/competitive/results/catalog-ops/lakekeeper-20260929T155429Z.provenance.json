@@ -1,0 +1,5 @@
+{
+ "git_sha": "a2a3936ce4a427cba18eb8aca1aded240ea4d64c",
+ "peer_image": "pinned-image:quay.io/lakekeeper/catalog:v0.13.6",
+ "method": "docker compose: postgres 17 + localstack:3.0 S3 + lakekeeper v0.13.6"
+}

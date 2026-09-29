@@ -1,0 +1,18 @@
+{
+ "peer": "quickwit",
+ "fixture_lines": 100000,
+ "fixture_sha256": "0ac20f5407954e822f758a39b193eaa1d3d4184b5264ce2ee007f3c69c94c2ff",
+ "workload": "C1 log-search",
+ "queries": {
+  "level:error": {
+   "num_hits": "ERR"
+  },
+  "level:error AND service:billing": {
+   "num_hits": "ERR"
+  },
+  "service:webfold AND level:warn": {
+   "num_hits": "ERR"
+  }
+ },
+ "_status": "MEASURED-PEER (sangdb side pending wire adapter \u2014 native face numbers go in sibling files)"
+}

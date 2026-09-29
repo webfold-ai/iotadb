@@ -1,4 +1,4 @@
-# Results — telemetry peers
+# Results — competitive peers
 
 **Methodology**: same-box docker, pinned images (upstreams.json), deterministic fixtures
 (seed 42, sha256 in every raw file + `.provenance.json` pairing). States per CONTRACTS.md:
@@ -20,13 +20,58 @@ durability/visibility difference CONTRACTS.md C3 predicted between throughput-de
 ingestion and sangdb's per-record Log. The sangdb-side measurement of the same fixture
 (ACK→visible, expected ~0) is the comparison that matters — pending.
 
-## C1 — log search (posting face ↔ Quickwit)
+## C1 — log search (posting face ↔ Quickwit 0.8.2)
 
-UNMEASURED — Quickwit adapter script ready (`quickwit/run.sh`), first run pending.
-Vendor claims on file: QW-1/2/3 (`ADVERTISED-BENCHMARKS.md`) — all qualified *on cloud storage*;
-the honest check is the Wasabi-backed variant, not local filesystem.
+Raw: `results/log-search/quickwit-20260929T160711Z.json` (+ provenance). 100k-line fixture,
+sha256 `0ac20f54…`.
+
+| Workload (CONTRACTS.md C1) | sangdb posting face | Quickwit 0.8.2 (same-box) | Notes |
+|---|---|---|---|
+| Ingest 100k lines | **UNMEASURED** | 0.274s+0.319s wall (3 chunks ≤8MB) | chunk limit = ingest API's ~10.5MB content_length_limit |
+| `level:error` count (expected 4000 = 4%) | **UNMEASURED** | **4000** ✓ exact | generator split 88/8/4 |
+| `level:error AND service:billing` (expected 500) | **UNMEASURED** | **500** ✓ exact | |
+| `service:webfold AND level:warn` (expected ~1000) | **UNMEASURED** | **983** ✓ | within one rand draw |
+| **ingest-ACK → searchable delay** | UNMEASURED (Log ACK = per-record synchronous) | **62.0s** (commit_timeout_s=60 default) | C3/R1 headline |
+| accept-then-fail behavior | never (poison-is-friction Law) | CONFIRMED: wrapper-form docs ACKed by ingest API, 100% rejected at doc mapper | C3/R2-adjacent peer finding, ledger FL-003 |
+
+Peer findings ledgered: FL-003 (accept-then-fail), FL-004 (62s commit boundary).
+Vendor claims QW-1/2/3 (fastest/sub-second **on cloud storage**) remain unchecked until the
+Wasabi-backed variant runs — local-filesystem numbers must NOT be printed against them.
+
+## C4 — authz check (edge face ↔ OpenFGA)
+
+| Claim/state | sangdb edge face | OpenFGA v1.15.0 (same-box) |
+|---|---|---|
+| Write 2,003 tuples | UNMEASURED (native harness needs a compiled `sang` binary — not a missing face, see CONTRACTS.md C4) | 1.442s wall (raw: `results/authz-check/openfga-20260929T154702Z.json`) |
+| Direct grant check (`needle_direct` → `needle_doc_direct`) | UNMEASURED | **allowed=true** ✓ (matches planted ground truth) |
+| Group-transitive check (`needle_indirect` → `needle_doc_group` via `needle_group`) | UNMEASURED | **allowed=true** ✓ |
+| Negative check (`needle_direct` → `needle_doc_group`) | UNMEASURED | **allowed=false** ✓ |
+| avg Check latency (3 calls) | UNMEASURED | 0.0945s (same-box docker overhead included; not a tight microbenchmark) |
+| ListObjects for `needle_indirect` | UNMEASURED | `["document:needle_doc_group"]` — correct set |
+
+**First finding (C4)**: all 3 planted checks (direct, one-hop group-transitive, negative)
+returned the expected boolean on the first real run — OpenFGA's userset-rewrite semantics
+for a `group:X#member` subject on a direct relation work exactly as documented. The gap
+to close for a real comparison is native, not wire: sangdb's own `Check`/`Write`/
+`objects_of` API (`src/client.rs`, `src/ontology/relationships.rs`) already exists; a
+`sang` binary just isn't built in this harness environment yet.
+
+## C5 — catalog-ops (Lakekeeper) — peer-only, not a parity claim
+
+| Claim/state | Lakekeeper v0.13.6 (same-box, postgres 17 + localstack S3) |
+|---|---|
+| Create 30 namespaces + 1 table each | 2.548s wall (raw: `results/catalog-ops/lakekeeper-20260929T155429Z.json`) |
+| load-table round-trip | **ok** ✓ |
+| R6 — stale optimistic-concurrency commit retry | **409 `CatalogCommitConflicts`** (exact match to the expected status; error body names the stale field: `expected: 2, found: 3`) |
+
+No sangdb column exists here on purpose — see CONTRACTS.md C5. This table exists so the
+gap is visible and dated, not silent.
 
 ## Peer measurement raw files
 
 - `results/metrics-agg/victoriametrics-20260929T153129Z.json` (+ `.provenance.json`: git sha,
   image digest ref, method) — 24h fixture, sha256 `ac5016e4…`
+- `results/authz-check/openfga-20260929T154702Z.json` (+ `.provenance.json`) — 2,003-tuple
+  fixture, sha256 `35bfa439…`
+- `results/catalog-ops/lakekeeper-20260929T155429Z.json` (+ `.provenance.json`) —
+  30-namespace fixture, sha256 `7097cfbd…`

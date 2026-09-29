@@ -12,6 +12,18 @@
     "image": "docker.io/victoriametrics/victoria-metrics:v1.102.0",
     "notes": "single-node is the honest peer for sangdb's single-writer faces; cluster VM is a different product class"
   },
+  "openfga": {
+    "repo": "https://github.com/openfga/openfga",
+    "version": "v1.15.0",
+    "image": "docker.io/openfga/openfga:v1.15.0",
+    "notes": "in-memory datastore-engine (default) — no external store needed for same-box runs; also the authz backend lakehouse-deploy's Lakekeeper itself uses (TENANCY.md), so this peer and the lakekeeper/ peer share one dependency"
+  },
+  "lakekeeper": {
+    "repo": "https://github.com/lakekeeper/lakekeeper",
+    "version": "v0.13.6",
+    "image": "quay.io/lakekeeper/catalog:v0.13.6",
+    "notes": "requires Postgres 17 + S3-compatible storage + a bootstrap/warehouse-create step before the Iceberg REST catalog API is usable — heavier than a single `docker run`, see lakekeeper/docker-compose.yml"
+  },
   "sangdb": {
     "repo": "https://github.com/webfold-ai/sangdb",
     "source": "local checkout ~/projects/sangdb-fix (path-dep), commit recorded per-run in provenance"

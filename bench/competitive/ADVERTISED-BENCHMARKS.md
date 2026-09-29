@@ -38,6 +38,28 @@ Methodology caveat to record with any VM comparison: the vendor links are self-p
 medium.com benchmarks by VM's author (valyala) with VM chosen methodology; our numbers are
 same-box, same-fixture, pinned-image — that's the only comparison RESULTS.md may print.
 
+## OpenFGA (`openfga/` — C4 authz-check peer)
+
+No concrete throughput/latency number was found on the main README (checked
+2026-09-29) — it describes itself as "high-performance and flexible" without a
+quantitative claim. Recorded as an honest absence, not a placeholder: OpenFGA's own
+docs point to independent bring-your-own-benchmark guidance rather than a headline
+number, unlike Quickwit/VictoriaMetrics.
+
+| # | Claim (verbatim/abridged) | Source | Workload that checks the analogue |
+|---|---|---|---|
+| OF-1 | "A high performance and flexible authorization/permission engine ... inspired by Google Zanzibar" | github.com/openfga/openfga README, top-of-file description | C4 full harness — "high performance" has no vendor number to check against; our same-box Check latency (`avg_check_wall_s`) is the only number on file for this claim |
+
+## Lakekeeper (`lakekeeper/` — C5 catalog-ops peer-only reference)
+
+No concrete throughput/latency number was found on the main README (checked
+2026-09-29) — it describes itself as "secure, fast and easy-to-use" without a
+quantitative claim.
+
+| # | Claim (verbatim/abridged) | Source | Workload that checks the analogue |
+|---|---|---|---|
+| LK-1 | "A secure, fast and easy-to-use Apache Iceberg REST Catalog" written in Rust | github.com/lakekeeper/lakekeeper README, top-of-file description | C5 — no vendor number to check; `namespace_and_table_create_wall_s` is the only same-box number on file, and per CONTRACTS.md C5 there is no sangdb comparison to place next to it |
+
 ## OpenObserve (`capabilities/` — measure-don't-operate peer)
 
 **AGPL-3.0 — excluded from the operate set** (observability-deploy's licence rule), included
