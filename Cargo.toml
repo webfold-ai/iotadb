@@ -8,6 +8,7 @@ members = [
     "crates/sangdb-bench-eval",
     "crates/sangdb-bench-analytical",
     "crates/sangdb-bench-bin",
+    "crates/sangdb-telemetry-wire",
 ]
 
 [workspace.package]

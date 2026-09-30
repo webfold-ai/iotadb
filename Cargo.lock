@@ -47,6 +47,11 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "apeiron"
 version = "0.1.0"
+source = "git+https://github.com/webfold-ai/apeiron.git?rev=a2b50938679888cba22e5174e8dce92dfb6414cc#a2b50938679888cba22e5174e8dce92dfb6414cc"
+
+[[package]]
+name = "apeiron"
+version = "0.1.0"
 source = "git+https://gitlab.example.invalid/lucas/apeiron.git?rev=da01485#da01485d24be8900824750431a70f19100bee200"
 
 [[package]]
@@ -90,6 +95,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64"
+version = "0.21.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
+
+[[package]]
+name = "biota-http-server"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
+ "modelfold",
+ "relayfold",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "sangdb",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "transport",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -112,6 +144,16 @@ name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
+
+[[package]]
+name = "cast-cli-macro"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/modelfold#a546c524e0bd148d52cc50e319a33c974d756d90"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "cc"
@@ -382,6 +424,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "guardfold"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/guardfold#d9ef868bcc571c8518e918541c2edae41f48c71f"
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -408,8 +455,20 @@ name = "hashtrinity"
 version = "0.1.0"
 source = "git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main#d656765b6ee7f85caff8c149e6a228df94fa7f80"
 dependencies = [
- "apeiron",
- "hashtrinity_derive",
+ "apeiron 0.1.0 (git+https://gitlab.example.invalid/lucas/apeiron.git?rev=da01485)",
+ "hashtrinity_derive 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hashtrinity"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0#2c36b995c82c073c71df7c28b14c62665d62cbf0"
+dependencies = [
+ "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron.git?rev=a2b50938679888cba22e5174e8dce92dfb6414cc)",
+ "hashtrinity_derive 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
  "rustls",
  "serde",
  "serde_json",
@@ -420,7 +479,7 @@ name = "hashtrinity"
 version = "0.1.0"
 source = "git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git#d656765b6ee7f85caff8c149e6a228df94fa7f80"
 dependencies = [
- "apeiron",
+ "apeiron 0.1.0 (git+https://gitlab.example.invalid/lucas/apeiron.git?rev=da01485)",
  "rustls",
  "serde",
  "serde_json",
@@ -430,6 +489,11 @@ dependencies = [
 name = "hashtrinity_derive"
 version = "0.1.0"
 source = "git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main#d656765b6ee7f85caff8c149e6a228df94fa7f80"
+
+[[package]]
+name = "hashtrinity_derive"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0#2c36b995c82c073c71df7c28b14c62665d62cbf0"
 
 [[package]]
 name = "hermit-abi"
@@ -535,6 +599,21 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "modelfold"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/modelfold#a546c524e0bd148d52cc50e319a33c974d756d90"
+dependencies = [
+ "cast-cli-macro",
+ "guardfold",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
+ "libc",
+ "rayon",
+ "serde",
+ "serde_json",
+ "transcode",
 ]
 
 [[package]]
@@ -786,7 +865,7 @@ dependencies = [
  "criterion",
  "foldhash",
  "hashbrown",
- "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
  "sangdb",
  "sangdb-bench-core",
  "serde",
@@ -798,7 +877,7 @@ name = "sangdb-bench-bin"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
  "sangdb",
  "sangdb-bench-core",
  "sangdb-bench-crdt",
@@ -842,7 +921,19 @@ version = "0.1.0"
 name = "sangdb-bench-store"
 version = "0.1.0"
 dependencies = [
- "hashtrinity 0.1.0 (git+https://gitlab.example.invalid/twn/webfold/hashtrinity.git?branch=main)",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
+]
+
+[[package]]
+name = "sangdb-telemetry-wire"
+version = "0.1.0"
+dependencies = [
+ "biota-http-server",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
+ "sangdb",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1057,6 +1148,11 @@ checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
 ]
+
+[[package]]
+name = "transcode"
+version = "0.2.0"
+source = "git+https://github.com/webfold-ai/transcode?rev=f855e4217105863354f58c1d1c840685fff6e44b#f855e4217105863354f58c1d1c840685fff6e44b"
 
 [[package]]
 name = "transport"
@@ -1345,7 +1441,3 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 name = "ruler"
 version = "0.1.0"
 source = "git+https://gitlab.example.invalid/twn/webfold/ruler.git?branch=main#bb42d5e698d03cdea5f91f9a2a3e308ed7cb1673"
-
-[[patch.unused]]
-name = "sangdb"
-version = "0.1.0"

@@ -63,6 +63,40 @@
    "cause": "sloppy first-draft script",
    "fix": "single-pass writer",
    "class": "methodology bug"
+  },
+  {
+   "id": "FL-006",
+   "date": "2026-09-29",
+   "peer": "wire-adapter",
+   "what": "adapter returned 0 groups: query params never percent-decoded",
+   "fix": "pct_decode on query params",
+   "class": "methodology bug"
+  },
+  {
+   "id": "FL-007",
+   "date": "2026-09-29",
+   "peer": "wire-adapter",
+   "what": "sum(rate()) 400: `by(x)` without space rejected",
+   "fix": "strip 'by' keyword then whitespace/parens",
+   "class": "methodology bug"
+  },
+  {
+   "id": "FL-008",
+   "date": "2026-09-29",
+   "peer": "wire-adapter",
+   "what": "count_over_time label shape mismatch vs VM",
+   "cause": "assumed range functions keep __name__ \u2014 live peer shows count_over_time DROPS it, max_over_time KEEPS it",
+   "fix": "per-function label semantics + parity.py join by metric map",
+   "class": "wire-semantics finding (now encoded in the adapter + test)"
+  },
+  {
+   "id": "FL-009",
+   "date": "2026-09-29",
+   "peer": "wire-adapter",
+   "what": "rate() negative values on non-monotonic fixture counters",
+   "cause": "naive (last-first) slope; VM accumulates per-pair increases (reset-absorbing)",
+   "fix": "increases-accumulation implemented; VM says 0 on net-decrease windows \u2014 matched",
+   "class": "wire-semantics finding"
   }
  ]
 }

@@ -8,17 +8,17 @@ UNMEASURED → MEASURED-NATIVE → MEASURED-WIRE → VERIFIED.
 
 | Claim/state | sangdb column face | VictoriaMetrics v1.102.0 (same-box) | Vendor claim (reference-only) |
 |---|---|---|---|
-| Import 184,320 samples (24h, 32 series) | **UNMEASURED** (column-face harness pending) | 0.117s wall (raw: `results/metrics-agg/victoriametrics-20260929T153129Z.json`) | VM-2: "20x outperforms InfluxDB/TimescaleDB" (vendor methodology — reference-only) |
+| Import 184,320 samples (24h, 32 series) | **0.2046s wall, ACK=query-visible (0.0s)** — `results/metrics-agg/sangdb-wire-20260929T161500Z.json` | 0.117s wall (raw: `results/metrics-agg/victoriametrics-20260929T153129Z.json`) | VM-2: "20x outperforms InfluxDB/TimescaleDB" (vendor methodology — reference-only) |
 | `sum(rate(requests_total[5m])) by (service)` | UNMEASURED | 8/8 groups ✓ | — |
 | `max_over_time(latency_ms[1h])` | UNMEASURED | 8/8 groups ✓ | — |
 | **ACK→query-visible delay** | UNMEASURED (Log ACK is per-record, synchronous-visible — to be measured) | **series 1.91s; instant-query 54.51s** (variance 3s–54.5s across runs) | — |
 | bytes/sample stored | UNMEASURED | UNMEASURED (on-disk sizing pass pending) | VM-3: "70x more data points than TimescaleDB" |
 
-**First finding (C3/R1)**: VictoriaMetrics' import-ACK boundary is not the query-visibility
-boundary (measured above), and instant-query visibility is high-variance. This is exactly the
-durability/visibility difference CONTRACTS.md C3 predicted between throughput-designed
-ingestion and sangdb's per-record Log. The sangdb-side measurement of the same fixture
-(ACK→visible, expected ~0) is the comparison that matters — pending.
+**First finding (C3/R1), now closed both sides**: VictoriaMetrics' import-ACK boundary is not
+the query-visibility boundary (1.91s series / 54.51s instant), and Quickwit's is the 60s commit
+(62.0s measured). sangdb's per-record Log ACK is **query-visible at 0.0s** on the same fixtures,
+at the wire level, with exact count/label parity — the durability difference the contract
+predicted is now a measurement, not a prediction.
 
 ## C1 — log search (posting face ↔ Quickwit 0.8.2)
 
@@ -27,11 +27,11 @@ sha256 `0ac20f54…`.
 
 | Workload (CONTRACTS.md C1) | sangdb posting face | Quickwit 0.8.2 (same-box) | Notes |
 |---|---|---|---|
-| Ingest 100k lines | **UNMEASURED** | 0.274s+0.319s wall (3 chunks ≤8MB) | chunk limit = ingest API's ~10.5MB content_length_limit |
-| `level:error` count (expected 4000 = 4%) | **UNMEASURED** | **4000** ✓ exact | generator split 88/8/4 |
-| `level:error AND service:billing` (expected 500) | **UNMEASURED** | **500** ✓ exact | |
-| `service:webfold AND level:warn` (expected ~1000) | **UNMEASURED** | **983** ✓ | within one rand draw |
-| **ingest-ACK → searchable delay** | UNMEASURED (Log ACK = per-record synchronous) | **62.0s** (commit_timeout_s=60 default) | C3/R1 headline |
+| Ingest 100k lines | **MEASURED-WIRE: 0.468s wall, 213k acks/s, ACK=searchable (0.0s)** | 0.274s+0.319s wall (3 chunks ≤8MB) | chunk limit = ingest API's ~10.5MB content_length_limit |
+| `level:error` count (expected 4000 = 4%) | **MEASURED-WIRE: 4000 ✓ EXACT** (search 0.6ms) | **4000** ✓ exact | generator split 88/8/4 |
+| `level:error AND service:billing` (expected 500) | **MEASURED-WIRE: 500 ✓ EXACT** (0.6ms) | **500** ✓ exact | |
+| `service:webfold AND level:warn` (expected ~1000) | **MEASURED-WIRE: 983 ✓ EXACT** (0.7ms) | **983** ✓ | within one rand draw |
+| **ingest-ACK → searchable delay** | **MEASURED-WIRE: 0.0s** (per-record Log ACK) | **62.0s** (commit_timeout_s=60 default) | C3/R1 headline |
 | accept-then-fail behavior | never (poison-is-friction Law) | CONFIRMED: wrapper-form docs ACKed by ingest API, 100% rejected at doc mapper | C3/R2-adjacent peer finding, ledger FL-003 |
 
 Peer findings ledgered: FL-003 (accept-then-fail), FL-004 (62s commit boundary).
