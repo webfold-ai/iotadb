@@ -1,18 +1,25 @@
 # Validation backlog — DoD pillars that are owed, not done
 
-1. **Lean theorem (Pillar 3), time-bucket fold**: for the column-face metrics
-   aggregation kernel, prove in `sanguine/proof/Runtime/SangDb` (or a sibling):
-   (a) scan is O(N) over records; (b) memory is O(distinct buckets ⊗ label-groups);
-   (c) the fold is exact — `fold(bucketize(records)) == naive_groupby(records)`
-   byte-exact after normalization. Until this lands, all C2 parity numbers stay
-   `MEASURED-NATIVE` and may not be upgraded to `VERIFIED`.
-2. **Wire adapters (Pillar 1, grounding)**: sangdb endpoints speaking Quickwit's
-   `POST /api/v1/{index}/search` and VM's `/api/v1/import/prometheus` +
-   `/api/v1/query` (line-protocol import; remote_write protobuf optional). Until
-   they exist, C1/C2 parity is native-vs-peer, and RESULTS must say so.
-3. **Provenance pairing**: every results/*.json must ship a sibling
-   .provenance.json — HARNESS-MAP.md §0.3 found tracks missing these elsewhere;
-   the check goes in `scripts/verify-provenance.py` so CI can gate it.
+1. **Lean theorem (Pillar 3), time-bucket fold** — **STATEMENT LANDED, BUILD PENDING**:
+   `sanguine/proof/Runtime/SangTelemetry.lean` (committed to sanguine main) states
+   `bucket_fold_order_free`, `bucket_fold_eq_naive`, and `bucket_fold_incremental` —
+   all riding `Substrate/Collapse`'s streaming law, no new machinery. Bounds stated
+   (O(N) scan, O(distinct buckets) memory, structural from the fold). **Blocked on**:
+   `lake build` in the proofs checkout (requires building the mathlib oleans — hours,
+   one command, not yet run). C2 numbers stay `MEASURED-WIRE` (not `VERIFIED`) until
+   that build passes with 0 axioms.
+2. **Wire adapters (Pillar 1, grounding)** — ✅ **CLOSED 2026-09-29**:
+   `crates/sangdb-telemetry-wire` (in this repo's workspace) speaks Quickwit's
+   `POST /api/v1/{index}/{ingest,search}` and VM's `/api/v1/import/prometheus` +
+   `/api/v1/query` over sangdb's posting/column/Log faces. Pinned query subset
+   implemented (AND-terms + needle full-text; max/count/rate-by/instant), 5/5 unit
+   tests. Both-sides contract measurement DONE: C1 counts exact (4000/500/983,
+   search 0.5–0.8ms, ACK=searchable 0.0s); C2 max/count EXACT (0.00e+00), rate
+   ≤6.01e-03 (documented 1e-2 tolerance). Promotion into sangdb proper = release
+   task, not a backlog item. remote_write protobuf remains optional.
+3. **Provenance pairing** — ✅ **CLOSED 2026-09-29**: `scripts/verify-provenance.py`
+   gates every raw result on a paired identity-carrying `.provenance.json`; current
+   corpus passes. CI hook = run it after any results write.
 4. **C4 native harness (Pillar 1, grounding)**: a compiled `sang` binary, run against
    `fixtures/authz_tuples.ndjson` via `EmbeddedSangDb`'s `sang db rel write|check`, to
    produce the sangdb-side numbers RESULTS.md's C4 table currently marks UNMEASURED.
