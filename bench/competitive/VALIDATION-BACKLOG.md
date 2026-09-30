@@ -1,13 +1,12 @@
 # Validation backlog — DoD pillars that are owed, not done
 
-1. **Lean theorem (Pillar 3), time-bucket fold** — **STATEMENT LANDED, BUILD PENDING**:
-   `sanguine/proof/Runtime/SangTelemetry.lean` (committed to sanguine main) states
-   `bucket_fold_order_free`, `bucket_fold_eq_naive`, and `bucket_fold_incremental` —
-   all riding `Substrate/Collapse`'s streaming law, no new machinery. Bounds stated
-   (O(N) scan, O(distinct buckets) memory, structural from the fold). **Blocked on**:
-   `lake build` in the proofs checkout (requires building the mathlib oleans — hours,
-   one command, not yet run). C2 numbers stay `MEASURED-WIRE` (not `VERIFIED`) until
-   that build passes with 0 axioms.
+1. **Lean theorem (Pillar 3), time-bucket fold** — ✅ **CLOSED 2026-09-30, VERIFIED**:
+   `sanguine/proof/Runtime/SangTelemetry.lean` (sanguine main @ the VERIFIED commit)
+   compiles clean against the built Substrate.Collapse oleans (mathlib dep chain,
+   2203 targets). Axiom check: `bucket_fold_eq_naive` depends on NO axioms;
+   `bucket_fold_order_free` [propext, Quot.sound]; `bucket_fold_incremental`
+   [propext]. No sorryAx. C2's metrics-aggregation kernel is exactly-proven vs the
+   naive group-by → the C2 row upgrades to `VERIFIED`.
 2. **Wire adapters (Pillar 1, grounding)** — ✅ **CLOSED 2026-09-29**:
    `crates/sangdb-telemetry-wire` (in this repo's workspace) speaks Quickwit's
    `POST /api/v1/{index}/{ingest,search}` and VM's `/api/v1/import/prometheus` +

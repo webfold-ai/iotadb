@@ -20,6 +20,13 @@ the query-visibility boundary (1.91s series / 54.51s instant), and Quickwit's is
 at the wire level, with exact count/label parity — the durability difference the contract
 predicted is now a measurement, not a prediction.
 
+**Pillar 3**: the aggregation kernel's exactness is Lean-proven
+(`sanguine/proof/Runtime/SangTelemetry.lean` — `bucket_fold_eq_naive`: no axioms;
+`bucket_fold_order_free`/`_incremental`: standard propext/Quot.sound only).
+`count_over_time`/`max_over_time` measured EXACT (0.00e+00) at the wire, matching the
+proof's promise; `rate`'s 6.01e-03 residual is the documented extrapolation-rule
+difference, bounded by the contract tolerance.
+
 ## C1 — log search (posting face ↔ Quickwit 0.8.2)
 
 Raw: `results/log-search/quickwit-20260929T160711Z.json` (+ provenance). 100k-line fixture,
