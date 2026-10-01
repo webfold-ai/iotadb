@@ -16,9 +16,11 @@ UNMEASURED → MEASURED-NATIVE → MEASURED-WIRE → VERIFIED.
 
 **First finding (C3/R1), now closed both sides**: VictoriaMetrics' import-ACK boundary is not
 the query-visibility boundary (1.91s series / 54.51s instant), and Quickwit's is the 60s commit
-(62.0s measured). sangdb's per-record Log ACK is **query-visible at 0.0s** on the same fixtures,
-at the wire level, with exact count/label parity — the durability difference the contract
-predicted is now a measurement, not a prediction.
+(62.0s measured). sangdb's boundary is the **per-batch Lorelake seal, completed before the ACK
+returns** — SIGKILL immediately after an ACK loses nothing (R1 PASS: 39,997 sealed lines
+replayed, error-hit count exact post-restart). The durability difference is now a measurement on
+the REAL store (Lorelake `append_indexed` + `seal_to_dir`/`load_from_dir`) — not the in-memory
+first cut, whose "durable" rows were retracted 2026-09-30 (FL-010).
 
 **Pillar 3**: the aggregation kernel's exactness is Lean-proven
 (`sanguine/proof/Runtime/SangTelemetry.lean` — `bucket_fold_eq_naive`: no axioms;
