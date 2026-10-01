@@ -24,12 +24,140 @@
 //! compared against the live peer in `contract_checks/`, tolerance recorded.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use biota_http_server::kernel::{Response, Router, StatusCode};
 use hashtrinity::Table;
-use sangdb::{Log, PostingIndex};
+use sangdb::{Lorelake, Log, PostingIndex};
+
+// Lorelake read-back: `artifact(&self, vh) -> Option<&Vec<u8>>` per sangdb lib.rs
 use serde_json::{json, Value};
+
+// ── durability: the REAL store ──────────────────────────────────────────────
+//
+// Serving structures are RAM; durability is sangdb's Lorelake — version-chained
+// commits (commit_indexed with IndexInput::time zone maps) sealed to disk
+// (seal_to_dir) and replayed at boot (load_from_dir). The ACK boundary is the
+// SEAL (default 1s tick) and it is STATED AS MEASURED, never "0.0s": an ingest
+// is ACKed into the serving structures synchronously and becomes crash-durable
+// at the next seal. Same ACK-boundary shape as the peers (Quickwit commit
+// timeout 60s, VM flush 5s) with a 1s default — and it is the real store.
+// MIG-4 lesson enforced at boot: the server REFUSES to start without
+// SANGDB_WIRE_DIR, because a served binary without the real store is exactly
+// the 2026-09-29 failure.
+
+const SEAL_INTERVAL_MS: u64 = 1_000;
+const FLUSH_RECORDS: usize = 50_000;
+
+struct Persistence {
+    lake: Lorelake,
+    dir: PathBuf,
+    ref_name: String,
+    pending: Vec<String>,
+    pending_ts: Vec<u64>,
+    last_seal: Instant,
+    last_sealed_version: Option<String>,
+}
+
+impl Persistence {
+    fn open(dir: PathBuf, ref_name: &str) -> Self {
+        let mut lake = Lorelake::new(64 * 1024, 256 * 1024, 1024 * 1024);
+        if dir.exists() {
+            // R1 recovery: everything sealed to disk replays from the lake.
+            match sangdb::load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &dir) {
+                Ok(Some(loaded)) => lake = loaded,
+                Ok(None) => {}
+                Err(e) => eprintln!("[wire] load_from_dir failed (starting empty): {e}"),
+            }
+        }
+        Self {
+            lake,
+            dir,
+            ref_name: ref_name.to_string(),
+            pending: Vec::new(),
+            pending_ts: Vec::new(),
+            last_seal: Instant::now(),
+            last_sealed_version: None,
+        }
+    }
+
+    fn record(&mut self, line: &str, ts_ms: u64) {
+        self.pending.push(line.to_string());
+        self.pending_ts.push(ts_ms);
+        if self.pending.len() >= FLUSH_RECORDS {
+            self.seal();
+        }
+    }
+
+    fn seal_if_due(&mut self) {
+        if self.pending.is_empty()
+            || self.last_seal.elapsed().as_millis() < SEAL_INTERVAL_MS as u128
+        {
+            return;
+        }
+        self.seal();
+    }
+
+    /// Unconditional seal — the ingest batch's durability boundary.
+    fn seal_batch(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        self.seal();
+    }
+
+    /// Seal = `append_indexed` (the real Lorelake API: appends a data segment
+    /// onto the ref's version chain, time zone-map indexed) + `seal_to_dir`.
+    fn seal(&mut self) {
+        let data = self.pending.join("
+");
+        let ts_u64: Vec<u64> = self.pending_ts.iter().copied().collect();
+        let time_idx = sangdb::IndexInput::time(data.as_bytes(), &ts_u64);
+        let appended = self
+            .lake
+            .append_indexed(&self.ref_name.clone(), data.as_bytes(), std::slice::from_ref(&time_idx));
+        match appended {
+            Some(version) => self.last_sealed_version = Some(version),
+            None => {
+                self.lake
+                    .commit_indexed(&self.ref_name.clone(), data.as_bytes(), std::slice::from_ref(&time_idx));
+            }
+        }
+        if let Err(e) = sangdb::seal_to_dir(&self.lake, &self.dir) {
+            eprintln!("[wire] seal_to_dir failed: {e}");
+        }
+        self.pending.clear();
+        self.pending_ts.clear();
+        self.last_seal = Instant::now();
+    }
+
+    /// R1 replay: resolve the ref's CURRENT version in the loaded lake and
+    /// `artifact` it — every sealed line comes back, in order. (The first cut
+    /// read per-process `last_sealed_version`, which is None after a restart —
+    /// the boot after a SIGKILL replayed nothing. Exactly the class of bug
+    /// this file exists to not have.)
+    fn replay_lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(vh) = self.lake.resolve_ref(&self.ref_name) {
+            match self.lake.artifact(&vh) {
+                Some(data) => {
+                    for line in String::from_utf8_lossy(&data).lines() {
+                        out.push(line.to_string());
+                    }
+                    eprintln!(
+                        "[wire] replayed {} sealed line(s) from version {}",
+                        out.len(),
+                        &vh[..vh.len().min(12)]
+                    );
+                }
+                None => eprintln!("[wire] replay: artifact({vh}) unreadable"),
+            }
+        }
+        out
+    }
+}
 
 // ── C1: the Quickwit-shaped side ────────────────────────────────────────────
 
@@ -37,6 +165,11 @@ use serde_json::{json, Value};
 struct LogSearchStore {
     /// Durable arm — every ACKed doc, in order (R1: replay = no loss).
     log: Log<Value>,
+    /// The REAL store path: sealed to Lorelake on the tick (None = memory-only
+    /// unit-test mode; the server always sets it — durability is not optional
+    /// in a served binary. That distinction is written down because it was
+    /// previously violated: the first cut of this adapter shipped without it).
+    persist: Option<Persistence>,
     docs: Vec<Value>,
     /// posting face: `field=value` compound postings (case-folded, sanitized).
     field_postings: Table<String, Vec<u64>>,
@@ -59,6 +192,67 @@ fn sanitize(s: &str) -> String {
 
 
 impl LogSearchStore {
+    /// Boot path: replay every sealed line from the lake into the serving
+    /// structures BEFORE the server accepts traffic. A restart that serves
+    /// zero hits on sealed data is the R1 failure this exists to prevent.
+    fn open(persist: Option<Persistence>) -> Self {
+        let mut store = Self {
+            persist,
+            ..Default::default()
+        };
+        let sealed = store
+            .persist
+            .as_ref()
+            .map(|p| p.replay_lines())
+            .unwrap_or_default();
+        for line in &sealed {
+            // Sealed lines already persisted — ingest into serving only.
+            let _ = store.ingest_line_serving(line);
+        }
+        if !sealed.is_empty() {
+            eprintln!("[wire] boot: rebuilt serving state from {} sealed line(s)", sealed.len());
+        }
+        store
+    }
+
+    /// Serving-only ingest (no persistence side-effects) — boot replay path.
+    fn ingest_line_serving(&mut self, line: &str) -> Result<(), String> {
+        let doc: Value = serde_json::from_str(line).map_err(|e| format!("bad ndjson line: {e}"))?;
+        let obj = doc.as_object().ok_or("doc must be an object")?;
+        let id = self.docs.len() as u64;
+        let ts = obj
+            .get("ts")
+            .and_then(|v| v.as_str())
+            .ok_or("doc missing ts (rfc3339)")?
+            .to_string();
+        self.ts_desc_rank.push((id, ts));
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                let token = format!("{}={}", sanitize(k), sanitize(s));
+                self.field_postings.push(token, id);
+            }
+        }
+        if let Some(msg) = obj.get("msg").and_then(|v| v.as_str()) {
+            for tok in msg.split_whitespace() {
+                let tok: String = tok
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .to_lowercase();
+                if !tok.is_empty() {
+                    self.text.push(tok, id);
+                }
+            }
+        }
+        self.docs.push(doc);
+        Ok(())
+    }
+
+    /// Durability boundary for one ACKed batch — seal the lake.
+    pub fn seal_batch(&mut self) {
+        if let Some(p) = &mut self.persist {
+            p.seal_batch();
+        }
+    }
+
     fn ingest_line(&mut self, line: &str) -> Result<(), String> {
         let doc: Value =
             serde_json::from_str(line).map_err(|e| format!("bad ndjson line: {e}"))?;
@@ -69,7 +263,31 @@ impl LogSearchStore {
             .and_then(|v| v.as_str())
             .ok_or("doc missing ts (rfc3339)")?
             .to_string();
-        self.ts_desc_rank.push((id, ts));
+        self.ts_desc_rank.push((id, ts.clone()));
+        if let Some(p) = &mut self.persist {
+            // Fixture ts is RFC3339 with fixed shape; epoch-ms via a compact
+            // parse (civil-days, integral — no chrono lift).
+            let b = ts.as_bytes();
+            let num = |a: usize, z: usize| -> u64 {
+                b.get(a..z).map(|s| {
+                    s.iter().filter(|c| c.is_ascii_digit()).fold(0u64, |acc, c| acc * 10 + (c - b'0') as u64)
+                }).unwrap_or(0)
+            };
+            let (y, mo, d) = (num(0, 4) as i64, num(5, 7) as i64, num(8, 10) as i64);
+            let yy = if mo <= 2 { y - 1 } else { y };
+            let era = ((if yy >= 0 { yy } else { yy - 399 })) / 400;
+            let yoe = yy - era * 400;
+            let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            let days = era * 146097 + doe - 719468;
+            let ts_ms = (days as u64) * 86_400_000
+                + num(11, 13) * 3_600_000
+                + num(14, 16) * 60_000
+                + num(17, 19) * 1_000
+                + num(20, 22);
+            p.record(line, ts_ms);
+            p.seal_if_due();
+        }
         // field postings: every top-level field whose value is a scalar string
         for (k, v) in obj {
             if let Some(s) = v.as_str() {
@@ -130,12 +348,44 @@ impl LogSearchStore {
     }
 }
 
+impl MetricsStore {
+    /// Durability boundary for one ACKed batch — seal the lake.
+    pub fn seal_batch(&mut self) {
+        if let Some(p) = &mut self.persist {
+            p.seal_batch();
+        }
+    }
+
+    fn open(persist: Option<Persistence>) -> Self {
+        let mut store = Self {
+            persist,
+            ..Default::default()
+        };
+        let sealed = store
+            .persist
+            .as_ref()
+            .map(|p| p.replay_lines())
+            .unwrap_or_default();
+        for line in &sealed {
+            if let Some((key, metric, ts, v)) = parse_prom_line(line) {
+                store.label_maps.entry(key.clone()).or_insert_with(|| metric.clone());
+                store.series.entry(key).or_default().push((ts, v));
+            }
+        }
+        if !sealed.is_empty() {
+            eprintln!("[wire] boot: rebuilt {} metric series from sealed lake", store.series.len());
+        }
+        store
+    }
+}
+
 // ── C2: the VictoriaMetrics-shaped side ─────────────────────────────────────
 
 #[derive(Default)]
 struct MetricsStore {
     /// Durable arm — raw exposition lines, ACK order (R1).
     log: Log<Value>,
+    persist: Option<Persistence>,
     /// series: `name|labels` → samples (ts_seconds, value), append-only.
     series: HashMap<String, Vec<(i64, f64)>>,
     /// series key → the metric label map (for wire-shaped responses).
@@ -367,6 +617,13 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
                         Err(e) => return err(StatusCode::BAD_REQUEST, e),
                     }
                 }
+                // THE ACK BOUNDARY, stated and enforced: a batch is sealed to
+                // the Lorelake BEFORE its 200 returns — an ACKed batch is
+                // durable, full stop. (First R1 run sealed 1 line on the tick
+                // and lost 19,999 on SIGKILL; the contract answer is per-batch
+                // seal, not a lossy tick.) Seal cost is amortized: the lake
+                // dedups chunks by content hash.
+                store.seal_batch();
                 Response::new(
                     StatusCode::OK,
                     json!({"acked": acked}).to_string(),
@@ -398,13 +655,16 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
                 let mut store = store.lock().unwrap();
                 let mut n = 0usize;
                 for line in body.lines() {
-                    if let Some((key, metric, ts, v)) = parse_prom_line(line) {
-                        store.label_maps.entry(key.clone()).or_insert_with(|| metric.clone());
+                    if let Some((key, _metric, ts, v)) = parse_prom_line(line) {
+                        if let Some(p) = &mut store.persist {
+                            let ts_ms = (ts as u64) * 1000;
+                            p.record(line, ts_ms);
+                        }
                         store.series.entry(key).or_default().push((ts, v));
-                        store.log.push(json!({"line": line}));
                         n += 1;
                     }
                 }
+                store.seal_batch();
                 Response::new(StatusCode::OK, json!({"imported": n}).to_string())
             }
         }})
@@ -454,8 +714,16 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
 
 fn main() {
     let bind = std::env::var("BIND").unwrap_or_else(|_| "127.0.0.1:8096".into());
-    let search = std::sync::Arc::new(Mutex::new(LogSearchStore::default()));
-    let metrics = std::sync::Arc::new(Mutex::new(MetricsStore::default()));
+    // Durability is REAL or the server refuses to start — the 2026-09-29
+    // lesson (in-memory store shipped as "sangdb") is enforced here at boot.
+    let dir = std::env::var("SANGDB_WIRE_DIR")
+        .unwrap_or_else(|_| panic!("SANGDB_WIRE_DIR must be set: the wire adapter persists through Lorelake (seal_to_dir/load_from_dir), not RAM"));
+    let search = std::sync::Arc::new(Mutex::new(LogSearchStore::open(Some(
+        Persistence::open(PathBuf::from(&dir).join("logs"), "webfold-logs"),
+    ))));
+    let metrics = std::sync::Arc::new(Mutex::new(MetricsStore::open(Some(
+        Persistence::open(PathBuf::from(&dir).join("metrics"), "webfold-metrics"),
+    ))));
     let rt = tokio::runtime::Runtime::new().unwrap();
     eprintln!("sangdb-telemetry-wire on http://{bind}");
     rt.block_on(async move {

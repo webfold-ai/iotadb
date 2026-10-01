@@ -1,0 +1,43 @@
+# sangdb-bench — agent rules
+
+This repo benchmarks **sangdb, the real store**. Read this before writing a line.
+
+## THE rule (violated 2026-09-29 — do not repeat it)
+
+**You do not hand-wire storage.** Not a `HashMap<String, Vec<T>>`, not a `Vec<Value>` behind a
+Mutex, not "a small in-memory store for now". sangdb IS the store:
+
+| need | sangdb face / API | entry point (`sangdb` lib.rs) |
+|---|---|---|
+| KV / row | row face, `Table<K,V>` (`K: Eq + Coord`) | top of lib.rs, faces map |
+| GROUP BY / metrics aggregation | **column** face — `fold_group`, `group_sum` (51–517× vs DuckDB, measured) | lib.rs `// ── column · foldKey` |
+| full-text / log search | **posting** face — `PostingIndex::build/search/search_prefix` (4× vs regex, measured) | lib.rs `// ── posting · membership` |
+| ANN | **vector** face — `lsh::LshIndex` | `src/lsh.rs` |
+| ACL / authz | **edge** face — RelGraph | `src/ontology/` |
+| durable versioned storage | **Lorelake** — `commit_indexed` / `append_indexed` / `artifact` / `seal_to_dir` / `load_from_dir` | lib.rs `pub struct Lorelake` |
+| streaming / append-only | `Log<T>` (+ `sangdb::otlp` decode arm, poison-is-friction Law) | lib.rs `pub struct Log` |
+
+This is `rust-implementation-spec.md` **MIG-4** ("new storage MUST live in sangdb/lorelake —
+a new shell is a new prison") and **MIG-1** ("zero std maps", the Clippy denylist). A
+`HashMap`-as-database in a server is a violation, not a prototype.
+
+## Wire adapters (`crates/sangdb-telemetry-wire`)
+
+The Quickwit/VM wire adapters MUST embed the real store: serving structures may be in-RAM
+(caches over the substrate), but durability goes through `Lorelake`
+(`commit_indexed` + `seal_to_dir` on a tick, `load_from_dir` at boot). Durability claims
+require a **SIGKILL test through the real store** — a claim measured against an in-memory
+HashMap is false and will be corrected publicly (it was, 2026-09-29, RESULTS.md).
+
+## DoD
+
+`governance/STANDARD.md` (five pillars, aeneas/lean for algebraic kernels,
+`governance/bin/webfold-governance-check` enforces). Claims: `MEASURED-*` needs a dated raw
+file + paired `.provenance.json`; `VERIFIED` needs the Lean theorem. No claim upgrades by
+editing prose.
+
+## Peer benchmarks
+
+`bench/competitive/` — CONTRACTS.md is the comparison boundary; `ADVERTISED-BENCHMARKS.md`
+holds vendor claims (reference-only, never our numbers); FAILURE-LEDGER.json records every
+failed run.
