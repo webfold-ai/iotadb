@@ -36,5 +36,22 @@ sangsec = { git = "https://gitlab.example.invalid/twn/webfold/sangsec.git", bran
 # deployment-time option; the screen's deterministic layer does not need it.
 pii-core = { git = "https://github.com/sanguinehost/pii-svc.git", package = "pii-core", default-features = false }
 
+# Webfold agent-observability substrate (Phase 6.1 + 6.4):
+# aim-core provides the canonical webfold.agent_usage.v1 wire shape;
+# the audit module accepts and emits that shape.
+aim-core = { path = "/home/user/projects/crates/aim-core" }
+
 # Local one-shot fused-retrieval CLI for coding agents (add/retrieve/stats, JSONL-persisted).
 
+[features]
+default = []
+# ClickHouse HTTP insert path. Without this feature, ClickHouseSink
+# buffers rows in-memory and exposes `drain()` for the caller to
+# flush themselves (suitable for tests + the audit_collector process
+# that ships to ClickHouse via the existing pipeline). With the
+# feature, `flush_to(endpoint, table)` is enabled.
+clickhouse = ["dep:reqwest"]
+
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+
+[dev-dependencies]

@@ -23,6 +23,13 @@ pub mod session_log;
 pub mod spanscore;
 pub mod usage_rollup;
 
+// Webfold agent-observability substrate (Phase 6.1 + 6.4):
+// webfold.agent_usage.v1 audit store + the eight quadrant metrics.
+// memoryfold is the canonical sink for agent-usage rows emitted by
+// conduit / webfold-mcp-sdk / aim-broker; the quadrant metrics are
+// derived from the audit store's count coordinates.
+pub mod audit;
+
 /// Per-entity posting tail walked during ingest candidate admission. Postings append in record
 /// order, so the tail is the most recent assertion of the subject — the mem0 update target.
 /// The cap bounds each write to O(entities × tail).
