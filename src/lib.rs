@@ -30,6 +30,11 @@ pub mod usage_rollup;
 // derived from the audit store's count coordinates.
 pub mod audit;
 
+// Webfold PageIndex adoption (Slice 1 of swot-pageindex.md):
+// PageIndex's worst-case-search-cost laws for hierarchical tree
+// indices. Pure Rust; fold-native; no LLM call.
+pub mod tree_optimize;
+
 /// Per-entity posting tail walked during ingest candidate admission. Postings append in record
 /// order, so the tail is the most recent assertion of the subject — the mem0 update target.
 /// The cap bounds each write to O(entities × tail).
@@ -99,6 +104,11 @@ pub struct MemoryRecord {
     pub gold: bool,
     /// Fixed entity lift: capitalized or numeric tokens.
     pub entities: Vec<String>,
+    /// Raw, unredacted source text. PageIndex §"Lossless fallback":
+    /// the retriever returns either the lift (`text` + `entities`)
+    /// or the raw (this field) depending on the score margin.
+    /// `None` when the loader doesn't preserve the raw form.
+    raw_payload: Option<String>,
     tokens: Vec<String>,
 }
 
@@ -121,9 +131,49 @@ impl MemoryRecord {
             source_id,
             gold,
             entities: extract_entities(&text),
+            raw_payload: None,
             tokens: tokenize(&text),
             text,
         }
+    }
+
+    /// Build a record with explicit lossless-fallback payload. Use
+    /// when the loader has access to the raw text alongside the
+    /// tokenized lift. Per PageIndex §"Lossless fallback": the
+    /// retriever can return either the lift or the raw depending on
+    /// the score margin; high-confidence hits return just the lift,
+    /// borderline hits return raw.
+    #[must_use]
+    pub fn from_text_with_raw(
+        id: usize,
+        session: usize,
+        turn: usize,
+        source_id: Option<String>,
+        gold: bool,
+        text: impl Into<String>,
+        raw: impl Into<String>,
+    ) -> Self {
+        let raw = raw.into();
+        Self {
+            id,
+            session,
+            turn,
+            source_id,
+            gold,
+            entities: extract_entities(&raw),
+            raw_payload: Some(raw),
+            tokens: tokenize(&raw),
+            text: text.into(),
+        }
+    }
+
+    /// Borrow the raw lossless-fallback payload. `None` when the
+    /// loader didn't preserve the raw form. Operators set a
+    /// score-margin threshold above which the retriever returns the
+    /// raw instead of the lift (PageIndex's high-precision mode).
+    #[must_use]
+    pub fn raw_payload(&self) -> Option<&str> {
+        self.raw_payload.as_deref()
     }
 }
 

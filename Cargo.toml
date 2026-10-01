@@ -42,6 +42,8 @@ pii-core = { git = "https://github.com/sanguinehost/pii-svc.git", package = "pii
 aim-core = { path = "/home/user/projects/crates/aim-core" }
 
 # Local one-shot fused-retrieval CLI for coding agents (add/retrieve/stats, JSONL-persisted).
+tracing = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 
 [features]
 default = []
@@ -51,7 +53,5 @@ default = []
 # that ships to ClickHouse via the existing pipeline). With the
 # feature, `flush_to(endpoint, table)` is enabled.
 clickhouse = ["dep:reqwest"]
-
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 
 [dev-dependencies]
