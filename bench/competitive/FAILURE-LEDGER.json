@@ -97,6 +97,15 @@
    "cause": "naive (last-first) slope; VM accumulates per-pair increases (reset-absorbing)",
    "fix": "increases-accumulation implemented; VM says 0 on net-decrease windows \u2014 matched",
    "class": "wire-semantics finding"
+  },
+  {
+   "id": "FL-010",
+   "date": "2026-09-30",
+   "peer": "wire-adapter",
+   "what": "the first cut of the wire adapter held ALL state in RAM (HashMap/Vec) while RESULTS claimed durability; caught by the human, not by any check",
+   "cause": "MIG-4/MIG-1 violated \u2014 storage hand-wired instead of using sangdb's Lorelake; rust-implementation-spec.md never consulted before writing persistence",
+   "fix": "adapter rewired through Lorelake (append_indexed + seal_to_dir before ACK, load_from_dir + resolve_ref/artifact replay at boot); R1 SIGKILL test PASSES through the real store; root AGENTS.md + sangdb-bench/AGENTS.md now carry the STORAGE RULE; boot refuses to start without SANGDB_WIRE_DIR",
+   "class": "PROCESS FAILURE (MIG-4/MIG-1 violation) \u2014 the documentation and enforcement fixes are the deliverable, not just this code fix"
   }
  ]
 }
