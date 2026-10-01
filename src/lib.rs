@@ -18,6 +18,7 @@ pub mod json_compat;
 pub mod pyramid;
 pub mod qa;
 pub mod room;
+pub mod room_context_tree;
 pub mod screen;
 pub mod session_log;
 pub mod spanscore;
