@@ -84,3 +84,16 @@ gap is visible and dated, not silent.
   fixture, sha256 `35bfa439…`
 - `results/catalog-ops/lakekeeper-20260929T155429Z.json` (+ `.provenance.json`) —
   30-namespace fixture, sha256 `7097cfbd…`
+
+## C3 — robustness lanes R3/R4/R5 (2026-09-30, wire adapter, live)
+
+| Lane | sangdb-wire | verdict |
+|---|---|---|
+| R3 duplicate re-ingest | content-hash dedup: re-ingesting 5,000 already-ingested lines adds **0** hits | PASS (idempotent) |
+| R4 seal-failure surfacing | unwritable seal dir → `/healthz` reports `seal_errors:2, durability:"degraded", last_seal_error:"Permission denied (os error 13)"` — counted, never silent | PASS |
+| R5 concurrency | 50 concurrent searches under 10 parallel ingests: **zero errors** | PASS |
+
+Runner: `robustness/run_r3r4r5.sh` (self-contained; requires the wire adapter
+serving the 20k-line fixture). R1 (SIGKILL) recorded above; R2 (malformed
+input) = fail-loud 400 with prefix-ACK semantics, measured in the adapter's
+R2 notes.

@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use biota_http_server::kernel::{Response, Router, StatusCode};
+use biota_http_server::kernel::{Request, Response, Router, StatusCode};
 use hashtrinity::Table;
 use sangdb::{Lorelake, Log, PostingIndex};
 
@@ -59,6 +59,10 @@ struct Persistence {
     pending_ts: Vec<u64>,
     last_seal: Instant,
     last_sealed_version: Option<String>,
+    /// R4: seal failures are counted and EXPOSED (never eprintln-and-forget —
+    /// a silently-failing durability path is worse than a crash).
+    seal_errors: u64,
+    last_seal_error: Option<String>,
 }
 
 impl Persistence {
@@ -80,6 +84,8 @@ impl Persistence {
             pending_ts: Vec::new(),
             last_seal: Instant::now(),
             last_sealed_version: None,
+            seal_errors: 0,
+            last_seal_error: None,
         }
     }
 
@@ -126,7 +132,16 @@ impl Persistence {
             }
         }
         if let Err(e) = sangdb::seal_to_dir(&self.lake, &self.dir) {
-            eprintln!("[wire] seal_to_dir failed: {e}");
+            // R4: counted + exposed on /healthz. A durability path that fails
+            // silently is worse than a crash — the health endpoint reports
+            // durability:"degraded" and the error, and ingest keeps serving
+            // (reads stay correct; writes are at risk and SAY so).
+            self.seal_errors += 1;
+            self.last_seal_error = Some(format!("{e}"));
+            eprintln!(
+                "[wire] seal_to_dir FAILED (#{}, durability degraded): {}",
+                self.seal_errors, e
+            );
         }
         self.pending.clear();
         self.pending_ts.clear();
@@ -165,11 +180,11 @@ impl Persistence {
 struct LogSearchStore {
     /// Durable arm — every ACKed doc, in order (R1: replay = no loss).
     log: Log<Value>,
-    /// The REAL store path: sealed to Lorelake on the tick (None = memory-only
-    /// unit-test mode; the server always sets it — durability is not optional
-    /// in a served binary. That distinction is written down because it was
-    /// previously violated: the first cut of this adapter shipped without it).
+    /// The REAL store path (Lorelake seal/load) — None only in unit tests.
     persist: Option<Persistence>,
+    /// R3 idempotency: content hash → doc id. A re-ingested line is a no-op,
+    /// never a duplicate (CONTRACTS.md C3-R3).
+    seen: HashMap<u64, u64>,
     docs: Vec<Value>,
     /// posting face: `field=value` compound postings (case-folded, sanitized).
     field_postings: Table<String, Vec<u64>>,
@@ -216,6 +231,8 @@ impl LogSearchStore {
     }
 
     /// Serving-only ingest (no persistence side-effects) — boot replay path.
+    /// Registers the content hash so post-restart re-ingests stay idempotent
+    /// (the R3 test caught replayed lines re-counting as new).
     fn ingest_line_serving(&mut self, line: &str) -> Result<(), String> {
         let doc: Value = serde_json::from_str(line).map_err(|e| format!("bad ndjson line: {e}"))?;
         let obj = doc.as_object().ok_or("doc must be an object")?;
@@ -225,7 +242,13 @@ impl LogSearchStore {
             .and_then(|v| v.as_str())
             .ok_or("doc missing ts (rfc3339)")?
             .to_string();
-        self.ts_desc_rank.push((id, ts));
+        self.ts_desc_rank.push((id, ts.clone()));
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in line.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.seen.insert(h, id);
         for (k, v) in obj {
             if let Some(s) = v.as_str() {
                 let token = format!("{}={}", sanitize(k), sanitize(s));
@@ -264,6 +287,17 @@ impl LogSearchStore {
             .ok_or("doc missing ts (rfc3339)")?
             .to_string();
         self.ts_desc_rank.push((id, ts.clone()));
+        // R3: dedup by content hash (FNV-1a — stable, dependency-free; the
+        // hash is an identity, not a security boundary).
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in line.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        if self.seen.contains_key(&h) {
+            return Ok(()); // idempotent no-op
+        }
+        self.seen.insert(h, id);
         if let Some(p) = &mut self.persist {
             // Fixture ts is RFC3339 with fixed shape; epoch-ms via a compact
             // parse (civil-days, integral — no chrono lift).
@@ -707,9 +741,31 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
                 }
             }
         }})
-        .get("/healthz", |_req| async move {
-            Response::new(StatusCode::OK, "{\"ok\":true}")
-        })
+        .get("/healthz", {
+            let search = std::sync::Arc::clone(&search);
+            let metrics = std::sync::Arc::clone(&metrics);
+            move |_req: Request| {
+            let search = std::sync::Arc::clone(&search);
+            let metrics = std::sync::Arc::clone(&metrics);
+            async move {
+                let (seal_errors, last_err, docs) = {
+                    let s = search.lock().unwrap();
+                    let d = s.persist.as_ref()
+                        .map(|p| (p.seal_errors, p.last_seal_error.clone()))
+                        .unwrap_or((0, None));
+                    (d.0, d.1, s.docs.len())
+                };
+                let m_errs = metrics.lock().unwrap().persist.as_ref()
+                    .map(|p| p.seal_errors).unwrap_or(0);
+                let degraded = seal_errors + m_errs > 0;
+                Response::new(
+                    StatusCode::OK,
+                    json!({"ok": true, "docs": docs, "seal_errors": seal_errors + m_errs,
+                            "durability": if degraded {"degraded"} else {"ok"},
+                            "last_seal_error": last_err}).to_string(),
+                )
+            }
+        }})
 }
 
 fn main() {
