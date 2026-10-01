@@ -5,6 +5,11 @@
 /results/evals/**/*.txt
 /results/aggregated/
 
+# Lean build artifacts (lake / aeneas Lean backend) — the lake packages
+# dir embeds full git checkouts of Mathlib, Aeneas, etc. Do not commit.
+proof/.lake/
+proof/build/
+
 # OS junk
 .DS_Store
 .idea/
