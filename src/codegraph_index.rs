@@ -116,23 +116,32 @@ impl WebfoldCodeIndex {
             .map(|h| {
                 // Use hit.score for the BM25-only path (BM25 is the
                 // lexical face; Method=Bm25 returns score = lexical).
+                //
+                // `scan_files` stores a chunk's START LINE in the record's `turn`, so the
+                // line range is recoverable from the record we just searched. It used to be
+                // `Some((h.id, h.id))` — the record id reported as if it were a line number,
+                // which is worse than absent: a caller that opened `path` at those lines got
+                // an unrelated place. One-based, inclusive, over the chunk's own lines.
+                let record = repo.store.record(h.id);
                 RetrievalHit {
                     repo: repo.name.clone(),
                     path: path.clone(),
-                    lines: Some((h.id, h.id)), // Hit carries record id; adapter enriches with file/line
+                    lines: record.map(|record| {
+                        let start = record.turn + 1;
+                        let count = record.text.lines().count().max(1);
+                        (start, start + count - 1)
+                    }),
                     // The snippet is the record's own text, not a placeholder. It used to be
                     // `String::new()`, which made `register_then_retrieve_round_trip`
                     // unpassable: the assertion that a hit's snippet contains "foo" could
                     // never hold, so the test was asserting against an empty string rather
-                    // than against retrieval. The record is already in the store we just
-                    // searched — the hit's id indexes it directly.
-                    snippet: repo
-                        .store
-                        .record(h.id)
+                    // than against retrieval.
+                    snippet: record
                         .map(|record| {
                             let source = record.raw_payload().unwrap_or(&record.text);
                             const MAX: usize = 200;
-                            let snippet: String = source.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let snippet: String =
+                                source.split_whitespace().collect::<Vec<_>>().join(" ");
                             if snippet.chars().count() > MAX {
                                 let cut: String = snippet.chars().take(MAX).collect();
                                 format!("{}…", cut.trim_end())
@@ -238,6 +247,43 @@ mod tests {
         let hits = idx.retrieve("t", "foo function", 5).unwrap();
         assert!(!hits.is_empty(), "expected at least one hit");
         assert!(hits.iter().any(|h| h.snippet.contains("foo")));
+    }
+
+    /// The hit's `lines` must point at the lines that were actually matched, not at a record
+    /// id that merely happens to be in range.
+    #[test]
+    fn reported_lines_point_at_the_matched_source() {
+        let tmp = TempDir::new().unwrap();
+        let body = "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n";
+        std::fs::write(tmp.path().join("b.rs"), body).unwrap();
+        let idx = WebfoldCodeIndex::new(SearchConfig::default());
+        idx.register(&RepoRef {
+            name: "t".into(),
+            path: tmp.path().to_path_buf(),
+        })
+        .unwrap();
+        let hits = idx.retrieve("t", "gamma", 5).unwrap();
+        assert!(!hits.is_empty(), "expected a hit");
+        let (start, end) = hits[0].lines.expect("a line range");
+        assert!(
+            start >= 1 && end >= start,
+            "one-based inclusive range: {start}..={end}"
+        );
+        assert!(
+            end <= body.lines().count(),
+            "the range must stay inside a {}-line file, got {start}..={end}",
+            body.lines().count()
+        );
+        let cited: String = body
+            .lines()
+            .skip(start - 1)
+            .take(end - start + 1)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            cited.contains("gamma"),
+            "the cited lines must contain the matched text, got {cited:?}"
+        );
     }
 
     #[test]
