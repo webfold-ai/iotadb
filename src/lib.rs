@@ -157,15 +157,19 @@ impl MemoryRecord {
         raw: impl Into<String>,
     ) -> Self {
         let raw = raw.into();
+        // Both faces read `raw` before the struct moves it, so bind them first —
+        // `extract_entities` and `tokenize` borrow, `raw_payload` takes ownership.
+        let entities = extract_entities(&raw);
+        let tokens = tokenize(&raw);
         Self {
             id,
             session,
             turn,
             source_id,
             gold,
-            entities: extract_entities(&raw),
+            entities,
             raw_payload: Some(raw),
-            tokens: tokenize(&raw),
+            tokens,
             text: text.into(),
         }
     }

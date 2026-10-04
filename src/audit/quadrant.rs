@@ -1,7 +1,7 @@
 //! The eight quadrant metrics for `webfold.agent_usage.v1`.
 //!
 //! Per the Webfold agent-observability plan (Section 3.7 +
-//! Section 6.4), `memoryfold::usage_rollup` extends with eight named
+////! Section 6.4), `memoryfold::usage_rollup` extends with eight named
 //! metrics. Each is computed fold-based from the audit store's
 //! count coordinates — no gradients, no autotune.
 //!
@@ -156,7 +156,9 @@ pub fn autonomy_rate(metrics: &QuadrantMetrics, tenant: &str, agent: &str) -> Op
         return None;
     }
     let _ = (tenant, agent); // per-coord join is a follow-up; this is the global rate
-    Some(f64::from(success) / f64::from(metrics.total_calls))
+    // `as f64`, not `f64::from` — there is no `impl From<u64> for f64` (a lossy
+    // narrowing conversion needs the cast, not a From).
+    Some(success as f64 / metrics.total_calls as f64)
 }
 
 /// Compute the calls-per-tool histogram — sorted descending. The
