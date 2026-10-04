@@ -2059,19 +2059,25 @@ The beta body.
     /// Builds a tree from the real 151-page Sony help-guide tree in
     /// `/home/user/projects/.pageindex/docs/pi-7c48ef6a16c8437eb121cee98cf5abbf/pages.json`,
     /// joining the per-page markdown with the `<!-- page N -->` markers the input contract
-    /// expects. Read-only; skipped with a note when the fixture is absent.
+    /// expects.
+    ///
+    /// `#[ignore]`, like the crate's other real-data tests (`spanscore::tests::
+    /// spanscore_real_data_*`). It used to `return` early with a printed note when the
+    /// fixture was absent — which means the suite could report a green run in which this
+    /// test verified nothing at all. An ignored test is visible as unrun; a silently
+    /// skipping test is not. Run it with:
+    /// `cargo test --lib real_pdf_text_tree_builds_and_retrieves -- --ignored`
     #[test]
+    #[ignore = "needs the read-only PageIndex PDF fixture (151 pages) from the local .pageindex store"]
     fn real_pdf_text_tree_builds_and_retrieves() {
         let fixture = std::path::Path::new(
             "/home/user/projects/.pageindex/docs/pi-7c48ef6a16c8437eb121cee98cf5abbf/pages.json",
         );
-        if !fixture.exists() {
-            eprintln!(
-                "skipped: pageindex fixture not present at {}",
-                fixture.display()
-            );
-            return;
-        }
+        assert!(
+            fixture.exists(),
+            "fixture missing at {} — run with --ignored on a machine that has the PageIndex store",
+            fixture.display()
+        );
         let raw = std::fs::read_to_string(fixture).expect("read pages.json");
         let pages: SyntaxTerm = parse_json(&raw).expect("parse pages.json");
         let items = pages.as_array().expect("pages.json is a list");
