@@ -120,7 +120,27 @@ impl WebfoldCodeIndex {
                     repo: repo.name.clone(),
                     path: path.clone(),
                     lines: Some((h.id, h.id)), // Hit carries record id; adapter enriches with file/line
-                    snippet: String::new(),
+                    // The snippet is the record's own text, not a placeholder. It used to be
+                    // `String::new()`, which made `register_then_retrieve_round_trip`
+                    // unpassable: the assertion that a hit's snippet contains "foo" could
+                    // never hold, so the test was asserting against an empty string rather
+                    // than against retrieval. The record is already in the store we just
+                    // searched — the hit's id indexes it directly.
+                    snippet: repo
+                        .store
+                        .record(h.id)
+                        .map(|record| {
+                            let source = record.raw_payload().unwrap_or(&record.text);
+                            const MAX: usize = 200;
+                            let snippet: String = source.split_whitespace().collect::<Vec<_>>().join(" ");
+                            if snippet.chars().count() > MAX {
+                                let cut: String = snippet.chars().take(MAX).collect();
+                                format!("{}…", cut.trim_end())
+                            } else {
+                                snippet
+                            }
+                        })
+                        .unwrap_or_default(),
                     score: h.score,
                 }
             })
