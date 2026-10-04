@@ -112,13 +112,11 @@ pub fn compute_metrics(events: &[AgentUsageEvent]) -> QuadrantMetrics {
         let policy = format!("{:?}", e.policy_decision).to_lowercase();
         *out.by_policy_decision.entry(policy).or_insert(0) += 1;
         *out.by_tool.entry(e.tool_name.clone()).or_insert(0) += 1;
-        *out
-            .by_client_family
+        *out.by_client_family
             .entry(e.client_family.clone())
             .or_insert(0) += 1;
         *out.by_agent.entry(e.agent_name.clone()).or_insert(0) += 1;
-        *out
-            .tool_adoption
+        *out.tool_adoption
             .entry((e.tenant_id.clone(), e.tool_name.clone()))
             .or_insert(0) += 1;
         // Schema friction: error class of `invalid_arguments`.
@@ -147,17 +145,13 @@ pub fn compute_metrics(events: &[AgentUsageEvent]) -> QuadrantMetrics {
 /// been recorded.
 #[must_use]
 pub fn autonomy_rate(metrics: &QuadrantMetrics, tenant: &str, agent: &str) -> Option<f64> {
-    let success = metrics
-        .by_status
-        .get("success")
-        .copied()
-        .unwrap_or(0);
+    let success = metrics.by_status.get("success").copied().unwrap_or(0);
     if metrics.total_calls == 0 {
         return None;
     }
     let _ = (tenant, agent); // per-coord join is a follow-up; this is the global rate
-    // `as f64`, not `f64::from` — there is no `impl From<u64> for f64` (a lossy
-    // narrowing conversion needs the cast, not a From).
+                             // `as f64`, not `f64::from` — there is no `impl From<u64> for f64` (a lossy
+                             // narrowing conversion needs the cast, not a From).
     Some(success as f64 / metrics.total_calls as f64)
 }
 
@@ -193,7 +187,12 @@ mod tests {
     use super::*;
     use aim_core::{EventStatus, PolicyDecision};
 
-    fn sample_event(tenant: &str, tool: &str, status: EventStatus, policy: PolicyDecision) -> AgentUsageEvent {
+    fn sample_event(
+        tenant: &str,
+        tool: &str,
+        status: EventStatus,
+        policy: PolicyDecision,
+    ) -> AgentUsageEvent {
         AgentUsageEvent::builder()
             .trace_id("0af7651916cd43dd8448eb211c80319c")
             .span_id("b7ad6b7169203331")
@@ -213,9 +212,24 @@ mod tests {
     #[test]
     fn compute_metrics_aggregates_by_status() {
         let events = vec![
-            sample_event("c1", "create_incident", EventStatus::Success, PolicyDecision::Allow),
-            sample_event("c1", "create_incident", EventStatus::Denied, PolicyDecision::Deny),
-            sample_event("c2", "list_incidents", EventStatus::Success, PolicyDecision::Allow),
+            sample_event(
+                "c1",
+                "create_incident",
+                EventStatus::Success,
+                PolicyDecision::Allow,
+            ),
+            sample_event(
+                "c1",
+                "create_incident",
+                EventStatus::Denied,
+                PolicyDecision::Deny,
+            ),
+            sample_event(
+                "c2",
+                "list_incidents",
+                EventStatus::Success,
+                PolicyDecision::Allow,
+            ),
         ];
         let m = compute_metrics(&events);
         assert_eq!(m.total_calls, 3);
@@ -234,9 +248,24 @@ mod tests {
     #[test]
     fn autonomy_rate_global() {
         let m = compute_metrics(&[
-            sample_event("c1", "create_incident", EventStatus::Success, PolicyDecision::Allow),
-            sample_event("c1", "create_incident", EventStatus::Success, PolicyDecision::Allow),
-            sample_event("c1", "create_incident", EventStatus::Denied, PolicyDecision::Deny),
+            sample_event(
+                "c1",
+                "create_incident",
+                EventStatus::Success,
+                PolicyDecision::Allow,
+            ),
+            sample_event(
+                "c1",
+                "create_incident",
+                EventStatus::Success,
+                PolicyDecision::Allow,
+            ),
+            sample_event(
+                "c1",
+                "create_incident",
+                EventStatus::Denied,
+                PolicyDecision::Deny,
+            ),
         ]);
         let r = autonomy_rate(&m, "c1", "claude-code").unwrap();
         assert!((r - 0.6667).abs() < 0.001);

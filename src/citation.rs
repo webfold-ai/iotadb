@@ -23,7 +23,7 @@
 //! JSON in and out goes through `hashtrinity::codec::syntax` — never `serde_json`.
 
 use crate::doctree::{DocTree, PageIndex, TreeHit};
-use crate::json_compat::{jstr, jnum, TermExt};
+use crate::json_compat::{jnum, jstr, TermExt};
 use hashtrinity::codec::syntax::SyntaxTerm;
 
 /// A capture-side pointer back to the archived original of a web document — exactly the fields
@@ -147,7 +147,10 @@ impl std::fmt::Display for CitationError {
                 "byte range {start}..{end} is out of bounds for a {text_len}-byte source"
             ),
             Self::NotCharBoundary { offset } => {
-                write!(f, "byte offset {offset} is inside a character, not a boundary")
+                write!(
+                    f,
+                    "byte offset {offset} is inside a character, not a boundary"
+                )
             }
             Self::TextMismatch { expected, found } => write!(
                 f,
@@ -209,7 +212,11 @@ pub fn cite_from_tree_hit(
     }
     if !section.is_char_boundary(start) || !section.is_char_boundary(end) {
         return Err(CitationError::NotCharBoundary {
-            offset: if section.is_char_boundary(start) { end } else { start },
+            offset: if section.is_char_boundary(start) {
+                end
+            } else {
+                start
+            },
         });
     }
     let quote = &section[start..end];
@@ -285,7 +292,11 @@ pub fn cite_range(
     }
     if !doc_text.is_char_boundary(start) || !doc_text.is_char_boundary(end) {
         return Err(CitationError::NotCharBoundary {
-            offset: if doc_text.is_char_boundary(start) { end } else { start },
+            offset: if doc_text.is_char_boundary(start) {
+                end
+            } else {
+                start
+            },
         });
     }
     let quote = doc_text[start..end].to_string();
@@ -382,12 +393,7 @@ impl Citation {
         ));
         fields.push((
             "heading_path".into(),
-            SyntaxTerm::Fourth(
-                self.heading_path
-                    .iter()
-                    .map(|h| jstr(h.clone()))
-                    .collect(),
-            ),
+            SyntaxTerm::Fourth(self.heading_path.iter().map(|h| jstr(h.clone())).collect()),
         ));
         fields.push((
             "page_range".into(),
@@ -435,8 +441,12 @@ impl Citation {
         let page_range = match term.get("page_range").and_then(SyntaxTerm::as_array) {
             None => None,
             Some(pair) if pair.len() == 2 => Some((
-                pair[0].as_u64().ok_or("citation: page_range[0] is not a number")? as u32,
-                pair[1].as_u64().ok_or("citation: page_range[1] is not a number")? as u32,
+                pair[0]
+                    .as_u64()
+                    .ok_or("citation: page_range[0] is not a number")? as u32,
+                pair[1]
+                    .as_u64()
+                    .ok_or("citation: page_range[1] is not a number")? as u32,
             )),
             Some(_) => return Err("citation: page_range must be [start, end]".to_string()),
         };
@@ -554,8 +564,7 @@ The USB-C port charges the battery in two hours.
 
     /// Byte range of the pairing sentence, relative to its own section.
     fn pairing_sentence(tree: &DocTree, hit: &TreeHit) -> (usize, usize) {
-        const SENTENCE: &str =
-            "Pair the left cup with your phone using the Bluetooth button.";
+        const SENTENCE: &str = "Pair the left cup with your phone using the Bluetooth button.";
         let section = tree.section_text(hit.node_id);
         let offset = section.find(SENTENCE).expect("sentence is in the section");
         (offset, offset + SENTENCE.len())
@@ -600,8 +609,9 @@ The USB-C port charges the battery in two hours.
             payload_digest: "deadbeef".to_string(),
         });
         // Quote the sentence, not the whole section.
-        let citation = cite_from_tree_hit(&tree, &hit, &source, Some(pairing_sentence(&tree, &hit)))
-            .expect("a clean range cites");
+        let citation =
+            cite_from_tree_hit(&tree, &hit, &source, Some(pairing_sentence(&tree, &hit)))
+                .expect("a clean range cites");
 
         assert_eq!(citation.source_id, "syn-doc-1");
         assert_eq!(citation.heading_path, vec!["Getting Started"]);
@@ -612,7 +622,10 @@ The USB-C port charges the battery in two hours.
             "the citation's byte range must slice the quote exactly"
         );
         assert_eq!(citation.quote_sha, quote_digest(&citation.quote));
-        assert_eq!(citation.archive.as_ref().map(|a| a.record_id.as_str()), Some("rec-0007"));
+        assert_eq!(
+            citation.archive.as_ref().map(|a| a.record_id.as_str()),
+            Some("rec-0007")
+        );
 
         // It verifies against the source it was built from.
         assert_eq!(verify(&citation, DOC), Ok(()));
@@ -634,11 +647,18 @@ The USB-C port charges the battery in two hours.
         let citation = cite_range(
             other,
             &SourceInfo::new("other-doc"),
-            (other.find("billing").expect("term present"), other.len() - 1),
+            (
+                other.find("billing").expect("term present"),
+                other.len() - 1,
+            ),
             Vec::new(),
         )
         .expect("a clean range cites");
-        assert_eq!(verify(&citation, other), Ok(()), "verifies against its own source");
+        assert_eq!(
+            verify(&citation, other),
+            Ok(()),
+            "verifies against its own source"
+        );
 
         let err = verify(&citation, DOC).expect_err("must not verify against another document");
         assert!(
@@ -651,10 +671,18 @@ The USB-C port charges the battery in two hours.
     fn page_range_must_agree_with_the_page_markers() {
         let hit = top_hit();
         let tree = tree();
-        let mut citation =
-            cite_from_tree_hit(&tree, &hit, &SourceInfo::new("d"), Some(pairing_sentence(&tree, &hit)))
-                .expect("a clean range cites");
-        assert_eq!(citation.page_range, Some((2, 2)), "the sentence is wholly on page 2");
+        let mut citation = cite_from_tree_hit(
+            &tree,
+            &hit,
+            &SourceInfo::new("d"),
+            Some(pairing_sentence(&tree, &hit)),
+        )
+        .expect("a clean range cites");
+        assert_eq!(
+            citation.page_range,
+            Some((2, 2)),
+            "the sentence is wholly on page 2"
+        );
         assert_eq!(verify(&citation, DOC), Ok(()));
         // Claim the wrong page and it must be caught by the markers, not by the text.
         citation.page_range = Some((7, 7));
@@ -707,7 +735,10 @@ The USB-C port charges the battery in two hours.
         assert_eq!(err, CitationError::EmptyQuote);
         let err = cite_range(DOC, &SourceInfo::new("d"), (0, DOC.len() + 10), Vec::new())
             .expect_err("a range past the end is rejected");
-        assert!(matches!(err, CitationError::RangeOutOfBounds { .. }), "{err:?}");
+        assert!(
+            matches!(err, CitationError::RangeOutOfBounds { .. }),
+            "{err:?}"
+        );
     }
 
     /// A section's byte range runs up to the NEXT section's heading line, so it includes the
@@ -724,11 +755,14 @@ The USB-C port charges the battery in two hours.
             "the section's bytes run past the sentence into the next page's marker line"
         );
         assert!(section.contains("Pair the left cup"));
-        let citation =
-            cite_from_tree_hit(&tree, &hit, &SourceInfo::new("d"), None).expect("a clean range cites");
+        let citation = cite_from_tree_hit(&tree, &hit, &SourceInfo::new("d"), None)
+            .expect("a clean range cites");
         assert_eq!(citation.quote, section);
         // The node's own page span is 2..2, but the quoted bytes run to the page-3 marker.
-        assert_eq!(hit.page_range, crate::doctree::PageRange { start: 2, end: 2 });
+        assert_eq!(
+            hit.page_range,
+            crate::doctree::PageRange { start: 2, end: 2 }
+        );
         assert_eq!(citation.page_range, Some((2, 3)));
         assert_eq!(verify(&citation, DOC), Ok(()));
     }
@@ -755,13 +789,19 @@ The USB-C port charges the battery in two hours.
         let parsed = parse_json::<SyntaxTerm>(&text).expect("valid JSON");
         let back = Citation::from_json(&parsed).expect("parses back");
         assert_eq!(back, citation);
-        assert_eq!(verify(&back, DOC), Ok(()), "a round-tripped citation still verifies");
+        assert_eq!(
+            verify(&back, DOC),
+            Ok(()),
+            "a round-tripped citation still verifies"
+        );
 
         // A citation with no archive and no pages round-trips too.
-        let plain = cite_range("just some text", &SourceInfo::new("d"), (0, 4), vec![]).expect("cites");
+        let plain =
+            cite_range("just some text", &SourceInfo::new("d"), (0, 4), vec![]).expect("cites");
         assert_eq!(plain.page_range, None);
         let text = plain.to_json_string();
-        let back = Citation::from_json(&parse_json::<SyntaxTerm>(&text).expect("valid JSON")).expect("parses");
+        let back = Citation::from_json(&parse_json::<SyntaxTerm>(&text).expect("valid JSON"))
+            .expect("parses");
         assert_eq!(back, plain);
     }
 

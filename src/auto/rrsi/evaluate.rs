@@ -36,11 +36,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::json_compat::{
+    map_from_term, map_to_term, num_from_term, num_to_term, opt_from_term, opt_to_term, parse_json,
+    to_json, TermExt, Value,
+};
 use hashtrinity::codec::syntax::{AsTerm, SyntaxError};
 use hashtrinity::Term;
 use modelfold::auto::contract::{differential_replay, Verdict};
 use modelfold::auto::Witness;
-use crate::json_compat::{map_from_term, map_to_term, num_from_term, num_to_term, opt_from_term, opt_to_term, parse_json, to_json, TermExt, Value};
 
 /// One task's trial outcomes — the atomic unit of [`EvalResult`].
 ///
@@ -83,9 +86,16 @@ impl AsTerm for TaskResult {
         let Value::Bu(fields) = term else {
             return Err(SyntaxError::new("expected a B/U object"));
         };
-        let get = |key: &str| hashtrinity::codec::syntax::field(fields, key).cloned().unwrap_or(Value::Nb);
+        let get = |key: &str| {
+            hashtrinity::codec::syntax::field(fields, key)
+                .cloned()
+                .unwrap_or(Value::Nb)
+        };
         let tokens = match get("tokens") {
-            Value::Fourth(items) => items.iter().map(opt_from_term).collect::<Result<Vec<_>, _>>()?,
+            Value::Fourth(items) => items
+                .iter()
+                .map(opt_from_term)
+                .collect::<Result<Vec<_>, _>>()?,
             _ => return Err(SyntaxError::new("tokens must be a list")),
         };
         Ok(TaskResult {
@@ -177,7 +187,11 @@ impl AsTerm for EvalResult {
         let Value::Bu(fields) = term else {
             return Err(SyntaxError::new("expected a B/U object"));
         };
-        let get = |key: &str| hashtrinity::codec::syntax::field(fields, key).cloned().unwrap_or(Value::Nb);
+        let get = |key: &str| {
+            hashtrinity::codec::syntax::field(fields, key)
+                .cloned()
+                .unwrap_or(Value::Nb)
+        };
         Ok(EvalResult {
             job: String::from_term(&get("job"))?,
             k: num_from_term(&get("k"))?,
@@ -205,7 +219,12 @@ impl AsTerm for EvalResult {
 /// `extra` is a domain-side dict of aggregates (pass counts, etc.)
 /// passed through unchanged; the loop never inspects it.
 #[must_use]
-pub fn aggregate(job: &str, k: usize, per_task: HashMap<String, TaskResult>, extra: HashMap<String, Value>) -> EvalResult {
+pub fn aggregate(
+    job: &str,
+    k: usize,
+    per_task: HashMap<String, TaskResult>,
+    extra: HashMap<String, Value>,
+) -> EvalResult {
     let mut num = 0.0;
     let mut den = 0.0;
     let mut toks: Vec<f64> = Vec::new();
@@ -318,10 +337,11 @@ impl Evaluator {
         let path = calibration_path.into();
         let text = fs::read_to_string(&path).map_err(EvaluateError::Io)?;
         let value: Value = parse_json(&text).map_err(EvaluateError::Json)?;
-        let delta = value
-            .get("delta")
-            .and_then(Value::as_f64)
-            .ok_or_else(|| EvaluateError::MissingField { field: "delta".to_owned() })?;
+        let delta = value.get("delta").and_then(Value::as_f64).ok_or_else(|| {
+            EvaluateError::MissingField {
+                field: "delta".to_owned(),
+            }
+        })?;
         Ok(Self {
             delta,
             calibration_path: path,
@@ -388,7 +408,11 @@ impl Evaluator {
     }
 
     /// Write the [`RoundArtifacts`] for `t` under `dir`.
-    pub fn write_artifacts(&self, dir: &Path, artifacts: &RoundArtifacts) -> Result<(), EvaluateError> {
+    pub fn write_artifacts(
+        &self,
+        dir: &Path,
+        artifacts: &RoundArtifacts,
+    ) -> Result<(), EvaluateError> {
         fs::create_dir_all(dir).map_err(EvaluateError::Io)?;
         let path = dir.join("round.json");
         fs::write(&path, to_json(artifacts)).map_err(EvaluateError::Io)?;

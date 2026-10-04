@@ -81,17 +81,27 @@ impl WebfoldCodeIndex {
     pub fn register(&self, repo: &RepoRef) -> Result<(), String> {
         let store = crate::MemoryStore::from_records(scan_files(&repo.path, &self.config)?);
         let mut map = self.repos.lock().expect("webfold codegraph index poisoned");
-        map.insert(repo.name.clone(), WebfoldRepo {
-            name: repo.name.clone(),
-            path: repo.path.clone(),
-            store,
-        });
+        map.insert(
+            repo.name.clone(),
+            WebfoldRepo {
+                name: repo.name.clone(),
+                path: repo.path.clone(),
+                store,
+            },
+        );
         Ok(())
     }
 
-    pub fn retrieve(&self, repo_name: &str, query: &str, k: usize) -> Result<Vec<RetrievalHit>, String> {
+    pub fn retrieve(
+        &self,
+        repo_name: &str,
+        query: &str,
+        k: usize,
+    ) -> Result<Vec<RetrievalHit>, String> {
         let map = self.repos.lock().expect("webfold codegraph index poisoned");
-        let repo = map.get(repo_name).ok_or_else(|| format!("repo {repo_name} not registered"))?;
+        let repo = map
+            .get(repo_name)
+            .ok_or_else(|| format!("repo {repo_name} not registered"))?;
         let result = repo.store.retrieve(Methodology::Bm25, query, k);
         let hits = match result {
             crate::RetrieveResult::Hits(h) => h,
@@ -119,7 +129,11 @@ impl WebfoldCodeIndex {
 
     pub fn status(&self, repo_name: &str) -> IndexStatus {
         let map = self.repos.lock().expect("webfold codegraph index poisoned");
-        if map.contains_key(repo_name) { IndexStatus::Ready } else { IndexStatus::Unknown }
+        if map.contains_key(repo_name) {
+            IndexStatus::Ready
+        } else {
+            IndexStatus::Unknown
+        }
     }
 }
 
@@ -127,16 +141,26 @@ fn scan_files(root: &Path, config: &SearchConfig) -> Result<Vec<crate::MemoryRec
     let mut records = Vec::new();
     let mut next_id = 0usize;
     for path in walk_files(root) {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
         let lines: Vec<&str> = text.lines().collect();
-        let line_step = config.chunk_size.saturating_sub(config.chunk_overlap).max(1);
+        let line_step = config
+            .chunk_size
+            .saturating_sub(config.chunk_overlap)
+            .max(1);
         let mut i = 0;
         while i < lines.len() {
             let end = (i + config.chunk_size / 60).min(lines.len());
             let chunk = lines[i..end].join("\n");
             if !chunk.trim().is_empty() {
                 records.push(crate::MemoryRecord::from_text(
-                    next_id, 0usize, i, None, false, chunk.to_string(),
+                    next_id,
+                    0usize,
+                    i,
+                    None,
+                    false,
+                    chunk.to_string(),
                 ));
                 next_id += 1;
             }
@@ -149,10 +173,17 @@ fn scan_files(root: &Path, config: &SearchConfig) -> Result<Vec<crate::MemoryRec
 fn walk_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     fn visit(p: &Path, out: &mut Vec<PathBuf>) {
-        let entries = match std::fs::read_dir(p) { Ok(e) => e, Err(_) => return };
+        let entries = match std::fs::read_dir(p) {
+            Ok(e) => e,
+            Err(_) => return,
+        };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() { visit(&path, out); } else { out.push(path); }
+            if path.is_dir() {
+                visit(&path, out);
+            } else {
+                out.push(path);
+            }
         }
     }
     visit(root, &mut out);
@@ -173,9 +204,17 @@ mod tests {
     #[test]
     fn register_then_retrieve_round_trip() {
         let tmp = TempDir::new().unwrap();
-        std::fs::write(tmp.path().join("a.rs"), "fn foo() -> i32 { 42 }\nfn bar() { foo() }").unwrap();
+        std::fs::write(
+            tmp.path().join("a.rs"),
+            "fn foo() -> i32 { 42 }\nfn bar() { foo() }",
+        )
+        .unwrap();
         let idx = WebfoldCodeIndex::new(SearchConfig::default());
-        idx.register(&RepoRef { name: "t".into(), path: tmp.path().to_path_buf() }).unwrap();
+        idx.register(&RepoRef {
+            name: "t".into(),
+            path: tmp.path().to_path_buf(),
+        })
+        .unwrap();
         let hits = idx.retrieve("t", "foo function", 5).unwrap();
         assert!(!hits.is_empty(), "expected at least one hit");
         assert!(hits.iter().any(|h| h.snippet.contains("foo")));

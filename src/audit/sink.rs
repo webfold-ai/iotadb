@@ -121,11 +121,12 @@ impl LorelakeAuditSink {
     pub fn open(dir: impl AsRef<std::path::Path>) -> Result<Self, String> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir).map_err(|e| format!("memoryfold::audit: mkdir: {e}"))?;
-        let lorelake = match sangdb::load_from_dir(AUDIT_CHUNK_MIN, AUDIT_CHUNK_AVG, AUDIT_CHUNK_MAX, dir) {
-            Ok(Some(store)) => store,
-            Ok(None) => sangdb::Lorelake::with_ontology_defaults(),
-            Err(e) => return Err(format!("memoryfold::audit: open: {e}")),
-        };
+        let lorelake =
+            match sangdb::load_from_dir(AUDIT_CHUNK_MIN, AUDIT_CHUNK_AVG, AUDIT_CHUNK_MAX, dir) {
+                Ok(Some(store)) => store,
+                Ok(None) => sangdb::Lorelake::with_ontology_defaults(),
+                Err(e) => return Err(format!("memoryfold::audit: open: {e}")),
+            };
         Ok(Self {
             store: std::sync::Arc::new(std::sync::Mutex::new(lorelake)),
         })
@@ -145,10 +146,7 @@ impl AgentUsageSink for LorelakeAuditSink {
         // hash and leaves the event in the ref's log, so the audit trail is
         // `Lorelake::log(AUDIT_REF)`.
         if let Ok(json) = serde_json::to_vec(event) {
-            let key = format!(
-                "{}:{}:{}",
-                event.schema, event.tenant_id, event.trace_id
-            );
+            let key = format!("{}:{}:{}", event.schema, event.tenant_id, event.trace_id);
             let _version = guard.commit_with(AUDIT_REF, &json, sangdb::Note::new(key));
         }
 
@@ -158,26 +156,14 @@ impl AgentUsageSink for LorelakeAuditSink {
         let tool_name = event.tool_name.clone();
         let client_family = event.client_family.clone();
         let _ = guard.fold_count(crate::audit::QUADRANT_DIM_STATUS, &status, 1.0);
-        let _ = guard.fold_count(
-            crate::audit::QUADRANT_DIM_POLICY_DECISION,
-            &policy,
-            1.0,
-        );
-        let _ = guard.fold_count(
-            crate::audit::QUADRANT_DIM_TOOL_NAME,
-            &tool_name,
-            1.0,
-        );
+        let _ = guard.fold_count(crate::audit::QUADRANT_DIM_POLICY_DECISION, &policy, 1.0);
+        let _ = guard.fold_count(crate::audit::QUADRANT_DIM_TOOL_NAME, &tool_name, 1.0);
         let _ = guard.fold_count(
             crate::audit::QUADRANT_DIM_CLIENT_FAMILY,
             &client_family,
             1.0,
         );
-        let _ = guard.fold_count(
-            crate::audit::QUADRANT_DIM_AGENT,
-            &event.agent_name,
-            1.0,
-        );
+        let _ = guard.fold_count(crate::audit::QUADRANT_DIM_AGENT, &event.agent_name, 1.0);
     }
 }
 

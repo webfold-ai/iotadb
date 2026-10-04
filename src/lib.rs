@@ -7,10 +7,9 @@
 //! on held-out relevance pairs.
 
 use hashtrinity::Table;
-use pyramid::PyramidStore;
 use json_compat::{parse_json, TermExt, Value};
+use pyramid::PyramidStore;
 
-pub mod memos;
 pub mod auto;
 pub mod checkpoint;
 pub mod citation;
@@ -18,6 +17,7 @@ pub mod codegraph_index;
 pub mod doctree;
 pub mod git_history;
 pub mod json_compat;
+pub mod memos;
 pub mod pyramid;
 pub mod qa;
 pub mod room;
@@ -106,6 +106,11 @@ pub struct MemoryRecord {
     pub source_id: Option<String>,
     /// LongMemEval's turn-level gold marker.
     pub gold: bool,
+    /// Small caller-owned source metadata (`key`, `value`), carried through search so a hit
+    /// can name its own origin. Empty for every loader that does not set it — see
+    /// [`MemoryRecord::with_metadata`]. Kept small and ordered on purpose: it rides every hit,
+    /// so it is not a place for payloads.
+    pub metadata: Vec<(String, String)>,
     /// Fixed entity lift: capitalized or numeric tokens.
     pub entities: Vec<String>,
     /// Raw, unredacted source text. PageIndex §"Lossless fallback":
@@ -134,6 +139,7 @@ impl MemoryRecord {
             turn,
             source_id,
             gold,
+            metadata: Vec::new(),
             entities: extract_entities(&text),
             raw_payload: None,
             tokens: tokenize(&text),
@@ -168,11 +174,42 @@ impl MemoryRecord {
             turn,
             source_id,
             gold,
+            metadata: Vec::new(),
             entities,
             raw_payload: Some(raw),
             tokens,
             text: text.into(),
         }
+    }
+
+    /// Attach source metadata. Builder, so `from_text` / `from_text_with_raw` keep their exact
+    /// signatures and every existing call site compiles unchanged.
+    #[must_use]
+    pub fn with_metadata<K: Into<String>, V: Into<String>>(mut self, key: K, value: V) -> Self {
+        self.metadata.push((key.into(), value.into()));
+        self
+    }
+
+    /// Attach several metadata pairs at once, preserving order.
+    #[must_use]
+    pub fn with_metadata_pairs<I, K, V>(mut self, pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        self.metadata
+            .extend(pairs.into_iter().map(|(k, v)| (k.into(), v.into())));
+        self
+    }
+
+    /// One metadata value by key.
+    #[must_use]
+    pub fn metadata_get(&self, key: &str) -> Option<&str> {
+        self.metadata
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 
     /// Borrow the raw lossless-fallback payload. `None` when the
@@ -202,11 +239,20 @@ pub struct BenchmarkCase {
     pub group_id: u64,
 }
 
-/// A ranked memory hit and its four signal coordinates.
+/// A ranked memory hit, its four signal coordinates, and its source metadata.
+///
+/// `source_id` and `metadata` are copied from the record at ranking time. Before this, a hit
+/// named only an `id`, so an ask endpoint had to call `store.record(hit.id)` to learn where the
+/// answer came from — a second lookup on the hot path, and one that a caller could simply
+/// forget. They are `Copy`-cheap (`Vec` of small pairs) and default to empty.
 #[derive(Clone, Debug)]
 pub struct Hit {
     /// Source record id.
     pub id: usize,
+    /// The record's source coordinate (`D3:14` and friends), carried through search.
+    pub source_id: Option<String>,
+    /// The record's source metadata, carried through search.
+    pub metadata: Vec<(String, String)>,
     /// Fused score.
     pub score: f32,
     /// Lexical BM25-style score.
@@ -217,6 +263,17 @@ pub struct Hit {
     pub entity: f32,
     /// Session-distance decay.
     pub temporal: f32,
+}
+
+impl Hit {
+    /// One piece of the record's source metadata, carried through search.
+    #[must_use]
+    pub fn metadata_get(&self, key: &str) -> Option<&str> {
+        self.metadata
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// A ranked hit expanded with nearby records from the same conversation session.
@@ -433,7 +490,6 @@ pub struct MemoryStore {
     pub superseded_searchable: bool,
 }
 
-
 /// Tier for the heterogeneous memory agent. Mirrors `guardfold::Switchyard::Tier` for
 /// consistency with the rest of the Webfold stack (cheapest first, `Ord` follows cost).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -639,7 +695,10 @@ impl MemoryStore {
                 let hits = self.search(query, 0, limit, &fusion);
                 RetrieveResult::Hits(hits)
             }
-            Methodology::Pyramid { survey_candidates, head } => {
+            Methodology::Pyramid {
+                survey_candidates,
+                head,
+            } => {
                 let fusion = head.unwrap_or_else(FusionModel::default);
                 let pyramid = crate::pyramid::PyramidStore::from_texts(
                     self.records.iter().map(|r| r.text.as_str()),
@@ -733,7 +792,12 @@ impl MemoryStore {
         } else {
             let (closest_id, closest_d) = witness_sketches
                 .iter()
-                .map(|(id, sketch)| (id.clone(), guardfold::guard::jaccard_distance(&query_sketch, sketch)))
+                .map(|(id, sketch)| {
+                    (
+                        id.clone(),
+                        guardfold::guard::jaccard_distance(&query_sketch, sketch),
+                    )
+                })
                 .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
                 .unwrap();
             (closest_d < admit_threshold, closest_d, Some(closest_id))
@@ -757,7 +821,10 @@ impl MemoryStore {
         //  - else use Fused with the trained head (closed-form 4-signal retrieval).
         //  - escalation: if the prior attempt errored, escalate to Context (broader evidence).
         let chosen_methodology = if attempt > 1 {
-            Methodology::Context { radius: 2, head: Some(fused_head.clone()) }
+            Methodology::Context {
+                radius: 2,
+                head: Some(fused_head.clone()),
+            }
         } else {
             // Cheap entity lift: capitalized or numeric tokens. NOT the typed-ontology lift —
             // this is the lightweight per-query check that decides Pyramid vs Fused.
@@ -771,9 +838,14 @@ impl MemoryStore {
                 })
                 .count();
             if entity_count >= 2 {
-                Methodology::Pyramid { survey_candidates: 30, head: Some(fused_head.clone()) }
+                Methodology::Pyramid {
+                    survey_candidates: 30,
+                    head: Some(fused_head.clone()),
+                }
             } else {
-                Methodology::Fused { head: Some(fused_head.clone()) }
+                Methodology::Fused {
+                    head: Some(fused_head.clone()),
+                }
             }
         };
 
@@ -792,7 +864,10 @@ impl MemoryStore {
                 let fusion = head.clone().unwrap_or_else(FusionModel::default);
                 self.search(query, 0, 10, &fusion)
             }
-            Methodology::Pyramid { survey_candidates, head } => {
+            Methodology::Pyramid {
+                survey_candidates,
+                head,
+            } => {
                 let fusion = head.clone().unwrap_or_else(FusionModel::default);
                 let pyramid = crate::pyramid::PyramidStore::from_texts(
                     self.records.iter().map(|r| r.text.as_str()),
@@ -1063,6 +1138,8 @@ impl MemoryStore {
                 let temporal = (-distance / 8.0).exp();
                 let mut hit = Hit {
                     id,
+                    source_id: record.source_id.clone(),
+                    metadata: record.metadata.clone(),
                     score: 0.0,
                     lexical,
                     semantic,
@@ -1118,7 +1195,10 @@ impl MemoryStore {
                 }
                 record_ids.sort_by_key(|&id| (self.records[id].turn, id));
                 record_ids.dedup();
-                Some(ContextWindow { anchor_id, record_ids })
+                Some(ContextWindow {
+                    anchor_id,
+                    record_ids,
+                })
             })
             .collect()
     }
@@ -1756,16 +1836,17 @@ pub fn evaluate_with_context(
         let store = store.as_ref().expect("group store built");
         let started = Instant::now();
         let hits = store.search(&case.question, case.question_session, k, fusion);
-        let windows = store.context_windows(
-            &hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
-            radius,
-        );
+        let windows =
+            store.context_windows(&hits.iter().map(|hit| hit.id).collect::<Vec<_>>(), radius);
         let context_ids: Vec<usize> = windows
             .iter()
             .flat_map(|window| window.record_ids.iter().copied())
             .collect();
         search_nanos += started.elapsed().as_nanos();
-        context_records += windows.iter().map(|window| window.record_ids.len()).sum::<usize>();
+        context_records += windows
+            .iter()
+            .map(|window| window.record_ids.len())
+            .sum::<usize>();
 
         let has_evidence = !case.evidence.is_empty() || case.memories.iter().any(|m| m.gold);
         if has_evidence {
@@ -1999,6 +2080,78 @@ pub fn evaluate_memops(
 mod tests {
     use super::*;
 
+    /// SYNTHETIC — metadata passthrough. A hit must name its own origin, so an ask endpoint
+    /// needs no second `store.record(hit.id)` lookup.
+    #[test]
+    fn hits_carry_source_id_and_metadata_without_a_second_lookup() {
+        let records: Vec<MemoryRecord> = (0..4)
+            .map(|i| {
+                MemoryRecord::from_text(
+                    i,
+                    1,
+                    i,
+                    Some(format!("D3:{i}")),
+                    false,
+                    format!("record {i} mentions the invoice pipeline"),
+                )
+                .with_metadata("source", format!("loader-{}", i % 2))
+                .with_metadata("turn", i.to_string())
+                .with_metadata_pairs(vec![("kind", "turn"), ("has_entity", "yes")])
+            })
+            .collect();
+        let store = MemoryStore::from_records(records);
+
+        let hits = store.search("invoice pipeline", 1, 4, &FusionModel::default());
+        assert_eq!(hits.len(), 4);
+        let mut seen_kinds = 0usize;
+        for hit in &hits {
+            // source_id and metadata ride the hit itself.
+            let record = store.record(hit.id).expect("record exists");
+            assert_eq!(
+                hit.source_id, record.source_id,
+                "hit {} lost its source_id",
+                hit.id
+            );
+            assert_eq!(
+                hit.metadata, record.metadata,
+                "hit {} lost its metadata",
+                hit.id
+            );
+            assert_eq!(hit.metadata.len(), 4);
+            assert_eq!(hit.metadata_get("kind"), Some("turn"));
+            if hit.metadata.iter().any(|(k, _)| k == "has_entity") {
+                seen_kinds += 1;
+            }
+        }
+        assert_eq!(seen_kinds, 4, "every hit named its kind without a lookup");
+
+        // And the pair survives ordering: the top hit is the one we can name.
+        let top = &hits[0];
+        assert!(top.source_id.is_some());
+        assert!(top.metadata.iter().any(|(k, _)| k == "source"));
+    }
+
+    /// The old constructor signatures are untouched: a caller that never sets metadata gets an
+    /// empty list, and `Hit` construction elsewhere keeps compiling.
+    #[test]
+    fn old_constructor_signatures_still_work_and_default_to_no_metadata() {
+        let record =
+            MemoryRecord::from_text(7, 2, 3, Some("D9:3".to_string()), false, "plain text");
+        assert!(record.metadata.is_empty());
+        assert_eq!(record.metadata_get("anything"), None);
+
+        let with_raw =
+            MemoryRecord::from_text_with_raw(8, 2, 4, None, false, "lift text", "raw text");
+        assert!(with_raw.metadata.is_empty());
+        assert_eq!(with_raw.raw_payload(), Some("raw text"));
+
+        let store = MemoryStore::from_records(vec![record]);
+        let hits = store.search("plain text", 2, 1, &FusionModel::default());
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].metadata.is_empty());
+        assert_eq!(hits[0].source_id.as_deref(), Some("D9:3"));
+    }
+
     #[test]
     fn posting_routed_search_finds_named_memory() {
         let records = vec![
@@ -2153,10 +2306,8 @@ mod tests {
         let store = MemoryStore::from_records(records);
         let fusion = FusionModel::default();
         let ranked = store.search("When does Alice eat apples?", 0, 3, &fusion);
-        let windows = store.context_windows(
-            &ranked.iter().map(|hit| hit.id).collect::<Vec<_>>(),
-            1,
-        );
+        let windows =
+            store.context_windows(&ranked.iter().map(|hit| hit.id).collect::<Vec<_>>(), 1);
         assert_eq!(ranked.len(), 3, "top-k ranking is unchanged");
         // Context expansion must not introduce a new anchor or reorder the anchors.
         let mut ranked_ids: Vec<usize> = ranked.iter().map(|hit| hit.id).collect();

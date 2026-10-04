@@ -73,9 +73,16 @@ pub fn cosine_budget(round: usize, total_rounds: usize, b_min: usize, b_max: usi
     if total_rounds == 0 {
         return b_max;
     }
-    let (lo, hi) = if b_min <= b_max { (b_min, b_max) } else { (b_max, b_min) };
+    let (lo, hi) = if b_min <= b_max {
+        (b_min, b_max)
+    } else {
+        (b_max, b_min)
+    };
     let t = round.min(total_rounds) as f64;
-    let v = lo as f64 + (hi as f64 - lo as f64) * 0.5 * (1.0 + (std::f64::consts::PI * t / total_rounds as f64).cos());
+    let v = lo as f64
+        + (hi as f64 - lo as f64)
+            * 0.5
+            * (1.0 + (std::f64::consts::PI * t / total_rounds as f64).cos());
     // defensive round-then-ceil — `rrsi.schedule.edit_budget` does
     // `ceil(round(v, 9))` to dodge floating-point `1.0000000002 -> 2` at t=T.
     let rounded = (v * 1e9).round() / 1e9;
@@ -118,7 +125,12 @@ mod tests {
         // cosine annealing is monotone non-increasing over t = 0..T.
         let sched: Vec<usize> = (0..20).map(|t| edit_budget(t, 4, 20)).collect();
         for w in sched.windows(2) {
-            assert!(w[0] >= w[1], "non-increasing violated at {:?} -> {:?}", w[0], w[1]);
+            assert!(
+                w[0] >= w[1],
+                "non-increasing violated at {:?} -> {:?}",
+                w[0],
+                w[1]
+            );
         }
     }
 
@@ -204,7 +216,7 @@ mod tests {
         // exactly; the defensive rounding keeps the result at 1.
         let sched = budget_table(20, 1, 4);
         assert_eq!(sched[20 - 1], 2); // t = 19
-                                       // If we asked for one more round at t = T, the clamped result is b_min = 1.
+                                      // If we asked for one more round at t = T, the clamped result is b_min = 1.
         assert_eq!(cosine_budget(20, 20, 1, 4), 1);
     }
 }

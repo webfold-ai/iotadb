@@ -70,10 +70,7 @@ impl Outcome {
     /// gate-failure outcomes (`NOT_EVALUATED`, `BASELINE`) do not.
     #[must_use]
     pub fn measured(&self) -> bool {
-        matches!(
-            self,
-            Outcome::Accepted | Outcome::Lost | Outcome::Rejected
-        )
+        matches!(self, Outcome::Accepted | Outcome::Lost | Outcome::Rejected)
     }
 
     /// The bare uppercase wire string — the audit trail's JSONL format
@@ -376,7 +373,9 @@ impl History {
     /// `Run::round` to skip re-recording on a resumed run.
     #[must_use]
     pub fn has(&self, t: usize, variant: &str) -> bool {
-        self.records().iter().any(|r| r.t == t && r.variant == variant)
+        self.records()
+            .iter()
+            .any(|r| r.t == t && r.variant == variant)
     }
 
     /// `T_t` — components with at least one measured edit.
@@ -431,10 +430,7 @@ impl History {
                 if gain > 0.0 {
                     return None;
                 }
-                let machinery = accepted
-                    .get(&component)
-                    .cloned()
-                    .unwrap_or_default();
+                let machinery = accepted.get(&component).cloned().unwrap_or_default();
                 Some(PruneEntry {
                     component,
                     recent_best_gain: gain,
@@ -633,24 +629,118 @@ mod tests {
     fn tried_set_only_includes_measured_outcomes() {
         // NOT_EVALUATED must NOT enter T_t; ACCEPTED / LOST / REJECTED do.
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(0.91), Some(100.0), None, "").unwrap();
-        h.append_candidate(0, "B", &[tag("C1", Component::Memory)], Outcome::Lost, Some(-0.005), Some(0.0), false, Some(0.895), Some(110.0), None, "").unwrap();
-        h.append_candidate(0, "C", &[tag("C1", Component::Subagent)], Outcome::Rejected, Some(-0.02), Some(0.0), false, Some(0.88), Some(120.0), None, "").unwrap();
-        h.append_candidate(0, "D", &[tag("C1", Component::ClientTool)], Outcome::NotEvaluated, None, None, false, None, None, None, "critic_reject").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            0,
+            "B",
+            &[tag("C1", Component::Memory)],
+            Outcome::Lost,
+            Some(-0.005),
+            Some(0.0),
+            false,
+            Some(0.895),
+            Some(110.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            0,
+            "C",
+            &[tag("C1", Component::Subagent)],
+            Outcome::Rejected,
+            Some(-0.02),
+            Some(0.0),
+            false,
+            Some(0.88),
+            Some(120.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            0,
+            "D",
+            &[tag("C1", Component::ClientTool)],
+            Outcome::NotEvaluated,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            "critic_reject",
+        )
+        .unwrap();
         let tried = h.tried_set();
         assert!(tried.contains(&Component::Skill));
         assert!(tried.contains(&Component::Memory));
         assert!(tried.contains(&Component::Subagent));
-        assert!(!tried.contains(&Component::ClientTool), "NOT_EVALUATED must not enter T_t");
+        assert!(
+            !tried.contains(&Component::ClientTool),
+            "NOT_EVALUATED must not enter T_t"
+        );
     }
 
     #[test]
     fn recent_yield_takes_max_over_window() {
         let (_dir, h) = tmp_history();
         // t=0: skill +0.01 ; t=1: skill -0.02 ; t=2: skill +0.03
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(0.91), Some(100.0), None, "").unwrap();
-        h.append_candidate(1, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(-0.02), Some(0.0), true, Some(0.89), Some(110.0), None, "").unwrap();
-        h.append_candidate(2, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.03), Some(0.0), true, Some(0.92), Some(105.0), None, "").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            1,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(-0.02),
+            Some(0.0),
+            true,
+            Some(0.89),
+            Some(110.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            2,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.03),
+            Some(0.0),
+            true,
+            Some(0.92),
+            Some(105.0),
+            None,
+            "",
+        )
+        .unwrap();
         let g = h.recent_yield(2, 4);
         assert_eq!(g.get(&Component::Skill).copied(), Some(0.03));
     }
@@ -659,8 +749,34 @@ mod tests {
     fn recent_yield_window_caps_at_n_prune() {
         // n_prune=1 from t=2: only t in {1, 2} counts.
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.5), Some(0.0), true, Some(1.0), Some(100.0), None, "").unwrap();
-        h.append_candidate(2, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(1.0), Some(100.0), None, "").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.5),
+            Some(0.0),
+            true,
+            Some(1.0),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            2,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(1.0),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
         let g = h.recent_yield(2, 1);
         // t=2 - t=0 = 2 > n_prune=1 → t=0 record excluded.
         assert_eq!(g.get(&Component::Skill).copied(), Some(0.01));
@@ -669,7 +785,20 @@ mod tests {
     #[test]
     fn recent_yield_excludes_unmeasured_rows() {
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill)], Outcome::NotEvaluated, None, None, false, None, None, None, "smoke_fail").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::NotEvaluated,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            "smoke_fail",
+        )
+        .unwrap();
         let g = h.recent_yield(0, 4);
         assert!(g.get(&Component::Skill).is_none());
     }
@@ -678,8 +807,34 @@ mod tests {
     fn prune_set_returns_components_with_non_positive_recent_yield() {
         // skill recent best +0.01 → NOT pruned. memory recent best -0.02 → pruned.
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(0.91), Some(100.0), None, "").unwrap();
-        h.append_candidate(0, "B", &[tag("C1", Component::Memory)], Outcome::Accepted, Some(-0.02), Some(0.0), true, Some(0.88), Some(110.0), None, "").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            0,
+            "B",
+            &[tag("C1", Component::Memory)],
+            Outcome::Accepted,
+            Some(-0.02),
+            Some(0.0),
+            true,
+            Some(0.88),
+            Some(110.0),
+            None,
+            "",
+        )
+        .unwrap();
         let prune = h.prune_set(0, 4);
         assert_eq!(prune.len(), 1);
         assert_eq!(prune[0].component, Component::Memory);
@@ -691,7 +846,20 @@ mod tests {
         // The proposer needs to know WHAT to delete when it sees a
         // component in B_t; the audit trail records it.
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(-0.01), Some(0.0), true, Some(0.5), Some(100.0), None, "earlier_skill_failed").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(-0.01),
+            Some(0.0),
+            true,
+            Some(0.5),
+            Some(100.0),
+            None,
+            "earlier_skill_failed",
+        )
+        .unwrap();
         let prune = h.prune_set(0, 4);
         assert_eq!(prune.len(), 1);
         assert_eq!(prune[0].accepted_edits_in_incumbent.len(), 1);
@@ -701,7 +869,20 @@ mod tests {
     #[test]
     fn append_candidate_writes_one_record_per_edit() {
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill), tag("C2", Component::Memory)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(0.91), Some(100.0), None, "").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill), tag("C2", Component::Memory)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
         let recs = h.records();
         assert_eq!(recs.len(), 2);
         assert_eq!(recs[0].bundle, 2);
@@ -713,7 +894,20 @@ mod tests {
         // RRSI's protocol: an empty edit list is still one record, with
         // component = Prompt as a placeholder and edit_id = "C1".
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[], Outcome::NotEvaluated, None, None, false, None, None, None, "smoke_fail").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[],
+            Outcome::NotEvaluated,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            "smoke_fail",
+        )
+        .unwrap();
         let recs = h.records();
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].edit_id.as_deref(), Some("C1"));
@@ -723,8 +917,34 @@ mod tests {
     #[test]
     fn replace_round_drops_per_edit_records_of_one_round() {
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(0.91), Some(100.0), None, "").unwrap();
-        h.append_candidate(1, "A", &[tag("C1", Component::Memory)], Outcome::Accepted, Some(0.02), Some(0.0), true, Some(0.93), Some(100.0), None, "").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            1,
+            "A",
+            &[tag("C1", Component::Memory)],
+            Outcome::Accepted,
+            Some(0.02),
+            Some(0.0),
+            true,
+            Some(0.93),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
         h.replace_round(0, |_r| false).unwrap();
         let recs = h.records();
         assert_eq!(recs.len(), 1);
@@ -734,9 +954,48 @@ mod tests {
     #[test]
     fn incumbent_component_counts_sums_accepted_edits() {
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill), tag("C2", Component::Skill)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(0.91), Some(100.0), None, "").unwrap();
-        h.append_candidate(1, "B", &[tag("C1", Component::Memory)], Outcome::Accepted, Some(0.02), Some(0.0), true, Some(0.93), Some(100.0), None, "").unwrap();
-        h.append_candidate(2, "C", &[tag("C1", Component::Subagent)], Outcome::Rejected, Some(-0.01), Some(0.0), false, Some(0.92), Some(100.0), None, "").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill), tag("C2", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            1,
+            "B",
+            &[tag("C1", Component::Memory)],
+            Outcome::Accepted,
+            Some(0.02),
+            Some(0.0),
+            true,
+            Some(0.93),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
+        h.append_candidate(
+            2,
+            "C",
+            &[tag("C1", Component::Subagent)],
+            Outcome::Rejected,
+            Some(-0.01),
+            Some(0.0),
+            false,
+            Some(0.92),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
         let counts = h.incumbent_component_counts();
         assert_eq!(counts.get(&Component::Skill).copied(), Some(2));
         assert_eq!(counts.get(&Component::Memory).copied(), Some(1));
@@ -767,9 +1026,35 @@ mod tests {
         // loops, not evidence.
         let (_dir, h) = tmp_history();
         for t in 0..10 {
-            h.append_candidate(t, "A", &[tag("C1", Component::Skill)], Outcome::NotEvaluated, None, None, false, None, None, None, "smoke").unwrap();
+            h.append_candidate(
+                t,
+                "A",
+                &[tag("C1", Component::Skill)],
+                Outcome::NotEvaluated,
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                "smoke",
+            )
+            .unwrap();
         }
-        h.append_candidate(10, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(0.91), Some(100.0), None, "").unwrap();
+        h.append_candidate(
+            10,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
         let view = h.render(40);
         // 1 measured + 4 most-recent unmeasured = 5
         assert_eq!(view.len(), 5);
@@ -779,7 +1064,20 @@ mod tests {
     #[test]
     fn has_returns_true_after_append() {
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill)], Outcome::Accepted, Some(0.01), Some(0.0), true, Some(0.91), Some(100.0), None, "").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.0),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "",
+        )
+        .unwrap();
         assert!(h.has(0, "A"));
         assert!(!h.has(0, "B"));
         assert!(!h.has(1, "A"));
@@ -789,7 +1087,20 @@ mod tests {
     fn records_round_trip_through_jsonl() {
         // The audit trail must be byte-stable: write, read, compare.
         let (_dir, h) = tmp_history();
-        h.append_candidate(0, "A", &[tag("C1", Component::Skill), tag("C2", Component::Memory)], Outcome::Accepted, Some(0.01), Some(0.005), true, Some(0.91), Some(100.0), None, "ok").unwrap();
+        h.append_candidate(
+            0,
+            "A",
+            &[tag("C1", Component::Skill), tag("C2", Component::Memory)],
+            Outcome::Accepted,
+            Some(0.01),
+            Some(0.005),
+            true,
+            Some(0.91),
+            Some(100.0),
+            None,
+            "ok",
+        )
+        .unwrap();
         let written = h.records();
         let raw = std::fs::read_to_string(h.path()).unwrap();
         let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -802,15 +1113,21 @@ mod tests {
 
     #[test]
     fn assert_components_in_k_passes_for_valid_records() {
-        let recs = vec![
-            Record {
-                t: 0, variant: "A".into(), edit_id: Some("C1".into()),
-                component: Component::Skill, hypothesis: None,
-                delta_S: Some(0.01), delta_C: Some(0.0), accepted: true,
-                outcome: Outcome::Accepted, S: Some(0.91), C: Some(100.0),
-                bundle: 1, detail: None,
-            }
-        ];
+        let recs = vec![Record {
+            t: 0,
+            variant: "A".into(),
+            edit_id: Some("C1".into()),
+            component: Component::Skill,
+            hypothesis: None,
+            delta_S: Some(0.01),
+            delta_C: Some(0.0),
+            accepted: true,
+            outcome: Outcome::Accepted,
+            S: Some(0.91),
+            C: Some(100.0),
+            bundle: 1,
+            detail: None,
+        }];
         assert_components_in_k(&recs); // must not panic
     }
 }

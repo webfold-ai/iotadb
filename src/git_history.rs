@@ -93,7 +93,10 @@ impl AsTerm for ZoetropeSession {
             ("id".to_string(), AsTerm::to_term(&self.id)),
             ("provider".to_string(), AsTerm::to_term(&self.provider)),
             ("directory".to_string(), AsTerm::to_term(&self.directory)),
-            ("source_path".to_string(), AsTerm::to_term(&self.source_path)),
+            (
+                "source_path".to_string(),
+                AsTerm::to_term(&self.source_path),
+            ),
             ("updated_at".to_string(), opt_str_to_term(&self.updated_at)),
             (
                 "timeline".to_string(),
@@ -107,9 +110,10 @@ impl AsTerm for ZoetropeSession {
             return Err(SyntaxError::new("expected a B/U object"));
         };
         let timeline = match field(fields, "timeline") {
-            Some(SyntaxTerm::Fourth(items)) => {
-                items.iter().map(Value::from_term).collect::<Result<Vec<_>, _>>()?
-            }
+            Some(SyntaxTerm::Fourth(items)) => items
+                .iter()
+                .map(Value::from_term)
+                .collect::<Result<Vec<_>, _>>()?,
             Some(SyntaxTerm::Nb) | None => Vec::new(),
             Some(_) => return Err(SyntaxError::new("timeline must be a list")),
         };
@@ -117,7 +121,9 @@ impl AsTerm for ZoetropeSession {
             id: String::from_term(field(fields, "id").unwrap_or(&SyntaxTerm::Nb))?,
             provider: String::from_term(field(fields, "provider").unwrap_or(&SyntaxTerm::Nb))?,
             directory: String::from_term(field(fields, "directory").unwrap_or(&SyntaxTerm::Nb))?,
-            source_path: String::from_term(field(fields, "source_path").unwrap_or(&SyntaxTerm::Nb))?,
+            source_path: String::from_term(
+                field(fields, "source_path").unwrap_or(&SyntaxTerm::Nb),
+            )?,
             updated_at: opt_str_from_term(field(fields, "updated_at").unwrap_or(&SyntaxTerm::Nb))?,
             timeline,
         })
@@ -498,8 +504,7 @@ pub fn read_checkpoint(path: &Path, commitish: &str) -> Result<Checkpoint, Strin
     )?;
     let ref_name = format!("{REF_PREFIX}/{}", commit.trim());
     let body = git(&repo, &["cat-file", "blob", &ref_name])?;
-    let result: Checkpoint =
-        parse_json(&body).map_err(|e| format!("checkpoint JSON: {e}"))?;
+    let result: Checkpoint = parse_json(&body).map_err(|e| format!("checkpoint JSON: {e}"))?;
     if result.version != 1 || result.commit != commit.trim() {
         return Err("checkpoint version or commit did not match the Git ref".into());
     }
@@ -512,8 +517,7 @@ pub fn list(path: &Path) -> Result<Vec<Checkpoint>, String> {
     let mut out = Vec::new();
     for reference in refs.lines() {
         let body = git(&repo, &["cat-file", "blob", reference])?;
-        let checkpoint: Checkpoint =
-            parse_json(&body).map_err(|e| format!("{reference}: {e}"))?;
+        let checkpoint: Checkpoint = parse_json(&body).map_err(|e| format!("{reference}: {e}"))?;
         out.push(checkpoint);
     }
     out.sort_by(|a, b| {

@@ -243,8 +243,9 @@ pub fn answer_scored_span(
         let Some(record) = store.record(hit.id) else {
             continue;
         };
-        for (index, (offset, sentence)) in
-            crate::qa::sentences_with_offsets(&record.text).iter().enumerate()
+        for (index, (offset, sentence)) in crate::qa::sentences_with_offsets(&record.text)
+            .iter()
+            .enumerate()
         {
             let features =
                 SpanFeatures::new(&question_tokens, sentence, index == 0, &df, store_len);
@@ -463,23 +464,37 @@ mod tests {
                 &policy,
             );
         }
-        let hits = store.search("Where does Alice live?", 1, 5, &crate::FusionModel::default());
+        let hits = store.search(
+            "Where does Alice live?",
+            1,
+            5,
+            &crate::FusionModel::default(),
+        );
         // Fit a model that prefers the gold-shaped feature vector, so the read is deterministic.
         let samples: Vec<[f64; 6]> = (0..10)
-            .map(|i| if i % 2 == 0 {
-                [0.8, 0.9, 0.2, 5.0, 0.0, 0.8]
-            } else {
-                [0.1, 0.2, 0.6, 0.4, 1.0, 0.0]
+            .map(|i| {
+                if i % 2 == 0 {
+                    [0.8, 0.9, 0.2, 5.0, 0.0, 0.8]
+                } else {
+                    [0.1, 0.2, 0.6, 0.4, 1.0, 0.0]
+                }
             })
             .collect();
-        let targets: Vec<f64> = (0..10).map(|i| if i % 2 == 0 { 1.0 } else { 0.0 }).collect();
+        let targets: Vec<f64> = (0..10)
+            .map(|i| if i % 2 == 0 { 1.0 } else { 0.0 })
+            .collect();
         let model = SpanRidge::fit(&samples, &targets, 1.0);
 
         let plain = answer_scored("Where does Alice live?", &hits, &store, &model);
         let span = answer_scored_span("Where does Alice live?", &hits, &store, &model);
         if let (Some(plain), Some(span)) = (plain.clone(), span.clone()) {
-            assert_eq!(span.answer, plain, "the span face must not change the ranking");
-            let record = store.record(span.record_id.expect("record id")).expect("record");
+            assert_eq!(
+                span.answer, plain,
+                "the span face must not change the ranking"
+            );
+            let record = store
+                .record(span.record_id.expect("record id"))
+                .expect("record");
             assert_eq!(
                 &record.text[span.byte_range.0..span.byte_range.1],
                 span.answer,

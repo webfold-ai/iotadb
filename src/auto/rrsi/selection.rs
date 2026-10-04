@@ -280,7 +280,11 @@ where
     let mut decisions = Vec::with_capacity(candidates.len());
     let mut adm: Vec<(String, f64)> = Vec::new();
     for (variant, S, C, components) in candidates {
-        let guards = if S.is_some() { guard_fn(incumbent_S, *S) } else { Vec::new() };
+        let guards = if S.is_some() {
+            guard_fn(incumbent_S, *S)
+        } else {
+            Vec::new()
+        };
         let d = judge(
             variant,
             *S,
@@ -304,7 +308,9 @@ where
     // argmax by S' (RRSI: stable on the candidate's own S, ties resolved
     // by the order in `candidates` — Rust's `max_by` keeps the first
     // occurrence, which is the natural "earlier variant" tie-break).
-    let winner = adm.into_iter().max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let winner = adm
+        .into_iter()
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
     (winner.map(|(v, _)| v), decisions)
 }
 
@@ -398,7 +404,19 @@ mod tests {
         // cand.ev is None → not evaluated → Refused without measurement.
         let cfg = cfg_with_delta(0.005);
         let inc_counts = HashMap::new();
-        let d = judge("A", None, None, 0.9, Some(100.0), &[], 0.95, 0.005, &cfg, &inc_counts, &[]);
+        let d = judge(
+            "A",
+            None,
+            None,
+            0.9,
+            Some(100.0),
+            &[],
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            &[],
+        );
         assert!(!d.admissible);
         assert_eq!(d.reason, "not evaluated");
     }
@@ -408,7 +426,19 @@ mod tests {
         // S* = 0.95, delta = 0.005 → floor = 0.945. S' = 0.94 → fail.
         let cfg = cfg_with_delta(0.005);
         let inc_counts = HashMap::new();
-        let d = judge("A", Some(0.94), Some(100.0), 0.9, Some(100.0), &[], 0.95, 0.005, &cfg, &inc_counts, &[]);
+        let d = judge(
+            "A",
+            Some(0.94),
+            Some(100.0),
+            0.9,
+            Some(100.0),
+            &[],
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            &[],
+        );
         assert!(!d.admissible);
         assert!(d.reason.contains("below noise-adjusted floor"));
     }
@@ -420,7 +450,19 @@ mod tests {
         // equal"). The cost rule then applies.
         let cfg = cfg_with_delta(0.005);
         let inc_counts = HashMap::new();
-        let d = judge("A", Some(0.945), Some(100.0), 0.9, Some(100.0), &[], 0.95, 0.005, &cfg, &inc_counts, &[]);
+        let d = judge(
+            "A",
+            Some(0.945),
+            Some(100.0),
+            0.9,
+            Some(100.0),
+            &[],
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            &[],
+        );
         assert!(d.admissible);
     }
 
@@ -430,7 +472,19 @@ mod tests {
         // Delta_C = 5.0 → budget = 0.10 + 40*0.06 = 2.5 → fail.
         let cfg = cfg_with_delta(0.005);
         let inc_counts = HashMap::new();
-        let d = judge("A", Some(0.96), Some(500.0), 0.9, Some(100.0), &[], 0.95, 0.005, &cfg, &inc_counts, &[]);
+        let d = judge(
+            "A",
+            Some(0.96),
+            Some(500.0),
+            0.9,
+            Some(100.0),
+            &[],
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            &[],
+        );
         assert!(!d.admissible);
         assert!(d.reason.contains("cost rule failed"));
     }
@@ -441,7 +495,19 @@ mod tests {
         let cfg = cfg_with_delta(0.005);
         let inc_counts = HashMap::new();
         let guards = vec!["valid-rate drop > 5%".to_owned()];
-        let d = judge("A", Some(0.96), Some(100.0), 0.9, Some(100.0), &[], 0.95, 0.005, &cfg, &inc_counts, &guards);
+        let d = judge(
+            "A",
+            Some(0.96),
+            Some(100.0),
+            0.9,
+            Some(100.0),
+            &[],
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            &guards,
+        );
         assert!(!d.admissible);
         assert!(d.reason.contains("domain guard violated"));
         assert_eq!(d.guards, guards);
@@ -451,7 +517,19 @@ mod tests {
     fn judge_clean_candidate_is_admissible() {
         let cfg = cfg_with_delta(0.005);
         let inc_counts = HashMap::new();
-        let d = judge("A", Some(0.96), Some(100.0), 0.9, Some(100.0), &[], 0.95, 0.005, &cfg, &inc_counts, &[]);
+        let d = judge(
+            "A",
+            Some(0.96),
+            Some(100.0),
+            0.9,
+            Some(100.0),
+            &[],
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            &[],
+        );
         assert!(d.admissible);
         assert!(d.reason.contains("admissible"));
     }
@@ -462,7 +540,19 @@ mod tests {
         // nu = 2 (both structural and unseen).
         let cfg = cfg_with_delta(0.05);
         let inc_counts = HashMap::new();
-        let d = judge("A", Some(0.90), Some(100.0), 0.9, Some(100.0), &[Component::Skill, Component::Memory], 0.95, 0.05, &cfg, &inc_counts, &[]);
+        let d = judge(
+            "A",
+            Some(0.90),
+            Some(100.0),
+            0.9,
+            Some(100.0),
+            &[Component::Skill, Component::Memory],
+            0.95,
+            0.05,
+            &cfg,
+            &inc_counts,
+            &[],
+        );
         assert_eq!(d.novelty, 2);
     }
 
@@ -471,11 +561,35 @@ mod tests {
         let cfg = cfg_with_delta(0.005);
         let inc_counts = HashMap::new();
         let cands = vec![
-            ("A".to_owned(), Some(0.94_f64), Some(100.0), vec![Component::Skill]),
-            ("B".to_owned(), Some(0.97_f64), Some(100.0), vec![Component::Skill]),
-            ("C".to_owned(), Some(0.96_f64), Some(100.0), vec![Component::Skill]),
+            (
+                "A".to_owned(),
+                Some(0.94_f64),
+                Some(100.0),
+                vec![Component::Skill],
+            ),
+            (
+                "B".to_owned(),
+                Some(0.97_f64),
+                Some(100.0),
+                vec![Component::Skill],
+            ),
+            (
+                "C".to_owned(),
+                Some(0.96_f64),
+                Some(100.0),
+                vec![Component::Skill],
+            ),
         ];
-        let (winner, decisions) = select_round(&cands, 0.9, Some(100.0), 0.95, 0.005, &cfg, &inc_counts, |_, _| Vec::new());
+        let (winner, decisions) = select_round(
+            &cands,
+            0.9,
+            Some(100.0),
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            |_, _| Vec::new(),
+        );
         assert_eq!(winner.as_deref(), Some("B"));
         assert_eq!(decisions.len(), 3);
         assert!(decisions[1].admissible);
@@ -487,10 +601,29 @@ mod tests {
         let inc_counts = HashMap::new();
         // Both candidates fail the noise-adjusted floor.
         let cands = vec![
-            ("A".to_owned(), Some(0.80_f64), Some(100.0), vec![Component::Skill]),
-            ("B".to_owned(), Some(0.85_f64), Some(100.0), vec![Component::Skill]),
+            (
+                "A".to_owned(),
+                Some(0.80_f64),
+                Some(100.0),
+                vec![Component::Skill],
+            ),
+            (
+                "B".to_owned(),
+                Some(0.85_f64),
+                Some(100.0),
+                vec![Component::Skill],
+            ),
         ];
-        let (winner, _decisions) = select_round(&cands, 0.9, Some(100.0), 0.95, 0.005, &cfg, &inc_counts, |_, _| Vec::new());
+        let (winner, _decisions) = select_round(
+            &cands,
+            0.9,
+            Some(100.0),
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            |_, _| Vec::new(),
+        );
         assert_eq!(winner, None);
     }
 
@@ -501,9 +634,23 @@ mod tests {
         let inc_counts = HashMap::new();
         let cands = vec![
             ("A".to_owned(), None, None, vec![Component::Skill]),
-            ("B".to_owned(), Some(0.97_f64), Some(100.0), vec![Component::Skill]),
+            (
+                "B".to_owned(),
+                Some(0.97_f64),
+                Some(100.0),
+                vec![Component::Skill],
+            ),
         ];
-        let (winner, decisions) = select_round(&cands, 0.9, Some(100.0), 0.95, 0.005, &cfg, &inc_counts, |_, _| Vec::new());
+        let (winner, decisions) = select_round(
+            &cands,
+            0.9,
+            Some(100.0),
+            0.95,
+            0.005,
+            &cfg,
+            &inc_counts,
+            |_, _| Vec::new(),
+        );
         assert_eq!(winner.as_deref(), Some("B"));
         assert!(!decisions[0].admissible);
         assert!(decisions[1].admissible);

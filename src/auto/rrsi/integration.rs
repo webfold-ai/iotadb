@@ -30,10 +30,12 @@ use crate::auto::rrsi::critic::{Critic, CriticOutcome};
 use crate::auto::rrsi::domain::Domain;
 use crate::auto::rrsi::evaluate::{Evaluator, TaskResult};
 use crate::auto::rrsi::history::EditTag;
-use crate::auto::rrsi::propose::{DeclaredEdit, DoneReply, EditBuilder, ProposeContext, ProposeOutcome};
+use crate::auto::rrsi::history::Outcome;
+use crate::auto::rrsi::propose::{
+    DeclaredEdit, DoneReply, EditBuilder, ProposeContext, ProposeOutcome,
+};
 use crate::auto::rrsi::schedule::edit_budget;
 use crate::auto::rrsi::selection::{judge, SelectionConfig};
-use crate::auto::rrsi::history::Outcome;
 use crate::auto::rrsi::History;
 use crate::json_compat::{jbool, jnum, jobj, jstr, to_json, Value};
 
@@ -84,7 +86,14 @@ impl Domain for StubDomain {
     fn evolve_ids(&self) -> Vec<String> {
         vec!["task-a".to_owned(), "task-b".to_owned()]
     }
-    fn run(&self, _root: &std::path::Path, _runs_dir: &std::path::Path, _job: &str, _ids: &[String], _k: usize) {
+    fn run(
+        &self,
+        _root: &std::path::Path,
+        _runs_dir: &std::path::Path,
+        _job: &str,
+        _ids: &[String],
+        _k: usize,
+    ) {
         // No-op: the stub owns the scores directly.
     }
     fn score(
@@ -455,7 +464,10 @@ fn within_band_with_no_novelty_is_rejected() {
     let _cal = StubDomain::write_calibration(&cal_path, 100);
     let _ = Evaluator::from_calibration(&cal_path).unwrap();
 
-    let cfg = SelectionConfig { delta: 0.01, ..SelectionConfig::default() };
+    let cfg = SelectionConfig {
+        delta: 0.01,
+        ..SelectionConfig::default()
+    };
 
     let decision = judge(
         "A",
@@ -470,7 +482,10 @@ fn within_band_with_no_novelty_is_rejected() {
         &HashMap::new(),
         &[],
     );
-    assert!(!decision.admissible, "within-band + no novelty must reject: {decision:?}");
+    assert!(
+        !decision.admissible,
+        "within-band + no novelty must reject: {decision:?}"
+    );
     assert!(decision.reason.contains("cost rule failed"));
 }
 
@@ -483,7 +498,10 @@ fn within_band_with_novelty_passes() {
     let cal_path = dir.path().join("calibration.json");
     let _cal = StubDomain::write_calibration(&cal_path, 100);
     let evaluator = Evaluator::from_calibration(&cal_path).unwrap();
-    let cfg = SelectionConfig { delta: evaluator.delta.max(0.01), ..SelectionConfig::default() };
+    let cfg = SelectionConfig {
+        delta: evaluator.delta.max(0.01),
+        ..SelectionConfig::default()
+    };
 
     let decision = judge(
         "A",
@@ -498,7 +516,10 @@ fn within_band_with_novelty_passes() {
         &HashMap::new(),
         &[],
     );
-    assert!(decision.admissible, "within-band + novelty must pass: {decision:?}");
+    assert!(
+        decision.admissible,
+        "within-band + novelty must pass: {decision:?}"
+    );
 }
 
 #[test]
@@ -510,10 +531,10 @@ fn driver_runs_one_full_round_through_to_fast_forward() {
     // runs the selection side and fast-forwards. The full
     // integration test (above) exercises the same gates through
     // the lower-level modules; this one exercises the Driver.
-    use crate::auto::rrsi::driver::SearchLoop;
     use crate::auto::rrsi::driver::SearchConfig;
-    use crate::auto::rrsi::selection::SelectionConfig;
+    use crate::auto::rrsi::driver::SearchLoop;
     use crate::auto::rrsi::propose::ProposeOutcome;
+    use crate::auto::rrsi::selection::SelectionConfig;
 
     let dir = tempfile::tempdir().unwrap();
     let history_path = dir.path().join("history.jsonl");
@@ -543,7 +564,10 @@ fn driver_runs_one_full_round_through_to_fast_forward() {
         history,
         evaluator,
         SelectionConfig::default(),
-        SearchConfig { T: 5, ..SearchConfig::default() },
+        SearchConfig {
+            T: 5,
+            ..SearchConfig::default()
+        },
         "abc123",
         "base",
         &baseline_ev,
@@ -569,7 +593,11 @@ fn driver_runs_one_full_round_through_to_fast_forward() {
             detail: String::new(),
         })
     });
-    assert_eq!(partial.requests.len(), 2, "the Driver emits one request per variant");
+    assert_eq!(
+        partial.requests.len(),
+        2,
+        "the Driver emits one request per variant"
+    );
 
     // Drive each request through the stub's evaluate_candidate.
     // We use a fresh StubDomain that shares the same scores map so
@@ -595,11 +623,18 @@ fn driver_runs_one_full_round_through_to_fast_forward() {
     // The Driver picked the higher-S variant (A's S = 0.92, B's
     // stub default = 0.50 — which fails the floor since
     // S* - delta = 0.895 > 0.50). Only A clears the floor; it wins.
-    assert_eq!(driver.frontier().S, 0.92, "the real measured gain advanced the incumbent");
+    assert_eq!(
+        driver.frontier().S,
+        0.92,
+        "the real measured gain advanced the incumbent"
+    );
     assert!((driver.frontier().S_star - 0.92).abs() < 1e-9);
     assert_eq!(driver.frontier().t, 1);
     assert_eq!(driver.frontier().trajectory, vec![0.90, 0.92]);
-    assert!(outcome.new_frontier.commit.contains('A'), "A is the winner by argmax");
+    assert!(
+        outcome.new_frontier.commit.contains('A'),
+        "A is the winner by argmax"
+    );
 }
 
 #[test]

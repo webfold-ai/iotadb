@@ -63,7 +63,7 @@ use crate::auto::rrsi::evaluate::{EvalResult, Evaluator};
 use crate::auto::rrsi::history::{EditTag, History, Outcome};
 use crate::auto::rrsi::propose::{Candidate, EditBuilder, ProposeContext, ProposeOutcome};
 use crate::auto::rrsi::schedule::edit_budget;
-use crate::auto::rrsi::selection::{judge, Decision, SelectionConfig, select_round};
+use crate::auto::rrsi::selection::{judge, select_round, Decision, SelectionConfig};
 
 // Paper notation: `T`, `k`, `m`, `b_min`, `b_max`, `w`, `m_draft`,
 // `delta`, `sigma_t`, `b_t`, `S_star`, `S_t`, `S'`, `C'`, `C_t`. The
@@ -140,7 +140,12 @@ impl Frontier {
     /// The initial frontier: the baseline `H_0`'s evaluation is the
     /// incumbent until the first round that beats it.
     #[must_use]
-    pub fn baseline(t: usize, commit: impl Into<String>, job: impl Into<String>, ev: &EvalResult) -> Self {
+    pub fn baseline(
+        t: usize,
+        commit: impl Into<String>,
+        job: impl Into<String>,
+        ev: &EvalResult,
+    ) -> Self {
         Self {
             t,
             commit: commit.into(),
@@ -420,11 +425,10 @@ impl<D: Domain> SearchLoop<D> {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let guards = c
-                    .ev
-                    .as_ref()
-                    .map(|ev| self.domain.guards(incumbent_S, ev.S))
-                    .unwrap_or_default();
+                let guards =
+                    c.ev.as_ref()
+                        .map(|ev| self.domain.guards(incumbent_S, ev.S))
+                        .unwrap_or_default();
                 judge(
                     &format!("{}", variant_label(i)),
                     c.ev.as_ref().map(|ev| ev.S),
@@ -447,9 +451,7 @@ impl<D: Domain> SearchLoop<D> {
             .iter()
             .enumerate()
             .filter(|(_, d)| d.admissible)
-            .max_by(|(_, a), (_, b)| {
-                a.S.partial_cmp(&b.S).unwrap_or(std::cmp::Ordering::Equal)
-            })
+            .max_by(|(_, a), (_, b)| a.S.partial_cmp(&b.S).unwrap_or(std::cmp::Ordering::Equal))
             .map(|(i, _)| i);
         // Record every candidate in the history.
         for (i, c) in candidates.iter().enumerate() {
@@ -663,19 +665,14 @@ impl<D: Domain> SearchLoop<D> {
         // first gate; the EditBuilder enforces budget + reserved
         // slot + tag-validity at the public API surface.
         let _ = builder; // ensure the builder type is referenced.
-        // Critic — precheck + regex scope. The witness set comes
-        // from the Domain adapter — WebfoldCoding's evolve_ids are
-        // the recorded corpus the leakage screen checks against.
-        // The class is 0 (the canonical "task" class); the pattern
-        // is `.*` (every witness is allowed; the leakage denylist
-        // lives in the domain's `critic_patterns`).
+                         // Critic — precheck + regex scope. The witness set comes
+                         // from the Domain adapter — WebfoldCoding's evolve_ids are
+                         // the recorded corpus the leakage screen checks against.
+                         // The class is 0 (the canonical "task" class); the pattern
+                         // is `.*` (every witness is allowed; the leakage denylist
+                         // lives in the domain's `critic_patterns`).
         let witnesses = self.domain_witnesses();
-        let critic_outcome = self.critic.review(
-            &candidate.diff,
-            &witnesses,
-            0,
-            ".*",
-        );
+        let critic_outcome = self.critic.review(&candidate.diff, &witnesses, 0, ".*");
         if !critic_outcome.admissible() {
             let reason = match &critic_outcome {
                 crate::auto::rrsi::critic::CriticOutcome::Reject { reasons } => {
@@ -684,7 +681,9 @@ impl<D: Domain> SearchLoop<D> {
                 crate::auto::rrsi::critic::CriticOutcome::RegexScopeFail { reasons, .. } => {
                     format!("regex_scope_fail: {}", reasons.join("; "))
                 }
-                crate::auto::rrsi::critic::CriticOutcome::RegexScopeInconclusive { reason, .. } => {
+                crate::auto::rrsi::critic::CriticOutcome::RegexScopeInconclusive {
+                    reason, ..
+                } => {
                     format!("regex_scope_inconclusive: {reason}")
                 }
                 _ => "critic_unknown".to_owned(),
@@ -908,7 +907,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let history = make_history(dir.path());
         let evaluator = make_evaluator(dir.path());
-        let cfg = SearchConfig { T: 20, ..SearchConfig::default() };
+        let cfg = SearchConfig {
+            T: 20,
+            ..SearchConfig::default()
+        };
         let baseline_ev = EvalResult {
             job: "base".to_owned(),
             k: 2,
@@ -940,7 +942,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let history = make_history(dir.path());
         let evaluator = make_evaluator(dir.path());
-        let cfg = SearchConfig { m: 2, ..SearchConfig::default() };
+        let cfg = SearchConfig {
+            m: 2,
+            ..SearchConfig::default()
+        };
         let baseline_ev = EvalResult {
             job: "base".to_owned(),
             k: 2,
@@ -1010,7 +1015,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let history = make_history(dir.path());
         let evaluator = make_evaluator(dir.path());
-        let cfg = SearchConfig { m: 1, ..SearchConfig::default() };
+        let cfg = SearchConfig {
+            m: 1,
+            ..SearchConfig::default()
+        };
         let baseline_ev = EvalResult {
             job: "base".to_owned(),
             k: 2,
@@ -1046,7 +1054,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let history = make_history(dir.path());
         let evaluator = make_evaluator(dir.path());
-        let cfg = SearchConfig { m: 1, ..SearchConfig::default() };
+        let cfg = SearchConfig {
+            m: 1,
+            ..SearchConfig::default()
+        };
         let baseline_ev = EvalResult {
             job: "base".to_owned(),
             k: 2,
@@ -1094,7 +1105,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let history = make_history(dir.path());
         let evaluator = make_evaluator(dir.path());
-        let cfg = SearchConfig { m: 1, ..SearchConfig::default() };
+        let cfg = SearchConfig {
+            m: 1,
+            ..SearchConfig::default()
+        };
         let baseline_ev = EvalResult {
             job: "base".to_owned(),
             k: 2,
@@ -1157,7 +1171,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let history = make_history(dir.path());
         let evaluator = make_evaluator(dir.path());
-        let cfg = SearchConfig { m: 1, ..SearchConfig::default() };
+        let cfg = SearchConfig {
+            m: 1,
+            ..SearchConfig::default()
+        };
         let baseline_ev = EvalResult {
             job: "base".to_owned(),
             k: 2,

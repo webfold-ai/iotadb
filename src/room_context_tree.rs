@@ -294,7 +294,7 @@ impl ContextTree {
             .span
             .saturating_add(span_to_merge)
             .saturating_sub(span_to_merge); // net zero: absorbed children cover the same span
-        // Recycle the merged node's id.
+                                            // Recycle the merged node's id.
         self.free.push(id);
     }
 }

@@ -122,11 +122,7 @@ pub fn answer(question: &str, hits: &[crate::Hit], store: &MemoryStore) -> Optio
 /// Same ranking, same abstention, same tie-break — the only difference is that the sentence
 /// keeps its coordinates, so a caller can cite it without re-finding it in the source.
 #[must_use]
-pub fn answer_span(
-    question: &str,
-    hits: &[crate::Hit],
-    store: &MemoryStore,
-) -> Option<AnswerSpan> {
+pub fn answer_span(question: &str, hits: &[crate::Hit], store: &MemoryStore) -> Option<AnswerSpan> {
     let question_tokens = crate::tokenize(question);
     if question_tokens.is_empty() {
         return None;
@@ -376,7 +372,8 @@ mod tests {
         assert_eq!(span.record_id, None, "a passage span has no record id");
 
         // Offsets survive multi-byte text: the range still slices to the answer.
-        const UNICODE: &str = "Le café est très calme. Il faut payer 12 € pour l'entrée. Merci beaucoup.";
+        const UNICODE: &str =
+            "Le café est très calme. Il faut payer 12 € pour l'entrée. Merci beaucoup.";
         let span = answer_span_in_passage("combien pour l'entrée", UNICODE).expect("a span");
         assert_eq!(&UNICODE[span.byte_range.0..span.byte_range.1], span.answer);
         assert!(UNICODE.is_char_boundary(span.byte_range.0));
@@ -388,7 +385,14 @@ mod tests {
         let mut store = MemoryStore::from_records(Vec::new());
         let policy = MemOpsPolicy::default();
         store.ingest(
-            MemoryRecord::from_text(0, 1, 0, None, false, "Alice lives in Berlin. Bob rides a bike."),
+            MemoryRecord::from_text(
+                0,
+                1,
+                0,
+                None,
+                false,
+                "Alice lives in Berlin. Bob rides a bike.",
+            ),
             &policy,
         );
         store.ingest(
@@ -398,8 +402,13 @@ mod tests {
         let hits = store.search("Where does Alice live?", 1, 5, &FusionModel::default());
         let plain = answer("Where does Alice live?", &hits, &store).expect("answer");
         let span = answer_span("Where does Alice live?", &hits, &store).expect("span");
-        assert_eq!(span.answer, plain, "the span face must not change the ranking");
-        let record = store.record(span.record_id.expect("record id")).expect("record");
+        assert_eq!(
+            span.answer, plain,
+            "the span face must not change the ranking"
+        );
+        let record = store
+            .record(span.record_id.expect("record id"))
+            .expect("record");
         assert_eq!(
             &record.text[span.byte_range.0..span.byte_range.1],
             span.answer,
@@ -419,7 +428,10 @@ mod tests {
         // No shared token: both faces abstain, the span face returns None rather than a guess.
         assert_eq!(answer("zzz qqq", &hits, &store), None);
         assert_eq!(answer_span("zzz qqq", &hits, &store), None);
-        assert_eq!(answer_span_in_passage("zzz qqq", "Alice lives in Berlin."), None);
+        assert_eq!(
+            answer_span_in_passage("zzz qqq", "Alice lives in Berlin."),
+            None
+        );
     }
 
     #[test]
@@ -437,6 +449,9 @@ mod tests {
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].0, 2);
         assert_eq!(single[0].1, "just one sentence");
-        assert_eq!(&text[single[0].0..single[0].0 + single[0].1.len()], single[0].1);
+        assert_eq!(
+            &text[single[0].0..single[0].0 + single[0].1.len()],
+            single[0].1
+        );
     }
 }

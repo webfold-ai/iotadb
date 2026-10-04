@@ -22,8 +22,8 @@
 //! 2. A `count` (B/U fold) on each rollup dimension. The eight
 //!    metrics in [`quadrant_metrics`] are derived from these
 //!    folds via [`UsageRollup::quadrant_metrics`].
-pub mod sink;
 pub mod quadrant;
+pub mod sink;
 
 pub use quadrant::{
     Quadrant, QuadrantMetrics, QUADRANT_DIM_AGENT, QUADRANT_DIM_CLIENT_FAMILY,
