@@ -1,7 +1,7 @@
 //! The eight quadrant metrics for `webfold.agent_usage.v1`.
 //!
 //! Per the Webfold agent-observability plan (Section 3.7 +
-! Section 6.4), `memoryfold::usage_rollup` extends with eight named
+//! Section 6.4), `memoryfold::usage_rollup` extends with eight named
 //! metrics. Each is computed fold-based from the audit store's
 //! count coordinates — no gradients, no autotune.
 //!

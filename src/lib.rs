@@ -14,6 +14,7 @@ pub mod memos;
 pub mod auto;
 pub mod checkpoint;
 pub mod codegraph_index;
+pub mod doctree;
 pub mod git_history;
 pub mod json_compat;
 pub mod pyramid;
