@@ -325,8 +325,16 @@ mod tests {
 
     #[test]
     fn trigger_threshold_blocks_expand_below_k() {
-        let cost = internal(8, 5, &[50, 50]); // span > trigger
+        // The span must clear BOTH the trigger k AND the expand cost for expanding to win.
+        // The old fixture was internal(8, 5, &[50, 50]) with span > k, which cannot expand:
+        // expand_cost = routing(1) + max(residual(5), max_child(50)) = 51, and collapse_cost
+        // is only 8, so 51 < 8 is false and should_expand correctly returned false. That
+        // fixture tested an impossible shape (a subtree whose worst child costs 6x the whole
+        // subtree), not the trigger. Span 200 with the same residual/children makes the
+        // expand side win (51 < 200) while still clearing k=5, isolating the trigger test.
+        let cost = internal(200, 5, &[50, 50]); // span > trigger and expand cheaper
         assert!(should_expand(&cost, 5, 1));
+        assert_eq!(expand_decision(&cost, 1), Decision::Expand);
 
         let cost_below = internal(3, 0, &[50, 50]); // span < trigger
         assert!(!should_expand(&cost_below, 5, 1));
