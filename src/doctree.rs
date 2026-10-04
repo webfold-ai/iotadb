@@ -1055,33 +1055,71 @@ impl DocTree {
             self.nodes[id].summary = summaries[id].clone();
         }
 
-        // BM25 term table per node: title·3 + summary·2 + subtree body·1.
-        let mut terms: Vec<Table<String, i64>> = Vec::with_capacity(self.nodes.len());
+        // BM25 term table per node: title·3 + summary·2 + subtree body·1, PLUS the titles
+        // and summaries of every descendant.
+        //
+        // The body term is already a subtree aggregate — a section's byte range covers its
+        // children — but a title or a summary is not: those live on the child node alone. So
+        // a term that appears ONLY in a deep leaf's summary scored zero on every ancestor,
+        // the walk pruned the ancestors as irrelevant, and the leaf was unreachable however
+        // well it matched. An internal node must score on its whole subtree's VOCABULARY, not
+        // just its own page text. This is the indexing half of that fix; the walk half is
+        // that a child scoring above zero is never pruned.
+        let mut lead: Vec<Table<String, i64>> = Vec::with_capacity(self.nodes.len());
+        let mut body_terms: Vec<Vec<String>> = Vec::with_capacity(self.nodes.len());
         let mut lengths: Vec<f64> = Vec::with_capacity(self.nodes.len());
+        for id in 0..self.nodes.len() {
+            let node = &self.nodes[id];
+            let mut l: Table<String, i64> = Table::with_capacity(32);
+            for term in crate::tokenize(&node.title) {
+                l.add(term, TITLE_WEIGHT);
+            }
+            for term in crate::tokenize(&node.summary) {
+                l.add(term, SUMMARY_WEIGHT);
+            }
+            // The body is the node's whole byte range, so an internal node's body terms are
+            // the aggregate over its subtree.
+            let body = self.section_text(id);
+            lengths.push(crate::tokenize(&body).len() as f64);
+            body_terms.push(crate::tokenize(&body));
+            lead.push(l);
+        }
+        // Cumulative lead terms per subtree, bottom-up. Ids are in document order, so a
+        // parent always precedes its children and a reverse sweep accumulates correctly.
+        let mut cumulative: Vec<Table<String, i64>> = lead.clone();
+        for id in (0..self.nodes.len()).rev() {
+            for child in self.nodes[id].children.clone() {
+                let child_terms: Vec<(String, i64)> = cumulative[child]
+                    .iter()
+                    .map(|(t, c)| (t.to_string(), *c))
+                    .collect();
+                for (term, count) in child_terms {
+                    cumulative[id].add(term, count);
+                }
+            }
+        }
+        let mut terms: Vec<Table<String, i64>> = Vec::with_capacity(self.nodes.len());
         let mut df: Table<String, i64> = Table::with_capacity(1024);
         let mut total_len = 0f64;
         let mut n_docs = 0i64;
-        for (id, node) in self.nodes.iter().enumerate() {
+        for id in 0..self.nodes.len() {
             let mut tf: Table<String, i64> = Table::with_capacity(256);
-            for term in crate::tokenize(&node.title) {
-                tf.add(term, TITLE_WEIGHT);
+            // Own + descendants' titles and summaries.
+            let own_and_descendant_lead: Vec<(String, i64)> = cumulative[id]
+                .iter()
+                .map(|(t, c)| (t.to_string(), *c))
+                .collect();
+            for (term, count) in own_and_descendant_lead {
+                tf.add(term, count);
             }
-            for term in crate::tokenize(&node.summary) {
-                tf.add(term, SUMMARY_WEIGHT);
+            for term in &body_terms[id] {
+                tf.add(term.clone(), 1);
             }
-            // The body is the node's whole byte range, so an internal node's terms are the
-            // aggregate over its subtree — internal nodes score on everything under them.
-            let body = self.section_text(id);
-            let body_len = crate::tokenize(&body).len() as f64;
-            for term in crate::tokenize(&body) {
-                tf.add(term, 1);
-            }
-            lengths.push(body_len.max(1.0));
-            if node.depth > 0 {
+            if self.nodes[id].depth > 0 {
                 for (term, _) in tf.iter() {
                     df.add(term.clone(), 1);
                 }
-                total_len += body_len;
+                total_len += lengths[id];
                 n_docs += 1;
             }
             terms.push(tf);
@@ -1235,6 +1273,7 @@ impl DocTree {
         for &id in &self.root().children.clone() {
             let score = self.score_node(id, &terms);
             visited.mark(id);
+            // Same rule as below: prune only a genuine zero.
             if score > 0.0 {
                 frontier.push(Entry {
                     id,
@@ -1274,6 +1313,11 @@ impl DocTree {
             for &child in &node.children.clone() {
                 let child_score = self.score_node(child, &terms);
                 visited.mark(child);
+                // Only a ZERO-scoring child is pruned, and only because a subtree that
+                // contains no query term at all cannot answer the question. A child that
+                // scores above zero is always walked: its index carries its descendants'
+                // titles and summaries, so "the term is somewhere under here" reaches it
+                // however deep.
                 if child_score > 0.0 {
                     frontier.push(Entry {
                         id: child,
@@ -2229,17 +2273,187 @@ The beta body.
         assert_eq!(hits[0].heading_path, vec!["Guide", "Assembly"]);
         assert_eq!(hits[0].node_id, fasteners.id);
 
-        // KNOWN LIMITATION, pinned here so it cannot be forgotten: the walk drops children
-        // that score zero, which assumes a parent's own text carries its children's
-        // vocabulary. Here "fasteners" and "torque" appear ONLY in the child's title and
-        // summary, so no ancestor scores above zero and the walk never descends to it.
-        // PageIndex's real trees mitigate this (an LLM-written parent summary digests its
-        // children), and tuning the walk is out of scope for this task — so this asserts the
-        // behaviour rather than hiding it.
+        // REPLACES the test that pinned the old behaviour. It used to assert that a query
+        // whose terms appear ONLY in a child's title and summary ("fasteners torque") found
+        // NOTHING — recording the defect as if it were a design choice. It now asserts that
+        // the same query REACHES that child: an internal node's index carries its whole
+        // subtree's titles and summaries, so the ancestors score above zero, survive the
+        // frontier, and the leaf is reachable however deep it sits.
+        let by_summary = tree.search("fasteners torque", params);
         assert!(
-            tree.search("fasteners torque", params).is_empty(),
-            "zero-score pruning is what keeps the walk sublinear; it is not free"
+            !by_summary.is_empty(),
+            "a term living only in a child's title and summary must still reach it"
         );
+        assert_eq!(
+            by_summary[0].node_id, fasteners.id,
+            "and it must be that child, not an ancestor collapsed over it"
+        );
+        assert!(hits[0].score <= by_summary[0].score);
+
+        // An unrelated query still finds nothing: the fix did not make everything reachable.
+        assert!(
+            tree.search("helicopter rotor blade", params).is_empty(),
+            "a query with no term anywhere in the document must return no hits"
+        );
+    }
+
+    /// The defect and its fix, in the shape that triggered it: a term that exists ONLY in a
+    /// deep leaf's summary, and separately ONLY in a mid-level child's title.
+    ///
+    /// Built from a PageIndex-shaped tree, because that is the only place a summary-only term
+    /// can exist: in a detected tree the summary is a pyramid view OF THE SOURCE, so every
+    /// summary term is by definition also body text and the test would prove nothing. An
+    /// imported tree's summaries are external text, which is exactly the real case — a term
+    /// living only in an LLM-written child summary while no page mentions it.
+    ///
+    /// The shape is chosen so `tree_optimize::should_expand` actually descends the path
+    /// (each internal node owns at least one page before its first child, and `Navigation`
+    /// has two leaf children). That is the cost law working, unchanged; a fixture the law
+    /// collapses would test the law instead of the index.
+    #[test]
+    fn a_term_only_in_a_leaf_summary_and_a_child_title_reaches_the_leaf() {
+        const SUMMARY_ONLY: &str = "torque";
+        const TITLE_ONLY: &str = "gyroscope";
+        // The page text mentions neither term, anywhere.
+        let pages = vec![
+            "This handbook covers maintenance for field equipment.\n".to_string(),
+            "Compass work is done before every departure.\n".to_string(),
+            "Align the housing using the four retaining screws.\n".to_string(),
+            "Record the observed drift after a long flight.\n".to_string(),
+            "Apply the specified setting to each fastener in order.\n".to_string(),
+        ];
+        let document = DocTree::document_from_pages(&pages);
+        assert!(
+            !document.contains(SUMMARY_ONLY),
+            "the fixture must not leak the term"
+        );
+        assert!(
+            !document.to_lowercase().contains(TITLE_ONLY),
+            "the fixture must not leak the title term"
+        );
+
+        let tree = DocTree::from_pageindex_json(
+            r#"[{"title":"Handbook","start_index":1,"end_index":5,"summary":"Field maintenance.",
+                "nodes":[
+                  {"title":"Navigation","start_index":2,"end_index":4,"summary":"Compass and housing work.",
+                   "nodes":[
+                     {"title":"Gyroscope Alignment","start_index":3,"end_index":3,"summary":"Housing alignment with retaining screws."},
+                     {"title":"Compass Drift","start_index":4,"end_index":4,"summary":"Observed drift recording."}
+                   ]},
+                  {"title":"Fastener Spec","start_index":5,"end_index":5,"summary":"Fastener torque values in application order."}
+                ]}]"#,
+            &pages,
+        )
+        .expect("imports");
+
+        let params = WalkParams {
+            trigger_pages: 1,
+            ..WalkParams::default()
+        };
+        let leaf = find(&tree, "Fastener Spec");
+        let child = find(&tree, "Gyroscope Alignment");
+        assert_eq!(leaf.depth, 2);
+        assert_eq!(child.depth, 3, "the title-only term sits three levels down");
+        assert!(
+            leaf.summary.contains(SUMMARY_ONLY),
+            "the fixture must put the term in the summary: {:?}",
+            leaf.summary
+        );
+
+        // (a) The term exists ONLY in a deep leaf's summary: before the fix, no ancestor
+        // scored above zero and this returned nothing at all.
+        let hits = tree.search(SUMMARY_ONLY, params);
+        assert!(
+            !hits.is_empty(),
+            "a term only a leaf's summary has must still reach that leaf"
+        );
+        assert_eq!(
+            hits[0].node_id, leaf.id,
+            "the leaf must be rank 1 for a term only it has"
+        );
+
+        // (b) The term exists ONLY in a mid-level child's TITLE.
+        let hits = tree.search(TITLE_ONLY, params);
+        assert!(!hits.is_empty(), "a title-only term must be reachable");
+        assert_eq!(
+            hits[0].node_id, child.id,
+            "the titled child must be rank 1, not an ancestor over it"
+        );
+
+        // (c) Both terms at once: both leaves are reachable in the same walk, and neither
+        // ancestor is returned in their place.
+        let hits = tree.search("torque gyroscope", params);
+        let reached: Vec<usize> = hits.iter().map(|h| h.node_id).collect();
+        assert!(
+            reached.contains(&leaf.id) && reached.contains(&child.id),
+            "both leaves must be reachable together, got {reached:?}"
+        );
+        // Ancestors may still appear lower down the list: a node that was expanded is
+        // re-queued at a penalised score and becomes a legitimate fallback hit. What must not
+        // happen is an ancestor outranking the leaf for that leaf's OWN term — which is what
+        // (a) and (b) assert above, at rank 1 each.
+
+        // And a term the document genuinely does not contain still returns nothing: the fix
+        // made subtrees that HOLD the term reachable, not every subtree reachable.
+        assert!(
+            tree.search("helicopter rotor blade", params).is_empty(),
+            "a query with no term anywhere must return no hits"
+        );
+    }
+
+    /// Determinism: the same query over the same tree returns the same hits, in the same
+    /// order, with the same scores — run to run and in any order within one run. The index
+    /// folds hashtrinity `Table`s, whose iteration order is not guaranteed, so this is worth
+    /// pinning rather than assuming.
+    #[test]
+    fn the_walk_is_deterministic() {
+        let pages = vec![
+            "Overview of the widget assembly line.\n".to_string(),
+            "Sprocket tolerance and fastener torque.\n".to_string(),
+            "Bearing preload and gyroscope alignment.\n".to_string(),
+        ];
+        let tree = DocTree::from_pageindex_json(
+            r#"[{"title":"Assembly","start_index":1,"end_index":2,"summary":"Widgets and sprockets.",
+                "nodes":[{"title":"Fastener Torque","start_index":2,"end_index":2,"summary":"Sprocket fastener torque."}]},
+                {"title":"Navigation","start_index":3,"end_index":3,"summary":"Bearing and gyroscope."}]"#,
+            &pages,
+        )
+        .expect("imports");
+        let params = WalkParams {
+            trigger_pages: 1,
+            ..WalkParams::default()
+        };
+        let queries = [
+            "fastener torque",
+            "gyroscope bearing",
+            "sprocket",
+            "widget assembly",
+        ];
+        for query in queries {
+            let first = tree.search(query, params);
+            for _ in 0..4 {
+                let again = tree.search(query, params);
+                let titles: Vec<&str> = first.iter().map(|h| h.title.as_str()).collect();
+                let repeat: Vec<&str> = again.iter().map(|h| h.title.as_str()).collect();
+                assert_eq!(repeat, titles, "hit order changed for {query:?}");
+                for (a, b) in first.iter().zip(again.iter()) {
+                    assert_eq!(a.node_id, b.node_id);
+                    assert_eq!(a.score, b.score, "score changed for {query:?}");
+                }
+            }
+            // Scores are also stable when queried in a different session order, because the
+            // index is built once and the walk reads it.
+            let mut other = vec![];
+            for q in queries.iter().rev() {
+                other.push((q.to_string(), tree.search(q, params)));
+            }
+            for (q, hits) in other {
+                let reference = tree.search(&q, params);
+                let a: Vec<(usize, f64)> = hits.iter().map(|h| (h.node_id, h.score)).collect();
+                let b: Vec<(usize, f64)> = reference.iter().map(|h| (h.node_id, h.score)).collect();
+                assert_eq!(a, b, "results for {q:?} depend on query order");
+            }
+        }
     }
 
     #[test]
@@ -2410,10 +2624,7 @@ The beta body.
             "A brochure page with only a picture caption.\n".to_string(),
             "Another caption, no headings anywhere.\n".to_string(),
         ];
-        let detected = DocTree::build(
-            &DocTree::document_from_pages(&pages),
-            TitleCaseOutline,
-        );
+        let detected = DocTree::build(&DocTree::document_from_pages(&pages), TitleCaseOutline);
         assert_eq!(
             detected.len(),
             1,
