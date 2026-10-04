@@ -581,6 +581,26 @@ impl DocNode {
     }
 }
 
+/// Why a PageIndex tree could not be imported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageIndexImportError {
+    /// The text is not JSON (hashtrinity's parse message, verbatim).
+    Json(String),
+    /// It parsed, but held no node objects to read.
+    NoNodes,
+}
+
+impl std::fmt::Display for PageIndexImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Json(msg) => write!(f, "pageindex tree is not valid JSON: {msg}"),
+            Self::NoNodes => write!(f, "pageindex tree contains no nodes"),
+        }
+    }
+}
+
+impl std::error::Error for PageIndexImportError {}
+
 /// A hierarchical document tree plus its BM25 index.
 #[derive(Clone, Debug)]
 pub struct DocTree {
@@ -743,6 +763,232 @@ impl DocTree {
         tree
     }
 
+    /// Join per-page text into the marked document form this module indexes.
+    ///
+    /// `pages[i]` becomes page `i + 1`. This is the exact shape `superdocuments`'
+    /// `graph.to_markdown` emits, so a document has one spelling no matter which build
+    /// path produced the tree.
+    #[must_use]
+    pub fn document_from_pages(pages: &[String]) -> String {
+        let mut out = String::new();
+        for (i, page) in pages.iter().enumerate() {
+            out.push_str("<!-- page ");
+            out.push_str(&(i + 1).to_string());
+            out.push_str(" -->\n");
+            out.push_str(page);
+            if !page.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Build a tree from a PageIndex OSS `tree.json` plus the document's per-page text.
+    ///
+    /// This is the arm that separates STRUCTURE quality from WALK quality: section
+    /// boundaries, titles, summaries and page ranges come from PageIndex's own tree, while
+    /// the BM25 index and the beam walk are ours. Everything we could otherwise get wrong —
+    /// heading detection on unmarked PDF text — drops out of the comparison, so what is left
+    /// measures the walk.
+    ///
+    /// `pages` is the per-page extracted text, `pages[i]` being page `i + 1`; it is joined
+    /// with [`DocTree::document_from_pages`], so byte ranges and page markers are identical
+    /// to every other build path. A node's text is its page range.
+    ///
+    /// Tolerated, never panicked on: a missing `node_id` (ids are assigned in document
+    /// order), a missing or empty `nodes` array, `start_index`/`end_index` out of range
+    /// (clamped into `1..=pages.len()`), inverted indices (read as the same span), a missing
+    /// title, a missing summary (the extractive pyramid summary is computed instead), and a
+    /// bare object where an array was expected (read as a one-node tree). A parent's page
+    /// and byte spans are widened to cover its children: PageIndex trees are not strictly
+    /// nested, and a span that excluded a child would make `section_text` lie.
+    ///
+    /// # Errors
+    ///
+    /// [`PageIndexImportError::Json`] when the text is not JSON, and
+    /// [`PageIndexImportError::NoNodes`] when it parses but holds no node objects.
+    pub fn from_pageindex_json(
+        tree_json: &str,
+        pages: &[String],
+    ) -> Result<DocTree, PageIndexImportError> {
+        use crate::json_compat::TermExt;
+
+        let term = hashtrinity::codec::syntax::parse_surface(
+            hashtrinity::codec::syntax::Surface::Json,
+            tree_json,
+        )
+        .map_err(|e| PageIndexImportError::Json(e.msg))?;
+        let top: Vec<&SyntaxTerm> = match &term {
+            SyntaxTerm::Fourth(items) => items.iter().collect(),
+            // A bare object is a one-node tree, not an error.
+            SyntaxTerm::Bu(_) => vec![&term],
+            _ => return Err(PageIndexImportError::NoNodes),
+        };
+        if top.is_empty() {
+            return Err(PageIndexImportError::NoNodes);
+        }
+
+        let document = Self::document_from_pages(pages);
+        let page_count = pages.len();
+        // Byte bounds of each page's content: `(start, end)` excluding its own marker line
+        // and the marker line of the page after it. A page span then maps straight onto a
+        // byte span, and a one-page node's text is exactly that page.
+        let mut page_bounds: Vec<(usize, usize)> = Vec::with_capacity(page_count);
+        {
+            let mut cursor = 0usize;
+            for page in pages {
+                cursor += format!("<!-- page {} -->\n", page_bounds.len() + 1).len();
+                let start = cursor;
+                cursor += page.len() + usize::from(!page.ends_with('\n'));
+                page_bounds.push((start, cursor));
+            }
+        }
+
+        // Clamp a stated 1-based inclusive page range into what the document actually has.
+        let clamp = |raw: Option<u64>| -> usize {
+            match raw {
+                None => 1,
+                Some(v) => (v.max(1) as usize).min(page_count.max(1)),
+            }
+        };
+        // 1-based inclusive page -> byte bounds of that page's content.
+        let byte_span_of_pages = |start: usize, end: usize| -> (usize, usize) {
+            if page_bounds.is_empty() {
+                return (0, document.len());
+            }
+            let from = (start.max(1) - 1).min(page_bounds.len() - 1);
+            let to = (end.max(1) - 1).min(page_bounds.len() - 1);
+            (page_bounds[from].0, page_bounds[to].1)
+        };
+
+        let mut nodes: Vec<DocNode> = Vec::with_capacity(top.len() * 2);
+        nodes.push(DocNode {
+            id: 0,
+            parent: None,
+            children: Vec::new(),
+            title: "Document".to_string(),
+            depth: 0,
+            summary: String::new(),
+            page_range: PageRange {
+                start: 1,
+                end: page_count.max(1),
+            },
+            byte_range: (0, document.len()),
+            text_range: (0, 0),
+            subtree_pages: 1,
+        });
+
+        // Pre-order: a parent always gets a lower id than its children, which is what the
+        // bottom-up `subtree_pages` sweep in `finalise` requires.
+        fn import_node(
+            node: &SyntaxTerm,
+            parent: usize,
+            depth: usize,
+            nodes: &mut Vec<DocNode>,
+            clamp: &dyn Fn(Option<u64>) -> usize,
+            byte_span_of_pages: &dyn Fn(usize, usize) -> (usize, usize),
+        ) {
+            if !node.is_object() {
+                return;
+            }
+            let mut start = clamp(node.get("start_index").and_then(SyntaxTerm::as_u64));
+            // A node with only a `start_index` is a single page, not a span from 1.
+            let mut end = node
+                .get("end_index")
+                .and_then(SyntaxTerm::as_u64)
+                .map(|v| clamp(Some(v)))
+                .unwrap_or(start);
+            // An inverted range is a statement, not a crash: read it as the same span.
+            if start > end {
+                std::mem::swap(&mut start, &mut end);
+            }
+            let title = node
+                .get("title")
+                .and_then(SyntaxTerm::as_str)
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or("Untitled section")
+                .to_string();
+            let summary = node
+                .get("summary")
+                .and_then(SyntaxTerm::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let id = nodes.len();
+            nodes.push(DocNode {
+                id,
+                parent: Some(parent),
+                children: Vec::new(),
+                title,
+                depth,
+                summary,
+                page_range: PageRange { start, end },
+                byte_range: byte_span_of_pages(start, end),
+                text_range: (0, 0),
+                subtree_pages: 1,
+            });
+            nodes[parent].children.push(id);
+            if let Some(SyntaxTerm::Fourth(children)) = node.get("nodes") {
+                for child in children {
+                    import_node(child, id, depth + 1, nodes, clamp, byte_span_of_pages);
+                }
+            }
+        }
+
+        // `to_pageindex_json` wraps the tree in a single "Document" root node, while a real
+        // PageIndex `tree.json` is a flat list of the document's own sections. Recognise our
+        // own wrapper and hoist it, so export -> import -> export is stable and a dumped tree
+        // reads back as the same sections rather than as one giant section.
+        let top: Vec<&SyntaxTerm> = {
+            let single_wrapper = top.len() == 1
+                && top[0]
+                    .get("title")
+                    .and_then(SyntaxTerm::as_str)
+                    .is_some_and(|t| t == "Document")
+                && clamp(top[0].get("start_index").and_then(SyntaxTerm::as_u64)) == 1
+                && clamp(top[0].get("end_index").and_then(SyntaxTerm::as_u64)) == page_count.max(1);
+            if single_wrapper {
+                match top[0].get("nodes") {
+                    Some(SyntaxTerm::Fourth(children)) => children.iter().collect(),
+                    _ => Vec::new(),
+                }
+            } else {
+                top
+            }
+        };
+
+        for node in top {
+            import_node(node, 0, 1, &mut nodes, &clamp, &byte_span_of_pages);
+        }
+        if nodes.len() == 1 {
+            // Parsed fine, but nothing that was a node object: nothing to search.
+            return Err(PageIndexImportError::NoNodes);
+        }
+
+        // Widen each parent over its children, both spans together.
+        for id in (1..nodes.len()).rev() {
+            for child in nodes[id].children.clone() {
+                let child_range = nodes[child].page_range;
+                let span = nodes[id].page_range;
+                nodes[id].page_range = PageRange {
+                    start: span.start.min(child_range.start),
+                    end: span.end.max(child_range.end),
+                };
+                let (bs, be) = nodes[id].byte_range;
+                let (cbs, cbe) = nodes[child].byte_range;
+                nodes[id].byte_range = (bs.min(cbs), be.max(cbe));
+            }
+        }
+
+        let mut tree = Self {
+            nodes,
+            source: document,
+            detector: "pageindex-import",
+            index: DocIndex::default(),
+        };
+        tree.finalise();
+        Ok(tree)
+    }
+
     /// Convenience: markdown with `#` headings.
     #[must_use]
     pub fn from_markdown(text: &str) -> Self {
@@ -762,8 +1008,10 @@ impl DocTree {
             .nodes
             .iter()
             .map(|node| {
-                if node.depth == 0 {
-                    return String::new();
+                // A tree imported from PageIndex carries its own (LLM-written) summary;
+                // keep it. Detected trees arrive with an empty summary and get this one.
+                if node.depth == 0 || !node.summary.is_empty() {
+                    return node.summary.clone();
                 }
                 let text = self.section_text(node.id);
                 let pyramid = Pyramid::build(text);
@@ -1869,5 +2117,289 @@ The beta body.
             let ref_top = reference.as_array().unwrap().len();
             assert!(ours_root > 0 && ref_top > 0);
         }
+    }
+
+    // ── PageIndex tree import ─────────────────────────────────────────────────────────────────
+
+    /// Six SYNTHETIC pages; the tree below is hand-written in the PageIndex node shape.
+    fn six_pages() -> Vec<String> {
+        (1..=6)
+            .map(|i| {
+                format!(
+                    "PAGE {i} filler about widgets and sprockets.\nSprocket tolerance is page {i} business.\n"
+                )
+            })
+            .collect()
+    }
+
+    /// Three levels: Guide (1-6) > Assembly (2-4) > {Fasteners (3), Bearings (4)}; plus
+    /// Guide > Testing (5-6).
+    ///
+    /// `Assembly` has TWO leaf children on purpose. `tree_optimize::should_expand` never
+    /// expands a node with a single leaf child (expanding costs `routing + max(residual,
+    /// child) = 2` against a span of `2`), so with one child the walk correctly returns the
+    /// parent whole and never scores the leaf. That is the law working, not a bug — the
+    /// fixture has to have a sibling for the leaf to be reachable.
+    const HAND_TREE: &str = r#"[{
+        "title": "Guide", "node_id": "0000", "start_index": 1, "end_index": 6,
+        "summary": "A guide to widgets and sprockets.",
+        "nodes": [
+          {"title": "Assembly", "start_index": 2, "end_index": 4, "summary": "Assembling widgets.",
+           "nodes": [
+             {"title": "Fasteners", "start_index": 3, "end_index": 3, "summary": "Sprocket fasteners and torque."},
+             {"title": "Bearings", "start_index": 4, "end_index": 4, "summary": "Bearing housings and fits."}
+           ]},
+          {"title": "Testing", "start_index": 5, "end_index": 6, "summary": "Testing widgets."}
+        ]
+    }]"#;
+
+    #[test]
+    fn from_pageindex_json_imports_structure_pages_and_retrieves() {
+        let pages = six_pages();
+        let tree = DocTree::from_pageindex_json(HAND_TREE, &pages).expect("hand tree imports");
+        assert_eq!(tree.detector_name(), "pageindex-import");
+        // root + Guide + Assembly + Fasteners + Bearings + Testing
+        assert_eq!(tree.len(), 6);
+        assert_eq!(tree.root().children.len(), 1);
+
+        let guide = find(&tree, "Guide");
+        assert_eq!(guide.page_range, PageRange { start: 1, end: 6 });
+        assert_eq!(guide.depth, 1);
+        let assembly = find(&tree, "Assembly");
+        assert_eq!(assembly.page_range, PageRange { start: 2, end: 4 });
+        assert_eq!(assembly.parent, Some(guide.id));
+        assert_eq!(assembly.depth, 2);
+        let fasteners = find(&tree, "Fasteners");
+        assert_eq!(fasteners.page_range, PageRange { start: 3, end: 3 });
+        assert_eq!(fasteners.depth, 3, "three levels deep");
+        assert_eq!(fasteners.parent, Some(assembly.id));
+        assert!(fasteners.is_leaf());
+        assert_eq!(find(&tree, "Testing").parent, Some(guide.id));
+
+        // The imported summary is kept verbatim, not replaced by the extractive one.
+        assert_eq!(fasteners.summary, "Sprocket fasteners and torque.");
+
+        // Byte ranges slice the joined document, which carries the page markers.
+        for node in tree.nodes() {
+            assert_eq!(
+                tree.section_text(node.id),
+                &tree.source()[node.byte_range.0..node.byte_range.1]
+            );
+        }
+        let leaf_text = tree.section_text(fasteners.id);
+        assert!(
+            leaf_text.contains("PAGE 3"),
+            "leaf text must be page 3: {leaf_text:?}"
+        );
+        assert!(!leaf_text.contains("PAGE 4"));
+
+        // Ids are ours, assigned in document order — PageIndex's node_id is not carried.
+        let ids: Vec<usize> = tree.nodes().iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(
+            find(&tree, "Bearings").page_range,
+            PageRange { start: 4, end: 4 }
+        );
+
+        // A query whose terms live on page 3 reaches the intended deep leaf at rank 1.
+        let params = WalkParams {
+            trigger_pages: 1,
+            ..WalkParams::default()
+        };
+        let hits = tree.search("sprocket tolerance", params);
+        assert!(!hits.is_empty(), "the walk must find something");
+        assert_eq!(
+            hits[0].title, "Fasteners",
+            "the deep leaf must win, not its parent"
+        );
+        assert_eq!(hits[0].page_range, PageRange { start: 3, end: 3 });
+        assert_eq!(hits[0].heading_path, vec!["Guide", "Assembly"]);
+        assert_eq!(hits[0].node_id, fasteners.id);
+
+        // KNOWN LIMITATION, pinned here so it cannot be forgotten: the walk drops children
+        // that score zero, which assumes a parent's own text carries its children's
+        // vocabulary. Here "fasteners" and "torque" appear ONLY in the child's title and
+        // summary, so no ancestor scores above zero and the walk never descends to it.
+        // PageIndex's real trees mitigate this (an LLM-written parent summary digests its
+        // children), and tuning the walk is out of scope for this task — so this asserts the
+        // behaviour rather than hiding it.
+        assert!(
+            tree.search("fasteners torque", params).is_empty(),
+            "zero-score pruning is what keeps the walk sublinear; it is not free"
+        );
+    }
+
+    #[test]
+    fn from_pageindex_json_clamps_bad_input_instead_of_panicking() {
+        let pages = six_pages();
+        // Missing node_id, inverted indices, out-of-range and zero indices, empty nodes,
+        // a missing title, a missing summary, and a non-object entry mixed in.
+        let messy = r#"[
+            {"title": "Inverted", "start_index": 4, "end_index": 2},
+            {"title": "", "start_index": 0, "end_index": 999, "nodes": []},
+            {"start_index": 3, "summary": "no title here"},
+            "not an object",
+            {"title": "Fine", "start_index": 1, "end_index": 1, "nodes": [
+                {"title": "Deep", "start_index": 2, "end_index": 2}
+            ]}
+        ]"#;
+        let tree = DocTree::from_pageindex_json(messy, &pages).expect("messy tree still imports");
+        // root + the four objects (the bare string is skipped)
+        assert_eq!(tree.len(), 6);
+        assert_eq!(
+            find(&tree, "Inverted").page_range,
+            PageRange { start: 2, end: 4 },
+            "inverted indices are read as the same span, not a panic"
+        );
+        assert_eq!(
+            find(&tree, "Untitled section").page_range,
+            PageRange { start: 1, end: 6 },
+            "0 and 999 are clamped into 1..=6"
+        );
+        // A missing title becomes a placeholder, and the node is still found by its summary.
+        let untitled_with_summary = tree
+            .nodes()
+            .iter()
+            .find(|n| n.summary == "no title here")
+            .expect("the node is in the tree");
+        assert_eq!(untitled_with_summary.title, "Untitled section");
+        assert_eq!(
+            untitled_with_summary.page_range,
+            PageRange { start: 3, end: 3 }
+        );
+        // No summary in the tree means the extractive one is computed instead.
+        let deep = find(&tree, "Deep");
+        assert!(
+            !deep.summary.is_empty(),
+            "an imported node without a summary gets one"
+        );
+        assert_eq!(deep.page_range, PageRange { start: 2, end: 2 });
+        // Every slice is still coherent after the clamping.
+        for node in tree.nodes() {
+            assert_eq!(
+                tree.section_text(node.id),
+                &tree.source()[node.byte_range.0..node.byte_range.1]
+            );
+            assert!(node.byte_range.0 <= node.byte_range.1);
+        }
+    }
+
+    #[test]
+    fn from_pageindex_json_rejects_junk_and_accepts_a_bare_object() {
+        match DocTree::from_pageindex_json("not json at all", &six_pages()) {
+            Err(PageIndexImportError::Json(msg)) => {
+                assert!(
+                    !msg.is_empty(),
+                    "the parse message must survive for diagnosis"
+                );
+            }
+            Err(other) => panic!("junk must be a Json error, got {other:?}"),
+            Ok(_) => panic!("junk must not import"),
+        }
+        assert_eq!(
+            DocTree::from_pageindex_json("[]", &six_pages()).err(),
+            Some(PageIndexImportError::NoNodes)
+        );
+        assert_eq!(
+            DocTree::from_pageindex_json("[1, 2, 3]", &six_pages()).err(),
+            Some(PageIndexImportError::NoNodes),
+            "an array of non-objects holds no nodes"
+        );
+        // A bare object is a one-node tree, not an error.
+        let tree = DocTree::from_pageindex_json(
+            r#"{"title":"Only","start_index":1,"end_index":2,"summary":"s"}"#,
+            &six_pages(),
+        )
+        .expect("a bare object is a one-node tree");
+        assert_eq!(tree.len(), 2);
+        assert_eq!(
+            find(&tree, "Only").page_range,
+            PageRange { start: 1, end: 2 }
+        );
+    }
+
+    #[test]
+    fn pageindex_round_trip_preserves_node_count_titles_and_pages() {
+        let tree = DocTree::from_markdown(DOC);
+        let pages = vec![
+            "Install the headset and update the firmware.\n".to_string(),
+            "The firmware update takes about ten minutes over USB.\n".to_string(),
+            "Pair the left cup with your phone using the Bluetooth button.\n".to_string(),
+            "Connect two devices at once with the custom button.\nThe left cup carries two physical buttons.\n".to_string(),
+            "The USB-C port charges the battery in two hours.\n".to_string(),
+            "Reset the headset by holding the power button.\n".to_string(),
+        ];
+        let before: Vec<(String, PageRange)> = tree
+            .nodes()
+            .iter()
+            .map(|n| (n.title.clone(), n.page_range))
+            .collect();
+
+        // markdown -> PageIndex JSON -> back
+        let exported = tree.to_pageindex_json_string();
+        let back =
+            DocTree::from_pageindex_json(&exported, &pages).expect("our own export re-imports");
+
+        assert_eq!(back.len(), tree.len(), "node count survives the round trip");
+        let after: Vec<(String, PageRange)> = back
+            .nodes()
+            .iter()
+            .map(|n| (n.title.clone(), n.page_range))
+            .collect();
+        assert_eq!(
+            after, before,
+            "titles and page ranges survive the round trip"
+        );
+        // Parent/child links and depth too.
+        for node in tree.nodes() {
+            let mirrored = back.node(node.id).expect("same ids");
+            assert_eq!(mirrored.parent, node.parent, "node {} parent", node.id);
+            assert_eq!(
+                mirrored.children, node.children,
+                "node {} children",
+                node.id
+            );
+            assert_eq!(mirrored.depth, node.depth, "node {} depth", node.id);
+        }
+    }
+
+    #[test]
+    fn imported_parents_are_widened_to_cover_their_children() {
+        // PageIndex trees are not strictly nested; a parent that excluded its child would
+        // make `section_text` lie about what the section holds.
+        let pages = six_pages();
+        let tree = DocTree::from_pageindex_json(
+            r#"[{"title":"Parent","start_index":2,"end_index":3,
+                "nodes":[{"title":"Child","start_index":5,"end_index":5}]}]"#,
+            &pages,
+        )
+        .expect("imports");
+        let parent = find(&tree, "Parent");
+        let child = find(&tree, "Child");
+        assert_eq!(child.page_range, PageRange { start: 5, end: 5 });
+        assert!(
+            parent.page_range.start <= child.page_range.start
+                && parent.page_range.end >= child.page_range.end,
+            "parent {:?} must cover child {:?}",
+            parent.page_range,
+            child.page_range
+        );
+        assert!(tree.section_text(parent.id).contains("PAGE 5"));
+    }
+
+    #[test]
+    fn document_from_pages_marks_every_page_one_based() {
+        let pages = vec!["first".to_string(), "second".to_string()];
+        assert_eq!(
+            DocTree::document_from_pages(&pages),
+            "<!-- page 1 -->\nfirst\n<!-- page 2 -->\nsecond\n"
+        );
+        assert_eq!(
+            page_markers(&DocTree::document_from_pages(&pages))
+                .iter()
+                .map(|m| m.page)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
     }
 }
