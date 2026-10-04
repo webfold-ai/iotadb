@@ -13,6 +13,7 @@ use json_compat::{parse_json, TermExt, Value};
 pub mod memos;
 pub mod auto;
 pub mod checkpoint;
+pub mod citation;
 pub mod codegraph_index;
 pub mod doctree;
 pub mod git_history;
