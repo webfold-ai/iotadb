@@ -812,6 +812,65 @@ The USB-C port charges the battery in two hours.
         assert!(err.contains("source_id"), "{err}");
     }
 
+    /// END TO END on the memory path — the claim this module exists to serve, and the thing
+    /// the audit said was missing: a hit names its own origin, the answer keeps its
+    /// coordinates, and the citation verifies against the source text. No second
+    /// `store.record(hit.id)` lookup, and no fuzzy re-find of the answer in the source.
+    ///
+    /// SYNTHETIC records.
+    #[test]
+    fn memory_hit_to_verified_citation_without_a_second_lookup() {
+        const SOURCE: &str = "Alice leads the payments team in Berlin. The ledger reconciles nightly. Bob audits it.";
+        let record = crate::MemoryRecord::from_text_with_raw(
+            0,
+            1,
+            4,
+            Some("D3:4".to_string()),
+            false,
+            SOURCE,
+            SOURCE,
+        )
+        .with_metadata("source", "loader-a")
+        .with_metadata("kind", "turn");
+        let store = crate::MemoryStore::from_records(vec![record]);
+        let question = "Who leads the payments team?";
+        let hits = store.search(question, 1, 3, &crate::FusionModel::default());
+        assert!(!hits.is_empty());
+
+        // 1. The hit carries its own origin and metadata.
+        let hit = &hits[0];
+        assert_eq!(hit.source_id.as_deref(), Some("D3:4"));
+        assert_eq!(hit.metadata_get("source"), Some("loader-a"));
+
+        // 2. The extractive answer keeps its coordinates inside the source text.
+        let span = crate::qa::answer_span(question, &hits, &store).expect("an answer");
+        let record = store.record(span.record_id.expect("record id")).expect("record");
+        let raw = record.raw_payload().expect("raw payload preserved");
+        assert_eq!(&raw[span.byte_range.0..span.byte_range.1], span.answer);
+        assert!(span.answer.contains("payments team"));
+
+        // 3. Cite it — and it verifies against the source, exactly.
+        let source = SourceInfo::new(hit.source_id.clone().expect("source id from the hit"));
+        let citation = cite_range(raw, &source, span.byte_range, vec!["Session 1".to_string()])
+            .expect("a clean range cites");
+        assert_eq!(citation.quote, span.answer, "the citation is the answer, verbatim");
+        assert_eq!(citation.source_id, "D3:4", "named from the hit, not from a second lookup");
+        assert_eq!(citation.page_range, None, "a memory record has no page markers");
+        assert_eq!(verify(&citation, raw), Ok(()));
+
+        // 4. One changed character in the source breaks the citation.
+        let at = citation.byte_range.0 + 2;
+        let mut edited = raw.to_string();
+        edited.replace_range(at..at + 1, "X");
+        assert!(
+            matches!(
+                verify(&citation, &edited),
+                Err(CitationError::TextMismatch { .. })
+            ),
+            "the citation must fail as soon as the source stops saying this"
+        );
+    }
+
     #[test]
     fn markerless_documents_cite_page_one() {
         let text = "no markers here at all";
