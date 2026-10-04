@@ -1728,6 +1728,32 @@ We conclude.
         assert!(json.contains("\"summary\""));
     }
 
+    // ── export shape lock ───────────────────────────────────────────────────────────────────
+
+    /// Hash-only lock on the export: the exact rendered string for a two-section, two-page
+    /// tree. Any change to a field name, field order, or id formatting breaks this, which is
+    /// the point — the PageIndex consumer reads these bytes.
+    #[test]
+    fn pageindex_export_string_is_pinned() {
+        let doc = "\
+<!-- page 1 -->
+# Alpha
+
+The alpha body.
+<!-- page 2 -->
+## Beta
+
+The beta body.
+";
+        let tree = DocTree::from_markdown(doc);
+        let json = tree.to_pageindex_json_string();
+        // The summaries come from the pyramid view, which is deterministic for fixed input.
+        assert_eq!(json, TINY_TREE_JSON);
+    }
+
+    /// The pinned export for [`pageindex_export_string_is_pinned`]'s document.
+    const TINY_TREE_JSON: &str = r#"[{"title":"Document","node_id":"0000","structure":"","start_index":1,"end_index":2,"summary":"Document","nodes":[{"title":"Alpha","node_id":"0001","structure":"","start_index":1,"end_index":2,"summary":"alpha the body page beta","nodes":[{"title":"Beta","node_id":"0002","structure":"Alpha","start_index":2,"end_index":2,"summary":"beta the body","nodes":[]}]}]}]"#;
+
     // ── tree_optimize wiring ────────────────────────────────────────────────────────────────
 
     #[test]

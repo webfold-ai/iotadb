@@ -1,0 +1,356 @@
+//! `doctree_eval` — benchmark arm for [`memoryfold::doctree`]: build a `DocTree` per document and
+//! walk it for each question, emitting one JSON object per question for the agent-evals
+//! evaluator to score.
+//!
+//! ```text
+//! doctree_eval <documents.jsonl> <questions.jsonl> [--beam N] [--max-hits N]
+//!             [--detector numbered-outline|title-case-outline]
+//! ```
+//!
+//! **Input** (JSONL, one object per line):
+//!
+//! - documents: `{"doc_id": "...", "pages": ["page 1 text", "page 2 text", ...]}` — `pages[i]`
+//!   is page `i + 1`.
+//! - questions: `{"qid": "...", "doc_id": "...", "question": "..."}`.
+//!
+//! Pages are joined with the `<!-- page N -->` markers the doctree input contract expects, so
+//! every hit carries a real page range back to the source document.
+//!
+//! **Output** — one JSON object per line on stdout, in question-file order:
+//!
+//! ```json
+//! {"qid":"q1","doc_id":"d1","hits":[{"page_start":3,"page_end":4,"score":12.39,"title":"..."}],
+//!  "nodes_visited":11}
+//! ```
+//!
+//! `retrieve_us` is the wall-clock cost of the *walk only* (the tree was already built and
+//! cached when the first question for that document ran). One summary line goes to **stderr**:
+//! `doctree_eval docs=N questions=N index_ms_total=… retrieve_us_p50=… retrieve_us_p95=…`.
+//!
+//! JSON in and out goes through `memoryfold::json_compat` / `hashtrinity::codec::syntax`, never
+//! `serde_json`. No network, no model, no vector store.
+
+use hashtrinity::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
+use memoryfold::doctree::{DocTree, HeadingDetector, NumberedOutline, TitleCaseOutline, WalkParams};
+use memoryfold::json_compat::{parse_json, TermExt, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::time::Instant;
+
+/// One cached document tree plus the milliseconds it cost to index.
+struct Indexed {
+    tree: DocTree,
+    index_ms: f64,
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let value = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+
+    let (Some(documents_path), Some(questions_path)) = (positional.first(), positional.get(1))
+    else {
+        eprintln!(
+            "usage: doctree_eval <documents.jsonl> <questions.jsonl> [--beam N] [--max-hits N] [--detector NAME]"
+        );
+        return std::process::ExitCode::from(2);
+    };
+    let params = WalkParams {
+        beam: value("--beam").and_then(|v| v.parse().ok()).unwrap_or(4),
+        max_hits: value("--max-hits").and_then(|v| v.parse().ok()).unwrap_or(5),
+        ..WalkParams::default()
+    };
+    let force_detector = value("--detector");
+
+    let mut cache: HashMap<String, Indexed> = HashMap::new();
+
+    // Pass 1: index every document that appears in the questions file (no point building a
+    // tree nobody asks about). Index time is charged once per document, before retrieval.
+    let questions_text = match std::fs::read_to_string(questions_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("cannot read {questions_path}: {e}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let mut questions: Vec<(String, String, String)> = Vec::new(); // (qid, doc_id, question)
+    for (n, line) in questions_text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: Value = match parse_json::<Value>(line) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("skip question line {}: {e}", n + 1);
+                continue;
+            }
+        };
+        let (Some(qid), Some(doc_id), Some(question)) = (
+            row.get("qid").and_then(Value::as_str),
+            row.get("doc_id").and_then(Value::as_str),
+            row.get("question").and_then(Value::as_str),
+        ) else {
+            eprintln!("skip question line {}: missing qid/doc_id/question", n + 1);
+            continue;
+        };
+        questions.push((qid.to_string(), doc_id.to_string(), question.to_string()));
+    }
+
+    let documents_text = match std::fs::read_to_string(documents_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("cannot read {documents_path}: {e}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    for (n, line) in documents_text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: Value = match parse_json::<Value>(line) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("skip document line {}: {e}", n + 1);
+                continue;
+            }
+        };
+        let (Some(doc_id), Some(pages)) = (
+            row.get("doc_id").and_then(Value::as_str),
+            row.get("pages").and_then(Value::as_array),
+        ) else {
+            eprintln!("skip document line {}: missing doc_id/pages", n + 1);
+            continue;
+        };
+        let doc_id = doc_id.to_string();
+        if !questions.iter().any(|(_, d, _)| *d == doc_id) {
+            continue; // unreferenced by any question
+        }
+        let started = Instant::now();
+        let text = join_pages(pages);
+        let tree = build_tree(&text, force_detector.as_deref());
+        cache.insert(
+            doc_id,
+            Indexed {
+                tree,
+                index_ms: started.elapsed().as_secs_f64() * 1000.0,
+            },
+        );
+    }
+
+    // Pass 2: answer each question against the cached tree. Only the walk is timed.
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    let mut retrieve_us: Vec<u128> = Vec::with_capacity(questions.len());
+    let mut missing_docs = 0usize;
+
+    for (qid, doc_id, question) in &questions {
+        let Some(indexed) = cache.get(doc_id) else {
+            missing_docs += 1;
+            let hits = SyntaxTerm::Fourth(Vec::new());
+            let _ = writeln!(
+                out,
+                "{}",
+                render_surface(
+                    &SyntaxTerm::Bu(vec![
+                        ("qid".into(), str_term(qid)),
+                        ("doc_id".into(), str_term(doc_id)),
+                        ("hits".into(), hits),
+                        ("nodes_visited".into(), num_term(0)),
+                        ("retrieve_us".into(), num_term(0)),
+                    ]),
+                    Surface::Json
+                )
+            );
+            retrieve_us.push(0);
+            continue;
+        };
+        let started = Instant::now();
+        let trace = indexed.tree.search_trace(question, params);
+        let elapsed_us = started.elapsed().as_micros();
+        retrieve_us.push(elapsed_us);
+
+        let hits = SyntaxTerm::Fourth(
+            trace
+                .hits
+                .iter()
+                .map(|hit| {
+                    SyntaxTerm::Bu(vec![
+                        ("page_start".into(), num_term(hit.page_range.start)),
+                        ("page_end".into(), num_term(hit.page_range.end)),
+                        ("score".into(), num_term(format!("{:.4}", hit.score))),
+                        ("title".into(), str_term(&hit.title)),
+                    ])
+                })
+                .collect(),
+        );
+        let _ = writeln!(
+            out,
+            "{}",
+            render_surface(
+                &SyntaxTerm::Bu(vec![
+                    ("qid".into(), str_term(qid)),
+                    ("doc_id".into(), str_term(doc_id)),
+                    ("hits".into(), hits),
+                    ("nodes_visited".into(), num_term(trace.nodes_visited)),
+                    ("retrieve_us".into(), num_term(elapsed_us)),
+                ]),
+                Surface::Json
+            )
+        );
+    }
+    let _ = out.flush();
+
+    let index_ms_total: f64 = cache.values().map(|i| i.index_ms).sum();
+    let mut sorted = retrieve_us.clone();
+    sorted.sort_unstable();
+    eprintln!(
+        "doctree_eval docs={} questions={} index_ms_total={:.3} retrieve_us_p50={} retrieve_us_p95={} missing_docs={}",
+        cache.len(),
+        questions.len(),
+        index_ms_total,
+        percentile(&sorted, 50),
+        percentile(&sorted, 95),
+        missing_docs
+    );
+    std::process::ExitCode::SUCCESS
+}
+
+/// Join per-page text with the `<!-- page N -->` markers doctree parses, 1-based by position.
+fn join_pages(pages: &[Value]) -> String {
+    let mut out = String::new();
+    for (i, page) in pages.iter().enumerate() {
+        let text = page.as_str().unwrap_or_default();
+        out.push_str(&format!("<!-- page {} -->\n", i + 1));
+        out.push_str(text);
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Choose the detector that recovers the most structure, then build once with it.
+///
+/// `NumberedOutline` is tried first because it is the one that recovers real hierarchy from
+/// plain PDF text — but it fires on a single stray ALL-CAPS running head ("HELP GUIDE"), and a
+/// document whose only heading is one line would collapse into a single section and lose every
+/// other heading to the body. So: take whichever detector finds more headings, ties to the
+/// numbered one (hierarchy beats flatness).
+fn choose_detector(text: &str, forced: Option<&str>) -> &'static str {
+    match forced {
+        Some("title-case-outline") => "title-case-outline",
+        Some("numbered-outline") => "numbered-outline",
+        _ => {
+            let numbered = NumberedOutline.detect(text).len();
+            let title_case = TitleCaseOutline.detect(text).len();
+            if title_case > numbered {
+                "title-case-outline"
+            } else {
+                "numbered-outline"
+            }
+        }
+    }
+}
+
+/// Build the tree with the chosen detector. `NumberedOutline` runs first; when it recovers no
+/// structure (or strictly less than `TitleCaseOutline`), the title-case outline is used instead,
+/// which is the shape most text layers carry once numbering has been stripped.
+fn build_tree(text: &str, forced: Option<&str>) -> DocTree {
+    match choose_detector(text, forced) {
+        "title-case-outline" => DocTree::build(text, TitleCaseOutline),
+        _ => DocTree::build(text, NumberedOutline),
+    }
+}
+
+/// Nearest-rank percentile over an already-sorted sample.
+fn percentile(sorted: &[u128], p: usize) -> u128 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = (p * sorted.len()).div_ceil(100).max(1);
+    sorted[rank.min(sorted.len()) - 1]
+}
+
+fn str_term(s: &str) -> SyntaxTerm {
+    SyntaxTerm::B(Atom::Str(s.to_string()))
+}
+
+fn num_term(n: impl std::fmt::Display) -> SyntaxTerm {
+    SyntaxTerm::B(Atom::Num(n.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_pages_emits_one_based_marker_per_page() {
+        let pages = vec![
+            str_term("first page body"),
+            str_term("second page body"),
+        ];
+        let joined = join_pages(&pages);
+        assert_eq!(
+            joined,
+            "<!-- page 1 -->\nfirst page body\n<!-- page 2 -->\nsecond page body\n"
+        );
+        // The markers are what doctree's PageIndex reads back.
+        assert_eq!(
+            memoryfold::doctree::page_markers(&joined)
+                .iter()
+                .map(|m| m.page)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn detector_falls_back_to_title_case_when_no_numbering() {
+        let numbered = "1. Introduction\nSome body text here.\n1.2 Background\nMore body.\n";
+        assert!(!NumberedOutline.detect(numbered).is_empty());
+        assert_eq!(build_tree(numbered, None).detector_name(), "numbered-outline");
+
+        let unnumbered = "About the voice guidance\nThe headset plays a tone when it starts.\n";
+        assert!(NumberedOutline.detect(unnumbered).is_empty());
+        assert_eq!(
+            build_tree(unnumbered, None).detector_name(),
+            "title-case-outline"
+        );
+    }
+
+    /// A single stray ALL-CAPS running head must not collapse the whole document into one
+    /// section: the detector that recovers more headings wins.
+    #[test]
+    fn a_single_caps_heading_does_not_hide_the_title_case_outline() {
+        let text = "HELP GUIDE\nWireless Noise Canceling Stereo Headset\n\nAbout the voice guidance\nThe headset plays a tone when it starts.\n\nLocation and function of parts\nTwenty components are listed on page two.\n";
+        assert_eq!(
+            NumberedOutline.detect(text).len(),
+            1,
+            "the running head is the only thing numbered-outline finds"
+        );
+        let tree = build_tree(text, None);
+        assert_eq!(tree.detector_name(), "title-case-outline");
+        let titles: Vec<&str> = tree.nodes().iter().map(|n| n.title.as_str()).collect();
+        assert!(titles.contains(&"About the voice guidance"), "got {titles:?}");
+        assert!(titles.contains(&"Location and function of parts"));
+        // An explicit --detector still wins over the heuristic.
+        assert_eq!(
+            build_tree(text, Some("numbered-outline")).detector_name(),
+            "numbered-outline"
+        );
+    }
+
+    #[test]
+    fn percentile_is_nearest_rank() {
+        let sorted: Vec<u128> = (1..=10).collect();
+        assert_eq!(percentile(&sorted, 50), 5);
+        assert_eq!(percentile(&sorted, 95), 10);
+        assert_eq!(percentile(&[], 50), 0);
+        assert_eq!(percentile(&[7], 50), 7);
+    }
+}
