@@ -67,22 +67,38 @@ fn sentences(text: &str) -> Vec<&str> {
 /// `text[range.0..range.1]` yields exactly the sentence. Walks bytes looking for the three
 /// ASCII terminators, so it never splits inside a multi-byte character (every UTF-8
 /// continuation byte is >= 0x80).
+///
+/// A line that STARTS with `#` also ends a sentence. Without that, a markdown heading runs
+/// into the sentence under it — a heading carries no terminal punctuation, so
+/// `"## Bluetooth Pairing\n\nPair the left cup..."` came out as one "sentence" and the
+/// extractive answer quoted the heading along with the text. Offsets stay exact either way;
+/// this only makes the boundary where a reader would put it.
 #[must_use]
 pub fn sentences_with_offsets(text: &str) -> Vec<(usize, &str)> {
     let bytes = text.as_bytes();
     let mut out: Vec<(usize, &str)> = Vec::new();
     let mut start = 0usize;
     let mut cursor = 0usize;
+    // True while the cursor is inside a heading line, so the line end closes that sentence.
+    let mut in_heading = false;
     while cursor <= bytes.len() {
         let at_end = cursor == bytes.len();
-        if at_end || matches!(bytes[cursor], b'.' | b'!' | b'?') {
+        // `at_end` first: indexing past the end is the normal terminating case.
+        let byte = if at_end { 0u8 } else { bytes[cursor] };
+        let at_line_start = cursor == 0 || (cursor > 0 && bytes[cursor - 1] == b'\n');
+        let heading_start = !at_end && byte == b'#' && at_line_start;
+        let heading_end = in_heading && !at_end && byte == b'\n';
+        let terminal = !at_end && matches!(byte, b'.' | b'!' | b'?');
+        if at_end || terminal || heading_start || heading_end {
             let part = &text[start..cursor];
             let trimmed = part.trim();
             if !trimmed.is_empty() {
                 let lead = part.len() - part.trim_start().len();
                 out.push((start + lead, trimmed));
             }
-            start = cursor + 1;
+            // A heading's '#' belongs to the heading's sentence, not the one before it.
+            start = if heading_start { cursor } else { cursor + 1 };
+            in_heading = heading_start;
         }
         cursor += 1;
     }
@@ -418,6 +434,33 @@ mod tests {
             span.answer,
             "slicing the source record by the returned range yields exactly the answer"
         );
+    }
+
+    /// A heading carries no terminal punctuation, so without an explicit boundary the
+    /// sentence under it is quoted together with the heading line.
+    #[test]
+    fn a_heading_line_ends_its_own_sentence() {
+        let text = "## Bluetooth Pairing\n\nPair the left cup with your phone.\n";
+        let spans = sentences_with_offsets(text);
+        let parts: Vec<&str> = spans.iter().map(|(_, s)| *s).collect();
+        assert_eq!(
+            parts,
+            vec!["## Bluetooth Pairing", "Pair the left cup with your phone"]
+        );
+        for (offset, sentence) in spans {
+            assert_eq!(&text[offset..offset + sentence.len()], sentence);
+        }
+        // And the answerer returns the sentence, not the heading plus the sentence.
+        let span = answer_span_in_passage("pair the left cup with phone", text).expect("an answer");
+        assert_eq!(span.answer, "Pair the left cup with your phone");
+        assert_eq!(&text[span.byte_range.0..span.byte_range.1], span.answer);
+        // Prose that merely contains a hash mid-line is untouched.
+        let inline = "Issue #42 was fixed. The fix shipped.";
+        let parts: Vec<&str> = sentences_with_offsets(inline)
+            .iter()
+            .map(|(_, s)| *s)
+            .collect();
+        assert_eq!(parts, vec!["Issue #42 was fixed", "The fix shipped"]);
     }
 
     #[test]

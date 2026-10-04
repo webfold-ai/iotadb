@@ -812,6 +812,93 @@ The USB-C port charges the battery in two hours.
         assert!(err.contains("source_id"), "{err}");
     }
 
+    /// END TO END on the document path — the ask-a-PDF-and-get-an-exact-citation flow.
+    ///
+    /// Same four seams as the memory test, but over a `DocTree`: search, take the winning
+    /// section, extract the answering sentence from it with its coordinates, cite that exact
+    /// span, and verify the citation against the whole document. This is the pair that had
+    /// never been exercised together — `cite_from_tree_hit` on one side,
+    /// `answer_span_in_passage` on the other — even though both are needed to answer a
+    /// question about a document.
+    ///
+    /// SYNTHETIC three-page marked document.
+    #[test]
+    fn document_hit_to_answer_span_to_verified_citation() {
+        let tree = DocTree::from_markdown(DOC);
+        // A narrow question, on purpose. The answerer ranks by overlap-over-length, so a
+        // vague question would legitimately pick the shorter of two matching sentences and
+        // this test would be asserting a coin flip.
+        let question = "which button pairs the cup with the phone";
+        let hit = tree
+            .search(
+                question,
+                crate::doctree::WalkParams {
+                    trigger_pages: 1,
+                    ..crate::doctree::WalkParams::default()
+                },
+            )
+            .into_iter()
+            .next()
+            .expect("a hit");
+
+        // 1. Extract the answering sentence from the hit's own section, with coordinates
+        //    RELATIVE TO THE SECTION.
+        let section = tree.section_text(hit.node_id);
+        let span = crate::qa::answer_span_in_passage(question, section).expect("an answer");
+        assert_eq!(&section[span.byte_range.0..span.byte_range.1], span.answer);
+        assert_eq!(
+            span.answer, "Pair the left cup with your phone using the Bluetooth button",
+            "the answer must be the retrieved section's own sentence, without the heading line \
+             that would otherwise be quoted along with it"
+        );
+        assert_eq!(span.record_id, None, "a passage span carries no record id");
+
+        // 2. Cite that span. cite_from_tree_hit converts section-relative to absolute.
+        let source = SourceInfo::new("syn-guide").with_archive(ArchiveRef {
+            warc_file: "guide.warc.gz".to_string(),
+            record_id: "rec-0011".to_string(),
+            offset: 1024,
+            length: 256,
+            payload_digest: "cafebabe".to_string(),
+        });
+        let citation = cite_from_tree_hit(&tree, &hit, &source, Some(span.byte_range))
+            .expect("a clean range cites");
+        assert_eq!(
+            citation.quote, span.answer,
+            "the citation is the answer, verbatim"
+        );
+
+        // 3. The absolute range slices the DOCUMENT, and the citation verifies against it.
+        let (start, end) = citation.byte_range;
+        assert!(
+            start >= hit.byte_range.0 && end <= hit.byte_range.1,
+            "absolute, not relative"
+        );
+        assert_eq!(&DOC[start..end], citation.quote);
+        assert_eq!(verify(&citation, DOC), Ok(()));
+        assert_eq!(
+            citation.page_range,
+            Some((2, 2)),
+            "the answer sits on page 2"
+        );
+        assert_eq!(citation.heading_path, vec!["Getting Started"]);
+
+        // 4. The archive pointer rode through, and one edited character breaks it.
+        let archive = citation.archive.clone().expect("archive pointer");
+        assert_eq!(archive.record_id, "rec-0011");
+        assert_eq!(archive.offset, 1024);
+        let at = start + 3;
+        let mut edited = DOC.to_string();
+        edited.replace_range(at..at + 1, "Z");
+        assert!(
+            matches!(
+                verify(&citation, &edited),
+                Err(CitationError::TextMismatch { .. })
+            ),
+            "one changed character must break the citation"
+        );
+    }
+
     /// END TO END on the memory path — the claim this module exists to serve, and the thing
     /// the audit said was missing: a hit names its own origin, the answer keeps its
     /// coordinates, and the citation verifies against the source text. No second
@@ -844,7 +931,9 @@ The USB-C port charges the battery in two hours.
 
         // 2. The extractive answer keeps its coordinates inside the source text.
         let span = crate::qa::answer_span(question, &hits, &store).expect("an answer");
-        let record = store.record(span.record_id.expect("record id")).expect("record");
+        let record = store
+            .record(span.record_id.expect("record id"))
+            .expect("record");
         let raw = record.raw_payload().expect("raw payload preserved");
         assert_eq!(&raw[span.byte_range.0..span.byte_range.1], span.answer);
         assert!(span.answer.contains("payments team"));
@@ -853,9 +942,18 @@ The USB-C port charges the battery in two hours.
         let source = SourceInfo::new(hit.source_id.clone().expect("source id from the hit"));
         let citation = cite_range(raw, &source, span.byte_range, vec!["Session 1".to_string()])
             .expect("a clean range cites");
-        assert_eq!(citation.quote, span.answer, "the citation is the answer, verbatim");
-        assert_eq!(citation.source_id, "D3:4", "named from the hit, not from a second lookup");
-        assert_eq!(citation.page_range, None, "a memory record has no page markers");
+        assert_eq!(
+            citation.quote, span.answer,
+            "the citation is the answer, verbatim"
+        );
+        assert_eq!(
+            citation.source_id, "D3:4",
+            "named from the hit, not from a second lookup"
+        );
+        assert_eq!(
+            citation.page_range, None,
+            "a memory record has no page markers"
+        );
         assert_eq!(verify(&citation, raw), Ok(()));
 
         // 4. One changed character in the source breaks the citation.
