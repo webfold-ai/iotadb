@@ -11,6 +11,10 @@
 //! abstain intelligently; where those abilities bind, the number is a boundary, not a ceiling.
 
 use crate::{BenchmarkCase, FusionModel, MemoryStore};
+
+// The deterministic hashed-feature cosine, re-exported: the benchmark binaries that measure
+// similarity floors are QA arms, and this is the floor they all share.
+pub use crate::hashed_cosine;
 use std::time::{Duration, Instant};
 
 /// One judged answer.

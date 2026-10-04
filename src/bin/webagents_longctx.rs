@@ -71,9 +71,10 @@ fn process_task(row: &Value, m: &mut Metrics) {
     if let Some(trajectory) = row.get("trajectory").and_then(Value::as_array) {
         m.context_tokens += trajectory.len();
     }
-    let final = row.get("final_answer").and_then(Value::as_str).unwrap_or("");
+    // `final` is a reserved keyword in Rust (2024 edition); the local is just "the answer".
+    let final_answer = row.get("final_answer").and_then(Value::as_str).unwrap_or("");
     let gold = row.get("gold_answer").and_then(Value::as_str).unwrap_or("");
-    let verdict = judge(final, gold);
+    let verdict = judge(final_answer, gold);
     if verdict.supported || verdict.f1 >= 0.5 {
         m.completed += 1;
     }

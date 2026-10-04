@@ -1251,7 +1251,10 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     h
 }
 
-fn hashed_cosine(a: &str, b: &str) -> f32 {
+/// Deterministic hashed-feature cosine over hashed character features — the deterministic
+/// floor several QA benchmark binaries measure against. Public because those binaries live
+/// outside the crate and were written against `memoryfold::qa::hashed_cosine`.
+pub fn hashed_cosine(a: &str, b: &str) -> f32 {
     let va = hashed_vector(a);
     let vb = hashed_vector(b);
     let mut dot = 0.0;
