@@ -5,7 +5,22 @@
 //! ```text
 //! doctree_eval <documents.jsonl> <questions.jsonl> [--beam N] [--max-hits N]
 //!             [--detector numbered-outline|title-case-outline]
+//!             [--trees <trees.jsonl>] [--dump-tree <out.jsonl>]
 //! ```
+//!
+//! **Structure source.** With `--trees <trees.jsonl>` (one line per document,
+//! `{"doc_id": "...", "tree": [ ...PageIndex nodes... ]}`) that document's structure is
+//! imported by [`memoryfold::doctree::DocTree::from_pageindex_json`] instead of being
+//! detected — PageIndex's sections, our walk. That is what separates STRUCTURE quality from
+//! WALK quality. Documents with no line in that file fall back to the detector path and are
+//! counted as `tree_fallbacks` in the stderr summary, so a run can never silently mix the two
+//! without saying so.
+//!
+//! With `--dump-tree <out.jsonl>` every tree this run built FROM DETECTORS is written back as
+//! one line `{"doc_id": "...", "tree": [ ... ]}` in `to_pageindex_json` shape — our structure
+//! in PageIndex's shape, so the ablation can feed it back through `--trees`. Trees that came
+//! in from `--trees` are not dumped back: they are already in that shape, and echoing them
+//! would imply we produced them.
 //!
 //! **Input** (JSONL, one object per line):
 //!
@@ -31,16 +46,20 @@
 //! `serde_json`. No network, no model, no vector store.
 
 use hashtrinity::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
-use memoryfold::doctree::{DocTree, HeadingDetector, NumberedOutline, TitleCaseOutline, WalkParams};
+use memoryfold::doctree::{
+    DocTree, HeadingDetector, NumberedOutline, TitleCaseOutline, WalkParams,
+};
 use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::time::Instant;
 
 /// One cached document tree plus the milliseconds it cost to index.
 struct Indexed {
     tree: DocTree,
     index_ms: f64,
+    /// True when the structure came from `--trees` rather than from a detector.
+    from_external_tree: bool,
 }
 
 fn main() -> std::process::ExitCode {
@@ -62,10 +81,14 @@ fn main() -> std::process::ExitCode {
     };
     let params = WalkParams {
         beam: value("--beam").and_then(|v| v.parse().ok()).unwrap_or(4),
-        max_hits: value("--max-hits").and_then(|v| v.parse().ok()).unwrap_or(5),
+        max_hits: value("--max-hits")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5),
         ..WalkParams::default()
     };
     let force_detector = value("--detector");
+    let trees_path = value("--trees");
+    let dump_tree_path = value("--dump-tree");
 
     let mut cache: HashMap<String, Indexed> = HashMap::new();
 
@@ -101,6 +124,40 @@ fn main() -> std::process::ExitCode {
         questions.push((qid.to_string(), doc_id.to_string(), question.to_string()));
     }
 
+    // External PageIndex trees, keyed by doc_id. Rendered back to JSON text so the library
+    // reads exactly what the file said.
+    let mut external_trees: HashMap<String, String> = HashMap::new();
+    if let Some(path) = &trees_path {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                for (n, line) in text.lines().enumerate() {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let row: Value = match parse_json::<Value>(line) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("skip tree line {}: {e}", n + 1);
+                            continue;
+                        }
+                    };
+                    let (Some(doc_id), Some(tree)) =
+                        (row.get("doc_id").and_then(Value::as_str), row.get("tree"))
+                    else {
+                        eprintln!("skip tree line {}: missing doc_id/tree", n + 1);
+                        continue;
+                    };
+                    external_trees.insert(doc_id.to_string(), render_surface(tree, Surface::Json));
+                }
+            }
+            Err(e) => {
+                eprintln!("cannot read {path}: {e}");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+    let mut tree_fallbacks = 0usize;
+
     let documents_text = match std::fs::read_to_string(documents_path) {
         Ok(t) => t,
         Err(e) => {
@@ -131,15 +188,61 @@ fn main() -> std::process::ExitCode {
             continue; // unreferenced by any question
         }
         let started = Instant::now();
-        let text = join_pages(pages);
-        let tree = build_tree(&text, force_detector.as_deref());
+        let page_texts: Vec<String> = pages
+            .iter()
+            .map(|p| p.as_str().unwrap_or_default().to_string())
+            .collect();
+        let text = DocTree::document_from_pages(&page_texts);
+        let (tree, from_tree) = build_indexed(
+            &text,
+            &page_texts,
+            external_trees.get(&doc_id),
+            force_detector.as_deref(),
+        );
+        if !from_tree {
+            tree_fallbacks += 1;
+        }
         cache.insert(
-            doc_id,
+            doc_id.clone(),
             Indexed {
                 tree,
                 index_ms: started.elapsed().as_secs_f64() * 1000.0,
+                from_external_tree: from_tree,
             },
         );
+    }
+
+    // Dump what WE built, for the ablation that feeds our structure back in.
+    if let Some(path) = &dump_tree_path {
+        let file = match std::fs::File::create(path) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("cannot write {path}: {e}");
+                return std::process::ExitCode::from(2);
+            }
+        };
+        let mut out = std::io::BufWriter::new(file);
+        let mut ids: Vec<&String> = cache.keys().collect();
+        ids.sort();
+        for doc_id in ids {
+            let indexed = &cache[doc_id];
+            if indexed.from_external_tree {
+                continue; // not ours to dump
+            }
+            let _ = writeln!(
+                out,
+                "{}",
+                render_surface(
+                    &SyntaxTerm::Bu(vec![
+                        ("doc_id".into(), str_term(doc_id)),
+                        ("tree".into(), indexed.tree.to_pageindex_json()),
+                    ]),
+                    Surface::Json
+                )
+            );
+        }
+        let _ = out.flush();
+        eprintln!("doctree_eval dumped detector-built trees -> {path}");
     }
 
     // Pass 2: answer each question against the cached tree. Only the walk is timed.
@@ -209,29 +312,36 @@ fn main() -> std::process::ExitCode {
     let mut sorted = retrieve_us.clone();
     sorted.sort_unstable();
     eprintln!(
-        "doctree_eval docs={} questions={} index_ms_total={:.3} retrieve_us_p50={} retrieve_us_p95={} missing_docs={}",
+        "doctree_eval docs={} questions={} index_ms_total={:.3} retrieve_us_p50={} retrieve_us_p95={} missing_docs={} tree_fallbacks={}",
         cache.len(),
         questions.len(),
         index_ms_total,
         percentile(&sorted, 50),
         percentile(&sorted, 95),
-        missing_docs
+        missing_docs,
+        tree_fallbacks
     );
     std::process::ExitCode::SUCCESS
 }
 
-/// Join per-page text with the `<!-- page N -->` markers doctree parses, 1-based by position.
-fn join_pages(pages: &[Value]) -> String {
-    let mut out = String::new();
-    for (i, page) in pages.iter().enumerate() {
-        let text = page.as_str().unwrap_or_default();
-        out.push_str(&format!("<!-- page {} -->\n", i + 1));
-        out.push_str(text);
-        if !text.ends_with('\n') {
-            out.push('\n');
+/// Build one document's tree, preferring an external PageIndex tree when one was supplied.
+///
+/// Returns the tree and whether its structure came from `--trees`. A malformed external tree
+/// is reported and falls back to the detector path rather than failing the run: a benchmark
+/// arm that dies on one bad file measures nothing.
+fn build_indexed(
+    text: &str,
+    pages: &[String],
+    external: Option<&String>,
+    forced: Option<&str>,
+) -> (DocTree, bool) {
+    if let Some(tree_json) = external {
+        match DocTree::from_pageindex_json(tree_json, pages) {
+            Ok(tree) => return (tree, true),
+            Err(e) => eprintln!("tree for this doc rejected ({e}); falling back to detectors"),
         }
     }
-    out
+    (build_tree(text, forced), false)
 }
 
 /// Choose the detector that recovers the most structure, then build once with it.
@@ -289,12 +399,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn join_pages_emits_one_based_marker_per_page() {
-        let pages = vec![
-            str_term("first page body"),
-            str_term("second page body"),
-        ];
-        let joined = join_pages(&pages);
+    fn page_joining_emits_one_based_marker_per_page() {
+        let joined = DocTree::document_from_pages(&[
+            "first page body".to_string(),
+            "second page body".to_string(),
+        ]);
         assert_eq!(
             joined,
             "<!-- page 1 -->\nfirst page body\n<!-- page 2 -->\nsecond page body\n"
@@ -313,7 +422,10 @@ mod tests {
     fn detector_falls_back_to_title_case_when_no_numbering() {
         let numbered = "1. Introduction\nSome body text here.\n1.2 Background\nMore body.\n";
         assert!(!NumberedOutline.detect(numbered).is_empty());
-        assert_eq!(build_tree(numbered, None).detector_name(), "numbered-outline");
+        assert_eq!(
+            build_tree(numbered, None).detector_name(),
+            "numbered-outline"
+        );
 
         let unnumbered = "About the voice guidance\nThe headset plays a tone when it starts.\n";
         assert!(NumberedOutline.detect(unnumbered).is_empty());
@@ -336,7 +448,10 @@ mod tests {
         let tree = build_tree(text, None);
         assert_eq!(tree.detector_name(), "title-case-outline");
         let titles: Vec<&str> = tree.nodes().iter().map(|n| n.title.as_str()).collect();
-        assert!(titles.contains(&"About the voice guidance"), "got {titles:?}");
+        assert!(
+            titles.contains(&"About the voice guidance"),
+            "got {titles:?}"
+        );
         assert!(titles.contains(&"Location and function of parts"));
         // An explicit --detector still wins over the heuristic.
         assert_eq!(
@@ -352,5 +467,103 @@ mod tests {
         assert_eq!(percentile(&sorted, 95), 10);
         assert_eq!(percentile(&[], 50), 0);
         assert_eq!(percentile(&[7], 50), 7);
+    }
+
+    // ── flag handling ─────────────────────────────────────────────────────────────────────────
+
+    fn three_pages() -> Vec<String> {
+        vec![
+            "Getting started\nInstall the headset and update the firmware.\n".to_string(),
+            "Pairing the device\nPair the left cup with your phone.\n".to_string(),
+            "Troubleshooting\nReset the headset by holding the power button.\n".to_string(),
+        ]
+    }
+
+    const EXTERNAL_TREE: &str = r#"[{"title":"Setup","start_index":1,"end_index":2,"summary":"Setup and pairing."},
+        {"title":"Troubleshooting","start_index":3,"end_index":3,"summary":"Resetting the headset."}]"#;
+
+    /// `--trees` supplies the structure, so `build_indexed` reports it as external and the
+    /// walk sees PageIndex's sections, not ours.
+    #[test]
+    fn external_tree_is_used_and_reported_as_external() {
+        let pages = three_pages();
+        let text = DocTree::document_from_pages(&pages);
+        let json = EXTERNAL_TREE.to_string();
+        let (tree, from_tree) = build_indexed(&text, &pages, Some(&json), None);
+        assert!(from_tree, "structure came from --trees");
+        assert_eq!(tree.detector_name(), "pageindex-import");
+        assert_eq!(tree.len(), 3, "root plus the two imported sections");
+        let hits = tree.search(
+            "reset the headset",
+            memoryfold::doctree::WalkParams::default(),
+        );
+        assert_eq!(
+            hits.first().map(|h| h.title.as_str()),
+            Some("Troubleshooting")
+        );
+        assert_eq!(hits.first().map(|h| h.page_range.start), Some(3));
+    }
+
+    /// A doc with no line in the trees file takes the detector path and is counted as a
+    /// fallback — the summary line must never imply a run is homogeneous when it is not.
+    #[test]
+    fn a_doc_without_a_tree_falls_back_to_detectors() {
+        let pages = three_pages();
+        let text = DocTree::document_from_pages(&pages);
+        let (tree, from_tree) = build_indexed(&text, &pages, None, None);
+        assert!(
+            !from_tree,
+            "this one came from a detector, so it counts as a fallback"
+        );
+        assert_ne!(tree.detector_name(), "pageindex-import");
+    }
+
+    /// A malformed external tree is reported and falls back rather than killing the run: a
+    /// benchmark arm that dies on one bad file measures nothing.
+    #[test]
+    fn a_malformed_tree_falls_back_instead_of_failing() {
+        let pages = three_pages();
+        let text = DocTree::document_from_pages(&pages);
+        let bad = "{not json".to_string();
+        let (tree, from_tree) = build_indexed(&text, &pages, Some(&bad), None);
+        assert!(!from_tree, "a rejected tree counts as a fallback");
+        assert_ne!(tree.detector_name(), "pageindex-import");
+    }
+
+    /// Dumping and replaying our own structure is the ablation path: dump -> --trees must
+    /// give the same node count back.
+    #[test]
+    fn dumped_trees_reimport_to_the_same_node_count() {
+        let pages = three_pages();
+        let text = DocTree::document_from_pages(&pages);
+        let (built, _) = build_indexed(&text, &pages, None, None);
+        let dumped = built.to_pageindex_json_string();
+        let (replayed, from_tree) = build_indexed(&text, &pages, Some(&dumped), None);
+        assert!(from_tree);
+        assert_eq!(
+            replayed.len(),
+            built.len(),
+            "node count survives dump -> replay"
+        );
+        let titles: Vec<&str> = built.nodes().iter().map(|n| n.title.as_str()).collect();
+        let replayed_titles: Vec<&str> =
+            replayed.nodes().iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(replayed_titles, titles);
+    }
+
+    /// The JSONL page array and the library's joiner must agree — the arm joins with
+    /// `DocTree::document_from_pages` directly, and the detector fallback uses the same
+    /// string, so one spelling of the document is all there is.
+    #[test]
+    fn the_jsonl_pages_join_exactly_as_the_library_joiner_does() {
+        let pages = vec![str_term("first page body"), str_term("second page body")];
+        let texts: Vec<String> = pages
+            .iter()
+            .map(|p| p.as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            DocTree::document_from_pages(&texts),
+            "<!-- page 1 -->\nfirst page body\n<!-- page 2 -->\nsecond page body\n"
+        );
     }
 }
