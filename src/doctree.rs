@@ -938,28 +938,35 @@ impl DocTree {
         // PageIndex `tree.json` is a flat list of the document's own sections. Recognise our
         // own wrapper and hoist it, so export -> import -> export is stable and a dumped tree
         // reads back as the same sections rather than as one giant section.
-        let top: Vec<&SyntaxTerm> = {
-            let single_wrapper = top.len() == 1
-                && top[0]
-                    .get("title")
-                    .and_then(SyntaxTerm::as_str)
-                    .is_some_and(|t| t == "Document")
-                && clamp(top[0].get("start_index").and_then(SyntaxTerm::as_u64)) == 1
-                && clamp(top[0].get("end_index").and_then(SyntaxTerm::as_u64)) == page_count.max(1);
-            if single_wrapper {
-                match top[0].get("nodes") {
-                    Some(SyntaxTerm::Fourth(children)) => children.iter().collect(),
-                    _ => Vec::new(),
-                }
-            } else {
-                top
+        // `to_pageindex_json` wraps the tree in a single "Document" root node, while a real
+        // PageIndex `tree.json` is a flat list of the document's own sections. Recognise our
+        // own wrapper and hoist it, so export -> import -> export is stable and a dumped tree
+        // reads back as the same sections rather than as one giant section.
+        //
+        // An EMPTY wrapper is still our own: a document whose detectors found no headings
+        // exports as exactly that, and re-reading it must give back the root-only tree rather
+        // than NoNodes — otherwise a dump/replay ablation silently degrades to the detector
+        // path for that document, which is precisely what `tree_fallbacks` is there to catch.
+        let recognised_wrapper = top.len() == 1
+            && top[0]
+                .get("title")
+                .and_then(SyntaxTerm::as_str)
+                .is_some_and(|t| t == "Document")
+            && clamp(top[0].get("start_index").and_then(SyntaxTerm::as_u64)) == 1
+            && clamp(top[0].get("end_index").and_then(SyntaxTerm::as_u64)) == page_count.max(1);
+        let top: Vec<&SyntaxTerm> = if recognised_wrapper {
+            match top[0].get("nodes") {
+                Some(SyntaxTerm::Fourth(children)) => children.iter().collect(),
+                _ => Vec::new(),
             }
+        } else {
+            top
         };
 
         for node in top {
             import_node(node, 0, 1, &mut nodes, &clamp, &byte_span_of_pages);
         }
-        if nodes.len() == 1 {
+        if nodes.len() == 1 && !recognised_wrapper {
             // Parsed fine, but nothing that was a node object: nothing to search.
             return Err(PageIndexImportError::NoNodes);
         }
@@ -2385,6 +2392,36 @@ The beta body.
             child.page_range
         );
         assert!(tree.section_text(parent.id).contains("PAGE 5"));
+    }
+
+    /// A headingless document exports as an empty "Document" wrapper. Re-reading our own
+    /// export must give back that root-only tree — not NoNodes — or a dump/replay ablation
+    /// silently falls back to the detector path for the document and the run is mixed without
+    /// anyone noticing. This is the bug the full-fixture arm run actually surfaced.
+    #[test]
+    fn an_empty_wrapper_reimports_as_a_root_only_tree() {
+        let pages = vec![
+            "A brochure page with only a picture caption.\n".to_string(),
+            "Another caption, no headings anywhere.\n".to_string(),
+        ];
+        let detected = DocTree::build(
+            &DocTree::document_from_pages(&pages),
+            TitleCaseOutline,
+        );
+        assert_eq!(
+            detected.len(),
+            1,
+            "no headings were found, so the root is the whole document"
+        );
+        let exported = detected.to_pageindex_json_string();
+        let back = DocTree::from_pageindex_json(&exported, &pages).expect("our export re-imports");
+        assert_eq!(back.len(), 1);
+        assert_eq!(back.root().title, "Document");
+        // And a genuinely empty tree is still an error.
+        assert_eq!(
+            DocTree::from_pageindex_json("[]", &pages).err(),
+            Some(PageIndexImportError::NoNodes)
+        );
     }
 
     #[test]
