@@ -6,7 +6,7 @@
 | | |
 |---|---|
 | Branch | `w47-landscape` |
-| Head sha | `c0d6e3464186cb26892c96a8b3a95b5037a31fd5` |
+| Head sha | `080413276df55dd4f1e87db8732cebb5abafc065` |
 | `git status --porcelain` | 0 lines — clean |
 | Pushed | No |
 | Binary | `/home/user/.cache/cargo-target-consolidation/w47-landscape/release/landscape_mcp` |
