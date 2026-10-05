@@ -1,0 +1,257 @@
+{
+  "k": 3,
+  "corpus_files": 3522,
+  "rows": [
+    {
+      "kind": "fixed",
+      "query": "verify a worker completion claim with signed evidence",
+      "expect": [
+        "caretaker"
+      ],
+      "evidence": null,
+      "top3": [
+        "webfold-bench",
+        "hosting-runtime",
+        "margin"
+      ],
+      "hit": false,
+      "median_ms": 4.0,
+      "p95_ms": 2.6,
+      "grep_top3": [
+        "ai-eng-scratch",
+        "ai-eng-scratch",
+        "bedrock"
+      ],
+      "grep_hit": false,
+      "grep_ms": 3257.8
+    },
+    {
+      "kind": "fixed",
+      "query": "run clippy and fmt as evidence on a commit",
+      "expect": [
+        "caretaker"
+      ],
+      "evidence": null,
+      "top3": [
+        "caretaker",
+        "computer-vision",
+        "fold-memory"
+      ],
+      "hit": true,
+      "median_ms": 2.0,
+      "p95_ms": 1.5,
+      "grep_top3": [
+        "..",
+        "caretaker",
+        "caretaker"
+      ],
+      "grep_hit": true,
+      "grep_ms": 278.7
+    },
+    {
+      "kind": "fixed",
+      "query": "sandboxed CI pipeline",
+      "expect": [
+        "lore-pipeline"
+      ],
+      "evidence": null,
+      "top3": [
+        "hosting-runtime",
+        "fold-memory",
+        "webfold-bench"
+      ],
+      "hit": false,
+      "median_ms": 2.2,
+      "p95_ms": 1.6,
+      "grep_top3": [
+        "..",
+        "..",
+        ".."
+      ],
+      "grep_hit": false,
+      "grep_ms": 160.7
+    },
+    {
+      "kind": "fixed",
+      "query": "policy decision engine cedar",
+      "expect": [
+        "telos",
+        "intent-telos"
+      ],
+      "evidence": null,
+      "top3": [
+        "twn-group",
+        "margin",
+        "ai-projects"
+      ],
+      "hit": false,
+      "median_ms": 1.9,
+      "p95_ms": 1.8,
+      "grep_top3": [
+        "..",
+        "..",
+        ".."
+      ],
+      "grep_hit": false,
+      "grep_ms": 210.3
+    },
+    {
+      "kind": "fixed",
+      "query": "billing subscriptions usage metering",
+      "expect": [
+        "meteroid"
+      ],
+      "evidence": null,
+      "top3": [
+        "hosting-runtime",
+        "meteroid",
+        "msp"
+      ],
+      "hit": true,
+      "median_ms": 2.6,
+      "p95_ms": 2.5,
+      "grep_top3": [
+        "meteroid",
+        "meteroid",
+        "meteroid"
+      ],
+      "grep_hit": true,
+      "grep_ms": 223.1
+    },
+    {
+      "kind": "fixed",
+      "query": "redis and postgres wire compatible store",
+      "expect": [
+        "sangdb"
+      ],
+      "evidence": null,
+      "top3": [
+        "hosting-runtime",
+        "saga",
+        "openframe-sangdb"
+      ],
+      "hit": false,
+      "median_ms": 3.0,
+      "p95_ms": 2.9,
+      "grep_top3": [
+        "hosting-runtime",
+        "hosting-runtime",
+        "hosting-runtime"
+      ],
+      "grep_hit": false,
+      "grep_ms": 307.1
+    },
+    {
+      "kind": "fixed",
+      "query": "json parser codec",
+      "expect": [
+        "hashtrinity"
+      ],
+      "evidence": null,
+      "top3": [
+        "faultbox",
+        "servelet",
+        "fold-memory"
+      ],
+      "hit": false,
+      "median_ms": 1.5,
+      "p95_ms": 1.0,
+      "grep_top3": [
+        "..",
+        "..",
+        "bedrock"
+      ],
+      "grep_hit": false,
+      "grep_ms": 155.3
+    },
+    {
+      "kind": "fixed",
+      "query": "http transport server client",
+      "expect": [
+        "transport"
+      ],
+      "evidence": null,
+      "top3": [
+        "lore",
+        "servelet",
+        "fold-memory"
+      ],
+      "hit": false,
+      "median_ms": 1.8,
+      "p95_ms": 1.2,
+      "grep_top3": [
+        "..",
+        "..",
+        ".."
+      ],
+      "grep_hit": false,
+      "grep_ms": 175.6
+    },
+    {
+      "kind": "fixed",
+      "query": "fetch and crawl web pages natively",
+      "expect": [
+        "webfold"
+      ],
+      "evidence": null,
+      "top3": [
+        "webfold-bench",
+        "fold-memory",
+        "webfold"
+      ],
+      "hit": true,
+      "median_ms": 1.7,
+      "p95_ms": 1.5,
+      "grep_top3": [
+        "hosting-runtime",
+        "devux-marketing",
+        "extract4llm"
+      ],
+      "grep_hit": false,
+      "grep_ms": 211.6
+    },
+    {
+      "kind": "fixed",
+      "query": "wings rooms drawers memory store",
+      "expect": [
+        "memoryfold"
+      ],
+      "evidence": null,
+      "top3": [
+        "hosting-runtime",
+        "fold-memory",
+        "peregrine-unsloth"
+      ],
+      "hit": false,
+      "median_ms": 5.4,
+      "p95_ms": 3.8,
+      "grep_top3": [
+        "..",
+        "..",
+        ".."
+      ],
+      "grep_hit": false,
+      "grep_ms": 249.3
+    }
+  ],
+  "fixed": {
+    "n": 10,
+    "hits": 3,
+    "median_ms": 2.1,
+    "p95_ms": 3.8,
+    "grep_hits": 2,
+    "grep_median_ms": 217.3,
+    "grep_p95_ms": 3257.8
+  },
+  "fresh": null,
+  "new": null,
+  "all": {
+    "n": 10,
+    "hits": 3,
+    "median_ms": 2.1,
+    "p95_ms": 3.8,
+    "grep_hits": 2,
+    "grep_median_ms": 217.3,
+    "grep_p95_ms": 3257.8
+  }
+}

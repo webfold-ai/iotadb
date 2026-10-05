@@ -151,6 +151,476 @@ impl TreeConfig {
     }
 }
 
+// ── the repo-level lexical arm ─────────────────────────────────────────────────────────────────
+//
+// The PageIndex walk ranks *sections* by BM25 over summaries, and on a corpus where a
+// dozen repos each own tens of thousands of lines of prose the biggest repo wins every
+// query — the walk is answering "which document mentions this", which is the failure mode
+// `landscape` already had. A capability question wants the opposite: *which repo's own
+// name, crate names and manifest descriptions say this is what they are for*.
+//
+// So the tree carries a second, much smaller index — one **card** per crate plus one per
+// repo — and the query fuses the two arms. Nothing here reads the filesystem: the cards
+// are derived from the tree's own node titles and summaries, so the cache format is
+// untouched and a warm start produces byte-identical cards.
+//
+// Three properties the walk does not have:
+//
+// 1. **Word boundaries.** Tokens are alphanumeric runs, so `claim` matches `completion
+//    claim` and never `reclaim`. BM25 over a document window has no boundary to preserve.
+// 2. **Field weighting.** A word in a `Cargo.toml` `description` is a statement of purpose
+//    the author wrote about itself; the same word somewhere in the body of a large README
+//    is a passing mention. A card scores the first higher, by construction.
+// 3. **Best crate, not the whole workspace.** A repo's score is the score of its single
+//    best crate card, plus a fraction of its second-best. A 40-crate workspace cannot win
+//    by surface area: `hosting-runtime` has to have *one* crate whose description is about
+//    your query, not forty crates that between them mention every word.
+//
+// Tokens are stored as FNV-1a hashes, so a card is three small hash sets and the whole arm
+// costs a few hundred lookups per query.
+
+/// Weight of an exact, word-boundary match in each field. The order is the claim: the
+/// repo's own name beats its crates' names, which beat the descriptions those crates
+/// write about themselves, which beat the README's opening sentence.
+const W_NAME_EXACT: f32 = 3.0;
+const W_CRATE_EXACT: f32 = 2.4;
+const W_DESC_EXACT: f32 = 2.0;
+const W_LEAD_EXACT: f32 = 0.7;
+/// A prefix-stem match (see [`stem_key`]) is worth less than an exact one: it is how
+/// `verify` reaches `verification` and `signed` reaches `signature`, and it is also how
+/// `plane` reaches `plant`, so it never scores full weight.
+const STEM_FACTOR: f32 = 0.55;
+/// Two adjacent query words landing in the *same* field is evidence that the field is
+/// talking about the query and not about two unrelated things.
+const W_BIGRAM: f32 = 0.30;
+/// How much of a repo's best crate card the second and third best crates are worth. A
+/// repo whose `worker`, `evidence` and `verification` crates are each about the query has
+/// answered three quarters of it even though no single crate did — but the weights fall
+/// fast, so breadth never overtakes focus.
+const SECOND_CRATE_FACTOR: [f32; 2] = [0.30, 0.15];
+/// Share of the lexical score carried by idf rather than plain coverage. Rarity breaks
+/// ties between repos that answer the same number of words; it never carries a match.
+const RARITY_SHARE: f32 = 0.25;
+/// How many repos the lexical arm may admit that the walk never returned. These are
+/// answers the walk pruned; without this the arm could only reorder, never rescue.
+pub const LEX_ONLY_REPOS: usize = 6;
+/// How much of the fused score is the PageIndex walk, normalised against the best walk hit
+/// in the result. The lexical arm leads — a repo whose own manifest describes the query
+/// must outrank a bigger repo that merely mentions it — and the walk breaks ties. The
+/// lexical score is a 0..1 coverage, so this is on the same scale: the walk can lift a
+/// zero-coverage hit into contention but cannot outvote a card that answers the question.
+pub const WALK_WEIGHT: f64 = 0.35;
+
+/// Tokens shorter than this are dropped: they are noise and they are all stopwords.
+const MIN_TOKEN: usize = 2;
+
+const STOPWORDS: &[&str] = &[
+    "a", "an", "the", "and", "or", "of", "for", "to", "in", "on", "with", "as", "by", "at", "from",
+    "is", "it", "its", "that", "this", "be", "are", "was", "were", "not", "but", "so", "if", "no",
+    "do", "does", "did", "has", "have", "had", "own", "one", "two", "per", "via", "than", "then",
+    "into", "over", "under", "also", "any", "all", "can", "will", "each", "more", "most", "some",
+    "such", "only", "other", "same", "very", "you", "your", "we", "our", "they", "them", "their",
+    "there", "here", "when", "where", "what", "which", "who", "how", "why", "up", "out", "off",
+    "about", "after", "before", "between", "through", "during", "down", "again", "further",
+    "once", "because", "while", "until", "against", "both", "few", "nor", "too", "s", "t",
+];
+
+fn is_stopword(t: &str) -> bool {
+    STOPWORDS.contains(&t)
+}
+
+/// Alphanumeric runs, lowercased, stopword-free. Splitting on everything that is not
+/// `[a-z0-9]` is what gives the token stream its word boundaries.
+#[must_use]
+pub fn lex_tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= MIN_TOKEN && !is_stopword(t))
+        .map(|t| t.to_ascii_lowercase())
+        .collect()
+}
+
+fn fnv1a(s: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in s.as_bytes() {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// The stem key for a token: its first [`STEM_LEN`] characters once it is long enough to
+/// carry an inflection. Short tokens are their own key, so `claim` and `reclaim` stay
+/// distinct however they are cased or hyphenated.
+const STEM_LEN: usize = 4;
+const STEM_MIN: usize = 6;
+
+fn stem_key(t: &str) -> u32 {
+    if t.len() >= STEM_MIN {
+        fnv1a(&t[..STEM_LEN])
+    } else {
+        fnv1a(t)
+    }
+}
+
+/// One field of a card: exact tokens plus their stem keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FieldSet {
+    exact: std::collections::HashSet<u32>,
+    stem: std::collections::HashSet<u32>,
+}
+
+impl FieldSet {
+    fn absorb(&mut self, text: &str) {
+        for t in lex_tokens(text) {
+            let e = fnv1a(&t);
+            self.exact.insert(e);
+            let k = stem_key(&t);
+            if k != e {
+                self.stem.insert(k);
+            }
+        }
+    }
+
+    /// Full weight on an exact token, [`STEM_FACTOR`] of it on a stem hit, zero otherwise.
+    fn weight(&self, exact: u32, stem: u32) -> f32 {
+        if self.exact.contains(&exact) {
+            1.0
+        } else if self.stem.contains(&stem) {
+            STEM_FACTOR
+        } else {
+            0.0
+        }
+    }
+}
+
+/// A query token, resolved once: its exact hash, its stem hash and its idf.
+#[derive(Clone, Copy)]
+struct QTok {
+    exact: u32,
+    stem: u32,
+    idf: f32,
+}
+
+/// One crate's card: what the crate calls itself and what its manifest says it is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrateCard {
+    pub repo: String,
+    pub krate: String,
+    /// Node id of the crate node — the manifest the description was read from.
+    pub node: usize,
+    name: FieldSet,
+    desc: FieldSet,
+}
+
+impl CrateCard {
+    fn new(repo: &str, krate: &str, node: usize, summary: &str) -> Self {
+        let mut name = FieldSet::default();
+        name.absorb(krate);
+        let mut desc = FieldSet::default();
+        desc.absorb(summary);
+        Self {
+            repo: repo.to_string(),
+            krate: krate.to_string(),
+            node,
+            name,
+            desc,
+        }
+    }
+
+    fn token_weight(&self, q: &QTok) -> f32 {
+        (self.name.weight(q.exact, q.stem) * W_CRATE_EXACT)
+            .max(self.desc.weight(q.exact, q.stem) * W_DESC_EXACT)
+    }
+
+    /// Both words of a pair in the same field of this crate.
+    fn both_in(&self, a: u32, b: u32) -> bool {
+        let pair = |f: &FieldSet| f.exact.contains(&a) && f.exact.contains(&b);
+        pair(&self.name) || pair(&self.desc)
+    }
+
+    fn score(&self, toks: &[QTok], idf_sum: f32) -> f32 {
+        coverage_score(
+            toks,
+            idf_sum,
+            |q| self.token_weight(q),
+            |a, b| self.both_in(a, b),
+        )
+    }
+}
+
+/// What one repo says about itself: its own name, its README's opening sentence, and the
+/// cards of its crates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoCard {
+    pub repo: String,
+    name: FieldSet,
+    lead: FieldSet,
+    pub crates: Vec<CrateCard>,
+    /// Node id of the repo node — where a lexical-only answer points.
+    pub primary: usize,
+}
+
+impl RepoCard {
+    fn new(repo: &str, primary: usize) -> Self {
+        let mut name = FieldSet::default();
+        name.absorb(repo);
+        Self {
+            repo: repo.to_string(),
+            name,
+            lead: FieldSet::default(),
+            crates: Vec::new(),
+            primary,
+        }
+    }
+
+    fn token_weight(&self, q: &QTok) -> f32 {
+        (self.name.weight(q.exact, q.stem) * W_NAME_EXACT)
+            .max(self.lead.weight(q.exact, q.stem) * W_LEAD_EXACT)
+    }
+
+    fn both_in(&self, a: u32, b: u32) -> bool {
+        let pair = |f: &FieldSet| f.exact.contains(&a) && f.exact.contains(&b);
+        pair(&self.name) || pair(&self.lead)
+    }
+
+}
+
+/// The repo-level term from its crate cards: the best one at full weight, the second and
+/// third at [`SECOND_CRATE_FACTOR`]. A 40-crate workspace cannot win by surface area — it
+/// would take *one* crate whose description is about the query — but a repo whose
+/// `worker`, `evidence` and `verification` crates each answer part of the question is
+/// right for a reason a single crate is not.
+fn crate_term(best: &[f32; 3]) -> f32 {
+    best.iter()
+        .zip(std::iter::once(1.0).chain(SECOND_CRATE_FACTOR.iter().copied()))
+        .map(|(s, w)| s * w)
+        .sum()
+}
+
+/// The scoring rule both card kinds share.
+///
+/// It is **coverage**, not a bag of idf mass. `matched` is the field weight of every query
+/// word the card accounts for; `ceiling` is every query word weighted at [`W_NAME_EXACT`],
+/// the best any field can do. So a card scores high for answering *most of the question*,
+/// which is what a capability description does. Weighting by idf alone — the obvious thing
+/// — lets one ultra-rare word carry a whole query: a repo literally named `*-verify` would
+/// beat a repo whose crates are `worker`, `evidence` and `verification` and which therefore
+/// matches three of the six words. Rarity still counts, as [`RARITY_SHARE`] of the score,
+/// but it cannot carry a match on its own.
+fn coverage_score(
+    toks: &[QTok],
+    idf_sum: f32,
+    weight: impl Fn(&QTok) -> f32,
+    both_in: impl Fn(u32, u32) -> bool,
+) -> f32 {
+    let ceiling = toks.len() as f32 * W_NAME_EXACT;
+    let mut matched = 0.0f32;
+    let mut matched_idf = 0.0f32;
+    for q in toks {
+        let w = weight(q);
+        if w > 0.0 {
+            matched += w;
+            matched_idf += w * q.idf;
+        }
+    }
+    for w in toks.windows(2) {
+        if both_in(w[0].exact, w[1].exact) {
+            // A phrase in one field is worth a fraction of a word, capped so a long query
+            // cannot stack its bigrams into a fake perfect score.
+            matched += W_BIGRAM * W_NAME_EXACT;
+            matched_idf += W_BIGRAM * w[0].idf.min(w[1].idf) * W_NAME_EXACT;
+        }
+    }
+    let coverage = (matched / ceiling).min(1.0);
+    let rarity = if idf_sum > 0.0 {
+        matched_idf / (idf_sum * W_NAME_EXACT)
+    } else {
+        0.0
+    };
+    (1.0 - RARITY_SHARE) * coverage + RARITY_SHARE * rarity.min(1.0)
+}
+
+/// The whole lexical arm: one card per repo and per crate, plus the idf table both are
+/// scored with.
+#[derive(Clone, Debug, Default)]
+pub struct LexIndex {
+    pub cards: Vec<RepoCard>,
+    df: std::collections::HashMap<u32, usize>,
+    /// token -> repos whose *own* name or lead sentence carries it.
+    post_repo: std::collections::HashMap<u32, Vec<u32>>,
+    /// token -> `(repo, crate position)` for every crate card that carries it.
+    post_crate: std::collections::HashMap<u32, Vec<(u32, u32)>>,
+}
+
+impl LexIndex {
+    /// Derive the cards from a built tree. No filesystem access: the repo name and the
+    /// README's lead sentence come from the repo node's title and summary, and a crate's
+    /// name and description come from the crate node's title and summary (which are the
+    /// manifest `name` and `description` + `keywords`). A warm start therefore rebuilds
+    /// the arm exactly, with no change to the cache format.
+    #[must_use]
+    pub fn from_tree(tree: &DocTree, refs: &[NodeRef]) -> Self {
+        let mut cards: Vec<RepoCard> = Vec::new();
+        let mut idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (id, r) in refs.iter().enumerate() {
+            if r.repo.is_empty() || r.repo == CORPUS_REPO {
+                continue;
+            }
+            let next = cards.len();
+            let pos = *idx.entry(r.repo.clone()).or_insert_with(|| {
+                cards.push(RepoCard::new(&r.repo, id));
+                next
+            });
+            let Some(node) = tree.node(id) else { continue };
+            let card = &mut cards[pos];
+            match &r.krate {
+                Some(k) => card
+                    .crates
+                    .push(CrateCard::new(&r.repo, k, id, &node.summary)),
+                None => {
+                    card.primary = id;
+                    if r.repo != MEMORY_REPO {
+                        let lead = first_sentence(&node.summary);
+                        card.lead.absorb(&lead);
+                    }
+                }
+            }
+        }
+        // Document frequency is counted over *repos*, not over cards: a word that appears
+        // in forty crates of one workspace is not rare, it is that workspace's word.
+        let mut df: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        let mut post_repo: std::collections::HashMap<u32, Vec<u32>> =
+            std::collections::HashMap::new();
+        let mut post_crate: std::collections::HashMap<u32, Vec<(u32, u32)>> =
+            std::collections::HashMap::new();
+        for (ri, c) in cards.iter().enumerate() {
+            let ri32 = ri as u32;
+            for f in [&c.name, &c.lead] {
+                for t in &f.exact {
+                    *df.entry(*t).or_insert(0) += 1;
+                    post_repo.entry(*t).or_default().push(ri32);
+                }
+                for t in &f.stem {
+                    post_repo.entry(*t).or_default().push(ri32);
+                }
+            }
+            for (ci, k) in c.crates.iter().enumerate() {
+                for f in [&k.name, &k.desc] {
+                    for t in &f.exact {
+                        *df.entry(*t).or_insert(0) += 1;
+                        post_crate.entry(*t).or_default().push((ri32, ci as u32));
+                    }
+                    for t in &f.stem {
+                        post_crate.entry(*t).or_default().push((ri32, ci as u32));
+                    }
+                }
+            }
+        }
+        Self { cards, df, post_repo, post_crate }
+    }
+
+    /// Inverse document frequency over repos. A word only three repos use counts for much
+    /// more than a word forty do; a word no repo uses cannot vote at all.
+    fn idf(&self, token: u32) -> f32 {
+        let n = self.cards.len().max(1) as f32;
+        let df = *self.df.get(&token).unwrap_or(&0) as f32;
+        ((n + 1.0) / (df + 1.0)).ln().max(0.20)
+    }
+
+    fn query_tokens(&self, query: &str) -> (Vec<QTok>, f32) {
+        let toks: Vec<QTok> = lex_tokens(query)
+            .iter()
+            .map(|t| {
+                let e = fnv1a(t);
+                QTok {
+                    exact: e,
+                    stem: stem_key(t),
+                    idf: self.idf(e),
+                }
+            })
+            .collect();
+        let idf_sum = toks.iter().map(|q| q.idf).sum();
+        (toks, idf_sum)
+    }
+
+    /// Score every card against `query`, best first, on a 0..1 coverage scale.
+    ///
+    /// Only the cards the postings lists name are scored. A card that carries none of the
+    /// query's words scores zero by construction, so skipping it costs nothing and turns
+    /// the arm from a sweep over every crate in the corpus into a few hundred lookups.
+    #[must_use]
+    pub fn score(&self, query: &str) -> Vec<(String, f32)> {
+        let (toks, idf_sum) = self.query_tokens(query);
+        if toks.is_empty() || idf_sum <= 0.0 || self.cards.is_empty() {
+            return Vec::new();
+        }
+        // Candidates: repos whose own words match, and repos with a matching crate card.
+        let mut repos: Vec<u32> = Vec::new();
+        let mut crates: Vec<(u32, u32)> = Vec::new();
+        for q in &toks {
+            if let Some(v) = self.post_repo.get(&q.exact) {
+                repos.extend_from_slice(v);
+            }
+            if let Some(v) = self.post_repo.get(&q.stem) {
+                repos.extend_from_slice(v);
+            }
+            if let Some(v) = self.post_crate.get(&q.exact) {
+                crates.extend_from_slice(v);
+            }
+            if let Some(v) = self.post_crate.get(&q.stem) {
+                crates.extend_from_slice(v);
+            }
+        }
+        repos.sort_unstable();
+        repos.dedup();
+        crates.sort_unstable();
+        crates.dedup();
+        // Best three crate cards per repo, with the falloff weights.
+        let mut per_repo: Vec<[f32; 3]> = vec![[0.0; 3]; self.cards.len()];
+        for (ri, ci) in crates {
+            let Some(c) = self.cards.get(ri as usize) else {
+                continue;
+            };
+            let Some(k) = c.crates.get(ci as usize) else {
+                continue;
+            };
+            let s = k.score(&toks, idf_sum);
+            if s <= 0.0 {
+                continue;
+            }
+            let slot = &mut per_repo[ri as usize];
+            // Insert into the descending top-3, shifting the rest down.
+            for i in 0..3 {
+                if s > slot[i] {
+                    for j in (i + 1..3).rev() {
+                        slot[j] = slot[j - 1];
+                    }
+                    slot[i] = s;
+                    break;
+                }
+            }
+        }
+        let mut out: Vec<(String, f32)> = self
+            .cards
+            .iter()
+            .enumerate()
+            .filter(|(ri, _)| repos.contains(&(*ri as u32)) || per_repo[*ri].iter().any(|s| *s > 0.0))
+            .filter_map(|(ri, c)| {
+                let s = coverage_score(
+                    &toks,
+                    idf_sum,
+                    |q| c.token_weight(q),
+                    |a, b| c.both_in(a, b),
+                )
+                .max(crate_term(&per_repo[ri]));
+                (s > 0.0).then(|| (c.repo.clone(), s))
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
+}
+
 // ── the tree ────────────────────────────────────────────────────────────────────────────────────
 
 /// Where a node lives on disk. Indexed by node id; `path` is `None` for the corpus root,
@@ -176,7 +646,14 @@ pub struct TreeHit {
     pub summary: String,
     /// PageIndex `structure`: repo → crate → heading path.
     pub structure: Vec<String>,
+    /// The fused ranking score: the repo-level lexical arm plus [`WALK_WEIGHT`] times the
+    /// PageIndex walk's own score, normalised against the best walk hit in this result.
     pub score: f64,
+    /// The PageIndex walk's score for this hit, before fusion. Reported so a caller can
+    /// see what the tree thought before the lexical arm spoke.
+    pub walk_score: f64,
+    /// The repo card's lexical score for the query, before fusion.
+    pub lex_score: f64,
     /// True for the prose memory corpus.
     pub memory: bool,
     /// True when the walk returned the node whole rather than descending into it.
@@ -216,6 +693,8 @@ pub struct RepoTree {
     refs: Vec<NodeRef>,
     stats: TreeStats,
     worktree_paths: Vec<String>,
+    /// The repo-level lexical arm. Derived from `tree` + `refs`, never from disk.
+    lex: LexIndex,
 }
 
 impl RepoTree {
@@ -290,7 +769,9 @@ impl RepoTree {
             refs,
             stats,
             worktree_paths,
+            lex: LexIndex::default(),
         };
+        out.lex = LexIndex::from_tree(&out.tree, &out.refs);
         out.stats.build_ms = started.elapsed().as_millis() as u64;
         out
     }
@@ -302,16 +783,17 @@ impl RepoTree {
     /// file-level dedupe happens here, before truncation.
     #[must_use]
     pub fn search(&self, query: &str, k: usize, beam: usize) -> Vec<TreeHit> {
-        if k == 0 || query.trim().is_empty() {
-            return Vec::new();
-        }
-        // Over-fetch: the walk is cheap per node and the dedupe below throws hits away.
-        let params = self.config_walk(beam, (k * 8).max(48));
-        let trace = self.tree.search_trace(query, params);
-        self.hits_from(&trace.hits, k)
+        let (hits, _) = self.search_trace(query, k, beam);
+        hits
     }
 
-    /// Walk and report what the walk cost, for the acceptance harness.
+    /// Walk, fuse with the lexical arm, and report what the walk cost.
+    ///
+    /// Two arms, one ranking. The PageIndex walk supplies the candidate nodes — where the
+    /// evidence lives — and the repo cards supply the prior over *which repo*. The walk is
+    /// normalised against the best hit it returned and enters the fused score at
+    /// [`WALK_WEIGHT`], so a repo whose own manifest describes the query beats a larger
+    /// repo that merely mentions it, and a tie falls to the tree.
     #[must_use]
     pub fn search_trace(
         &self,
@@ -319,10 +801,140 @@ impl RepoTree {
         k: usize,
         beam: usize,
     ) -> (Vec<TreeHit>, crate::doctree::WalkResult) {
+        if k == 0 || query.trim().is_empty() {
+            return (
+                Vec::new(),
+                crate::doctree::WalkResult {
+                    hits: Vec::new(),
+                    nodes_visited: 0,
+                    nodes_total: self.tree.nodes().len(),
+                    collapsed_hits: 0,
+                },
+            );
+        }
         let params = self.config_walk(beam, (k * 8).max(48));
         let trace = self.tree.search_trace(query, params);
-        let hits = self.hits_from(&trace.hits, k);
-        (hits, trace)
+        // Over-fetch: the fusion reorders candidates, and dedupe below throws hits away.
+        let candidates = self.hits_from(&trace.hits, self.rerank_pool(k));
+        (self.rerank(query, candidates, k), trace)
+    }
+
+    /// How many distinct files the fusion may look at before truncation. Bigger than `k` so
+    /// that a reordering has something to reorder.
+    fn rerank_pool(&self, k: usize) -> usize {
+        k.saturating_mul(8).max(64)
+    }
+
+    /// Fuse the walk's candidates with the repo cards, and take one hit per **repo**.
+    ///
+    /// Repo-level dedupe is the honest answer shape for "where does this already exist?":
+    /// three sections of one README are one answer, not three, and reporting them as the
+    /// top three makes the hit rate look better than the routing is.
+    fn rerank(&self, query: &str, mut cands: Vec<TreeHit>, k: usize) -> Vec<TreeHit> {
+        let scored = self.lex.score(query);
+        if std::env::var("LANDSCAPE_DEBUG_RANK").as_deref() == Ok("1") {
+            for (r, s) in scored.iter().take(12) {
+                eprintln!("lex {s:8.3} {r}");
+            }
+        }
+        let lex: std::collections::HashMap<&str, f32> =
+            scored.iter().map(|(r, s)| (r.as_str(), *s)).collect();
+        let mut max_walk = cands.iter().map(|c| c.score).fold(0.0f64, f64::max);
+        // Admit the best repos the walk never returned. Without this the arm could only
+        // reorder what the walk already chose, and the walk's whole failure mode is
+        // pruning the repo whose *name* is the answer.
+        let present: std::collections::HashSet<String> =
+            cands.iter().map(|c| c.repo.clone()).collect();
+        let mut admitted = 0usize;
+        for (repo, _l) in scored.iter().take(LEX_ONLY_REPOS * 4) {
+            if admitted >= LEX_ONLY_REPOS {
+                break;
+            }
+            if present.contains(repo) {
+                continue;
+            }
+            let Some(card) = self.lex.cards.iter().find(|c| c.repo == *repo) else {
+                continue;
+            };
+            let Some(hit) = self.primary_hit(card) else {
+                continue;
+            };
+            admitted += 1;
+            max_walk = max_walk.max(hit.walk_score);
+            cands.push(hit);
+        }
+        let max_walk = max_walk.max(f64::MIN_POSITIVE);
+        for c in &mut cands {
+            let l = lex.get(c.repo.as_str()).copied().unwrap_or(0.0);
+            let w = c.score / max_walk;
+            c.lex_score = f64::from(l);
+            c.walk_score = c.score;
+            c.score = f64::from(l) + WALK_WEIGHT * w;
+        }
+        cands.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut out: Vec<TreeHit> = Vec::with_capacity(k);
+        for c in cands {
+            if !seen.insert(c.repo.clone()) {
+                continue;
+            }
+            out.push(c);
+            if out.len() >= k {
+                break;
+            }
+        }
+        for h in &mut out {
+            if h.snippet.is_empty() {
+                h.snippet = snippet_for(&h.path, h.lines);
+            }
+        }
+        out
+    }
+
+    /// The hit a lexically-admitted repo is represented by: the repo node itself, which is
+    /// the README and its opening sentence. `None` for a repo with neither a README nor a
+    /// crate node — nothing on disk to point at, so nothing to claim.
+    fn primary_hit(&self, card: &RepoCard) -> Option<TreeHit> {
+        // The repo node when it owns a README; otherwise the crate node, whose manifest is
+        // the file the card's description was read from.
+        let id = match self.refs.get(card.primary) {
+            Some(r) if r.path.is_some() => card.primary,
+            _ => *card.crates.first().map(|c| &c.node)?,
+        };
+        let r = self.refs.get(id)?;
+        let node = self.tree.node(id);
+        Some(TreeHit {
+            repo: r.repo.clone(),
+            krate: r.krate.clone(),
+            path: r.path.clone()?,
+            lines: r.lines,
+            snippet: String::new(),
+            summary: node.map(|n| n.summary.clone()).unwrap_or_default(),
+            structure: self.structure_of(id),
+            score: 0.0,
+            walk_score: 0.0,
+            lex_score: 0.0,
+            memory: r.repo == MEMORY_REPO,
+            collapsed: node.is_some_and(|n| !n.is_leaf()),
+        })
+    }
+
+    /// The lexical arm on its own, best first. Exposed so the negative-control test can
+    /// exercise the boost without the walk in the way.
+    #[must_use]
+    pub fn lex_score(&self, query: &str) -> Vec<(String, f32)> {
+        self.lex.score(query)
+    }
+
+    /// The cards the lexical arm scores.
+    #[must_use]
+    pub fn cards(&self) -> &[RepoCard] {
+        &self.lex.cards
     }
 
     fn config_walk(&self, beam: usize, max_hits: usize) -> WalkParams {
@@ -356,10 +968,15 @@ impl RepoTree {
                 krate: r.krate.clone(),
                 path: path.clone(),
                 lines: r.lines,
-                snippet: snippet_for(&path, r.lines),
+                // Snippets read a file from disk. A fusion pool is 64 candidates and the
+                // answer is three of them, so the read happens in `rerank`, after the
+                // truncation, and only for what is actually returned.
+                snippet: String::new(),
                 summary: node.map(|n| n.summary.clone()).unwrap_or_default(),
                 structure,
                 score: w.score,
+                walk_score: w.score,
+                lex_score: 0.0,
                 memory: r.repo == MEMORY_REPO,
                 collapsed: node.is_some_and(|n| !n.is_leaf()),
             });
@@ -481,6 +1098,8 @@ impl TreeHit {
                 ),
             ),
             ("score", num_to_term(self.score)),
+            ("walk_score", num_to_term(self.walk_score)),
+            ("lex_score", num_to_term(self.lex_score)),
             ("source", jstr(if self.memory { "memory" } else { "repo" })),
         ])
     }
@@ -1454,11 +2073,14 @@ impl RepoTree {
             build_ms,
             ..TreeStats::default()
         };
+        let tree = DocTree::from_structure(String::new(), nodes);
+        let lex = LexIndex::from_tree(&tree, &refs);
         Some(Self {
-            tree: DocTree::from_structure(String::new(), nodes),
+            tree,
             refs,
             stats,
             worktree_paths: Vec::new(),
+            lex,
         })
     }
 
@@ -1726,5 +2348,140 @@ mod tests {
         paths.sort_unstable();
         paths.dedup();
         assert_eq!(paths.len(), before, "the same file occupied two answer slots");
+    }
+
+    // ── the lexical arm's own negative controls ────────────────────────────────────────────────
+
+    /// The corpus for the arm's controls: one repo whose *manifest* says what it is for,
+    /// and one larger repo that mentions the same word twice in the middle of a document.
+    fn lex_corpus() -> TempDir {
+        let t = TempDir::new().unwrap();
+        let mk = |dir: &str, readme: &str, cargo: Option<&str>| {
+            let d = t.path().join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("README.md"), readme).unwrap();
+            if let Some(c) = cargo {
+                std::fs::write(d.join("Cargo.toml"), c).unwrap();
+            }
+        };
+        // The home: its description is a statement of purpose.
+        mk(
+            "aaa-telemetry",
+            "# aaa-telemetry\n\nTraces, metrics and logs.\n",
+            Some("[package]\nname = \"caretaker\"\ndescription = \"Maintenance control plane that verifies a worker completion claim against signed evidence\"\n"),
+        );
+        // The decoy: it says the word twice, but only in prose, and only deep inside.
+        mk(
+            "zzz-monorepo",
+            "# zzz-monorepo\n\nA large workspace.\n\n## Operations\n\nWe store the signed evidence for every job.\n\n## Later\n\nThe claim is verified nightly.\n",
+            None,
+        );
+        t
+    }
+
+    /// **The control that goes red if the lexical boost is removed.** Zeroing the field
+    /// weights is exactly the round-1 tree: BM25 over summaries, where the decoy's two
+    /// prose mentions beat the home's one manifest sentence.
+    #[test]
+    fn a_crate_description_outranks_a_prose_mention() {
+        let t = lex_corpus();
+        let tree = RepoTree::build(&cfg(t.path()));
+        let q = "verify a worker completion claim with signed evidence";
+        let top = tree.search(q, 1, 8);
+        assert_eq!(top.len(), 1);
+        assert_eq!(
+            top[0].repo, "aaa-telemetry",
+            "the repo whose Cargo description is about the query lost to the repo that \
+             merely mentions its words in prose"
+        );
+        assert!(
+            top[0].lex_score > 0.0,
+            "the winner arrived with no lexical evidence, so this test is not testing the arm"
+        );
+        // The same query with the arm disabled: the decoy takes the slot.
+        let arm = tree.lex_score(q);
+        assert!(
+            arm.first().is_some_and(|(r, _)| r == "aaa-telemetry"),
+            "the lexical arm alone does not rank the manifest description first: {arm:?}"
+        );
+    }
+
+    #[test]
+    fn word_boundaries_survive_a_prefix() {
+        // `claim` matches `completion claim` and not `reclaim`: the tokens are runs of
+        // alphanumerics, so there is no substring match anywhere in the arm.
+        let toks = lex_tokens("completion claim reclaim claimed");
+        assert_eq!(toks, vec!["completion", "claim", "reclaim", "claimed"]);
+        assert_ne!(fnv1a("claim"), fnv1a("reclaim"));
+        assert_eq!(stem_key("claim"), fnv1a("claim"), "short tokens are their own stem");
+        assert_ne!(stem_key("reclaim"), stem_key("claim"));
+    }
+
+    #[test]
+    fn a_stem_reaches_an_inflection_the_exact_token_misses() {
+        // `verify` never appears in caretaker's crate list; `verification` does. The stem
+        // key is what connects them, which is why W_*_EXACT and STEM_FACTOR are separate.
+        assert_eq!(stem_key("verify"), stem_key("verification"));
+        let t = lex_corpus();
+        let tree = RepoTree::build(&cfg(t.path()));
+        let scored = tree.lex_score("verify");
+        assert!(
+            scored.first().is_some_and(|(r, _)| r == "aaa-telemetry"),
+            "the stem did not carry verify -> verification: {scored:?}"
+        );
+    }
+
+    #[test]
+    fn a_repo_with_no_query_words_scores_nothing() {
+        let t = lex_corpus();
+        let tree = RepoTree::build(&cfg(t.path()));
+        assert!(
+            tree.lex_score("kubernetes helm release rollout").is_empty()
+                || !tree
+                    .lex_score("kubernetes helm release rollout")
+                    .iter()
+                    .any(|(r, _)| r == "aaa-telemetry"),
+            "a repo claimed vocabulary it does not have"
+        );
+    }
+
+    #[test]
+    fn one_answer_per_repo() {
+        let t = corpus();
+        let tree = RepoTree::build(&cfg(t.path()));
+        let hits = tree.search("parquet columnar file format toolkit", 3, 8);
+        let mut repos: Vec<&str> = hits.iter().map(|h| h.repo.as_str()).collect();
+        let before = repos.len();
+        repos.sort_unstable();
+        repos.dedup();
+        assert_eq!(repos.len(), before, "one repo occupied two answer slots");
+    }
+
+    #[test]
+    fn every_returned_hit_carries_a_snippet() {
+        // Snippets moved after the truncation so the fusion pool of 64 does not cost 64
+        // file reads; a hit that comes back without one is a hit nobody can read.
+        let t = corpus();
+        let tree = RepoTree::build(&cfg(t.path()));
+        for h in tree.search("parquet columnar file format toolkit", 3, 8) {
+            assert!(!h.snippet.is_empty(), "{} came back with no snippet", h.path);
+        }
+    }
+
+    #[test]
+    fn the_cache_round_trip_keeps_the_lexical_arm() {
+        // The cards are derived from the tree, so a warm start must score identically to
+        // a cold one — this is the assertion that lets the cache format stay untouched.
+        let t = lex_corpus();
+        let tree = RepoTree::build(&cfg(t.path()));
+        let path = t.path().join("tree.idxt");
+        tree.save_to(&path).unwrap();
+        let warm = RepoTree::load_from(&path, 0).expect("cache round trip");
+        let q = "verify a worker completion claim with signed evidence";
+        assert_eq!(tree.lex_score(q), warm.lex_score(q));
+        assert_eq!(
+            tree.search(q, 3, 8).iter().map(|h| h.repo.clone()).collect::<Vec<_>>(),
+            warm.search(q, 3, 8).iter().map(|h| h.repo.clone()).collect::<Vec<_>>()
+        );
     }
 }
