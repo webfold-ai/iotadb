@@ -108,9 +108,72 @@ FRESH = [
     ),
 ]
 
+# ── the ten NEW ones (W49 round 2) ───────────────────────────────────────────────────────────────
+#
+# Written BEFORE round 2 measured anything, and committed before the round-2 binary was
+# built, so the round-2 tuning could not see them. None of them shares a query or an
+# expected home with FIXED or FRESH — ten new repos, ten new capabilities, all read off a
+# `Cargo.toml` `description` that exists on disk (the `evidence` column). Phrased
+# capability-first again: no question contains its answer's repo name.
+
+NEW = [
+    (
+        "shared unit of work primitives work order work item change so five apps stop "
+        "keeping their own copies",
+        ["workfold"],
+        "workfold/Cargo.toml",
+    ),
+    (
+        "parallel disk usage analyzer with an interactive treemap and a self contained "
+        "html report",
+        ["sdirstat"],
+        "sdirstat/Cargo.toml",
+    ),
+    (
+        "text layout kernel line breaking over glyph advances with pdf base14 font metrics",
+        ["ruler"],
+        "ruler/Cargo.toml",
+    ),
+    (
+        "bounded http request inspection engine for sql injection xss and path traversal",
+        ["wardenfold"],
+        "wardenfold/Cargo.toml",
+    ),
+    (
+        "heuristic prompt injection and pii detection over llm request text",
+        ["sentryfold"],
+        "sentryfold/Cargo.toml",
+    ),
+    (
+        "n gram counter that replaces the huggingface tokenizer library",
+        ["tokenizer"],
+        "tokenizer/Cargo.toml",
+    ),
+    (
+        "cloudflare third party rust registry implementation",
+        ["freighter"],
+        "freighter/Cargo.toml",
+    ),
+    (
+        "single sign on identity and access management over openid connect oauth and pam",
+        ["sauthy"],
+        "sauthy/Cargo.toml",
+    ),
+    (
+        "capture video image audio and a webpage into text through an ontology pipeline",
+        ["uacc"],
+        "uacc/Cargo.toml",
+    ),
+    (
+        "excel and opendocument spreadsheet reader and deserializer in pure rust",
+        ["calamine-apeiron"],
+        "calamine-apeiron/Cargo.toml",
+    ),
+]
+
 ALL = [("fixed", q, h, None) for q, h in FIXED] + [
     ("fresh", q, h, e) for q, h, e in FRESH
-]
+] + [("new", q, h, e) for q, h, e in NEW]
 
 
 def repo_of(path):
@@ -169,7 +232,7 @@ def main():
     only = os.environ.get("LANDSCAPE_ONLY", "")
 
     questions = ALL
-    if only in ("fixed", "fresh"):
+    if only in ("fixed", "fresh", "new"):
         questions = [q for q in ALL if q[0] == only]
 
     paths = indexed_paths()
@@ -247,9 +310,12 @@ def main():
         "rows": rows,
         "fixed": summarise("fixed"),
         "fresh": summarise("fresh"),
+        "new": summarise("new"),
         "all": summarise("both"),
     }
     dest = os.path.join(HERE, "..", "docs", "landscape-measurement-w49.json")
+    if os.environ.get("LANDSCAPE_OUT"):
+        dest = os.environ["LANDSCAPE_OUT"]
     with open(dest, "w") as fh:
         json.dump(out, fh, indent=2)
     print(json.dumps({k2: v for k2, v in out.items() if k2 != "rows"}, indent=2))
