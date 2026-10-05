@@ -122,6 +122,25 @@ fn main() {
         ..TreeConfig::default()
     };
 
+    // `--dump-paths` is not part of the MCP protocol. It exists so the grep baseline can be
+    // handed EXACTLY the file set this tree reads: a comparison over a different corpus is
+    // not a comparison, and this is the only way to get the set without re-deriving the
+    // exclusion rules in Python and letting the two drift.
+    if std::env::args().any(|a| a == "--dump-paths") {
+        let tree = match RepoTree::load_from(&cache_path(&root), 0) {
+            Some(t) => t,
+            None => RepoTree::build(&TreeConfig {
+                root: root.clone(),
+                memory_dir: None,
+                ..TreeConfig::default()
+            }),
+        };
+        for p in tree.indexed_paths() {
+            println!("{p}");
+        }
+        return;
+    }
+
     // Warm-up on a background thread. Started BEFORE the request loop so the
     // cache load and, failing that, the walk overlap the handshake.
     let handle = Arc::new(IndexHandle::new());
