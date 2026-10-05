@@ -414,6 +414,11 @@ fn coverage_score(
     both_in: impl Fn(u32, u32) -> bool,
 ) -> f32 {
     let ceiling = toks.len() as f32 * W_NAME_EXACT;
+    // No field weight at all is a degenerate configuration, not a card that answers
+    // everything. Without this guard the coverage below is 0/0, and `min` hands back 1.0.
+    if ceiling <= 0.0 {
+        return 0.0;
+    }
     let mut matched = 0.0f32;
     let mut matched_idf = 0.0f32;
     for q in toks {
@@ -2398,11 +2403,43 @@ mod tests {
             top[0].lex_score > 0.0,
             "the winner arrived with no lexical evidence, so this test is not testing the arm"
         );
-        // The same query with the arm disabled: the decoy takes the slot.
+        // And the arm on its own must rank the manifest description *strictly* above the
+        // prose mention. The strict comparison is the control: zero the field weights, or
+        // drop the arm from `rerank` altogether, and the decoy takes the slot and this
+        // goes red. (`coverage_score` returns 0.0 rather than 0/0, so a zeroed
+        // configuration empties the arm instead of scoring every card 1.0.)
         let arm = tree.lex_score(q);
         assert!(
-            arm.first().is_some_and(|(r, _)| r == "aaa-telemetry"),
+            arm.len() >= 2,
+            "the arm scored fewer than two repos, so it cannot be ranking them: {arm:?}"
+        );
+        assert_eq!(
+            arm[0].0, "aaa-telemetry",
             "the lexical arm alone does not rank the manifest description first: {arm:?}"
+        );
+        assert!(
+            arm[0].1 > arm[1].1,
+            "the manifest description tied with the prose mention instead of beating it: \
+             {arm:?}"
+        );
+    }
+
+    #[test]
+    fn a_search_reports_the_lexical_score_it_ranked_on() {
+        // If `rerank` ever stops consulting the arm, every hit comes back with
+        // `lex_score == 0` and this goes red — the wire shape would still look right.
+        let t = lex_corpus();
+        let tree = RepoTree::build(&cfg(t.path()));
+        let hits = tree.search("verify a worker completion claim with signed evidence", 3, 8);
+        assert!(!hits.is_empty());
+        assert!(
+            hits[0].lex_score > 0.0,
+            "the winning hit carries no lexical evidence: {:?}",
+            hits[0]
+        );
+        assert!(
+            hits.iter().all(|h| h.score >= h.walk_score / 1e9),
+            "a fused score lost its walk term"
         );
     }
 
@@ -2485,3 +2522,4 @@ mod tests {
         );
     }
 }
+
