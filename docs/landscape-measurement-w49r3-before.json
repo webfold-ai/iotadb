@@ -1,0 +1,732 @@
+{
+  "k": 3,
+  "corpus_files": 3350,
+  "rows": [
+    {
+      "kind": "fixed",
+      "query": "verify a worker completion claim with signed evidence",
+      "expect": [
+        "caretaker"
+      ],
+      "evidence": null,
+      "top3": [
+        "hosting-runtime",
+        "webfold-coding-agent",
+        "margin"
+      ],
+      "hit": false,
+      "median_ms": 7.3,
+      "p95_ms": 5.5,
+      "grep_top3": [
+        "ai-eng-scratch",
+        "ai-eng-scratch",
+        "bedrock"
+      ],
+      "grep_hit": false,
+      "grep_ms": 620.4
+    },
+    {
+      "kind": "fixed",
+      "query": "run clippy and fmt as evidence on a commit",
+      "expect": [
+        "caretaker"
+      ],
+      "evidence": null,
+      "top3": [
+        "caretaker",
+        "computer-vision",
+        "intent"
+      ],
+      "hit": true,
+      "median_ms": 2.7,
+      "p95_ms": 1.8,
+      "grep_top3": [
+        "caretaker",
+        "caretaker",
+        "caretaker"
+      ],
+      "grep_hit": true,
+      "grep_ms": 386.3
+    },
+    {
+      "kind": "fixed",
+      "query": "sandboxed CI pipeline",
+      "expect": [
+        "lore-pipeline"
+      ],
+      "evidence": null,
+      "top3": [
+        "lore",
+        "caretaker-emit",
+        "hosting-runtime"
+      ],
+      "hit": false,
+      "median_ms": 1.1,
+      "p95_ms": 0.9,
+      "grep_top3": [
+        "ai-eng-scratch",
+        "ai-handbook",
+        "ai-handbook"
+      ],
+      "grep_hit": false,
+      "grep_ms": 231.8
+    },
+    {
+      "kind": "fixed",
+      "query": "policy decision engine cedar",
+      "expect": [
+        "telos",
+        "intent-telos"
+      ],
+      "evidence": null,
+      "top3": [
+        "twn-group",
+        "telos",
+        "margin"
+      ],
+      "hit": true,
+      "median_ms": 2.1,
+      "p95_ms": 2.0,
+      "grep_top3": [
+        "ai-projects",
+        "caretaker",
+        "conduit"
+      ],
+      "grep_hit": false,
+      "grep_ms": 326.7
+    },
+    {
+      "kind": "fixed",
+      "query": "billing subscriptions usage metering",
+      "expect": [
+        "meteroid"
+      ],
+      "evidence": null,
+      "top3": [
+        "hosting-runtime",
+        "meteroid-clients",
+        "meteroid"
+      ],
+      "hit": true,
+      "median_ms": 2.2,
+      "p95_ms": 1.9,
+      "grep_top3": [
+        "meteroid",
+        "meteroid",
+        "meteroid"
+      ],
+      "grep_hit": true,
+      "grep_ms": 303.2
+    },
+    {
+      "kind": "fixed",
+      "query": "redis and postgres wire compatible store",
+      "expect": [
+        "sangdb"
+      ],
+      "evidence": null,
+      "top3": [
+        "hosting-runtime",
+        "saga",
+        "openframe-sangdb"
+      ],
+      "hit": false,
+      "median_ms": 4.7,
+      "p95_ms": 3.4,
+      "grep_top3": [
+        "hosting-runtime",
+        "hosting-runtime",
+        "hosting-runtime"
+      ],
+      "grep_hit": false,
+      "grep_ms": 533.6
+    },
+    {
+      "kind": "fixed",
+      "query": "json parser codec",
+      "expect": [
+        "hashtrinity"
+      ],
+      "evidence": null,
+      "top3": [
+        "faultbox",
+        "fold-memory",
+        "extract4llm"
+      ],
+      "hit": false,
+      "median_ms": 2.5,
+      "p95_ms": 2.0,
+      "grep_top3": [
+        "bedrock",
+        "biota",
+        "corpusforge"
+      ],
+      "grep_hit": false,
+      "grep_ms": 350.1
+    },
+    {
+      "kind": "fixed",
+      "query": "http transport server client",
+      "expect": [
+        "transport"
+      ],
+      "evidence": null,
+      "top3": [
+        "lore",
+        "faultbox",
+        "hosting-runtime"
+      ],
+      "hit": false,
+      "median_ms": 2.7,
+      "p95_ms": 2.3,
+      "grep_top3": [
+        "agentvfs",
+        "ai-eng-scratch",
+        "ai-eng-scratch"
+      ],
+      "grep_hit": false,
+      "grep_ms": 352.9
+    },
+    {
+      "kind": "fixed",
+      "query": "fetch and crawl web pages natively",
+      "expect": [
+        "webfold"
+      ],
+      "evidence": null,
+      "top3": [
+        "webfold-bench",
+        "fold-memory",
+        "webfold"
+      ],
+      "hit": true,
+      "median_ms": 3.3,
+      "p95_ms": 3.0,
+      "grep_top3": [
+        "hosting-runtime",
+        "devux-marketing",
+        "extract4llm"
+      ],
+      "grep_hit": false,
+      "grep_ms": 523.9
+    },
+    {
+      "kind": "fixed",
+      "query": "wings rooms drawers memory store",
+      "expect": [
+        "memoryfold"
+      ],
+      "evidence": null,
+      "top3": [
+        "hosting-runtime",
+        "fold-memory",
+        "kleis"
+      ],
+      "hit": false,
+      "median_ms": 10.3,
+      "p95_ms": 8.2,
+      "grep_top3": [
+        "fold-memory",
+        "fold-memory",
+        "fold-memory"
+      ],
+      "grep_hit": false,
+      "grep_ms": 522.3
+    },
+    {
+      "kind": "fresh",
+      "query": "hashdos immune key value table that is its own address space",
+      "expect": [
+        "hashtrinity"
+      ],
+      "evidence": "hashtrinity/Cargo.toml",
+      "top3": [
+        "fold-memory",
+        "tim",
+        "hashtrinity"
+      ],
+      "hit": true,
+      "median_ms": 2.9,
+      "p95_ms": 2.2,
+      "grep_top3": [
+        "fold-memory",
+        "hashtrinity",
+        "tim"
+      ],
+      "grep_hit": true,
+      "grep_ms": 727.3
+    },
+    {
+      "kind": "fresh",
+      "query": "apache parquet reader and writer with zero third party dependencies",
+      "expect": [
+        "parquetfold"
+      ],
+      "evidence": "parquetfold/Cargo.toml",
+      "top3": [
+        "parquetfold",
+        "hosting-runtime",
+        "rustfs"
+      ],
+      "hit": true,
+      "median_ms": 4.2,
+      "p95_ms": 3.2,
+      "grep_top3": [
+        "hosting-runtime",
+        "parquetfold",
+        "hosting-runtime"
+      ],
+      "grep_hit": true,
+      "grep_ms": 874.5
+    },
+    {
+      "kind": "fresh",
+      "query": "one rule language for yara sigma wazuh and semgrep detection",
+      "expect": [
+        "sangsec"
+      ],
+      "evidence": "sangsec/Cargo.toml",
+      "top3": [
+        "fold-memory",
+        "twn-group",
+        "sangsec"
+      ],
+      "hit": true,
+      "median_ms": 2.4,
+      "p95_ms": 2.0,
+      "grep_top3": [
+        "webfold",
+        "sangsec",
+        "sangsec"
+      ],
+      "grep_hit": true,
+      "grep_ms": 839.8
+    },
+    {
+      "kind": "fresh",
+      "query": "api keys and openbao secrets as one engine over a policy graph with rate limits and leases",
+      "expect": [
+        "kleis"
+      ],
+      "evidence": "kleis/Cargo.toml",
+      "top3": [
+        "kleis",
+        "hosting-runtime",
+        "rustfs"
+      ],
+      "hit": true,
+      "median_ms": 9.6,
+      "p95_ms": 8.4,
+      "grep_top3": [
+        "ai-eng-scratch",
+        "kleis",
+        "sauthy"
+      ],
+      "grep_hit": true,
+      "grep_ms": 1105.3
+    },
+    {
+      "kind": "fresh",
+      "query": "reimplementation of ripgrep stationary phase action prune that measures whether it misses matches",
+      "expect": [
+        "qwalk"
+      ],
+      "evidence": "qwalk/Cargo.toml",
+      "top3": [
+        "qwalk",
+        "sanguine-build",
+        "fold-memory"
+      ],
+      "hit": true,
+      "median_ms": 3.8,
+      "p95_ms": 3.0,
+      "grep_top3": [
+        "fold-memory",
+        "qwalk",
+        "sanguine-build"
+      ],
+      "grep_hit": true,
+      "grep_ms": 926.5
+    },
+    {
+      "kind": "fresh",
+      "query": "auto generated wiki one markdown page per module with mermaid diagram and every claim cited into source",
+      "expect": [
+        "lexigraph"
+      ],
+      "evidence": "lexigraph/README.md",
+      "top3": [
+        "lexigraph",
+        "hosting-runtime",
+        "webfold-coding-agent"
+      ],
+      "hit": true,
+      "median_ms": 6.8,
+      "p95_ms": 5.5,
+      "grep_top3": [
+        "lexigraph",
+        "webfold",
+        "PIMPyourDocs"
+      ],
+      "grep_hit": true,
+      "grep_ms": 1317.0
+    },
+    {
+      "kind": "fresh",
+      "query": "parser ast and evaluator for formance style wallet scripting language",
+      "expect": [
+        "numscript-engine"
+      ],
+      "evidence": "numscript-engine/Cargo.toml",
+      "top3": [
+        "numscript-engine",
+        "tasmanian-cloud-wallet-audit"
+      ],
+      "hit": true,
+      "median_ms": 2.3,
+      "p95_ms": 2.0,
+      "grep_top3": [
+        "intent",
+        "ai-eng-scratch",
+        "margin"
+      ],
+      "grep_hit": false,
+      "grep_ms": 721.5
+    },
+    {
+      "kind": "fresh",
+      "query": "model checkpoint format where storage is execution, replacing safetensors",
+      "expect": [
+        "seed-format"
+      ],
+      "evidence": "seed-format/Cargo.toml",
+      "top3": [
+        "seed-format",
+        "hosting-runtime",
+        "fold-memory"
+      ],
+      "hit": true,
+      "median_ms": 9.5,
+      "p95_ms": 6.2,
+      "grep_top3": [
+        "fold-memory",
+        "ai-eng-scratch",
+        "hosting-runtime"
+      ],
+      "grep_hit": false,
+      "grep_ms": 572.1
+    },
+    {
+      "kind": "fresh",
+      "query": "keep the root filesystem out of enospc by trimming regenerable cargo build caches",
+      "expect": [
+        "diskwatch"
+      ],
+      "evidence": "diskwatch/Cargo.toml",
+      "top3": [
+        "diskwatch",
+        "webfold-coding-agent",
+        "rustfs"
+      ],
+      "hit": true,
+      "median_ms": 4.2,
+      "p95_ms": 3.2,
+      "grep_top3": [
+        "diskwatch",
+        "fold-memory",
+        "webfold-coding-agent"
+      ],
+      "grep_hit": true,
+      "grep_ms": 751.5
+    },
+    {
+      "kind": "fresh",
+      "query": "rust sdk client for the operately external api",
+      "expect": [
+        "operately-rs"
+      ],
+      "evidence": "operately-rs/README.md",
+      "top3": [
+        "operately-rs",
+        "hyperswitch-prism",
+        "sfos-rs"
+      ],
+      "hit": true,
+      "median_ms": 5.9,
+      "p95_ms": 4.0,
+      "grep_top3": [
+        "operately-rs",
+        "operately-rs",
+        "tasmanian-cloud"
+      ],
+      "grep_hit": true,
+      "grep_ms": 573.0
+    },
+    {
+      "kind": "new",
+      "query": "shared unit of work primitives work order work item change so five apps stop keeping their own copies",
+      "expect": [
+        "workfold"
+      ],
+      "evidence": "workfold/Cargo.toml",
+      "top3": [
+        "workfold",
+        "hosting-runtime",
+        "webfold-coding-agent"
+      ],
+      "hit": true,
+      "median_ms": 7.1,
+      "p95_ms": 4.6,
+      "grep_top3": [
+        "conduit",
+        "fold-memory",
+        "hosting-runtime"
+      ],
+      "grep_hit": false,
+      "grep_ms": 1370.2
+    },
+    {
+      "kind": "new",
+      "query": "parallel disk usage analyzer with an interactive treemap and a self contained html report",
+      "expect": [
+        "sdirstat"
+      ],
+      "evidence": "sdirstat/Cargo.toml",
+      "top3": [
+        "sdirstat",
+        "webfold-coding-agent",
+        "fold-memory"
+      ],
+      "hit": true,
+      "median_ms": 7.3,
+      "p95_ms": 4.4,
+      "grep_top3": [
+        "sdirstat",
+        "sdirstat",
+        "sdirstat"
+      ],
+      "grep_hit": true,
+      "grep_ms": 818.5
+    },
+    {
+      "kind": "new",
+      "query": "text layout kernel line breaking over glyph advances with pdf base14 font metrics",
+      "expect": [
+        "ruler"
+      ],
+      "evidence": "ruler/Cargo.toml",
+      "top3": [
+        "ruler",
+        "hosting-runtime",
+        "webfold-coding-agent"
+      ],
+      "hit": true,
+      "median_ms": 4.4,
+      "p95_ms": 3.8,
+      "grep_top3": [
+        "ruler",
+        "bedrock",
+        "fold-memory"
+      ],
+      "grep_hit": true,
+      "grep_ms": 1155.3
+    },
+    {
+      "kind": "new",
+      "query": "bounded http request inspection engine for sql injection xss and path traversal",
+      "expect": [
+        "wardenfold"
+      ],
+      "evidence": "wardenfold/Cargo.toml",
+      "top3": [
+        "wardenfold",
+        "hosting-runtime",
+        "rustfs"
+      ],
+      "hit": true,
+      "median_ms": 5.3,
+      "p95_ms": 3.8,
+      "grep_top3": [
+        "zentinel",
+        "hosting-runtime",
+        "wardenfold"
+      ],
+      "grep_hit": true,
+      "grep_ms": 872.1
+    },
+    {
+      "kind": "new",
+      "query": "heuristic prompt injection and pii detection over llm request text",
+      "expect": [
+        "sentryfold"
+      ],
+      "evidence": "sentryfold/Cargo.toml",
+      "top3": [
+        "telos",
+        "sentryfold",
+        "system-one-bench"
+      ],
+      "hit": true,
+      "median_ms": 3.8,
+      "p95_ms": 3.2,
+      "grep_top3": [
+        "webfold-coding-agent",
+        "syndesi",
+        "twn-group"
+      ],
+      "grep_hit": false,
+      "grep_ms": 761.7
+    },
+    {
+      "kind": "new",
+      "query": "n gram counter that replaces the huggingface tokenizer library",
+      "expect": [
+        "tokenizer"
+      ],
+      "evidence": "tokenizer/Cargo.toml",
+      "top3": [
+        "tokenizer",
+        "tokie",
+        "hosting-runtime"
+      ],
+      "hit": true,
+      "median_ms": 3.0,
+      "p95_ms": 2.9,
+      "grep_top3": [
+        "fold-memory",
+        "hosting-runtime",
+        "ai-eng-scratch"
+      ],
+      "grep_hit": false,
+      "grep_ms": 584.5
+    },
+    {
+      "kind": "new",
+      "query": "cloudflare third party rust registry implementation",
+      "expect": [
+        "freighter"
+      ],
+      "evidence": "freighter/Cargo.toml",
+      "top3": [
+        "hosting-runtime",
+        "fold-memory",
+        "lore"
+      ],
+      "hit": false,
+      "median_ms": 5.6,
+      "p95_ms": 3.7,
+      "grep_top3": [
+        "bedrock",
+        "fold-memory",
+        "fold"
+      ],
+      "grep_hit": false,
+      "grep_ms": 511.3
+    },
+    {
+      "kind": "new",
+      "query": "single sign on identity and access management over openid connect oauth and pam",
+      "expect": [
+        "sauthy"
+      ],
+      "evidence": "sauthy/Cargo.toml",
+      "top3": [
+        "sanguine",
+        "kleis",
+        "publications"
+      ],
+      "hit": false,
+      "median_ms": 8.2,
+      "p95_ms": 6.5,
+      "grep_top3": [
+        "kleis",
+        "sauthy",
+        "msp"
+      ],
+      "grep_hit": true,
+      "grep_ms": 1052.9
+    },
+    {
+      "kind": "new",
+      "query": "capture video image audio and a webpage into text through an ontology pipeline",
+      "expect": [
+        "uacc"
+      ],
+      "evidence": "uacc/Cargo.toml",
+      "top3": [
+        "uacc",
+        "fold-memory",
+        "webfold-coding-agent"
+      ],
+      "hit": true,
+      "median_ms": 5.9,
+      "p95_ms": 5.2,
+      "grep_top3": [
+        "ai-eng-scratch",
+        "webfold",
+        "research"
+      ],
+      "grep_hit": false,
+      "grep_ms": 1048.0
+    },
+    {
+      "kind": "new",
+      "query": "excel and opendocument spreadsheet reader and deserializer in pure rust",
+      "expect": [
+        "calamine-apeiron"
+      ],
+      "evidence": "calamine-apeiron/Cargo.toml",
+      "top3": [
+        "calamine-apeiron",
+        "extract4llm",
+        "twn-group"
+      ],
+      "hit": true,
+      "median_ms": 6.3,
+      "p95_ms": 4.5,
+      "grep_top3": [
+        "calamine-apeiron",
+        "calamine-apeiron",
+        "calamine-apeiron"
+      ],
+      "grep_hit": true,
+      "grep_ms": 833.7
+    }
+  ],
+  "fixed": {
+    "n": 10,
+    "hits": 4,
+    "median_ms": 2.7,
+    "p95_ms": 8.2,
+    "grep_hits": 2,
+    "grep_median_ms": 369.6,
+    "grep_p95_ms": 620.4
+  },
+  "fresh": {
+    "n": 10,
+    "hits": 10,
+    "median_ms": 4.2,
+    "p95_ms": 8.4,
+    "grep_hits": 8,
+    "grep_median_ms": 795.6,
+    "grep_p95_ms": 1317.0
+  },
+  "new": {
+    "n": 10,
+    "hits": 8,
+    "median_ms": 5.8,
+    "p95_ms": 6.5,
+    "grep_hits": 5,
+    "grep_median_ms": 852.9,
+    "grep_p95_ms": 1370.2
+  },
+  "all": {
+    "n": 30,
+    "hits": 22,
+    "median_ms": 4.3,
+    "p95_ms": 8.4,
+    "grep_hits": 15,
+    "grep_median_ms": 724.4,
+    "grep_p95_ms": 1370.2
+  }
+}

@@ -38,14 +38,28 @@ ROOT = os.environ.get("LANDSCAPE_ROOT", "/home/user/projects")
 FIXED = [
     ("verify a worker completion claim with signed evidence", ["caretaker"]),
     ("run clippy and fmt as evidence on a commit", ["caretaker"]),
-    ("sandboxed CI pipeline", ["lore-pipeline"]),
+    # W49 round 3: this was "sandboxed CI pipeline" -> lore-pipeline. REPLACED, and named as
+    # a replacement, not a fix: `lore-pipeline` does not exist under ~/projects (ls -d fails),
+    # and the word "sandbox" appears in NO indexed repo file at all — only in the memory
+    # notes, which the tool reports as `notes` and never as a place. The question had no
+    # answer in the corpus, so its score measured nothing. Replaced with a capability whose
+    # home is written down in a manifest on disk: winfold/Cargo.toml.
+    ("windows smb file share and printer redirection middleware over a container overlay",
+     ["winfold"]),
     ("policy decision engine cedar", ["telos", "intent-telos"]),
     ("billing subscriptions usage metering", ["meteroid"]),
     ("redis and postgres wire compatible store", ["sangdb"]),
     ("json parser codec", ["hashtrinity"]),
     ("http transport server client", ["transport"]),
     ("fetch and crawl web pages natively", ["webfold"]),
-    ("wings rooms drawers memory store", ["memoryfold"]),
+    # W49 round 3: this was "wings rooms drawers memory store" -> memoryfold. REPLACED, and
+    # named as a replacement: "wings"/"drawers" appear nowhere in memoryfold's own indexed
+    # text (it has no README; its manifest description is "Fold-native episodic memory
+    # retrieval and held-out benchmark runner"), only in the memory notes, which are indexed
+    # under the pseudo-repo `memory` and are deliberately never returned as a hit.
+    # relayfold-convert/Cargo.toml states its own purpose in the words the question uses.
+    ("convert nginx and haproxy configuration into its own yaml route format",
+     ["relayfold-convert"]),
 ]
 
 # ── the ten fresh ones ───────────────────────────────────────────────────────────────────────────

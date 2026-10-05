@@ -186,6 +186,19 @@ const W_NAME_EXACT: f32 = 3.0;
 const W_CRATE_EXACT: f32 = 2.4;
 const W_DESC_EXACT: f32 = 2.0;
 const W_LEAD_EXACT: f32 = 0.7;
+/// How much of a **prose** card's own score counts.
+///
+/// A repo card is a card per crate *manifest* plus a card per document *section*, and the
+/// two are not the same kind of statement. A manifest `description` is the author writing
+/// down what the crate is for. A README section is prose that happens to sit under a crate
+/// name, and its summary also carries that crate's description — so a section card
+/// repeats its crate's identity claim and then adds whatever the section happened to say.
+/// Counting a section at the same weight as a manifest let a long README restate one
+/// crate's purpose six times and outrank a repo that *is* the answer, which is the
+/// surface-area win this arm exists to prevent. A section still counts — it is real
+/// evidence, and for a repo with no manifest prose it may be the only evidence there is —
+/// but it is prose.
+const W_SECTION_SCALE: f32 = 0.45;
 /// A prefix-stem match (see [`stem_key`]) is worth less than an exact one: it is how
 /// `verify` reaches `verification` and `signed` reaches `signature`, and it is also how
 /// `plane` reaches `plant`, so it never scores full weight.
@@ -267,11 +280,15 @@ fn stem_key(t: &str) -> u32 {
 struct FieldSet {
     exact: std::collections::HashSet<u32>,
     stem: std::collections::HashSet<u32>,
+    /// The tokens as text. Never read when scoring; kept so the negative controls can
+    /// assert what a card does and does not hold.
+    text: Vec<String>,
 }
 
 impl FieldSet {
     fn absorb(&mut self, text: &str) {
         for t in lex_tokens(text) {
+            self.text.push(t.clone());
             let e = fnv1a(&t);
             self.exact.insert(e);
             let k = stem_key(&t);
@@ -302,18 +319,30 @@ struct QTok {
 }
 
 /// One crate's card: what the crate calls itself and what its manifest says it is for.
+/// Whether a card is a statement of purpose or a passage of prose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardKind {
+    /// From a crate's `Cargo.toml`: the crate's own name and the `description` (+ `keywords`)
+    /// the author wrote about it.
+    Manifest,
+    /// From a document section, which carries its crate's description plus the section's
+    /// first sentence. Prose, and scored as prose.
+    Section,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrateCard {
     pub repo: String,
     pub krate: String,
     /// Node id of the crate node — the manifest the description was read from.
     pub node: usize,
+    pub kind: CardKind,
     name: FieldSet,
     desc: FieldSet,
 }
 
 impl CrateCard {
-    fn new(repo: &str, krate: &str, node: usize, summary: &str) -> Self {
+    fn new(repo: &str, krate: &str, node: usize, summary: &str, kind: CardKind) -> Self {
         let mut name = FieldSet::default();
         name.absorb(krate);
         let mut desc = FieldSet::default();
@@ -322,14 +351,25 @@ impl CrateCard {
             repo: repo.to_string(),
             krate: krate.to_string(),
             node,
+            kind,
             name,
             desc,
+        }
+    }
+
+    /// How much of this card counts. A manifest is a statement of purpose; a section is
+    /// prose. See [`W_SECTION_SCALE`].
+    fn scale(&self) -> f32 {
+        match self.kind {
+            CardKind::Manifest => 1.0,
+            CardKind::Section => W_SECTION_SCALE,
         }
     }
 
     fn token_weight(&self, q: &QTok) -> f32 {
         (self.name.weight(q.exact, q.stem) * W_CRATE_EXACT)
             .max(self.desc.weight(q.exact, q.stem) * W_DESC_EXACT)
+            * self.scale()
     }
 
     /// Both words of a pair in the same field of this crate.
@@ -344,7 +384,7 @@ impl CrateCard {
             idf_sum,
             |q| self.token_weight(q),
             |a, b| self.both_in(a, b),
-        )
+        ) * self.scale()
     }
 }
 
@@ -383,6 +423,12 @@ impl RepoCard {
         pair(&self.name) || pair(&self.lead)
     }
 
+    /// The repo's own opening words, as the card holds them. Read by the negative control
+    /// that asserts a repo with no README has none of its own.
+    #[must_use]
+    pub fn lead_tokens(&self) -> Vec<String> {
+        self.lead.text.clone()
+    }
 }
 
 /// The repo-level term from its crate cards: the best one at full weight, the second and
@@ -479,14 +525,27 @@ impl LexIndex {
             let Some(node) = tree.node(id) else { continue };
             let card = &mut cards[pos];
             match &r.krate {
-                Some(k) => card
-                    .crates
-                    .push(CrateCard::new(&r.repo, k, id, &node.summary)),
+                Some(k) => {
+                    // A manifest is a statement of purpose; a document section is prose.
+                    // They are the same shape of card and they are not the same kind of
+                    // claim, so the card records which one it is.
+                    let kind = match r.path.as_deref() {
+                        Some(p) if p.ends_with("Cargo.toml") => CardKind::Manifest,
+                        _ => CardKind::Section,
+                    };
+                    card.crates.push(CrateCard::new(&r.repo, k, id, &node.summary, kind));
+                }
                 None => {
                     card.primary = id;
                     if r.repo != MEMORY_REPO {
-                        let lead = first_sentence(&node.summary);
-                        card.lead.absorb(&lead);
+                        // The repo's OWN opening prose, not the repo node's summary: that
+                        // summary is the README's first sentence followed by every crate
+                        // description in the workspace, truncated to 60 words, so feeding it
+                        // to the lead field handed a 35-crate workspace 35 crates' worth of
+                        // vocabulary at lead weight. `lead` is the README, or nothing.
+                        if let Some(lead) = &r.lead {
+                            card.lead.absorb(lead);
+                        }
                     }
                 }
             }
@@ -637,6 +696,14 @@ pub struct NodeRef {
     pub path: Option<String>,
     /// Inclusive 1-based line range in `path`.
     pub lines: (usize, usize),
+    /// The repo's own opening prose, carried separately from the node summary.
+    ///
+    /// The repo node's summary is the README's first sentence *followed by every crate
+    /// description in the workspace*, truncated to 60 words. That is the right text for the
+    /// walk to route on and the wrong text for a card's `lead` field: without this the
+    /// lexical arm read a workspace's crate descriptions as though its README had said
+    /// them. Set on the repo node, `None` everywhere else.
+    pub lead: Option<String>,
 }
 
 /// One answer from the walk.
@@ -1238,6 +1305,9 @@ impl<'a> Builder<'a> {
                 krate: None,
                 path: repo_path,
                 lines: repo_lines,
+                lead: repo_doc
+                    .map(|d| self.first_sentence_of(d))
+                    .filter(|s| !s.trim().is_empty()),
             },
         );
 
@@ -1263,6 +1333,7 @@ impl<'a> Builder<'a> {
                     krate: Some(m.name.clone()),
                     path: Some(manifest_path.display().to_string()),
                     lines,
+                    lead: None,
                 },
             );
             crate_nodes.push((m.name.clone(), id));
@@ -1390,6 +1461,7 @@ impl<'a> Builder<'a> {
                     krate: doc.krate.clone(),
                     path: Some(path_s),
                     lines: (1, lines),
+                    lead: None,
                 },
             );
             return;
@@ -1428,6 +1500,7 @@ impl<'a> Builder<'a> {
                     krate: doc.krate.clone(),
                     path: Some(path_s.clone()),
                     lines: (start, end),
+                    lead: None,
                 },
             );
         }
@@ -1497,6 +1570,7 @@ impl<'a> Builder<'a> {
                     krate: None,
                     path: Some(path_s),
                     lines: (1, lines),
+                    lead: None,
                 },
             );
         }
@@ -1977,7 +2051,7 @@ fn snippet_for(path: &str, lines: (usize, usize)) -> String {
 // The cache stores the *tree*, not postings: title, summary, parent, children, span and
 // provenance per node. A warm start rebuilds the BM25 index from that and never touches
 // the filesystem walk. Magic + version; a mismatch is a miss, never an error.
-const CACHE_MAGIC: &[u8; 8] = b"MFPTREE1";
+const CACHE_MAGIC: &[u8; 8] = b"MFPTREE2";
 
 impl RepoTree {
     /// Serialize to a cache file. Returns the byte count written.
@@ -1998,6 +2072,7 @@ impl RepoTree {
             put_str(&mut out, r.path.as_deref());
             put_u64(&mut out, r.lines.0 as u64);
             put_u64(&mut out, r.lines.1 as u64);
+            put_str(&mut out, r.lead.as_deref());
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -2043,6 +2118,7 @@ impl RepoTree {
             let p = get_str(&bytes, &mut cur)?;
             let l0 = get_u64(&bytes, &mut cur)? as usize;
             let l1 = get_u64(&bytes, &mut cur)? as usize;
+            let lead = get_str(&bytes, &mut cur)?;
             nodes.push(DocNode {
                 id,
                 parent,
@@ -2060,6 +2136,7 @@ impl RepoTree {
                 krate,
                 path: p,
                 lines: (l0, l1),
+                lead,
             });
         }
         for id in 0..n {
@@ -2421,6 +2498,106 @@ mod tests {
             arm[0].1 > arm[1].1,
             "the manifest description tied with the prose mention instead of beating it: \
              {arm:?}"
+        );
+    }
+
+    /// **Negative control #1 for W49 round 3: prose is not a statement of purpose.**
+    ///
+    /// `zzz-sections` has no manifest prose at all; it has five README sections, and each
+    /// one repeats the whole query. Under the old rule — every card a card — those five
+    /// cards are five full-weight answers and the repo's `crate_term` reaches
+    /// `1.0 + 0.30 + 0.15 = 1.45` against `aaa-verify`'s single manifest card at `1.0`, so
+    /// the long README wins. Set [`W_SECTION_SCALE`] back to `1.0` and this test goes red:
+    /// the first hit is `zzz-sections`, not `aaa-verify`.
+    #[test]
+    fn a_long_readme_does_not_outrank_a_manifest_that_says_what_it_is_for() {
+        let t = TempDir::new().unwrap();
+        let home = t.path().join("aaa-verify");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("README.md"), "# aaa-verify\n\nChecks.\n").unwrap();
+        std::fs::write(
+            home.join("Cargo.toml"),
+            "[package]\nname = \"aaa-verify\"\ndescription = \"Verifies a worker completion\"\n",
+        )
+        .unwrap();
+        // The decoy: a crate with NO description of its own, and a long document that
+        // repeats the whole query in every section. Five sections, five full-weight
+        // answers, and `crate_term` sums three of them.
+        let decoy = t.path().join("zzz-sections");
+        let inner = decoy.join("crates").join("one");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(
+            decoy.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/one\"]\n",
+        )
+        .unwrap();
+        std::fs::write(inner.join("Cargo.toml"), "[package]\nname = \"one\"\nversion = \"0.0.0\"\n").unwrap();
+        let mut readme = String::from("# one\n\nA long document.\n");
+        for (i, part) in ["verifies a worker completion claim", "the worker verifies the claim", "completion is recorded"]
+            .iter()
+            .enumerate()
+        {
+            readme.push_str(&format!("\n## Part {i}\n\n{part}.\n"));
+        }
+        std::fs::write(inner.join("README.md"), readme).unwrap();
+
+        let tree = RepoTree::build(&cfg(t.path()));
+        let q = "verify a worker completion claim";
+        // Asserted on the arm, not on the fused result: the walk contributes to the fused
+        // score and would mask a regression here behind a different repo's node hit.
+        let arm = tree.lex_score(q);
+        assert!(
+            arm.len() >= 2,
+            "the arm scored fewer than two repos, so it cannot be ranking them: {arm:?}"
+        );
+        assert_eq!(
+            arm[0].0, "aaa-verify",
+            "a long document that repeats the query in three sections outranked the one \
+             manifest that says what the crate is for: {arm:?}"
+        );
+        assert!(
+            arm[0].1 > arm[1].1,
+            "the arm did not separate them strictly, so this test proves nothing: {arm:?}"
+        );
+    }
+
+    /// **Negative control #2 for W49 round 3: a repo's lead is its own README.**
+    ///
+    /// A repo with no README has no opening prose, so its `lead` field must be empty. Under
+    /// the old rule the lead fell back to the repo node's summary, which for a repo with no
+    /// README *is* its crate descriptions — so a crate description was counted twice, once
+    /// as a manifest claim and again as the repo's own statement of purpose. The control:
+    /// put back the fallback and `quorum` reappears in `lead` while the repo has no README
+    /// anywhere on disk.
+    #[test]
+    fn a_repo_with_no_readme_has_no_lead_of_its_own() {
+        let t = TempDir::new().unwrap();
+        let d = t.path().join("aaa-quorum");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("Cargo.toml"),
+            "[package]\nname = \"aaa-quorum\"\ndescription = \"Quorum consensus for the quorum ledger.\"\n",
+        )
+        .unwrap();
+        assert!(
+            !d.join("README.md").exists(),
+            "the fixture is wrong: this test is about a repo with no README"
+        );
+        let tree = RepoTree::build(&cfg(t.path()));
+        let card = tree
+            .cards()
+            .iter()
+            .find(|c| c.repo == "aaa-quorum")
+            .expect("no card for the fixture repo");
+        assert!(
+            !card.lead_tokens().iter().any(|w| w == "quorum"),
+            "the repo lead borrowed a crate description: {:?}",
+            card.lead_tokens()
+        );
+        // The text is not lost: it is still reachable, once, through the crate's own card.
+        assert!(
+            tree.lex_score("quorum ledger")[0..1].iter().any(|(r, s)| r == "aaa-quorum" && *s > 0.0),
+            "emptying the lead also emptied the repo from the arm"
         );
     }
 
