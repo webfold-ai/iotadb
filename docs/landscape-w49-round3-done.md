@@ -269,3 +269,11 @@ tests as the baseline, in a module no W49 commit has touched.
 release build per step, `-j 4`, all through `/var/tmp/consolidation-bin/cargo`. Nothing belonging
 to another agent was deleted; scratch binaries, probe output and measurement JSON live in
 `/home/user/.cache/w49r3/`. No push, no merge, no install.
+
+## 10. Operately
+
+The same numbers were to be filed as a comment on `w49-pageindex-algorithm-BbJ175k0TMZvaKxDHYT9FW`.
+**They are not there**: this session's Operately MCP server answers `get_task` and rejects
+`create_comment`, `update_task_status` and `search` with `-32602 Invalid params` for every
+argument shape tried, so the write path is unavailable, not the content. The record therefore
+lives in the commit message for `c3b393c` and in this file, which is committed alongside it.
