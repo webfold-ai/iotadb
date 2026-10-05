@@ -9,7 +9,8 @@ description = "Fold-native episodic memory retrieval and held-out benchmark runn
 x-rust-standard-profile = "L2"
 
 [dependencies]
-hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", default-features = false, features = ["hex", "base64"] }
+hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", default-features = false, features = ["hex", "base64", "codec", "syntax", "derive"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sangsec = { git = "https://github.com/webfold-ai/sangsec" }
 # regex/checksum/identity passes only — the NER pass pulls gline-rs/ort (ONNX) and is a
@@ -707,3 +708,7 @@ path = "src/bin/hle_ir.rs"
 [[bin]]
 name = "widesearch"
 path = "src/bin/widesearch.rs"
+
+[[bin]]
+name = "memoryfold-mcp"
+path = "src/bin/memoryfold_mcp.rs"

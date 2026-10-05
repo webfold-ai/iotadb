@@ -10,11 +10,14 @@ use hashtrinity::Table;
 use pyramid::PyramidStore;
 use serde_json::Value;
 
+pub mod doctree;
+pub mod json_compat;
 pub mod memos;
 pub mod pyramid;
 pub mod qa;
 pub mod screen;
 pub mod spanscore;
+pub mod tree_optimize;
 
 /// Per-entity posting tail walked during ingest candidate admission. Postings append in record
 /// order, so the tail is the most recent assertion of the subject — the mem0 update target.
