@@ -30,7 +30,7 @@
 //! retrieval — the agent reads the raw state.
 
 use memoryfold::qa::judge;
-use memoryfold::json_compat::{parse_json, TermExt, Value};
+use memoryfold::json_compat::{parse_json, to_json, TermExt, Value};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -94,16 +94,19 @@ fn process_task(row: &Value, m: &mut Metrics, _with_memory: bool, _without_memor
     m.tasks += 1;
     // Per-task final state vs gold state — string equality at the canonical
     // fields, fall back to token F1 on the diff.
-    let final_state = row.get("final_state").and_then(Value::as_object);
-    let gold_state = row.get("gold_state").and_then(Value::as_object);
+    // `SyntaxTerm` has no `as_object`: an object is read through the TermExt face — a
+    // lookup by key plus an entry iterator.
+    let final_state = row.get("final_state").filter(|v| v.is_object());
+    let gold_state = row.get("gold_state").filter(|v| v.is_object());
     if let (Some(f), Some(g)) = (final_state, gold_state) {
         // STATE-Bench measures correctness on the database final state.
         // The deterministic floor: every canonical field matches.
         let mut matched = true;
-        for (k, gold_val) in g {
-            let final_val = f.get(k).unwrap_or(&Value::Null);
-            let gold_str = gold_val.to_string();
-            let final_str = final_val.to_string();
+        for (k, gold_val) in g.entries() {
+            let final_val = f.get(k).unwrap_or(&Value::Nb);
+            // `SyntaxTerm` has no `Display`: render through the crate's own JSON layer.
+            let gold_str = to_json(gold_val);
+            let final_str = to_json(final_val);
             let verdict = judge(&final_str, &gold_str);
             if !(verdict.supported || verdict.f1 >= 0.5) {
                 matched = false;

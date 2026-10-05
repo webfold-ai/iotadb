@@ -92,14 +92,27 @@ pub fn file_git_checkpoint(
             Ok(jobj(vec![
                 ("provider", jstr(provider)),
                 ("session_id", jstr(session_id)),
-                ("link", jopt(session.get("link").and_then(Value::as_str).map(jstr))),
+                (
+                    "link",
+                    jopt(session.get("link").and_then(Value::as_str).map(jstr)),
+                ),
                 (
                     "source_sha256",
-                    jopt(session.get("source_sha256").and_then(Value::as_str).map(jstr)),
+                    jopt(
+                        session
+                            .get("source_sha256")
+                            .and_then(Value::as_str)
+                            .map(jstr),
+                    ),
                 ),
                 (
                     "source_bytes",
-                    jopt(session.get("source_bytes").and_then(Value::as_u64).map(jnum)),
+                    jopt(
+                        session
+                            .get("source_bytes")
+                            .and_then(Value::as_u64)
+                            .map(jnum),
+                    ),
                 ),
             ]))
         })
@@ -109,8 +122,14 @@ pub fn file_git_checkpoint(
         ("repo_id", jstr(repo_id)),
         ("checkpoint_ref", jstr(checkpoint_ref)),
         ("commit", jstr(commit)),
-        ("parent", jopt(object.get("parent").and_then(Value::as_str).map(jstr))),
-        ("branch", jopt(object.get("branch").and_then(Value::as_str).map(jstr))),
+        (
+            "parent",
+            jopt(object.get("parent").and_then(Value::as_str).map(jstr)),
+        ),
+        (
+            "branch",
+            jopt(object.get("branch").and_then(Value::as_str).map(jstr)),
+        ),
         (
             "created_at",
             jopt(object.get("created_at").and_then(Value::as_str).map(jstr)),

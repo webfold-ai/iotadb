@@ -159,7 +159,10 @@ pub const K_STR: &[Component] = &[
 /// the count — a candidate that opens up `control_flow` for the first
 /// time does NOT move `nu`, because `control_flow` is not machinery.
 #[must_use]
-pub fn novelty(candidate_components: &[Component], incumbent_counts: &std::collections::HashMap<Component, usize>) -> usize {
+pub fn novelty(
+    candidate_components: &[Component],
+    incumbent_counts: &std::collections::HashMap<Component, usize>,
+) -> usize {
     let mut seen = std::collections::HashSet::new();
     let mut nu = 0;
     for c in candidate_components {
@@ -193,7 +196,7 @@ mod tests {
     fn component_parse_rejects_unknown_strings() {
         assert_eq!(Component::parse(""), None);
         assert_eq!(Component::parse("PROMPT"), None); // case-sensitive on purpose
-        assert_eq!(Component::parse("tool"), None);   // near-miss
+        assert_eq!(Component::parse("tool"), None); // near-miss
         assert_eq!(Component::parse("skillz"), None); // near-miss
     }
 
@@ -275,11 +278,7 @@ mod tests {
         // candidate touches all three → nu = 2 (memory, client_tool).
         let mut inc = HashMap::new();
         inc.insert(Component::Skill, 2);
-        let cand = vec![
-            Component::Skill,
-            Component::Memory,
-            Component::ClientTool,
-        ];
+        let cand = vec![Component::Skill, Component::Memory, Component::ClientTool];
         assert_eq!(novelty(&cand, &inc), 2);
     }
 

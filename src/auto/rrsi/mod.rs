@@ -63,18 +63,21 @@ pub mod propose;
 pub mod schedule;
 pub mod selection;
 
-
 // Re-exports so `auto_passes::rrsi::*` carries the public surface without
 // callers needing to know the inner module layout.
-pub use components::{Component, K, K_STR, novelty};
+pub use components::{novelty, Component, K, K_STR};
 pub use critic::{Critic, CriticOutcome, DomainPattern, GenericPattern};
 pub use domain::{Domain, DomainError};
-pub use driver::{EvaluationRequest, Frontier, RoundOutcome, SearchConfig, SearchLoop, variant_label};
-pub use evaluate::{EvalResult, Evaluator, RoundArtifacts, TaskResult, aggregate};
+pub use driver::{
+    variant_label, EvaluationRequest, Frontier, RoundOutcome, SearchConfig, SearchLoop,
+};
+pub use evaluate::{aggregate, EvalResult, Evaluator, RoundArtifacts, TaskResult};
 pub use history::{History, Record};
-pub use propose::{Candidate, DeclaredEdit, DoneReply, EditBuilder, ProposeContext, ProposeError, ProposeOutcome};
+pub use propose::{
+    Candidate, DeclaredEdit, DoneReply, EditBuilder, ProposeContext, ProposeError, ProposeOutcome,
+};
 pub use schedule::{budget_table, cosine_budget, edit_budget};
-pub use selection::{Decision, SelectionConfig, cost_rule, judge, select_round};
+pub use selection::{cost_rule, judge, select_round, Decision, SelectionConfig};
 // selection moved into the auto substrate (it IS the selection side of the
 // search loop, not the verdict decision layer). verdict re-exports the same
 // types via `verdict::rrsi_selection` for downstream callers that want to

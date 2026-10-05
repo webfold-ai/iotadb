@@ -61,7 +61,10 @@ impl UsageRollup {
             Ok(None) => Lorelake::with_ontology_defaults(),
             Err(e) => return Err(format!("sangdb load_from_dir: {e}")),
         };
-        Ok(UsageRollup { store, dir: rollup_dir })
+        Ok(UsageRollup {
+            store,
+            dir: rollup_dir,
+        })
     }
 
     /// Fold one `UsageRecord` into all 6 dims. Each is one `fold_count`
@@ -69,22 +72,32 @@ impl UsageRollup {
     pub fn record(&mut self, r: &UsageRecord) {
         let hour = r.timestamp / 3600;
         // Per-model input/output tokens.
-        self.store.fold_count(dims::MODEL, &r.model, r.input_tokens as f64);
-        self.store.fold_count(dims::MODEL, &r.model, r.output_tokens as f64);
+        self.store
+            .fold_count(dims::MODEL, &r.model, r.input_tokens as f64);
+        self.store
+            .fold_count(dims::MODEL, &r.model, r.output_tokens as f64);
         // Per-provider.
-        self.store.fold_count(dims::PROVIDER, &r.provider, r.input_tokens as f64);
-        self.store.fold_count(dims::PROVIDER, &r.provider, r.output_tokens as f64);
+        self.store
+            .fold_count(dims::PROVIDER, &r.provider, r.input_tokens as f64);
+        self.store
+            .fold_count(dims::PROVIDER, &r.provider, r.output_tokens as f64);
         // Per-folder (project).
-        self.store.fold_count(dims::FOLDER, &r.folder, r.input_tokens as f64);
-        self.store.fold_count(dims::FOLDER, &r.folder, r.output_tokens as f64);
+        self.store
+            .fold_count(dims::FOLDER, &r.folder, r.input_tokens as f64);
+        self.store
+            .fold_count(dims::FOLDER, &r.folder, r.output_tokens as f64);
         // Per-agent-type.
-        self.store.fold_count(dims::AGENT_TYPE, &r.agent_type, r.input_tokens as f64);
-        self.store.fold_count(dims::AGENT_TYPE, &r.agent_type, r.output_tokens as f64);
+        self.store
+            .fold_count(dims::AGENT_TYPE, &r.agent_type, r.input_tokens as f64);
+        self.store
+            .fold_count(dims::AGENT_TYPE, &r.agent_type, r.output_tokens as f64);
         // Per-hour time series (the TS version's `ModelTimeSeriesPoint`).
         let hour_model = format!("{}:{}", hour, r.model);
-        self.store.fold_count(dims::HOUR_MODEL, &hour_model, r.input_tokens as f64);
+        self.store
+            .fold_count(dims::HOUR_MODEL, &hour_model, r.input_tokens as f64);
         let hour_provider = format!("{}:{}", hour, r.provider);
-        self.store.fold_count(dims::HOUR_PROVIDER, &hour_provider, r.input_tokens as f64);
+        self.store
+            .fold_count(dims::HOUR_PROVIDER, &hour_provider, r.input_tokens as f64);
     }
 
     /// Fold a batch of records (the incremental sync face).

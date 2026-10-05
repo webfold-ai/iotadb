@@ -26,11 +26,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::auto::rrsi::components::Component;
-use crate::json_compat::Value;
 use crate::auto::rrsi::critic::Critic;
 use crate::auto::rrsi::evaluate::{aggregate, EvalResult, TaskResult};
 use crate::auto::rrsi::history::EditTag;
 use crate::auto::rrsi::selection::judge;
+use crate::json_compat::Value;
 
 /// What RRSI needs from a benchmark environment. Every method has a
 /// sane default that returns "no constraint" / "empty set" / "skip";
@@ -112,13 +112,7 @@ pub trait Domain {
     /// Evaluate one candidate end-to-end. Convenience over the trait's
     /// `run` + `score` + `aggregate` chain — the only thing the search
     /// loop's `Run::round` needs.
-    fn evaluate_candidate(
-        &self,
-        root: &Path,
-        runs_dir: &Path,
-        job: &str,
-        k: usize,
-    ) -> EvalResult {
+    fn evaluate_candidate(&self, root: &Path, runs_dir: &Path, job: &str, k: usize) -> EvalResult {
         let ids = self.evolve_ids();
         self.run(root, runs_dir, job, &ids, k);
         let (per_task, extra) = self.score(runs_dir, job, &ids, k);
@@ -145,10 +139,7 @@ pub trait Domain {
         let candidate_components: Vec<Component> = {
             use std::collections::HashSet;
             let mut seen = HashSet::new();
-            components
-                .into_iter()
-                .filter(|c| seen.insert(*c))
-                .collect()
+            components.into_iter().filter(|c| seen.insert(*c)).collect()
         };
         let guards = candidate_S
             .map(|s| self.guards(incumbent_S, s))

@@ -82,8 +82,8 @@ impl AgentUsageSink for InMemoryAuditSink {
 /// Production sink backed by sangdb's `Lorelake`.
 ///
 /// One event becomes:
-/// 1. A `note` blob (the full event JSON) keyed by `trace_id`,
-///    routed under the `"webfold.agent_usage.v1"` note dim.
+/// 1. A commit on the [`AUDIT_REF`] ref carrying the full event JSON, with
+///    `(schema, tenant_id, trace_id)` as the commit note.
 /// 2. Count coordinates on the four rollup dimensions
 ///    (`status`, `policy_decision`, `tool_name`, `client_family`).
 ///
@@ -93,15 +93,40 @@ pub struct LorelakeAuditSink {
     store: std::sync::Arc<std::sync::Mutex<sangdb::Lorelake>>,
 }
 
+/// Chunk sizing for the audit store — the same defaults sangdb's
+/// `Lorelake::with_ontology_defaults` uses, and the same ones `UsageRollup::open`
+/// passes to `load_from_dir`.
+const AUDIT_CHUNK_MIN: usize = 64 * 1024;
+const AUDIT_CHUNK_AVG: usize = 256 * 1024;
+const AUDIT_CHUNK_MAX: usize = 1024 * 1024;
+
+/// The ref the audit stream commits under. One commit per event, so the ref head
+/// is the most recent event and `log(ref)` is the audit trail.
+pub const AUDIT_REF: &str = "webfold.agent_usage.v1";
+
 impl LorelakeAuditSink {
-    /// Open or create the audit store at `dir`. The store is
-    /// created on first write if absent.
+    /// Open or create the audit store at `dir`. The store is created on
+    /// first write if absent.
+    ///
+    /// # API note (2026-10)
+    ///
+    /// sangdb's `Lorelake` no longer has an associated `open(path)` — it is
+    /// constructed by the module-level `load_from_dir(min, avg, max, dir)`
+    /// (or `open(...)`) and otherwise by `Lorelake::with_ontology_defaults`.
+    /// This follows `UsageRollup::open`, which opens the sibling count store
+    /// the same way, so both audit faces agree on the on-disk layout.
     ///
     /// # Errors
-    /// I/O error opening or creating the store.
+    /// I/O error creating or reading the store directory.
     pub fn open(dir: impl AsRef<std::path::Path>) -> Result<Self, String> {
-        let lorelake = sangdb::Lorelake::open(dir.as_ref())
-            .map_err(|e| format!("memoryfold::audit: open: {e}"))?;
+        let dir = dir.as_ref();
+        std::fs::create_dir_all(dir).map_err(|e| format!("memoryfold::audit: mkdir: {e}"))?;
+        let lorelake =
+            match sangdb::load_from_dir(AUDIT_CHUNK_MIN, AUDIT_CHUNK_AVG, AUDIT_CHUNK_MAX, dir) {
+                Ok(Some(store)) => store,
+                Ok(None) => sangdb::Lorelake::with_ontology_defaults(),
+                Err(e) => return Err(format!("memoryfold::audit: open: {e}")),
+            };
         Ok(Self {
             store: std::sync::Arc::new(std::sync::Mutex::new(lorelake)),
         })
@@ -115,18 +140,14 @@ impl AgentUsageSink for LorelakeAuditSink {
             .lock()
             .expect("memoryfold: lorelake audit sink poisoned");
 
-        // Note blob: full JSON keyed by trace_id.
+        // Event blob: the full event JSON committed under the audit ref, with the
+        // `(schema, tenant, trace_id)` key carried as the commit's note. sangdb dropped
+        // `put_note`; `commit_with` is its blob-write face now — it returns the version
+        // hash and leaves the event in the ref's log, so the audit trail is
+        // `Lorelake::log(AUDIT_REF)`.
         if let Ok(json) = serde_json::to_vec(event) {
-            let key = format!(
-                "{}:{}:{}",
-                event.schema, event.tenant_id, event.trace_id
-            );
-            if let Err(e) = guard.put_note("webfold.agent_usage.v1", &key, &json) {
-                tracing::warn!(
-                    error = %e,
-                    "memoryfold::audit: put_note failed; row dropped"
-                );
-            }
+            let key = format!("{}:{}:{}", event.schema, event.tenant_id, event.trace_id);
+            let _version = guard.commit_with(AUDIT_REF, &json, sangdb::Note::new(key));
         }
 
         // Count coordinates on the four rollup dimensions.
@@ -135,26 +156,14 @@ impl AgentUsageSink for LorelakeAuditSink {
         let tool_name = event.tool_name.clone();
         let client_family = event.client_family.clone();
         let _ = guard.fold_count(crate::audit::QUADRANT_DIM_STATUS, &status, 1.0);
-        let _ = guard.fold_count(
-            crate::audit::QUADRANT_DIM_POLICY_DECISION,
-            &policy,
-            1.0,
-        );
-        let _ = guard.fold_count(
-            crate::audit::QUADRANT_DIM_TOOL_NAME,
-            &tool_name,
-            1.0,
-        );
+        let _ = guard.fold_count(crate::audit::QUADRANT_DIM_POLICY_DECISION, &policy, 1.0);
+        let _ = guard.fold_count(crate::audit::QUADRANT_DIM_TOOL_NAME, &tool_name, 1.0);
         let _ = guard.fold_count(
             crate::audit::QUADRANT_DIM_CLIENT_FAMILY,
             &client_family,
             1.0,
         );
-        let _ = guard.fold_count(
-            crate::audit::QUADRANT_DIM_AGENT,
-            &event.agent_name,
-            1.0,
-        );
+        let _ = guard.fold_count(crate::audit::QUADRANT_DIM_AGENT, &event.agent_name, 1.0);
     }
 }
 

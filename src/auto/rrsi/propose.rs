@@ -40,7 +40,9 @@ use hashtrinity::Term;
 
 use crate::auto::rrsi::components::{Component, K};
 use crate::auto::rrsi::history::{EditTag, PruneEntry, RecordView};
-use crate::json_compat::{jarr, jnum, jobj, jopt, jstr, opt_from_term, opt_to_term, parse_json, TermExt, Value};
+use crate::json_compat::{
+    jarr, jnum, jobj, jopt, jstr, opt_from_term, opt_to_term, parse_json, TermExt, Value,
+};
 
 /// The bundle the proposer hands to the LLM. Mirrors `rrsi.propose`:
 /// `F_t` (analyst report), `L_t` (rendered history), `b_t` (annealed
@@ -134,7 +136,10 @@ impl ProposeContext {
             ("prune_set", prune_set),
             // components vocabulary — the proposer is told "edit `component`
             // from this list".
-            ("components", jarr(K.iter().map(|c| jstr(c.as_str())).collect())),
+            (
+                "components",
+                jarr(K.iter().map(|c| jstr(c.as_str())).collect()),
+            ),
         ]);
         crate::json_compat::to_json(&payload)
     }
@@ -182,12 +187,29 @@ impl AsTerm for DeclaredEdit {
             ("targets_mode".to_string(), opt_to_term(&self.targets_mode)),
             (
                 "predicted_affected".to_string(),
-                SyntaxTerm::Fourth(self.predicted_affected.iter().map(AsTerm::to_term).collect()),
+                SyntaxTerm::Fourth(
+                    self.predicted_affected
+                        .iter()
+                        .map(AsTerm::to_term)
+                        .collect(),
+                ),
             ),
-            ("trigger_condition".to_string(), opt_to_term(&self.trigger_condition)),
-            ("retroactive_check".to_string(), opt_to_term(&self.retroactive_check)),
-            ("regression_risk".to_string(), opt_to_term(&self.regression_risk)),
-            ("why_not_lower_lever".to_string(), opt_to_term(&self.why_not_lower_lever)),
+            (
+                "trigger_condition".to_string(),
+                opt_to_term(&self.trigger_condition),
+            ),
+            (
+                "retroactive_check".to_string(),
+                opt_to_term(&self.retroactive_check),
+            ),
+            (
+                "regression_risk".to_string(),
+                opt_to_term(&self.regression_risk),
+            ),
+            (
+                "why_not_lower_lever".to_string(),
+                opt_to_term(&self.why_not_lower_lever),
+            ),
         ])
     }
 
@@ -195,14 +217,20 @@ impl AsTerm for DeclaredEdit {
         let SyntaxTerm::Bu(fields) = term else {
             return Err(SyntaxError::new("expected a B/U object"));
         };
-        let get = |key: &str| hashtrinity::codec::syntax::field(fields, key).cloned().unwrap_or(SyntaxTerm::Nb);
-        let predicted_affected = match hashtrinity::codec::syntax::field(fields, "predicted_affected") {
-            Some(SyntaxTerm::Fourth(items)) => {
-                items.iter().map(String::from_term).collect::<Result<Vec<_>, _>>()?
-            }
-            Some(SyntaxTerm::Nb) | None => Vec::new(),
-            Some(_) => return Err(SyntaxError::new("predicted_affected must be a list")),
+        let get = |key: &str| {
+            hashtrinity::codec::syntax::field(fields, key)
+                .cloned()
+                .unwrap_or(SyntaxTerm::Nb)
         };
+        let predicted_affected =
+            match hashtrinity::codec::syntax::field(fields, "predicted_affected") {
+                Some(SyntaxTerm::Fourth(items)) => items
+                    .iter()
+                    .map(String::from_term)
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(SyntaxTerm::Nb) | None => Vec::new(),
+                Some(_) => return Err(SyntaxError::new("predicted_affected must be a list")),
+            };
         Ok(DeclaredEdit {
             id: String::from_term(&get("id"))?,
             component: Component::from_term(&get("component"))?,
@@ -255,11 +283,9 @@ impl DoneReply {
                 field: "summary".to_owned(),
             })?
             .to_owned();
-        let edits_val = obj
-            .get("edits")
-            .ok_or_else(|| ProposeError::MissingField {
-                field: "edits".to_owned(),
-            })?;
+        let edits_val = obj.get("edits").ok_or_else(|| ProposeError::MissingField {
+            field: "edits".to_owned(),
+        })?;
         let edits: Vec<DeclaredEdit> = <Vec<DeclaredEdit> as AsTerm>::from_term(edits_val)
             .map_err(|e| ProposeError::BadJson {
                 detail: format!("edits parse: {}", e.msg),
@@ -269,7 +295,9 @@ impl DoneReply {
         // already validated by Component::from_term.
         for e in &edits {
             if e.id.is_empty() {
-                return Err(ProposeError::EmptyField { field: "id".to_owned() });
+                return Err(ProposeError::EmptyField {
+                    field: "id".to_owned(),
+                });
             }
             if e.hypothesis.is_empty() {
                 return Err(ProposeError::EmptyField {
@@ -585,7 +613,9 @@ mod tests {
             "A",
         );
         match out {
-            ProposeOutcome::Refused { reason } => assert!(reason.contains("reserved exploration slot")),
+            ProposeOutcome::Refused { reason } => {
+                assert!(reason.contains("reserved exploration slot"))
+            }
             other => panic!("expected Refused, got {other:?}"),
         }
     }
@@ -633,7 +663,10 @@ mod tests {
     #[test]
     fn parse_done_reply_rejects_non_done_action() {
         let text = r#"{"action": "list_files"}"#;
-        assert!(matches!(DoneReply::parse_llm_json(text), Err(ProposeError::NotDone)));
+        assert!(matches!(
+            DoneReply::parse_llm_json(text),
+            Err(ProposeError::NotDone)
+        ));
     }
 
     #[test]
@@ -650,7 +683,10 @@ mod tests {
         let text = r#"{"action": "done", "summary": "ok", "edits": [
             {"id": "", "component": "prompt", "hypothesis": "h"}
         ]}"#;
-        assert!(matches!(DoneReply::parse_llm_json(text), Err(ProposeError::EmptyField { .. })));
+        assert!(matches!(
+            DoneReply::parse_llm_json(text),
+            Err(ProposeError::EmptyField { .. })
+        ));
     }
 
     #[test]
@@ -659,7 +695,10 @@ mod tests {
         let text = r#"{"action": "done", "summary": "ok", "edits": [
             {"id": "C1", "component": "totally_not_a_component", "hypothesis": "h"}
         ]}"#;
-        assert!(matches!(DoneReply::parse_llm_json(text), Err(ProposeError::BadJson { .. })));
+        assert!(matches!(
+            DoneReply::parse_llm_json(text),
+            Err(ProposeError::BadJson { .. })
+        ));
     }
 
     #[test]

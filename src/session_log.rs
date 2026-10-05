@@ -45,7 +45,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hashtrinity::codec::syntax::{parse_surface, Atom, Surface, SyntaxTerm};
 
-use crate::json_compat::{parse_json, to_json, jnum, jobj, jstr, jopt, Value};
+use crate::json_compat::{jnum, jobj, jopt, jstr, parse_json, to_json, Value};
 
 /// One parsed usage row — the per-message rollup. Same shape as stats
 /// TS's `messages` table row.
@@ -120,11 +120,7 @@ fn extract_folder(session_file: &str) -> String {
 /// don't carry token counts (user messages, service-tier changes, custom
 /// journal entries). Mirrors the TS parser's `isAssistantMessage` +
 /// `isModelUsage` filtering.
-pub fn parse_entry(
-    line: &str,
-    sessions_dir: &str,
-    session_file: &str,
-) -> Option<UsageRecord> {
+pub fn parse_entry(line: &str, sessions_dir: &str, session_file: &str) -> Option<UsageRecord> {
     let v: Value = parse_json(line).ok()?;
     let entry_type = term_field_str(&v, "type")?;
 
@@ -144,7 +140,9 @@ pub fn parse_entry(
 
     // The message/usage object lives at either `.message` (assistant
     // messages) or the top level (model_usage entries).
-    let msg = term_field(&v, "message").cloned().unwrap_or_else(|| v.clone());
+    let msg = term_field(&v, "message")
+        .cloned()
+        .unwrap_or_else(|| v.clone());
 
     // For assistant messages, only assistant-role rows carry usage.
     let role = term_field_str(&msg, "role").unwrap_or("");
@@ -155,12 +153,9 @@ pub fn parse_entry(
     // The usage object carries the token counts.
     let usage = term_field(&msg, "usage")?.clone();
 
-    let get_num = |obj: &Value, name: &str| -> u64 {
-        term_field_num(obj, name).unwrap_or(0)
-    };
-    let get_str = |obj: &Value, name: &str| -> String {
-        term_field_str(obj, name).unwrap_or("").to_string()
-    };
+    let get_num = |obj: &Value, name: &str| -> u64 { term_field_num(obj, name).unwrap_or(0) };
+    let get_str =
+        |obj: &Value, name: &str| -> String { term_field_str(obj, name).unwrap_or("").to_string() };
 
     Some(UsageRecord {
         session_file: session_file.to_string(),
@@ -214,7 +209,8 @@ fn parse_iso8601_secs(s: &str) -> Option<u64> {
     // Days-since-epoch (the same 365.25-day approximation the TS `Date`
     // object uses; accurate for our purposes — the rollups are per-hour,
     // not per-second).
-    let days = (year - 1970) * 365 + (year - 1969) / 4
+    let days = (year - 1970) * 365
+        + (year - 1969) / 4
         + [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
             .get(month.saturating_sub(1) as usize)
             .copied()
@@ -231,7 +227,11 @@ mod tests {
     #[test]
     fn parses_assistant_message() {
         let line = r#"{"type":"message","id":"m1","timestamp":"2026-09-28T12:34:56.789Z","message":{"role":"assistant","model":"claude-opus-4-8","provider":"anthropic","api":"messages","usage":{"input":100,"output":50,"cacheRead":20,"cacheWrite":30},"duration":1234,"ttft":567,"stopReason":"end_turn"}}"#;
-        let r = parse_entry(line, "/home/u/.omp/agent/sessions", "/home/u/.omp/agent/sessions/--work--pi--/f.jsonl");
+        let r = parse_entry(
+            line,
+            "/home/u/.omp/agent/sessions",
+            "/home/u/.omp/agent/sessions/--work--pi--/f.jsonl",
+        );
         assert!(r.is_some());
         let r = r.unwrap();
         assert_eq!(r.entry_id, "m1");
@@ -254,10 +254,13 @@ mod tests {
 /// Read one field off a `SyntaxTerm::Bu` (JSON object) — the string form.
 fn term_field_str<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
     match v {
-        Value::Bu(props) => props.iter().find(|(k, _)| k == name).and_then(|(_, v)| match v {
-            Value::B(Atom::Str(s)) => Some(s.as_str()),
-            _ => None,
-        }),
+        Value::Bu(props) => props
+            .iter()
+            .find(|(k, _)| k == name)
+            .and_then(|(_, v)| match v {
+                Value::B(Atom::Str(s)) => Some(s.as_str()),
+                _ => None,
+            }),
         _ => None,
     }
 }

@@ -88,8 +88,7 @@ pub struct DomainPattern {
 impl DomainPattern {
     pub fn new(pattern: &str, why: impl Into<String>) -> Self {
         Self {
-            regex: Regex::new(pattern)
-                .expect("domain critic patterns must be valid regex"),
+            regex: Regex::new(pattern).expect("domain critic patterns must be valid regex"),
             why: why.into(),
         }
     }
@@ -101,17 +100,12 @@ pub enum CriticOutcome {
     /// The candidate cleared every check; advance to evaluation.
     Accept,
     /// A deterministic precheck matched; advance refused.
-    Reject {
-        reasons: Vec<String>,
-    },
+    Reject { reasons: Vec<String> },
     /// The regex scope check was run and every recorded witness in the
     /// named class matches the pattern (or the class has no witnesses).
     /// This is the `tregex`-backed layer RRSI borrows from Webfold's
     /// `Contract::regex_scope_check` — the function we reuse here.
-    RegexScopePass {
-        class: usize,
-        pattern: String,
-    },
+    RegexScopePass { class: usize, pattern: String },
     /// The regex scope check failed for at least one witness of the
     /// class — the candidate diff hard-codes something the recorded
     /// corpus did not generalize to.
@@ -280,7 +274,10 @@ impl Critic {
     /// inferred from the diff text — the signal the proposer can use
     /// to verify its own declared tags. Empty when the diff is empty
     /// or whitespace-only.
-    pub fn diff_components(&self, _diff: &str) -> HashSet<crate::auto::rrsi::components::Component> {
+    pub fn diff_components(
+        &self,
+        _diff: &str,
+    ) -> HashSet<crate::auto::rrsi::components::Component> {
         let out = HashSet::new();
         // Domain-pattern → component: pull from `Component::is_structural`.
         // The K_STR signals are the structural-substrate names
@@ -345,8 +342,7 @@ mod tests {
 
     #[test]
     fn domain_pattern_can_be_added_and_triggers() {
-        let critic = Critic::new()
-            .with_domain_pattern(r"grader\.py", "grader path hard-coded");
+        let critic = Critic::new().with_domain_pattern(r"grader\.py", "grader path hard-coded");
         let diff = "+from grader.py import score\n";
         let outcome = critic.review(diff, &[], 0, ".*");
         match outcome {
@@ -380,7 +376,12 @@ mod tests {
         // Use a tregex-friendly pattern; `(?i)` and other PCRE
         // extensions are not in tregex's grammar, so the pattern is
         // plain alternation.
-        let outcome = critic.review("+general professional practice edit", &witnesses, 0, r"fix|test|add");
+        let outcome = critic.review(
+            "+general professional practice edit",
+            &witnesses,
+            0,
+            r"fix|test|add",
+        );
         assert!(matches!(outcome, CriticOutcome::RegexScopePass { .. }));
     }
 
@@ -407,7 +408,10 @@ mod tests {
         // No evidence → B/U, not B. Reused Webfold rule.
         let critic = Critic::new();
         let outcome = critic.review("+edited prompt", &[], 0, ".*");
-        assert!(matches!(outcome, CriticOutcome::RegexScopeInconclusive { .. }));
+        assert!(matches!(
+            outcome,
+            CriticOutcome::RegexScopeInconclusive { .. }
+        ));
     }
 
     #[test]
@@ -416,10 +420,24 @@ mod tests {
         // admissible; Reject, RegexScopeFail, and RegexScopeInconclusive
         // are NOT (Fail beats Inconclusive beats Pass).
         assert!(CriticOutcome::Accept.admissible());
-        assert!(CriticOutcome::RegexScopePass { class: 0, pattern: ".*".into() }.admissible());
+        assert!(CriticOutcome::RegexScopePass {
+            class: 0,
+            pattern: ".*".into()
+        }
+        .admissible());
         assert!(!CriticOutcome::Reject { reasons: vec![] }.admissible());
-        assert!(!CriticOutcome::RegexScopeFail { class: 0, pattern: ".*".into(), reasons: vec![] }.admissible());
-        assert!(!CriticOutcome::RegexScopeInconclusive { class: 0, pattern: ".*".into(), reason: "x".into() }.admissible());
+        assert!(!CriticOutcome::RegexScopeFail {
+            class: 0,
+            pattern: ".*".into(),
+            reasons: vec![]
+        }
+        .admissible());
+        assert!(!CriticOutcome::RegexScopeInconclusive {
+            class: 0,
+            pattern: ".*".into(),
+            reason: "x".into()
+        }
+        .admissible());
     }
 
     #[test]
@@ -427,6 +445,9 @@ mod tests {
         let critic = Critic::new();
         let diff = "+# add a comment about the new retry loop\n";
         let outcome = critic.review(diff, &[], 0, ".*");
-        assert!(matches!(outcome, CriticOutcome::RegexScopeInconclusive { .. }));
+        assert!(matches!(
+            outcome,
+            CriticOutcome::RegexScopeInconclusive { .. }
+        ));
     }
 }

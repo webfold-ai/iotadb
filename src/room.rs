@@ -738,16 +738,52 @@ pub mod core {
                 .set("head", &render_surface(&head.to_term(), Surface::Json))
                 .map_err(RoomError::Io)?;
 
-            save_table(&dir, "drawers", room.drawers.iter().map(|(k, v)| (k.clone(), v)))?;
-            save_table(&dir, "grants", room.grants.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(
+                &dir,
+                "drawers",
+                room.drawers.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
+            save_table(
+                &dir,
+                "grants",
+                room.grants.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
             save_table(&dir, "runs", room.runs.iter().map(|(k, v)| (k.clone(), v)))?;
-            save_table(&dir, "decisions", room.decisions.iter().map(|(k, v)| (k.clone(), v)))?;
-            save_table(&dir, "findings", room.findings.iter().map(|(k, v)| (k.clone(), v)))?;
-            save_table(&dir, "corrections", room.corrections.iter().map(|(k, v)| (k.clone(), v)))?;
-            save_table(&dir, "keychain", room.keychain.iter().map(|(k, v)| (k.clone(), v)))?;
-            save_table(&dir, "crons", room.crons.iter().map(|(k, v)| (k.clone(), v)))?;
-            save_table(&dir, "tools", room.tools.iter().map(|(k, v)| (k.clone(), v)))?;
-            save_table(&dir, "trains", room.trains.iter().map(|(k, v)| (k.clone(), v)))?;
+            save_table(
+                &dir,
+                "decisions",
+                room.decisions.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
+            save_table(
+                &dir,
+                "findings",
+                room.findings.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
+            save_table(
+                &dir,
+                "corrections",
+                room.corrections.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
+            save_table(
+                &dir,
+                "keychain",
+                room.keychain.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
+            save_table(
+                &dir,
+                "crons",
+                room.crons.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
+            save_table(
+                &dir,
+                "tools",
+                room.tools.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
+            save_table(
+                &dir,
+                "trains",
+                room.trains.iter().map(|(k, v)| (k.clone(), v)),
+            )?;
             Ok(())
         }
 
@@ -765,7 +801,12 @@ pub mod core {
         /// Corollary the prune leans on: because the rule is a conjunction
         /// over the whole chain, a subject that fails here fails at *every*
         /// descendant, so a denied room can be skipped as a whole subtree.
-        pub fn check(&self, room_id: &str, subject: &str, capability: &str) -> Result<bool, RoomError> {
+        pub fn check(
+            &self,
+            room_id: &str,
+            subject: &str,
+            capability: &str,
+        ) -> Result<bool, RoomError> {
             if room_id.is_empty() {
                 return Ok(false);
             }
@@ -838,10 +879,9 @@ pub mod core {
                 granted_by: revoked_by.to_string(),
                 revoked: false,
             });
-            let mut grant =
-                room.grants.get(&key).cloned().ok_or_else(|| {
-                    RoomError::NotFound(format!("{subject} {capability} in {room_id}"))
-                })?;
+            let mut grant = room.grants.get(&key).cloned().ok_or_else(|| {
+                RoomError::NotFound(format!("{subject} {capability} in {room_id}"))
+            })?;
             grant.revoked = true;
             room.grants.put(key, grant.clone());
             self.save_room(&room)?;
@@ -1597,7 +1637,8 @@ pub mod core {
         let current: Vec<(String, String)> = current
             .map(|(k, v)| (k, render_surface(&v.to_term(), Surface::Json)))
             .collect();
-        let current_keys: std::collections::HashSet<&String> = current.iter().map(|(k, _)| k).collect();
+        let current_keys: std::collections::HashSet<&String> =
+            current.iter().map(|(k, _)| k).collect();
         for k in existing {
             if !current_keys.contains(&k) {
                 kv.del(&k).map_err(RoomError::Io)?;
@@ -2398,7 +2439,6 @@ pub mod core {
             );
         }
     }
-
 }
 
 pub mod ops {
@@ -2415,7 +2455,9 @@ pub mod ops {
 
     use std::fs;
 
-    use crate::room::core::{Cron, InstalledTool, KeyEntry, RoomError, RoomStore, Run, Train, TrainStatus};
+    use crate::room::core::{
+        Cron, InstalledTool, KeyEntry, RoomError, RoomStore, Run, Train, TrainStatus,
+    };
 
     #[cfg(test)]
     mod tests {

@@ -5,7 +5,9 @@
 //! to read like `serde_json::Value` (`row.get("k").and_then(Value::as_str)`) an equivalent surface
 //! over `SyntaxTerm` so the conversion is mechanical rather than a full rewrite per call site.
 
-use hashtrinity::codec::syntax::{parse_surface, render_surface, Atom, AsTerm, Surface, SyntaxError, SyntaxTerm};
+use hashtrinity::codec::syntax::{
+    parse_surface, render_surface, AsTerm, Atom, Surface, SyntaxError, SyntaxTerm,
+};
 use std::collections::HashMap;
 
 pub type Value = SyntaxTerm;
@@ -91,7 +93,10 @@ pub fn map_to_term<V: AsTerm>(m: &HashMap<String, V>) -> Value {
 
 pub fn map_from_term<V: AsTerm>(term: &Value) -> Result<HashMap<String, V>, SyntaxError> {
     match term {
-        Value::Bu(pairs) => pairs.iter().map(|(k, v)| Ok((k.clone(), V::from_term(v)?))).collect(),
+        Value::Bu(pairs) => pairs
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), V::from_term(v)?)))
+            .collect(),
         Value::Nb => Ok(HashMap::new()),
         _ => Err(SyntaxError::new("expected an object")),
     }
