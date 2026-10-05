@@ -6,6 +6,18 @@
 //! snippet, score` per hit. This is the queryable form of the ~110 lines of
 //! prose memory that agents currently rebuild against.
 //!
+//! ## The index behind it is a tree, not a bag of windows
+//!
+//! The engine is `memoryfold::landscape_tree`: a PageIndex-shaped tree of
+//! corpus → repo → crate → document section, walked top-down by
+//! `memoryfold::doctree`'s beam walk over the same `tree_optimize` cost laws
+//! `room_context_tree` already uses. Node summaries are deterministic — the
+//! first sentence of the section plus the crate's `Cargo.toml` description — so
+//! no LLM call is made anywhere in the request path, and duplicate git
+//! worktrees and untracked scratch are excluded before they can outrank the
+//! real checkout. See `src/landscape_tree.rs` for the rules and the negative
+//! controls that hold them.
+//!
 //! Wire shape follows `citefold`'s stdio MCP server (`src/mcp.rs`); JSON is
 //! rendered through `hashtrinity` via `memoryfold::json_compat`, so this adds no
 //! serde_json dependency.
@@ -19,7 +31,7 @@
 //! opened and nothing is written anywhere.
 
 use memoryfold::json_compat::{jarr, jbool, jobj, jstr, num_to_term, parse_json, to_json, TermExt, Value};
-use memoryfold::landscape::{LandscapeConfig, LandscapeHit, LandscapeIndex};
+use memoryfold::landscape_tree::{RepoTree, TreeConfig, TreeHit};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 
@@ -27,7 +39,12 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "memoryfold-landscape";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The index, built off the request path.
+/// Frontier width for the top-down walk. Wide enough that a strong match two levels
+/// down is not pruned by a sibling, narrow enough that a 400-repo corpus stays a
+/// sub-millisecond score pass.
+const BEAM: usize = 8;
+
+/// The tree, built off the request path.
 ///
 /// Claude Code drops an MCP server that does not answer `initialize` in about
 /// 30 s. Walking `~/projects` takes minutes, so the walk happens on a
@@ -36,7 +53,7 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// query that arrives early either waits briefly for the warm-up or says
 /// `index warming` rather than hanging.
 struct IndexHandle {
-    slot: std::sync::Mutex<Option<std::sync::Arc<LandscapeIndex>>>,
+    slot: std::sync::Mutex<Option<std::sync::Arc<RepoTree>>>,
     cond: std::sync::Condvar,
 }
 
@@ -45,23 +62,23 @@ impl IndexHandle {
         Self { slot: std::sync::Mutex::new(None), cond: std::sync::Condvar::new() }
     }
 
-    fn publish(&self, idx: LandscapeIndex) {
+    fn publish(&self, idx: RepoTree) {
         let arc = std::sync::Arc::new(idx);
-        *self.slot.lock().expect("landscape index slot poisoned") = Some(arc);
+        *self.slot.lock().expect("landscape tree slot poisoned") = Some(arc);
         self.cond.notify_all();
     }
 
-    /// Ready index, or `None` if the warm-up has not finished within
+    /// Ready tree, or `None` if the warm-up has not finished within
     /// `wait_ms`. Never blocks for longer than that.
-    fn get(&self, wait_ms: u64) -> Option<std::sync::Arc<LandscapeIndex>> {
-        let guard = self.slot.lock().expect("landscape index slot poisoned");
+    fn get(&self, wait_ms: u64) -> Option<std::sync::Arc<RepoTree>> {
+        let guard = self.slot.lock().expect("landscape tree slot poisoned");
         if let Some(idx) = guard.as_ref() {
             return Some(idx.clone());
         }
         let (guard, _timed_out) = self
             .cond
             .wait_timeout(guard, std::time::Duration::from_millis(wait_ms))
-            .expect("landscape index condvar poisoned");
+            .expect("landscape tree condvar poisoned");
         guard.as_ref().cloned()
     }
 }
@@ -83,26 +100,26 @@ fn cache_path(root: &std::path::Path) -> std::path::PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "root".to_string());
-    base.join("memoryfold").join(format!("landscape-{slug}.idx"))
+    base.join("memoryfold").join(format!("landscape-tree-{slug}.idxt"))
 }
 
 fn main() {
     let root = std::env::var("LANDSCAPE_ROOT")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| LandscapeConfig::default().root);
+        .unwrap_or_else(|_| TreeConfig::default().root);
     let memory_dir = if std::env::var("LANDSCAPE_NO_MEMORY").as_deref() == Ok("1") {
         None
     } else {
         Some(
             std::env::var("LANDSCAPE_MEMORY")
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(|_| LandscapeConfig::default().memory_dir.unwrap_or_default()),
+                .unwrap_or_else(|_| TreeConfig::default().memory_dir.unwrap_or_default()),
         )
     };
-    let config = LandscapeConfig {
+    let config = TreeConfig {
         root: root.clone(),
         memory_dir,
-        ..LandscapeConfig::default()
+        ..TreeConfig::default()
     };
 
     // Warm-up on a background thread. Started BEFORE the request loop so the
@@ -114,27 +131,30 @@ fn main() {
         let cache = cache_path(&root);
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            if let Some(idx) = LandscapeIndex::load_from(&cache, started.elapsed().as_millis() as u64)
+            if let Some(idx) = RepoTree::load_from(&cache, started.elapsed().as_millis() as u64)
             {
                 eprintln!(
-                    "landscape-mcp: warm from cache {} ({} records, {} files, {:.1} MB) in {} ms",
+                    "landscape-mcp: warm from cache {} ({} nodes, {} repos) in {} ms",
                     cache.display(),
-                    idx.stats().records,
-                    idx.stats().files_read,
-                    idx.stats().corpus_mb(),
+                    idx.stats().nodes,
+                    idx.stats().repos,
                     started.elapsed().as_millis()
                 );
                 handle.publish(idx);
                 return;
             }
-            let idx = LandscapeIndex::build(&config);
+            let idx = RepoTree::build(&config);
             eprintln!(
-                "landscape-mcp: built {} repos, {} files, {} records, {:.1} MB in {} ms",
+                "landscape-mcp: built {} repos, {} crates, {} files, {} nodes, {:.1} MB \
+                 in {} ms (excluded {} worktree copies, {} scratch dirs)",
                 idx.stats().repos,
+                idx.stats().crates,
                 idx.stats().files_read,
-                idx.stats().records,
+                idx.stats().nodes,
                 idx.stats().corpus_mb(),
-                idx.stats().build_ms
+                idx.stats().build_ms,
+                idx.stats().worktrees_excluded,
+                idx.stats().scratch_excluded,
             );
             match idx.save_to(&cache) {
                 Ok(n) => eprintln!("landscape-mcp: cached {} KB to {}", n / 1024, cache.display()),
@@ -268,10 +288,12 @@ fn tool_descriptor() -> Value {
             "description",
             jstr(
                 "Answer \"what already exists for X?\" across every repo on this machine. \
-                 Returns `hits` (places that implement the capability: repo, crate, path, \
-                 line range, snippet, BM25 score) and `notes` (what the prose memory says \
-                 about it). Call this BEFORE building anything that sounds like it already \
-                 has a home.",
+                 Walks a PageIndex tree of corpus → repo → crate → document section \
+                 top-down. Returns `hits` (places that implement the capability: repo, \
+                 crate, path, line range, snippet, the node summary the walk routed on, \
+                 and BM25 score) and `notes` (what the prose memory says about it). \
+                 Duplicate git worktrees and untracked scratch are excluded. Call this \
+                 BEFORE building anything that sounds like it already has a home.",
             ),
         ),
         (
@@ -321,20 +343,23 @@ fn call_result(text: &str, structured: &Value) -> Value {
     ])
 }
 
-fn stats_result(
-    stats: &memoryfold::landscape::LandscapeStats,
-    index: &LandscapeIndex,
-) -> Value {
+fn stats_result(stats: &memoryfold::landscape_tree::TreeStats, index: &RepoTree) -> Value {
     jobj(vec![
         ("status", jstr("ready")),
+        ("shape", jstr("pageindex-tree")),
         ("repos", num_to_term(stats.repos)),
+        ("crates", num_to_term(stats.crates)),
         ("files_read", num_to_term(stats.files_read)),
-        ("records", num_to_term(stats.records)),
+        ("nodes", num_to_term(stats.nodes)),
         ("bytes_read", num_to_term(stats.bytes_read)),
         ("corpus_mb", num_to_term(format!("{:.2}", stats.corpus_mb()))),
         ("build_ms", num_to_term(stats.build_ms)),
         ("skipped_oversize", num_to_term(stats.skipped_oversize)),
         ("memory_files", num_to_term(stats.memory_files)),
+        ("worktrees_excluded", num_to_term(stats.worktrees_excluded)),
+        ("scratch_excluded", num_to_term(stats.scratch_excluded)),
+        ("sections_truncated", num_to_term(stats.sections_truncated)),
+        ("nodes_capped", num_to_term(stats.nodes_capped)),
         ("indexed_repos", num_to_term(index.repos().len())),
     ])
 }
@@ -368,17 +393,32 @@ fn warming_result(args: &Value) -> (String, Value) {
 
 /// Run `landscape_search`. Returns `(text, structured)` — MCP carries the human
 /// text in `content[].text` and the machine payload in `structuredContent`.
-fn call_search(index: &LandscapeIndex, args: &Value) -> (String, Value) {
+fn call_search(index: &RepoTree, args: &Value) -> (String, Value) {
     let query = args.get("query").and_then(TermExt::as_str).unwrap_or("").to_string();
     let k = args.get("k").and_then(TermExt::as_u64).unwrap_or(10).clamp(1, 100) as usize;
-    let hits: Vec<LandscapeHit> = index.search(&query, k);
+    let beam = args
+        .get("beam")
+        .and_then(TermExt::as_u64)
+        .unwrap_or(BEAM as u64)
+        .clamp(1, 64) as usize;
+    let (hits, trace) = index.search_trace(&query, k, beam);
+    // Notes never compete with a repo hit for a slot: what is *said* about a capability
+    // is not itself a place that implements it. One walk, then split by source.
+    let notes: Vec<TreeHit> = hits.iter().filter(|h| h.memory).cloned().collect();
+    let hits: Vec<TreeHit> = hits.into_iter().filter(|h| !h.memory).collect();
     let structured = jobj(vec![
         ("query", jstr(&query)),
         ("k", num_to_term(k)),
         ("count", num_to_term(hits.len())),
+        ("nodes_visited", num_to_term(trace.nodes_visited)),
+        ("nodes_total", num_to_term(trace.nodes_total)),
         (
             "hits",
-            jarr(hits.iter().map(LandscapeHit::to_value).collect()),
+            jarr(hits.iter().map(TreeHit::to_value).collect()),
+        ),
+        (
+            "notes",
+            jarr(notes.iter().map(TreeHit::to_value).collect()),
         ),
     ]);
     let text = if hits.is_empty() {

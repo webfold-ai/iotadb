@@ -18,6 +18,7 @@ pub mod doctree;
 pub mod git_history;
 pub mod json_compat;
 pub mod landscape;
+pub mod landscape_tree;
 pub mod memos;
 pub mod pyramid;
 pub mod qa;

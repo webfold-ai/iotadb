@@ -1138,6 +1138,41 @@ impl DocTree {
         };
     }
 
+    /// Build a tree from an explicit node list — the structural arm of PageIndex, where
+    /// the tree is over *our own* structure (repos, crates, document sections) rather than
+    /// one document's headings.
+    ///
+    /// `nodes` must be in pre-order: a parent always gets a lower id than its children,
+    /// which is what the bottom-up `subtree_pages` sweep in `finalise` requires. `parent`
+    /// and `children` are taken from the caller; `id` is reassigned to the position in
+    /// `nodes` so the two can never disagree. Node 0 is the root and must have
+    /// `parent: None`.
+    ///
+    /// Every non-root node must carry a **non-empty** `summary`: `finalise` only computes
+    /// an extractive summary for a node that arrives empty, and that computation reads
+    /// `section_text`, which is empty for a tree with no `source`. This is the whole point
+    /// of the structural arm — the summaries are computed once, deterministically, by
+    /// whoever owns the structure (see `landscape_tree`), and the walk reads them.
+    ///
+    /// `source` may be empty; `section_text` then returns `""` for every node and BM25 runs
+    /// on title + summary vocabulary alone, which is exactly the node contract PageIndex
+    /// indexes. `page_range` is the node's own span in whatever unit the owner counts in
+    /// (lines for `landscape_tree`), and it is what the cost laws read.
+    #[must_use]
+    pub fn from_structure(source: String, mut nodes: Vec<DocNode>) -> Self {
+        for (id, node) in nodes.iter_mut().enumerate() {
+            node.id = id;
+        }
+        let mut tree = Self {
+            nodes,
+            source,
+            detector: "structure",
+            index: DocIndex::default(),
+        };
+        tree.finalise();
+        tree
+    }
+
     /// The root node (id 0).
     #[must_use]
     pub fn root(&self) -> &DocNode {
