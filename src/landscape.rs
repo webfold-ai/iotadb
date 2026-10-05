@@ -256,8 +256,13 @@ impl<'a> Builder<'a> {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| repo_dir.display().to_string());
         self.stats.repos += 1;
-        let mut crate_stack: Vec<(PathBuf, Option<String>)> = vec![(repo_dir.to_path_buf(), None)];
-        while let Some((dir, inherited)) = crate_stack.pop() {
+        let mut crate_stack: std::collections::VecDeque<(PathBuf, Option<String>)> =
+            std::collections::VecDeque::new();
+        crate_stack.push_back((repo_dir.to_path_buf(), None));
+        // Breadth-first in sorted order. A LIFO stack here silently reverses
+        // the walk, which makes record ids (and therefore any id-ordered
+        // fallback ranking) run backwards through the alphabet.
+        while let Some((dir, inherited)) = crate_stack.pop_front() {
             let rd = match std::fs::read_dir(&dir) {
                 Ok(rd) => rd,
                 Err(_) => continue,
@@ -281,7 +286,7 @@ impl<'a> Builder<'a> {
                         Some(n) => Some(n),
                         None => inherited.clone(),
                     };
-                    crate_stack.push((path, next_crate));
+                    crate_stack.push_back((path, next_crate));
                     continue;
                 }
                 let lower = name.to_ascii_lowercase();
@@ -628,5 +633,78 @@ mod tests {
         let idx = LandscapeIndex::build(&cfg);
         assert!(idx.search("billing", 0).is_empty());
         assert!(idx.search("   ", 5).is_empty());
+    }
+
+    /// NEGATIVE CONTROL. The corpus walks alphabetically, so `zzz-notes` is
+    /// indexed *after* `aaa-notes`, and both records match the query. If
+    /// ranking were removed (insertion order, or no scoring at all) the
+    /// incidental repo would come first and this fails. It is the guard on the
+    /// one thing the tool promises: that the capability-bearing repo is what an
+    /// agent is shown.
+    #[test]
+    fn the_capability_bearing_repo_ranks_first_not_just_first_in() {
+        let t = TempDir::new().unwrap();
+        let mk = |dir: &str, name: &str, body: &str| {
+            let d = t.path().join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(name), body).unwrap();
+        };
+        mk(
+            "aaa-notes",
+            "README.md",
+            "# notes\n\nA short log of unrelated meetings about lunch scheduling, with the occasional usage figure quoted in passing.\n",
+        );
+        mk(
+            "zzz-metering",
+            "README.md",
+            "# metering\n\nUsage metering and billing for metered subscriptions, with quota enforcement.\n",
+        );
+        let cfg = LandscapeConfig {
+            root: t.path().to_path_buf(),
+            memory_dir: None,
+            ..LandscapeConfig::default()
+        };
+        let idx = LandscapeIndex::build(&cfg);
+        let hits = idx.search("usage metering for subscriptions", 2);
+        assert_eq!(
+            hits.len(),
+            2,
+            "both decoy and capability repo must match, or this control proves nothing; got {hits:?}"
+        );
+        assert!(
+            hits.first().map(|h| h.repo.as_str()) == Some("zzz-metering"),
+            "ranking did not put the capability repo first; got {hits:?}"
+        );
+    }
+
+    /// NEGATIVE CONTROL for the skip list: if `SKIP_DIRS` stopped being applied
+    /// the decoy under `target/` would outrank the real capability repo.
+    #[test]
+    fn build_output_never_outranks_source() {
+        let t = TempDir::new().unwrap();
+        let real = t.path().join("real");
+        std::fs::create_dir_all(real.join("src")).unwrap();
+        std::fs::write(
+            real.join("README.md"),
+            "# real\n\nA cedar policy decision engine for authorization.\n",
+        )
+        .unwrap();
+        let decoy = t.path().join("real/target/debug");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(
+            decoy.join("README.md"),
+            "# build output\n\nA cedar policy decision engine for authorization, copied into build output.\n",
+        )
+        .unwrap();
+        let cfg = LandscapeConfig {
+            root: t.path().to_path_buf(),
+            memory_dir: None,
+            ..LandscapeConfig::default()
+        };
+        let idx = LandscapeIndex::build(&cfg);
+        assert!(
+            idx.docs.iter().all(|d| !d.path.contains("/target/")),
+            "build output leaked into the index"
+        );
     }
 }

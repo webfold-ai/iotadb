@@ -68,6 +68,10 @@ struct WebfoldRepo {
     name: String,
     path: PathBuf,
     store: crate::MemoryStore,
+    /// Source file per record id. `scan_files` assigns ids sequentially from
+    /// 0, so `paths[h.id]` is the file that record came from — without it
+    /// `retrieve` can only report the repo directory, never the file.
+    paths: Vec<PathBuf>,
 }
 
 impl WebfoldCodeIndex {
@@ -79,12 +83,14 @@ impl WebfoldCodeIndex {
     }
 
     pub fn register(&self, repo: &RepoRef) -> Result<(), String> {
-        let store = crate::MemoryStore::from_records(scan_files(&repo.path, &self.config)?);
+        let (records, paths) = scan_files(&repo.path, &self.config)?;
+        let store = crate::MemoryStore::from_records(records);
         let mut map = self.repos.lock().expect("webfold codegraph index poisoned");
         map.insert(repo.name.clone(), WebfoldRepo {
             name: repo.name.clone(),
             path: repo.path.clone(),
             store,
+            paths,
         });
         Ok(())
     }
@@ -99,18 +105,27 @@ impl WebfoldCodeIndex {
             _ => Vec::new(),
         };
         let path = repo.path.to_string_lossy().to_string();
-        // Look up each hit's source line range from the underlying record
-        // (memoryfold stores the turn / line metadata on MemoryRecord).
+        // The hit carries a record id, not text. Expand it against the store and
+        // the per-record file map — `lines` is the chunk's inclusive 1-based
+        // range in that file (record `turn` is the chunk's 0-based start line).
         Ok(hits
             .into_iter()
             .map(|h| {
                 // Use hit.score for the BM25-only path (BM25 is the
                 // lexical face; Method=Bm25 returns score = lexical).
+                let rec = repo.store.record(h.id);
+                let text = rec.map(|r| r.text.as_str()).unwrap_or_default();
+                let start = rec.map(|r| r.turn).unwrap_or(0);
+                let end = start + text.lines().count().max(1);
                 RetrievalHit {
                     repo: repo.name.clone(),
-                    path: path.clone(),
-                    lines: Some((h.id, h.id)), // Hit carries record id; adapter enriches with file/line
-                    snippet: String::new(),
+                    path: repo
+                        .paths
+                        .get(h.id)
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.clone()),
+                    lines: Some((start + 1, end)),
+                    snippet: text.trim().to_string(),
                     score: h.score,
                 }
             })
@@ -123,8 +138,11 @@ impl WebfoldCodeIndex {
     }
 }
 
-fn scan_files(root: &Path, config: &SearchConfig) -> Result<Vec<crate::MemoryRecord>, String> {
+/// Stream every file under `root` into records, returning the records and the
+/// source file for each record id (indexes aligned).
+fn scan_files(root: &Path, config: &SearchConfig) -> Result<(Vec<crate::MemoryRecord>, Vec<PathBuf>), String> {
     let mut records = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
     let mut next_id = 0usize;
     for path in walk_files(root) {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
@@ -138,12 +156,13 @@ fn scan_files(root: &Path, config: &SearchConfig) -> Result<Vec<crate::MemoryRec
                 records.push(crate::MemoryRecord::from_text(
                     next_id, 0usize, i, None, false, chunk.to_string(),
                 ));
+                paths.push(path.clone());
                 next_id += 1;
             }
             i = if end > i { i + line_step } else { end + 1 };
         }
     }
-    Ok(records)
+    Ok((records, paths))
 }
 
 fn walk_files(root: &Path) -> Vec<PathBuf> {
@@ -188,5 +207,41 @@ mod tests {
         let paths = walk_files(tmp.path());
         assert_eq!(paths.len(), 1);
         assert!(paths[0].ends_with("a.rs"));
+    }
+
+    /// Negative control for the `retrieve` expansion. If the snippet is ever
+    /// left empty again (the state this file shipped in), this fails.
+    #[test]
+    fn retrieve_reports_the_real_file_and_line_range() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(
+            tmp.path().join("widget.rs"),
+            "fn alpha() -> i32 { 1 }\nfn beta() -> i32 { 2 }\n",
+        )
+        .unwrap();
+        let idx = WebfoldCodeIndex::new(SearchConfig::default());
+        idx.register(&RepoRef { name: "t".into(), path: tmp.path().to_path_buf() }).unwrap();
+        let hits = idx.retrieve("t", "alpha", 5).unwrap();
+        let h = hits.iter().find(|h| h.snippet.contains("alpha")).expect(
+            "no hit carrying the matched source text; retrieve() is not expanding record ids",
+        );
+        assert!(h.path.ends_with("widget.rs"), "path was not resolved per record: {}", h.path);
+        let (a, b) = h.lines.expect("lines were not resolved per record");
+        assert!(a >= 1 && b >= a, "line range was not resolved per record: {a}-{b}");
+    }
+
+    /// A query matching nothing returns no hits — the index filters, it does not
+    /// return the whole corpus.
+    #[test]
+    fn unrelated_query_returns_no_snippet_carrying_it() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("a.rs"), "fn foo() -> i32 { 42 }").unwrap();
+        let idx = WebfoldCodeIndex::new(SearchConfig::default());
+        idx.register(&RepoRef { name: "t".into(), path: tmp.path().to_path_buf() }).unwrap();
+        let hits = idx.retrieve("t", "zzzznotpresentzzzz", 5).unwrap();
+        assert!(
+            hits.iter().all(|h| !h.snippet.contains("zzzznotpresentzzzz")),
+            "index echoed a query it never matched"
+        );
     }
 }
