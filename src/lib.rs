@@ -16,6 +16,7 @@ pub mod checkpoint;
 pub mod codegraph_index;
 pub mod git_history;
 pub mod json_compat;
+pub mod landscape;
 pub mod pyramid;
 pub mod qa;
 pub mod room;
@@ -30,6 +31,14 @@ pub mod usage_rollup;
 // memoryfold is the canonical sink for agent-usage rows emitted by
 // conduit / webfold-mcp-sdk / aim-broker; the quadrant metrics are
 // derived from the audit store's count coordinates.
+//
+// GATED behind the non-default `observability` feature as of 2026-10-05: the
+// module does not compile against the current sangdb — `Lorelake::open` and
+// `Lorelake::put_note` do not exist on that API (notes attach to a version via
+// `Lorelake::annotate`, not to an arbitrary `(schema, key)` pair), and nothing
+// outside `src/audit/` references it. Re-enable by default once the sink is
+// rewritten onto the sangdb note/commit surface. See docs/landscape-census.md.
+#[cfg(feature = "observability")]
 pub mod audit;
 
 // Webfold PageIndex adoption (Slice 1 of swot-pageindex.md):
@@ -156,15 +165,17 @@ impl MemoryRecord {
         raw: impl Into<String>,
     ) -> Self {
         let raw = raw.into();
+        let entities = extract_entities(&raw);
+        let tokens = tokenize(&raw);
         Self {
             id,
             session,
             turn,
             source_id,
             gold,
-            entities: extract_entities(&raw),
+            entities,
             raw_payload: Some(raw),
-            tokens: tokenize(&raw),
+            tokens,
             text: text.into(),
         }
     }

@@ -53,5 +53,11 @@ default = []
 # that ships to ClickHouse via the existing pipeline). With the
 # feature, `flush_to(endpoint, table)` is enabled.
 clickhouse = ["dep:reqwest"]
+# The webfold.agent_usage.v1 audit substrate (`memoryfold::audit`). OFF by
+# default: as of 2026-10-05 `audit::LorelakeAuditSink` targets a sangdb API
+# (`Lorelake::open`, `Lorelake::put_note`) that no longer exists, so enabling it
+# breaks the build for every consumer. Re-enable once the sink is rewritten onto
+# `Lorelake::annotate` / the commit surface. See docs/landscape-census.md.
+observability = []
 
 [dev-dependencies]
