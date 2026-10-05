@@ -21,10 +21,70 @@
 use memoryfold::json_compat::{jarr, jbool, jobj, jstr, num_to_term, parse_json, to_json, TermExt, Value};
 use memoryfold::landscape::{LandscapeConfig, LandscapeHit, LandscapeIndex};
 use std::io::{BufRead, Write};
+use std::sync::Arc;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "memoryfold-landscape";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The index, built off the request path.
+///
+/// Claude Code drops an MCP server that does not answer `initialize` in about
+/// 30 s. Walking `~/projects` takes minutes, so the walk happens on a
+/// background thread started at process launch: `initialize`, `ping` and
+/// `tools/list` are answered from static data the instant they arrive, and a
+/// query that arrives early either waits briefly for the warm-up or says
+/// `index warming` rather than hanging.
+struct IndexHandle {
+    slot: std::sync::Mutex<Option<std::sync::Arc<LandscapeIndex>>>,
+    cond: std::sync::Condvar,
+}
+
+impl IndexHandle {
+    fn new() -> Self {
+        Self { slot: std::sync::Mutex::new(None), cond: std::sync::Condvar::new() }
+    }
+
+    fn publish(&self, idx: LandscapeIndex) {
+        let arc = std::sync::Arc::new(idx);
+        *self.slot.lock().expect("landscape index slot poisoned") = Some(arc);
+        self.cond.notify_all();
+    }
+
+    /// Ready index, or `None` if the warm-up has not finished within
+    /// `wait_ms`. Never blocks for longer than that.
+    fn get(&self, wait_ms: u64) -> Option<std::sync::Arc<LandscapeIndex>> {
+        let guard = self.slot.lock().expect("landscape index slot poisoned");
+        if let Some(idx) = guard.as_ref() {
+            return Some(idx.clone());
+        }
+        let (guard, _timed_out) = self
+            .cond
+            .wait_timeout(guard, std::time::Duration::from_millis(wait_ms))
+            .expect("landscape index condvar poisoned");
+        guard.as_ref().cloned()
+    }
+}
+
+fn cache_path(root: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(p) = std::env::var("LANDSCAPE_CACHE") {
+        if !p.is_empty() {
+            return std::path::PathBuf::from(p);
+        }
+    }
+    if std::env::var("LANDSCAPE_NO_CACHE").as_deref() == Ok("1") {
+        return std::path::PathBuf::from("/dev/null/nope");
+    }
+    // XDG cache, named after the corpus root so two roots do not collide.
+    let base = std::env::var("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("/home/user/.cache"));
+    let slug = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "root".to_string());
+    base.join("memoryfold").join(format!("landscape-{slug}.idx"))
+}
 
 fn main() {
     let root = std::env::var("LANDSCAPE_ROOT")
@@ -40,17 +100,56 @@ fn main() {
         )
     };
     let config = LandscapeConfig {
-        root,
+        root: root.clone(),
         memory_dir,
         ..LandscapeConfig::default()
     };
 
-    let index = LandscapeIndex::build(&config);
-    let stats = index.stats().clone();
-    eprintln!(
-        "landscape-mcp: {} repos, {} files, {} records, {} bytes read",
-        stats.repos, stats.files_read, stats.records, stats.bytes_read
-    );
+    // Warm-up on a background thread. Started BEFORE the request loop so the
+    // cache load and, failing that, the walk overlap the handshake.
+    let handle = Arc::new(IndexHandle::new());
+    {
+        let handle = handle.clone();
+        let config = config.clone();
+        let cache = cache_path(&root);
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            if let Some(idx) = LandscapeIndex::load_from(&cache, started.elapsed().as_millis() as u64)
+            {
+                eprintln!(
+                    "landscape-mcp: warm from cache {} ({} records, {} files, {:.1} MB) in {} ms",
+                    cache.display(),
+                    idx.stats().records,
+                    idx.stats().files_read,
+                    idx.stats().corpus_mb(),
+                    started.elapsed().as_millis()
+                );
+                handle.publish(idx);
+                return;
+            }
+            let idx = LandscapeIndex::build(&config);
+            eprintln!(
+                "landscape-mcp: built {} repos, {} files, {} records, {:.1} MB in {} ms",
+                idx.stats().repos,
+                idx.stats().files_read,
+                idx.stats().records,
+                idx.stats().corpus_mb(),
+                idx.stats().build_ms
+            );
+            match idx.save_to(&cache) {
+                Ok(n) => eprintln!("landscape-mcp: cached {} KB to {}", n / 1024, cache.display()),
+                Err(e) => eprintln!("landscape-mcp: cache write failed: {e}"),
+            }
+            handle.publish(idx);
+        });
+    }
+
+    // How long a query may wait for a cold index before answering
+    // "index warming". Claude's own budget is ~30 s, so stay well under it.
+    let warm_wait_ms: u64 = std::env::var("LANDSCAPE_WARM_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20_000);
 
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
@@ -93,10 +192,25 @@ fn main() {
                 let args = params.get("arguments").cloned().unwrap_or(Value::Nb);
                 match name {
                     "landscape_search" => {
-                        let (text, structured) = call_search(&index, &args);
+                        let (text, structured) = match handle.get(warm_wait_ms) {
+                            Some(idx) => call_search(&idx, &args),
+                            None => warming_result(&args),
+                        };
                         ok(id, call_result(&text, &structured))
                     }
-                    "landscape_stats" => ok(id, stats_result(&stats, &index)),
+                    "landscape_stats" => match handle.get(0) {
+                        Some(idx) => {
+                            let s = idx.stats().clone();
+                            ok(id, stats_result(&s, &idx))
+                        }
+                        None => ok(
+                            id,
+                            jobj(vec![
+                                ("status", jstr("warming")),
+                                ("corpus_root", jstr(config.root.display().to_string())),
+                            ]),
+                        ),
+                    },
                     other => err(id, -32601, format!("unknown tool: {other}")),
                 }
             }
@@ -212,14 +326,44 @@ fn stats_result(
     index: &LandscapeIndex,
 ) -> Value {
     jobj(vec![
+        ("status", jstr("ready")),
         ("repos", num_to_term(stats.repos)),
         ("files_read", num_to_term(stats.files_read)),
         ("records", num_to_term(stats.records)),
         ("bytes_read", num_to_term(stats.bytes_read)),
+        ("corpus_mb", num_to_term(format!("{:.2}", stats.corpus_mb()))),
+        ("build_ms", num_to_term(stats.build_ms)),
         ("skipped_oversize", num_to_term(stats.skipped_oversize)),
         ("memory_files", num_to_term(stats.memory_files)),
         ("indexed_repos", num_to_term(index.repos().len())),
     ])
+}
+
+/// The answer to a query that arrives before the index is warm. Says so plainly
+/// instead of hanging — a silent 60 s stall reads to an MCP client as a dead
+/// server, which is how this whole failure started.
+fn warming_result(args: &Value) -> (String, Value) {
+    let query = args.get("query").and_then(TermExt::as_str).unwrap_or("").to_string();
+    let k = args.get("k").and_then(TermExt::as_u64).unwrap_or(10).clamp(1, 100) as usize;
+    let structured = jobj(vec![
+        ("query", jstr(&query)),
+        ("k", num_to_term(k)),
+        ("count", num_to_term(0)),
+        ("status", jstr("index warming")),
+        (
+            "hint",
+            jstr("the cross-repo index is still being built; retry this call in a few seconds"),
+        ),
+        ("hits", jarr(vec![])),
+        ("notes", jarr(vec![])),
+    ]);
+    (
+        format!(
+            "index warming: the cross-repo index is still being built, so there are no results yet \
+             for \"{query}\". Retry this call in a few seconds; a warm query takes under a second."
+        ),
+        structured,
+    )
 }
 
 /// Run `landscape_search`. Returns `(text, structured)` — MCP carries the human

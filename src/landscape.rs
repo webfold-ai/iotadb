@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 pub const SKIP_DIRS: &[&str] = &[
     "target",
     "node_modules",
+    ".fastembed_cache",
     ".venv",
     "venv",
     "__pycache__",
@@ -46,6 +47,15 @@ pub const SKIP_DIRS: &[&str] = &[
     ".cache",
     "vendor",
 ];
+
+/// File extensions never indexed. `*.ndjson` is a corpus dump or a chat
+/// export, not a description of what a repo is for.
+pub const SKIP_EXTS: &[&str] = &["ndjson", "jsonl", "bin", "parquet", "arrow"];
+
+/// Directories worth descending into below a repo root, in addition to any
+/// directory that is itself a crate (holds a `Cargo.toml`) or sits directly
+/// under the repo root. This is what keeps the walk off data trees.
+pub const DESCEND_NAMES: &[&str] = &["docs", "doc", "crates", "members", "packages"];
 
 /// The descriptive file names indexed per crate / repo, matched case-insensitively.
 pub const DOC_NAMES: &[&str] = &["readme.md", "agents.md", "claude.md", "index.md"];
@@ -62,6 +72,8 @@ pub struct LandscapeConfig {
     pub memory_dir: Option<PathBuf>,
     /// Files larger than this are skipped (build logs, vendored blobs).
     pub max_file_bytes: u64,
+    /// Hard depth limit below a repo root. 1 = repo root only.
+    pub max_depth: usize,
     /// Lines per indexed record. Small windows keep capability descriptions
     /// from being diluted by a long README.
     pub chunk_lines: usize,
@@ -72,7 +84,8 @@ impl Default for LandscapeConfig {
         Self {
             root: PathBuf::from("/home/user/projects"),
             memory_dir: Some(PathBuf::from(DEFAULT_MEMORY_DIR)),
-            max_file_bytes: 256 * 1024,
+            max_file_bytes: 512 * 1024,
+            max_depth: 3,
             chunk_lines: 30,
         }
     }
@@ -140,6 +153,16 @@ pub struct LandscapeStats {
     pub bytes_read: u64,
     pub skipped_oversize: usize,
     pub memory_files: usize,
+    /// Wall-clock milliseconds the build took.
+    pub build_ms: u64,
+}
+
+impl LandscapeStats {
+    /// Corpus size in megabytes of source text actually read.
+    #[must_use]
+    pub fn corpus_mb(&self) -> f64 {
+        self.bytes_read as f64 / (1024.0 * 1024.0)
+    }
 }
 
 /// The cross-repo capability index.
@@ -153,6 +176,7 @@ impl LandscapeIndex {
     /// Walk the corpus and build the index. Streaming: one file open at a time.
     #[must_use]
     pub fn build(config: &LandscapeConfig) -> Self {
+        let started = std::time::Instant::now();
         let mut builder = Builder::new(config);
         if config.root.is_dir() {
             let mut entries: Vec<PathBuf> = Vec::new();
@@ -171,7 +195,9 @@ impl LandscapeIndex {
         if let Some(mem) = &config.memory_dir {
             builder.ingest_memory(mem);
         }
-        builder.finish()
+        let mut index = builder.finish();
+        index.stats.build_ms = started.elapsed().as_millis() as u64;
+        index
     }
 
     /// Top-`k` **repo** hits for `query` — the places on this machine that
@@ -289,13 +315,24 @@ impl LandscapeIndex {
     }
 }
 
+/// Should the walk descend into `dir` (named `name`) at `depth` below a repo
+/// root? Direct children of the repo root, named docs/crate trees, and anything
+/// that is itself a crate.
+fn should_descend(name: &str, dir: &Path, depth: usize) -> bool {
+    if is_skipped(name) {
+        return false;
+    }
+    if depth == 0 {
+        return true;
+    }
+    DESCEND_NAMES.contains(&name.to_ascii_lowercase().as_str()) || dir.join("Cargo.toml").is_file()
+}
+
+/// Hidden and underscore-prefixed directories are scratch or derived on this
+/// corpus, never homes, so they are rejected by shape rather than by an
+/// ever-growing denylist.
 fn is_skipped(name: &str) -> bool {
-    SKIP_DIRS.iter().any(|s| *s == name)
-        // Hidden and underscore-prefixed directories are scratch or derived on
-        // this corpus, never homes. Skipping them by shape rather than by an
-        // ever-growing denylist is the general rule.
-        || name.starts_with('.')
-        || name.starts_with('_')
+    SKIP_DIRS.contains(&name) || name.starts_with('.') || name.starts_with('_')
 }
 
 struct Builder<'a> {
@@ -327,13 +364,13 @@ impl<'a> Builder<'a> {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| repo_dir.display().to_string());
         self.stats.repos += 1;
-        let mut crate_stack: std::collections::VecDeque<(PathBuf, Option<String>)> =
+        let mut crate_stack: std::collections::VecDeque<(PathBuf, Option<String>, usize)> =
             std::collections::VecDeque::new();
-        crate_stack.push_back((repo_dir.to_path_buf(), None));
+        crate_stack.push_back((repo_dir.to_path_buf(), None, 0));
         // Breadth-first in sorted order. A LIFO stack here silently reverses
         // the walk, which makes record ids (and therefore any id-ordered
         // fallback ranking) run backwards through the alphabet.
-        while let Some((dir, inherited)) = crate_stack.pop_front() {
+        while let Some((dir, inherited, depth)) = crate_stack.pop_front() {
             let rd = match std::fs::read_dir(&dir) {
                 Ok(rd) => rd,
                 Err(_) => continue,
@@ -350,14 +387,22 @@ impl<'a> Builder<'a> {
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
                 if path.is_dir() {
-                    if is_skipped(&name) || name.starts_with(".worktree") {
+                    // The prune. A directory below a repo root is descended
+                    // into only when it is a crate (has its own Cargo.toml), a
+                    // named docs/crates tree, or directly under the repo root --
+                    // and never past `max_depth`. Everything else (data dirs,
+                    // test fixtures, generated output) is left alone.
+                    if depth >= self.config.max_depth || !should_descend(&name, &path, depth) {
                         continue;
                     }
                     let next_crate = match self.read_crate_name(&path) {
                         Some(n) => Some(n),
                         None => inherited.clone(),
                     };
-                    crate_stack.push_back((path, next_crate));
+                    crate_stack.push_back((path, next_crate, depth + 1));
+                    continue;
+                }
+                if SKIP_EXTS.contains(&path.extension().and_then(|e| e.to_str()).unwrap_or("")) {
                     continue;
                 }
                 let lower = name.to_ascii_lowercase();
@@ -484,6 +529,177 @@ impl<'a> Builder<'a> {
             stats: self.stats.clone(),
         }
     }
+}
+
+// ── persistence ─────────────────────────────────────────────────────────────
+// The index is derived data: the corpus on disk is the source of truth and
+// this file is a rebuild shortcut. It stores the *documents*, not the
+// postings, so a reload re-runs only the store build (seconds) and never the
+// filesystem walk (tens of seconds). Format is length-prefixed and versioned;
+// a version or magic mismatch is a cache miss, never an error.
+
+const CACHE_MAGIC: &[u8; 8] = b"MFLSIDX1";
+
+#[derive(Clone, Debug)]
+pub struct LandscapeRecord {
+    pub repo: String,
+    pub krate: Option<String>,
+    pub path: String,
+    pub lines: (usize, usize),
+    pub memory: bool,
+    pub text: String,
+}
+
+impl LandscapeIndex {
+    /// Documents in the index, in record-id order. This is what gets cached.
+    #[must_use]
+    pub fn records(&self) -> Vec<LandscapeRecord> {
+        self.docs
+            .iter()
+            .map(|d| LandscapeRecord {
+                repo: d.repo.clone(),
+                krate: d.krate.clone(),
+                path: d.path.clone(),
+                lines: d.lines,
+                memory: d.memory,
+                text: self.store.record(d.id).map(|r| r.text.clone()).unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// Rebuild an index from cached documents — no filesystem walk.
+    #[must_use]
+    pub fn from_records(records: &[LandscapeRecord], build_ms: u64) -> Self {
+        let mut mem = Vec::with_capacity(records.len());
+        let mut docs = Vec::with_capacity(records.len());
+        let mut bytes_read = 0u64;
+        let mut files: Vec<String> = Vec::new();
+        for (id, r) in records.iter().enumerate() {
+            bytes_read += r.text.len() as u64;
+            if !r.memory && !files.contains(&r.path) {
+                files.push(r.path.clone());
+            }
+            mem.push(crate::MemoryRecord::from_text(
+                id, 0, r.lines.0, None, false, r.text.clone(),
+            ));
+            docs.push(LandscapeDoc {
+                id,
+                repo: r.repo.clone(),
+                krate: r.krate.clone(),
+                path: r.path.clone(),
+                lines: r.lines,
+                memory: r.memory,
+            });
+        }
+        let mut repos: Vec<String> = docs.iter().map(|d| d.repo.clone()).collect();
+        repos.sort();
+        repos.dedup();
+        let stats = LandscapeStats {
+            repos: repos.len(),
+            files_read: files.len(),
+            records: records.len(),
+            bytes_read,
+            skipped_oversize: 0,
+            memory_files: records.iter().filter(|r| r.memory).count(),
+            build_ms,
+        };
+        LandscapeIndex {
+            store: crate::MemoryStore::from_records(mem),
+            docs,
+            stats,
+        }
+    }
+
+    /// Serialize to a cache file. Returns the byte count written.
+    pub fn save_to(&self, path: &Path) -> std::io::Result<u64> {
+        let mut out: Vec<u8> = Vec::new();
+        out.extend_from_slice(CACHE_MAGIC);
+        put_u64(&mut out, self.records().len() as u64);
+        for r in self.records() {
+            put_str(&mut out, Some(&r.repo));
+            put_str(&mut out, r.krate.as_deref());
+            put_str(&mut out, Some(&r.path));
+            put_u64(&mut out, r.lines.0 as u64);
+            put_u64(&mut out, r.lines.1 as u64);
+            out.push(u8::from(r.memory));
+            put_str(&mut out, Some(&r.text));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Write-then-rename: a half-written cache must never be readable as a
+        // valid one.
+        let tmp = path.with_extension(format!(
+            "tmp{}",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, &out)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(out.len() as u64)
+    }
+
+    /// Load from a cache file. `Ok(None)` on any mismatch or truncation.
+    #[must_use]
+    pub fn load_from(path: &Path, build_ms: u64) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        if bytes.len() < 16 || &bytes[..8] != CACHE_MAGIC {
+            return None;
+        }
+        let mut cur = 8usize;
+        let n = get_u64(&bytes, &mut cur)? as usize;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            let repo = get_str(&bytes, &mut cur)?;
+            let krate = get_str(&bytes, &mut cur)?;
+            let path_s = get_str(&bytes, &mut cur)?;
+            let a = get_u64(&bytes, &mut cur)? as usize;
+            let b = get_u64(&bytes, &mut cur)? as usize;
+            let memory = *bytes.get(cur)? == 1;
+            cur += 1;
+            let text = get_str(&bytes, &mut cur)?;
+            out.push(LandscapeRecord {
+                repo: repo?,
+                krate,
+                path: path_s?,
+                lines: (a, b),
+                memory,
+                text: text?,
+            });
+        }
+        Some(LandscapeIndex::from_records(&out, build_ms))
+    }
+}
+
+fn put_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn put_str(out: &mut Vec<u8>, v: Option<&str>) {
+    match v {
+        None => out.extend_from_slice(&(-1i64).to_le_bytes()),
+        Some(s) => {
+            out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        }
+    }
+}
+
+fn get_u64(bytes: &[u8], cur: &mut usize) -> Option<u64> {
+    let end = cur.checked_add(8)?;
+    let a: [u8; 8] = bytes.get(*cur..end)?.try_into().ok()?;
+    *cur = end;
+    Some(u64::from_le_bytes(a))
+}
+
+fn get_str(bytes: &[u8], cur: &mut usize) -> Option<Option<String>> {
+    let len = get_u64(bytes, cur)? as i64;
+    if len < 0 {
+        return Some(None);
+    }
+    let end = cur.checked_add(len as usize)?;
+    let s = std::str::from_utf8(bytes.get(*cur..end)?).ok()?.to_string();
+    *cur = end;
+    Some(Some(s))
 }
 
 /// Extract `field = "value"` from the `[package]` table of a Cargo manifest.
@@ -692,6 +908,77 @@ mod tests {
         };
         let idx = LandscapeIndex::build(&cfg);
         assert_eq!(idx.stats().skipped_oversize, 1);
+    }
+
+    /// The cache is the difference between a 60 s cold start and a warm one.
+    /// Round-trip must reproduce the ranking exactly, and a corrupt cache must
+    /// be a miss rather than a panic.
+    #[test]
+    fn cache_round_trip_reproduces_the_ranking() {
+        let t = corpus();
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join("landscape.idx");
+        let cfg = LandscapeConfig {
+            root: t.path().to_path_buf(),
+            memory_dir: None,
+            ..LandscapeConfig::default()
+        };
+        let built = LandscapeIndex::build(&cfg);
+        let n = built.save_to(&cache).expect("save");
+        assert!(n > 0);
+        let loaded = LandscapeIndex::load_from(&cache, 0).expect("cache miss on a fresh write");
+        let q = "usage metering subscriptions";
+        assert_eq!(
+            built.search(q, 3).iter().map(|h| h.path.clone()).collect::<Vec<_>>(),
+            loaded.search(q, 3).iter().map(|h| h.path.clone()).collect::<Vec<_>>(),
+            "a warm index ranked differently from the cold one"
+        );
+        assert_eq!(loaded.stats().records, built.stats().records);
+        assert_eq!(loaded.stats().files_read, built.stats().files_read);
+    }
+
+    #[test]
+    fn a_corrupt_cache_is_a_miss_not_a_panic() {
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join("bad.idx");
+        std::fs::write(&cache, b"not an index at all").unwrap();
+        assert!(LandscapeIndex::load_from(&cache, 0).is_none());
+        assert!(LandscapeIndex::load_from(&dir.path().join("absent.idx"), 0).is_none());
+    }
+
+    /// The prune, asserted rather than assumed: no `target`, no
+    /// `.fastembed_cache`, no `*.ndjson`, and nothing deeper than `max_depth`.
+    #[test]
+    fn the_walk_prunes_the_things_that_made_it_slow() {
+        let t = TempDir::new().unwrap();
+        let repo = t.path().join("acme");
+        std::fs::create_dir_all(repo.join("target/debug")).unwrap();
+        std::fs::create_dir_all(t.path().join(".fastembed_cache/models")).unwrap();
+        std::fs::create_dir_all(repo.join("data/nested/deep")).unwrap();
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        std::fs::write(repo.join("README.md"), "# acme\n\nA capability.\n").unwrap();
+        std::fs::write(repo.join("target/README.md"), "# build\n\nA capability.\n").unwrap();
+        std::fs::write(t.path().join(".fastembed_cache/models/README.md"), "# cache\n\nA capability.\n").unwrap();
+        std::fs::write(repo.join("corpus.ndjson"), "{\"a\":1}\n").unwrap();
+        std::fs::write(repo.join("data/nested/deep/AGENTS.md"), "# data\n\nA capability.\n").unwrap();
+        std::fs::write(repo.join("docs/AGENTS.md"), "# docs\n\nA capability.\n").unwrap();
+
+        let cfg = LandscapeConfig {
+            root: t.path().to_path_buf(),
+            memory_dir: None,
+            max_depth: 2,
+            ..LandscapeConfig::default()
+        };
+        let idx = LandscapeIndex::build(&cfg);
+        let paths: Vec<&str> = idx.docs.iter().map(|d| d.path.as_str()).collect();
+        assert!(!paths.iter().any(|p| p.contains("/target/")), "target was indexed");
+        assert!(!paths.iter().any(|p| p.contains("fastembed")), "fastembed cache was indexed");
+        assert!(!paths.iter().any(|p| p.ends_with(".ndjson")), "ndjson was indexed");
+        assert!(
+            !paths.iter().any(|p| p.contains("/data/")),
+            "a non-docs, non-crate tree was descended into"
+        );
+        assert!(paths.iter().any(|p| p.ends_with("docs/AGENTS.md")), "docs tree was pruned");
     }
 
     #[test]
