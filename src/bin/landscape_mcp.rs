@@ -154,8 +154,10 @@ fn tool_descriptor() -> Value {
             "description",
             jstr(
                 "Answer \"what already exists for X?\" across every repo on this machine. \
-                 Returns ranked hits with repo, crate, path, line range, snippet and BM25 score. \
-                 Call this BEFORE building anything that sounds like it already has a home.",
+                 Returns `hits` (places that implement the capability: repo, crate, path, \
+                 line range, snippet, BM25 score) and `notes` (what the prose memory says \
+                 about it). Call this BEFORE building anything that sounds like it already \
+                 has a home.",
             ),
         ),
         (

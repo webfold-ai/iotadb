@@ -29,18 +29,17 @@ use crate::Methodology;
 use std::path::{Path, PathBuf};
 
 /// Directories never descended into — build output, vendored deps, VCS and
-/// scratch trees.
+/// scratch trees. Anything whose name begins with `.` or `_` is skipped as well
+/// (see [`is_skipped`]): on this corpus those are derived trees
+/// (`.agent-work`, `_subsume`, `_ebpf_subsume`), not homes.
 pub const SKIP_DIRS: &[&str] = &[
     "target",
     "node_modules",
-    ".git",
-    ".jj",
     ".venv",
     "venv",
     "__pycache__",
     ".mypy_cache",
     ".pytest_cache",
-    ".cargo",
     ".next",
     "dist",
     "build",
@@ -109,6 +108,28 @@ pub struct LandscapeHit {
     /// correct for *ranking* but reads oddly as a bare number. Rank, don't
     /// threshold.
     pub score: f32,
+    /// Which corpus this hit came from. `Repo` hits name a place that
+    /// implements the capability; `Memory` hits are prose commentary about it.
+    /// The two are returned in separate lists and never compete for a slot:
+    /// commentary about a capability is not itself an answer to "what already
+    /// exists for X?".
+    pub source: LandscapeSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LandscapeSource {
+    Repo,
+    Memory,
+}
+
+impl LandscapeSource {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Repo => "repo",
+            Self::Memory => "memory",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -153,13 +174,32 @@ impl LandscapeIndex {
         builder.finish()
     }
 
-    /// Top-`k` capability hits for `query`.
+    /// Top-`k` **repo** hits for `query` — the places on this machine that
+    /// implement the capability.
     ///
     /// The candidate pool comes from the store's existing BM25 face; ranking
     /// uses the lexical coordinate so that a hit's score is the BM25 score the
     /// baseline is being compared against. No new scorer is introduced.
+    /// Memory-corpus records are excluded here — see [`Self::search_notes`].
     #[must_use]
     pub fn search(&self, query: &str, k: usize) -> Vec<LandscapeHit> {
+        self.search_source(query, k, LandscapeSource::Repo)
+    }
+
+    /// Top-`k` hits from the prose memory corpus — what is *said* about the
+    /// capability. Returned separately so it can inform an agent without
+    /// occupying a repo slot.
+    #[must_use]
+    pub fn search_notes(&self, query: &str, k: usize) -> Vec<LandscapeHit> {
+        self.search_source(query, k, LandscapeSource::Memory)
+    }
+
+    fn search_source(
+        &self,
+        query: &str,
+        k: usize,
+        source: LandscapeSource,
+    ) -> Vec<LandscapeHit> {
         if k == 0 || query.trim().is_empty() {
             return Vec::new();
         }
@@ -177,25 +217,51 @@ impl LandscapeIndex {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
         });
-        hits.truncate(k);
-        hits.into_iter()
-            .filter_map(|h| {
-                let doc = self.docs.get(h.id)?;
-                let snippet = self
-                    .store
-                    .record(h.id)
-                    .map(|r| r.text.trim().to_string())
-                    .unwrap_or_default();
-                Some(LandscapeHit {
-                    repo: doc.repo.clone(),
-                    krate: doc.krate.clone(),
-                    path: doc.path.clone(),
-                    lines: doc.lines,
-                    snippet,
-                    score: h.lexical,
-                })
-            })
-            .collect()
+        // Over-fetch, then keep `k` of the requested source. The pool is a
+        // single BM25 ranking over both corpora, so a source that is
+        // outnumbered in the pool would otherwise starve.
+        let wanted = pool;
+        hits.truncate(wanted);
+        let mut out = Vec::new();
+        let mut seen_files: Vec<String> = Vec::new();
+        for h in hits {
+            let Some(doc) = self.docs.get(h.id) else { continue };
+            let this = if doc.memory {
+                LandscapeSource::Memory
+            } else {
+                LandscapeSource::Repo
+            };
+            if this != source {
+                continue;
+            }
+            // One window per FILE: the question is which file says this, and
+            // three chunks of one README is not three answers. Keying on the
+            // file rather than the repo keeps a crate manifest and the repo
+            // README as two distinct answers.
+            let key = doc.path.clone();
+            if seen_files.contains(&key) {
+                continue;
+            }
+            seen_files.push(key);
+            let snippet = self
+                .store
+                .record(h.id)
+                .map(|r| r.text.trim().to_string())
+                .unwrap_or_default();
+            out.push(LandscapeHit {
+                repo: doc.repo.clone(),
+                krate: doc.krate.clone(),
+                path: doc.path.clone(),
+                lines: doc.lines,
+                snippet,
+                score: h.lexical,
+                source: this,
+            });
+            if out.len() >= k {
+                break;
+            }
+        }
+        out
     }
 
     #[must_use]
@@ -225,6 +291,11 @@ impl LandscapeIndex {
 
 fn is_skipped(name: &str) -> bool {
     SKIP_DIRS.iter().any(|s| *s == name)
+        // Hidden and underscore-prefixed directories are scratch or derived on
+        // this corpus, never homes. Skipping them by shape rather than by an
+        // ever-growing denylist is the general rule.
+        || name.starts_with('.')
+        || name.starts_with('_')
 }
 
 struct Builder<'a> {
@@ -474,6 +545,7 @@ impl LandscapeHit {
             ("lines_end", num_to_term(self.lines.1)),
             ("snippet", jstr(&self.snippet)),
             ("score", num_to_term(self.score)),
+            ("source", jstr(self.source.as_str())),
         ])
     }
 }
@@ -553,10 +625,17 @@ mod tests {
             ..LandscapeConfig::default()
         };
         let idx = LandscapeIndex::build(&cfg);
-        let hits = idx.search("already does usage metering", 5);
+        let notes = idx.search_notes("already does usage metering", 5);
         assert!(
-            hits.iter().any(|h| h.repo == "memory"),
-            "expected a memory note hit, got {hits:?}"
+            notes.iter().any(|h| h.repo == "memory"),
+            "expected a memory note hit, got {notes:?}"
+        );
+        // A note about a capability must never occupy a repo slot.
+        assert!(
+            idx.search("already does usage metering", 5)
+                .iter()
+                .all(|h| h.repo != "memory"),
+            "a memory note leaked into the repo hit list"
         );
     }
 
@@ -595,6 +674,7 @@ mod tests {
         assert!(h.lines.0 >= 1 && h.lines.1 >= h.lines.0);
         assert!(!h.snippet.trim().is_empty());
         assert_ne!(h.score, 0.0, "the top hit must carry a BM25 score");
+        assert_eq!(h.source, LandscapeSource::Repo);
         let v = h.to_value();
         assert!(v.get("repo").is_some() && v.get("score").is_some());
     }
@@ -675,6 +755,52 @@ mod tests {
             hits.first().map(|h| h.repo.as_str()) == Some("zzz-metering"),
             "ranking did not put the capability repo first; got {hits:?}"
         );
+    }
+
+    /// NEGATIVE CONTROL for the skip list. If `is_skipped` stopped rejecting
+    /// hidden / underscore-prefixed / `target` directories, these decoys would
+    /// enter the corpus and start winning top-3 slots.
+    #[test]
+    fn derived_and_scratch_directories_are_never_indexed() {
+        let t = TempDir::new().unwrap();
+        let real = t.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(
+            real.join("README.md"),
+            "# real\n\nA cedar policy decision engine for authorization.\n",
+        )
+        .unwrap();
+        let decoys = [
+            "real/target",
+            ".agent-work",
+            "_subsume",
+            "_ebpf_subsume",
+            "real/.hidden",
+            "real/_generated",
+            "real/node_modules",
+        ];
+        for d in &decoys {
+            let dir = t.path().join(d);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("README.md"),
+                "# decoy\n\nA cedar policy decision engine for authorization.\n",
+            )
+            .unwrap();
+        }
+        let cfg = LandscapeConfig {
+            root: t.path().to_path_buf(),
+            memory_dir: None,
+            ..LandscapeConfig::default()
+        };
+        let idx = LandscapeIndex::build(&cfg);
+        for d in &decoys {
+            assert!(
+                !idx.docs.iter().any(|doc| doc.path.contains(d)),
+                "{d} leaked into the index"
+            );
+        }
+        assert!(idx.repos().contains(&"real".to_string()), "the real repo was skipped too");
     }
 
     /// NEGATIVE CONTROL for the skip list: if `SKIP_DIRS` stopped being applied
