@@ -2119,9 +2119,18 @@ The beta body.
             crate::tree_optimize::expand_decision(&tree.walk_cost(buttons, 1), 1),
             crate::tree_optimize::Decision::TriggerBelowThreshold
         );
+        // The merge law is the other half of the walk: a leaf costs exactly what it is
+        // worth, so it merges; an internal node whose subtree costs more to walk than to
+        // read does not. This asserted `== false || true`, which is a tautology — it was
+        // a comment wearing a test's clothes, and it let clippy's logic-bug lint (rightly)
+        // fail the crate. It now asserts both branches, so a regression in either shows up.
         assert!(
-            crate::tree_optimize::should_merge(&tree.walk_cost(pairing, 1), 1) == false || true,
-            "merge decision is evaluated per node during the walk"
+            crate::tree_optimize::should_merge(&tree.walk_cost(buttons, 1), 1),
+            "a one-page leaf is not worth a routing step"
+        );
+        assert!(
+            !crate::tree_optimize::should_merge(&tree.walk_cost(pairing, 1), 1),
+            "a multi-page internal node is cheaper to descend into than to read whole"
         );
 
         // The walk reports collapsed hits separately from descended ones.

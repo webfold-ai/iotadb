@@ -477,7 +477,7 @@ impl TreeHit {
             (
                 "structure",
                 crate::json_compat::jarr(
-                    self.structure.iter().map(|s| jstr(s)).collect::<Vec<_>>(),
+                    self.structure.iter().map(jstr).collect::<Vec<_>>(),
                 ),
             ),
             ("score", num_to_term(self.score)),
@@ -485,8 +485,6 @@ impl TreeHit {
         ])
     }
 }
-
-fn jopt_str_removed() {}
 
 // ── the builder ─────────────────────────────────────────────────────────────────────────────────
 
@@ -917,6 +915,7 @@ impl<'a> Builder<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)] // each variant is named for what it removes; the doc adds nothing
 enum Exclusion {
     Worktree,
     Scratch,

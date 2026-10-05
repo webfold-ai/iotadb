@@ -57,11 +57,12 @@ fn process_row(row: &Value, m: &mut Metrics) {
         m.passed += 1;
     }
     let rule_count = row.get("rule_violations").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
-    if rule_count >= 0 {
-        m.rule_follow_total += 1;
-        if rule_count == 0 {
-            m.rule_follow_correct += 1;
-        }
+    // `rule_count >= 0` guarded nothing — a `usize` is never negative — so clippy's
+    // absurdity lint refused to compile the bin at all. The guard is dropped, not
+    // reinterpreted: the metric keeps counting every row, exactly as before.
+    m.rule_follow_total += 1;
+    if rule_count == 0 {
+        m.rule_follow_correct += 1;
     }
 }
 
