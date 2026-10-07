@@ -995,6 +995,28 @@ mod tests {
         let _ = fs::remove_file(&path);
     }
 
+    // P3b control (coordinator): two LIVE handles, both opened before either appends. This is the real
+    // collision case; the sequential test above cannot see a missing refresh under the lock.
+    #[test]
+    fn two_live_handles_opened_before_either_appends_get_distinct_ids() {
+        let dir = scratch_dir("two-live");
+        let mut a = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
+        let mut b = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
+        let rec = |text: &str| JournalEvent::Record {
+            id: 0,
+            decision: RecordDecision::Add,
+            text: text.into(),
+            scope: "t".into(),
+            source: None,
+            session: 1,
+        };
+        let (seq_a, id_a) = a.append(rec("from handle A")).unwrap();
+        let (seq_b, id_b) = b.append(rec("from handle B")).unwrap();
+        assert_ne!(id_a, id_b, "two live writers must not reuse an id: A={id_a} B={id_b}");
+        assert_ne!(seq_a, seq_b, "two live writers must not reuse a seq: A={seq_a} B={seq_b}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     // P4 control: a `doc` line carries the text — replay does not depend on the path.
     #[test]
     fn a_doc_line_carries_the_text_and_replay_does_not_re_read_a_path() {

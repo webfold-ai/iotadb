@@ -98,8 +98,8 @@ this receipt is the chain head.
 | column  | value                                                                                |
 |---------|--------------------------------------------------------------------------------------|
 | claim   | C7                                                                                   |
-| test    | run-test-restart.sh (env-var override) + run-test-import.sh (default path)         |
-| baseline| PASS — `MEMORYFOLD_STORE=/tmp/...` works; default `~/.local/share/memoryfold` works |
+| test    | GAP: shell probes removed 2026-10-07 (R23); no Rust test of the env override yet    |
+| baseline| the earlier PASS came from the removed shell probes and is not reproducible here    |
 | mutant  | n/a (R22 forbids a second store)                                                    |
 | restore | n/a                                                                                  |
 | result  | row 6                                                                                |

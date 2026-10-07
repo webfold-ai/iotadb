@@ -98,9 +98,10 @@ and the source of truth (file:line).
   `$XDG_DATA_HOME/memoryfold` / `~/.local/share/memoryfold`. The
   `import-orphans` subcommand folds the A7 list into it. One crate
   (no second store, no second crate, per R22).
-- **Control**: not a `cargo test` — the env-var override and the
-  discoverability are exercised in `run-test-restart.sh` and
-  `run-test-import.sh` (both pass on a fresh `$MEMORYFOLD_STORE`).
+- **Control**: GAP, no Rust test yet. The env-var override and the
+  discoverability were only exercised by the shell probes removed on
+  2026-10-07 (R23: no shell scripts). The orphan import and restart
+  behaviour are covered by Rust tests in `src/bin/memoryfold_mcp.rs`.
 - **Source of truth**: `src/bin/memoryfold_mcp.rs:36` (`store_dir`).
 
 ## C8 — JSON is rendered with the hashtrinity codec

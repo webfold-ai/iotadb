@@ -60,7 +60,7 @@ all GREEN. **0 regressions** in pre-existing tests.
 - **Baseline GREEN**: legacy JSONL with 3 records + 1 forget is read into the canonical store; the forget by id=1 still retracts the second record after re-derivation.
 - **Mutation that turns it RED**: skip a source. The dry run still reports the count, the real import reports a smaller number. The `import_count` assertion in the test catches the gap.
 - **Restore GREEN**: revert.
-- **Bin-layer analog**: `memoryfold_mcp::tests::an_orphan_jsonl_store_is_ingested_losslessly_and_idempotently` and the end-to-end `run-test-import.sh`.
+- **Bin-layer analog**: `memoryfold_mcp::tests::an_orphan_jsonl_store_is_ingested_losslessly_and_idempotently`. (The shell probes `scripts/run-test*.sh` were removed on 2026-10-07: no shell scripts for new work, R23, and they used `mktemp -d`. The Rust tests carry the proof.)
 
 ### C6 — A torn tail is isolated and does not swallow the next append
 - **Test**: `journal::tests::a_torn_tail_is_isolated_and_does_not_swallow_the_next_append`
@@ -69,7 +69,7 @@ all GREEN. **0 regressions** in pre-existing tests.
 - **Restore GREEN**: revert.
 
 ### C7 — One canonical store path
-- **Test**: not a `cargo test` — the `MEMORYFOLD_STORE` env override is exercised in `run-test-restart.sh` and `run-test-import.sh`. The path is `$XDG_DATA_HOME/memoryfold` or `~/.local/share/memoryfold`, with `MEMORYFOLD_STORE` overriding the dir. The file is `<dir>/memoryfold.kvlog` (the kleis `.kvlog` collection, the sangdb kvlog spec twin).
+- **Test**: GAP, no Rust test yet: the `MEMORYFOLD_STORE` env override was only exercised by the shell probes removed on 2026-10-07 (R23). A Rust test of `store_dir()` is still owed (env access in tests needs a serialised guard). The path is `$XDG_DATA_HOME/memoryfold` or `~/.local/share/memoryfold`, with `MEMORYFOLD_STORE` overriding the dir. The file is `<dir>/memoryfold.kvlog` (the kleis `.kvlog` collection, the sangdb kvlog spec twin).
 
 ## Mutations I did NOT add (and why)
 
