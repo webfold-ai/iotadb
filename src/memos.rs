@@ -223,7 +223,6 @@ impl MemCube {
 
     /// Recall active memories through the existing posting-routed search. `user_id` is checked
     /// before the query enters the store, preserving MemOS cube isolation.
-    #[must_use]
     pub fn search(
         &self,
         user_id: &str,
@@ -284,7 +283,6 @@ impl MemCube {
     }
 
     /// Run the existing closed-form answerer against this cube's scoped search result.
-    #[must_use]
     pub fn answer(
         &self,
         user_id: &str,
@@ -359,7 +357,7 @@ impl MemCube {
                 (*kind, self.transitions.get(&key).copied().unwrap_or(0))
             })
             .collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1));
+        ranked.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
         ranked
             .into_iter()
             .take(limit)

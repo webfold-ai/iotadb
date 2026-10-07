@@ -1081,8 +1081,8 @@ impl DocTree {
             // The body is the node's whole byte range, so an internal node's body terms are
             // the aggregate over its subtree.
             let body = self.section_text(id);
-            lengths.push(crate::tokenize(&body).len() as f64);
-            body_terms.push(crate::tokenize(&body));
+            lengths.push(crate::tokenize(body).len() as f64);
+            body_terms.push(crate::tokenize(body));
             lead.push(l);
         }
         // Cumulative lead terms per subtree, bottom-up. Ids are in document order, so a
@@ -1388,7 +1388,7 @@ impl DocTree {
             heading_path: self.heading_path(id),
             page_range: node.page_range,
             byte_range: node.byte_range,
-            snippet: snippet(&self.section_text(id), 240),
+            snippet: snippet(self.section_text(id), 240),
         }
     }
 

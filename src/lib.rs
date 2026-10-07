@@ -263,8 +263,8 @@ impl FusionModel {
                 normal[i][5] += augmented[i] * f64::from(target);
             }
         }
-        for i in 0..5 {
-            normal[i][i] += ridge;
+        for (i, row) in normal.iter_mut().enumerate().take(5) {
+            row[i] += ridge;
         }
         let head = solve_small(normal)?;
         Some(Self {
@@ -308,16 +308,17 @@ fn solve_small(mut matrix: [[f64; 6]; 5]) -> Option<[f64; 5]> {
             matrix.swap(best, pivot);
         }
         let divisor = matrix[pivot][pivot];
-        for col in pivot..6 {
-            matrix[pivot][col] /= divisor;
+        for x in &mut matrix[pivot][pivot..] {
+            *x /= divisor;
         }
         for row in 0..5 {
             if row == pivot {
                 continue;
             }
             let factor = matrix[row][pivot];
+            let pivot_row = matrix[pivot];
             for col in pivot..6 {
-                matrix[row][col] -= factor * matrix[pivot][col];
+                matrix[row][col] -= factor * pivot_row[col];
             }
         }
     }
@@ -397,7 +398,7 @@ impl MemoryStore {
     /// the most recent assertions of the same subjects — the mem0 update target), capped at
     /// [`MEMOPS_CANDIDATE_TAIL`]; the decision is a fixed 2×2 table on entity Jaccard (same
     /// subjects) × token Jaccard (same content), gated by session recency. No model call.
-    pub fn ingest(&mut self, mut record: MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
+    pub fn ingest(&mut self, record: MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
         if record.entities.is_empty() {
             self.add(record);
             return MemoryOp::Add;
@@ -522,7 +523,7 @@ impl MemoryStore {
             .records
             .iter()
             .enumerate()
-            .filter(|(i, _)| !self.retracted.has(&*i))
+            .filter(|(i, _)| !self.retracted.has(i))
             .map(|(_, r)| r.tokens.len())
             .sum();
         let live = self.records.len().saturating_sub(self.retracted.len());
