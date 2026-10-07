@@ -11,6 +11,7 @@ use pyramid::PyramidStore;
 use serde_json::Value;
 
 pub mod doctree;
+pub mod journal;
 pub mod json_compat;
 pub mod memos;
 pub mod pyramid;
@@ -453,6 +454,28 @@ impl MemoryStore {
             MemoryOp::Add => {
                 self.add(record);
                 decision
+            }
+        }
+    }
+
+    /// Apply a record whose decision was ALREADY recorded by the writer and is being replayed.
+    /// This is the replay-time path: the journal line carries `id` and the chosen
+    /// `MemoryOp`, and we apply exactly that — the current policy is never re-consulted.
+    /// `record.id` MUST equal `self.records.len()` (the slot is allocated by this call) OR the
+    /// caller pre-pads `records` with tombstones; in both cases the assignment below ensures
+    /// the post-condition.
+    pub fn apply_recorded(&mut self, mut record: MemoryRecord, op: &MemoryOp) {
+        record.id = self.records.len();
+        match op {
+            MemoryOp::Noop { .. } => {
+                // Noop is a no-op on the store; we still touch `record.id` so the caller's
+                // audit log (e.g. a tool reply) sees a stable id.
+            }
+            MemoryOp::Add => self.add(record),
+            MemoryOp::Supersede { supersedes } => {
+                let new_id = self.records.len();
+                self.add(record);
+                self.superseded_by.put(*supersedes, new_id);
             }
         }
     }
