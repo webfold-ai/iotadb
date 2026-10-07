@@ -15,9 +15,15 @@ test RED, the fix that turns it GREEN again, and the measured test count.
 | baseline (pre-journal)                 | 67 | 0  | 67 | 0 | 3 |
 | current (commit c81952d)               | 75 | 8  | 83 | 0 | 3 |
 | current (commit +1, added C2 control) | 76 | 8  | 84 | 0 | 3 |
+| current (0dcb703, dropped 83 phantom bins) | 77 | 8 | 85 | 0 | 3 |
+| current (ac72f52, real orphan import)  | 82 | 9  | 91 | 0 | 3 |
 
-Delta: **+17 tests** (9 in `journal::tests`, 8 in `memoryfold_mcp::tests`),
-all GREEN. **0 regressions** in pre-existing tests.
+Delta at ac72f52: +5 tests (5 `journal::tests` legacy-importer controls —
+lossless+idempotent legacy kvlog import, gold counting, probe classification,
+unparseable-line counting, 12-record count parity — and 1 bin
+`store_dir_precedence_obeys_the_env_contract`), all GREEN. The bin
+idempotency test now performs a SECOND ingest and asserts zero new events
+(the previous version asserted idempotency without re-running the import).
 
 ## Controls
 
@@ -69,7 +75,18 @@ all GREEN. **0 regressions** in pre-existing tests.
 - **Restore GREEN**: revert.
 
 ### C7 — One canonical store path
-- **Test**: GAP, no Rust test yet: the `MEMORYFOLD_STORE` env override was only exercised by the shell probes removed on 2026-10-07 (R23). A Rust test of `store_dir()` is still owed (env access in tests needs a serialised guard). The path is `$XDG_DATA_HOME/memoryfold` or `~/.local/share/memoryfold`, with `MEMORYFOLD_STORE` overriding the dir. The file is `<dir>/memoryfold.kvlog` (the kleis `.kvlog` collection, the sangdb kvlog spec twin).
+- **Test**: `memoryfold_mcp::tests::store_dir_precedence_obeys_the_env_contract`
+  over the pure `store_dir_from` (no env mutation in the test process).
+- **Baseline GREEN**: `MEMORYFOLD_STORE` wins over `XDG_DATA_HOME` over
+  `HOME`; an empty override falls through; no env at all yields the relative
+  `./.local/share/memoryfold`, never a panic.
+- **Real-data gate (2026-10-07, task memoryfold-mcp-run-the-a-FwknWaffzBBiHIe7IQqQ66)**:
+  dry-run against the live orphans reported 55 + 15 + 122 + 11,437 + 3,849 =
+  15,478 records (0 unparseable lines); the real import appended 12,749
+  unique events (2,729 cross-store duplicates collapsed by the idempotent
+  key); a re-run appended exactly 0; every original's SHA-256 unchanged.
+  `~/.memoryfold/rel.kvlog` probed as the `memory:rec:N#mentions` relation
+  index and was NOT imported (re-derivable from the records).
 
 ## Mutations I did NOT add (and why)
 
