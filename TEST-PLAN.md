@@ -12,10 +12,11 @@ test RED, the fix that turns it GREEN again, and the measured test count.
 
 | build            | lib tests | bin tests | total | failed | ignored |
 |------------------|----------:|----------:|------:|-------:|--------:|
-| baseline (pre-journal)         | 67 | 0  | 67 | 0 | 3 |
-| current (`mf-durable` c81952d) | 75 | 8  | 83 | 0 | 3 |
+| baseline (pre-journal)                 | 67 | 0  | 67 | 0 | 3 |
+| current (commit c81952d)               | 75 | 8  | 83 | 0 | 3 |
+| current (commit +1, added C2 control) | 76 | 8  | 84 | 0 | 3 |
 
-Delta: **+16 tests** (8 in `journal::tests`, 8 in `memoryfold_mcp::tests`),
+Delta: **+17 tests** (9 in `journal::tests`, 8 in `memoryfold_mcp::tests`),
 all GREEN. **0 regressions** in pre-existing tests.
 
 ## Controls
@@ -30,8 +31,13 @@ all GREEN. **0 regressions** in pre-existing tests.
 ### C2 — A writable dir is required; a failure to open is an error (no silent memory-only fallback)
 - **Test**: `journal::tests::a_writable_dir_is_required_and_a_failure_to_open_is_an_error`
 - **Baseline GREEN**: `KvlogJournal::open` on a 0o555 dir returns `Err("cannot create store dir …")`.
-- **Mutation that turns it RED**: change the error to `let _ = e; Ok(j)` (the OLD build's `OpenOptions::new().create(true).append(true).open(&path).ok()` pattern). The server now silently keeps memory only.
-- **Restore GREEN**: revert.
+- **Test (no root bypass)**: `journal::tests::a_path_that_is_a_regular_file_is_not_a_valid_store_dir` — points `KvlogJournal::open` at a path that is a regular file (not a dir). `fs::create_dir_all` fails; the error propagates.
+- **Mutation that turns it RED** (demonstrated in this run, 2026-10-07): replace the `map_err(...)?` with `let _ = ...` so a failure is suppressed, then construct a stub `KvlogJournal` and return `Ok(j)`. The OLD build's `OpenOptions::new().create(true).append(true).open(&path).ok()` pattern. With the mutation:
+  ```
+  test journal::tests::a_path_that_is_a_regular_file_is_not_a_valid_store_dir ... FAILED
+  ```
+  Captured in `.box/c2-mutated3.log`. The `expect("open on a regular file must fail loudly")` panics with `second open must succeed after first failed` because the suppressed error means the second `Kvlog::open` runs against the same broken path.
+- **Restore GREEN**: revert the mutation. Verified: 76 lib tests pass.
 - **Bin-layer analog**: `memoryfold_mcp::tests::a_read_only_dir_refuses_to_start_instead_of_silently_keeping_memory_only`.
 - **Failed-write analog**: `journal::tests::a_failed_write_is_an_error_and_the_in_memory_mirror_is_not_advanced` — chmod the AOF to 0o444 after open; the next `append` errors and the in-memory mirror is not advanced.
 

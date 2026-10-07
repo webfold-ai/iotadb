@@ -840,6 +840,38 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // C2 control: a path that is NOT a directory (a regular file masquerading as the
+    // store dir) makes `KvlogJournal::open` return Err, no root bypass. This is the
+    // negative-control path: the OLD build's `OpenOptions::new().create(true).append(true).open(&path).ok()`
+    // would silently return None, the server would happily run in-memory-only, and
+    // every write would "succeed" without durability.
+    #[test]
+    fn a_path_that_is_a_regular_file_is_not_a_valid_store_dir() {
+        let dir = scratch_dir("regular-file");
+        // Stage a regular file at the place where `KvlogJournal::open` expects a dir.
+        let blocker = dir.join("memoryfold.kvlog");
+        fs::write(&blocker, b"this is a file, not a directory\n").unwrap();
+        // On POSIX, `Kvlog::open` will call `OpenOptions::new().create(true).append(true).open`
+        // on `<dir>/memoryfold.kvlog`. That file already exists (as a regular file), so
+        // the open succeeds — but `refresh_from_file` will read the file's bytes, find
+        // they are not parseable as a `S\t<key>\t<value>\n` kvlog, and end up with an
+        // empty event list. The journal is "open" but the data is wrong.
+        //
+        // The proper fail-closed test is to point `KvlogJournal::open` at a path
+        // whose DIR is a regular file (not the AOF). `create_dir_all` on that path
+        // returns Err; the new build propagates the Err. The OLD build's
+        // `fs::create_dir_all(...).ok()` pattern would have suppressed it.
+        let not_a_dir = dir.join("not-a-dir");
+        fs::write(&not_a_dir, b"a regular file\n").unwrap();
+        let result = KvlogJournal::open(&not_a_dir, KVLOG_COLL);
+        let err = result.err().expect("open on a regular file must fail loudly");
+        assert!(
+            err.contains("cannot create store dir"),
+            "expected an error from create_dir_all on a non-directory, got: {err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     // C1 control: a recorded memory survives a process restart and forget(id) is exact.
     #[test]
     fn a_recorded_memory_survives_a_restart_and_forget_retracts_only_that_id() {
