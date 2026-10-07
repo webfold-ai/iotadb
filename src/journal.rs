@@ -33,9 +33,10 @@
 //! valued the JSON of the event.
 //!
 //! `JsonlJournal` is the read-only compatibility importer used by the
-//! `memoryfold_mcp import-orphans` subcommand to read legacy JSONL stores
-//! (`~/.local/share/memoryfold/store.jsonl` and the orphan `.webfold/memory.kvlog` paths from
-//! A7) before they are folded into the canonical store. The importer never writes.
+//! `memoryfold_mcp import-orphans` subcommand to read the legacy JSONL store
+//! (`~/.local/share/memoryfold/store.jsonl`) before it is folded into the canonical
+//! store. The orphan `.webfold/memory.kvlog` stores are read by
+//! [`LegacyKvlogJournal`] (hex-msgpack records). The importers never write.
 //!
 //! # Multi-process safety
 //!
@@ -336,8 +337,16 @@ impl Journal for KvlogJournal {
             .sync_data()
             .map_err(|e| format!("cannot fsync journal {}: {e}", self.aof_path().display()))?;
 
-        // Only AFTER the line is durable do we touch our in-memory mirror.
-        self.events.push(event);
+        // Only AFTER the line is durable do we touch our in-memory mirror. The mirror
+        // carries the ALLOCATED id (the wire id), not the caller's prediction, so the
+        // mirror always agrees with what a fresh replay of the journal returns.
+        let stored = match event {
+            JournalEvent::Record { decision, text, scope, source, session, .. } => {
+                JournalEvent::Record { id: new_id, decision, text, scope, source, session }
+            }
+            other => other,
+        };
+        self.events.push(stored);
         self.parsed_through = self.events.len();
         self.seq = new_seq;
         if matches!(&self.events.last(), Some(JournalEvent::Record { .. })) && new_id > 0 {
@@ -399,50 +408,7 @@ impl JsonlJournal {
 
     /// A `KvlogJournal` `append` is the *only* sink. We don't write through this journal.
     pub fn ingest_into(self, target: &mut KvlogJournal) -> Result<IngestReport, String> {
-        let total = self.events.len();
-        let mut report = IngestReport {
-            origin: self.path.clone(),
-            in_count: total,
-            out_count: 0,
-            warnings: Vec::new(),
-        };
-        // Allocate ids ourselves: legacy `record` lines never carried an id, so we
-        // re-derive the id from the order they appear (and from any `forget {id}` lines
-        // that targeted a legacy id). We mirror the v1 builder's policy: same scope, same
-        // session, sequential ids. The whole reingest is idempotent because the
-        // `KvlogJournal::append` under `flock` is exclusive.
-        let mut next_id: usize = 0;
-        for ev in self.events {
-            let legacy_id = ev.id();
-            // Rewrite the event with the freshly allocated id so the new journal is
-            // self-describing (a future binary reads the id and applies it).
-            let (rewritten, decided_id) = match ev {
-                JournalEvent::Record { decision, text, scope, source, session, .. } => {
-                    let id = next_id;
-                    next_id += 1;
-                    let op = JournalEvent::Record { id, decision, text, scope, source, session };
-                    (op, id)
-                }
-                JournalEvent::Forget { id } => {
-                    // Preserve the legacy id so the forget still retracts the same record.
-                    (JournalEvent::Forget { id }, id)
-                }
-                JournalEvent::Doc { doc_id, text, path, format } => (
-                    JournalEvent::Doc { doc_id, text, path, format },
-                    0,
-                ),
-            };
-            target.append(rewritten)?;
-            report.out_count += 1;
-            if let Some(orig) = legacy_id {
-                if orig != decided_id {
-                    report.warnings.push(format!(
-                        "remapped legacy id {orig} -> {decided_id} (forget lines still address the original id)"
-                    ));
-                }
-            }
-        }
-        Ok(report)
+        ingest_events(self.events, &self.path, target)
     }
 }
 
@@ -474,6 +440,263 @@ pub struct IngestReport {
     pub in_count: usize,
     pub out_count: usize,
     pub warnings: Vec<String>,
+}
+
+/// Ingest legacy events into the canonical journal — the single sink shared by every
+/// importer (`JsonlJournal`, `LegacyKvlogJournal`).
+///
+/// Idempotency is real, not asserted: an incoming `Record` whose
+/// `(text, session, source)` key is already in the canonical store is NOT re-appended,
+/// and an incoming `Forget` whose target is already forgotten is NOT re-appended, so a
+/// second run of the same import appends exactly zero events. Within one batch the same
+/// key may appear once; a later duplicate mirrors the v1 builder's dedup policy (same
+/// scope + session + text ⇒ noop) and is skipped with a warning.
+///
+/// Forget lines are re-addressed to the canonical id the journal ACTUALLY allocated for
+/// the legacy record (via the `append` return), so a legacy forget never retracts an
+/// unrelated pre-existing record.
+pub fn ingest_events(
+    events: Vec<JournalEvent>,
+    origin: &Path,
+    target: &mut KvlogJournal,
+) -> Result<IngestReport, String> {
+    use std::collections::HashMap;
+    let mut report = IngestReport {
+        origin: origin.to_path_buf(),
+        in_count: events.len(),
+        out_count: 0,
+        warnings: Vec::new(),
+    };
+    // Keys already canonical: record (text, session, source) → canonical id; forget → id.
+    let existing = target.replay()?;
+    let mut seen_records: HashMap<(String, usize, Option<String>), usize> = HashMap::new();
+    let mut seen_forgets: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for ev in &existing {
+        match ev {
+            JournalEvent::Record { id, text, source, session, .. } => {
+                seen_records.insert((text.clone(), *session, source.clone()), *id);
+            }
+            JournalEvent::Forget { id } => {
+                seen_forgets.insert(*id);
+            }
+            JournalEvent::Doc { .. } => {}
+        }
+    }
+    // Legacy positional id → canonical id, so a legacy forget hits the record the
+    // journal actually allocated for that position.
+    let mut legacy_to_canonical: HashMap<usize, usize> = HashMap::new();
+    let mut skipped_duplicates = 0usize;
+    for (legacy_pos, ev) in events.into_iter().enumerate() {
+        match ev {
+            JournalEvent::Record { decision, text, scope, source, session, .. } => {
+                let key = (text.clone(), session, source.clone());
+                if let Some(existing_id) = seen_records.get(&key) {
+                    legacy_to_canonical.insert(legacy_pos, *existing_id);
+                    skipped_duplicates += 1;
+                    continue;
+                }
+                let (_seq, allocated) = target.append(JournalEvent::Record {
+                    id: 0, // the journal allocator assigns the canonical id under the lock
+                    decision,
+                    text,
+                    scope,
+                    source,
+                    session,
+                })?;
+                seen_records.insert(key, allocated);
+                legacy_to_canonical.insert(legacy_pos, allocated);
+                report.out_count += 1;
+            }
+            JournalEvent::Forget { id } => {
+                let canonical = match legacy_to_canonical.get(&id) {
+                    Some(c) => *c,
+                    None => {
+                        report.warnings.push(format!(
+                            "forget targets legacy id {id} with no record in this import; kept as-is"
+                        ));
+                        id
+                    }
+                };
+                if seen_forgets.insert(canonical) {
+                    target.append(JournalEvent::Forget { id: canonical })?;
+                    report.out_count += 1;
+                } else {
+                    skipped_duplicates += 1;
+                }
+            }
+            JournalEvent::Doc { doc_id, text, path, format } => {
+                target.append(JournalEvent::Doc { doc_id, text, path, format })?;
+                report.out_count += 1;
+            }
+        }
+    }
+    if skipped_duplicates > 0 {
+        report.warnings.push(format!(
+            "{skipped_duplicates} event(s) already present in the canonical store; not re-appended (idempotent re-run)"
+        ));
+    }
+    Ok(report)
+}
+
+// ───────────────────────────────────────────────────────────────────────────────
+// LegacyKvlogJournal — the webfold-coding-agent `.webfold/memory.kvlog` importer
+// ───────────────────────────────────────────────────────────────────────────────
+
+/// What a legacy `.kvlog` file holds. `Records` = `S\t<key>\t<hex msgpack>` memory
+/// records (importable). `RelationIndex` = the `~/.memoryfold/rel.kvlog` shape
+/// (`memory:rec:N#mentions` keys with entity values) — a derived mention index that is
+/// re-derivable from the records themselves, never imported. `Unknown` = neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyKind {
+    Records,
+    RelationIndex,
+    Unknown,
+}
+
+/// Read-only importer for the orphan `.webfold/memory.kvlog` stores (webfold-coding-agent
+/// and the Pi writer under `~/projects/.webfold/`). Each line is
+/// `S\t<key>\t<hex-encoded msgpack map>`; the map carries at least `text` and usually
+/// `session`, `source_id`, `gold`, `turn` (the field set varies by writer vintage —
+/// `~/.memoryfold/memory.kvlog` lacks `id`/`gold`). Decoded with the hashtrinity msgpack
+/// codec (the same codec family the rest of this crate renders v3 JSON through); no new
+/// dependency. The importer never writes; [`LegacyKvlogJournal::ingest_into`] funnels
+/// through the shared, idempotent [`ingest_events`].
+pub struct LegacyKvlogJournal {
+    path: PathBuf,
+    events: Vec<JournalEvent>,
+    /// Records whose msgpack carried `gold: true` — the v3 event has no `gold` field
+    /// (the mcp replay path hardcodes gold=false), so we count the drop instead of
+    /// silently losing the information.
+    pub gold_records: usize,
+    /// Lines that were not importable records (skipped; surfaced in the report).
+    pub skipped_lines: usize,
+}
+
+impl LegacyKvlogJournal {
+    /// Classify a legacy `.kvlog` by its first content lines.
+    pub fn probe(path: &Path) -> LegacyKind {
+        let Ok(file) = File::open(path) else {
+            return LegacyKind::Unknown;
+        };
+        for line in BufReader::new(file).lines().map_while(Result::ok).take(8) {
+            if line.starts_with("S\t") {
+                let mut parts = line.splitn(3, '\t');
+                let _s = parts.next();
+                let key = parts.next().unwrap_or("");
+                let val = parts.next().unwrap_or("");
+                if key.contains("#mentions") {
+                    return LegacyKind::RelationIndex;
+                }
+                if !val.is_empty() && val.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return LegacyKind::Records;
+                }
+                if !val.is_empty() {
+                    return LegacyKind::Unknown;
+                }
+            }
+        }
+        LegacyKind::Unknown
+    }
+
+    /// Open and parse a legacy records store. A missing file is a hard error; a line
+    /// that is not `S\t<key>\t<hex msgpack>`, whose hex/msgpack does not decode, or whose
+    /// map lacks `text` is counted in `skipped_lines` (the caller reports it).
+    pub fn open(path: &Path) -> Result<Self, String> {
+        use hashtrinity::codec::msgpack;
+        use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+        let file = File::open(path)
+            .map_err(|e| format!("cannot open legacy kvlog {}: {e}", path.display()))?;
+        let mut events = Vec::new();
+        let mut gold_records = 0usize;
+        let mut skipped_lines = 0usize;
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            if !line.starts_with("S\t") {
+                skipped_lines += 1;
+                continue;
+            }
+            let mut parts = line.splitn(3, '\t');
+            let _s = parts.next();
+            let _key = parts.next();
+            let Some(val) = parts.next() else {
+                skipped_lines += 1;
+                continue;
+            };
+            let Ok(bytes) = hashtrinity::hex::decode(val.trim()) else {
+                skipped_lines += 1;
+                continue;
+            };
+            let Ok(term) = msgpack::decode(&bytes) else {
+                skipped_lines += 1;
+                continue;
+            };
+            let SyntaxTerm::Bu(fields) = term else {
+                skipped_lines += 1;
+                continue;
+            };
+            let get = |name: &str| -> Option<&SyntaxTerm> {
+                fields.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+            };
+            let text = match get("text") {
+                Some(SyntaxTerm::B(Atom::Str(s))) => s.clone(),
+                _ => {
+                    skipped_lines += 1;
+                    continue;
+                }
+            };
+            let num = |name: &str| -> Option<usize> {
+                match get(name) {
+                    Some(SyntaxTerm::B(Atom::Num(s))) => s
+                        .parse::<usize>()
+                        .ok()
+                        .or_else(|| s.parse::<f64>().ok().map(|f| f as usize)),
+                    _ => None,
+                }
+            };
+            let session = num("session").unwrap_or(0);
+            let source = match get("source_id") {
+                Some(SyntaxTerm::B(Atom::Str(s))) => Some(s.clone()),
+                _ => None,
+            };
+            // `gold` arrives as either a real msgpack bool or the STRING "true"/"false"
+            // (the webfold-coding-agent and Pi writers encode it as a fixstr).
+            let gold = match get("gold") {
+                Some(SyntaxTerm::B(Atom::Bool(true))) => true,
+                Some(SyntaxTerm::B(Atom::Str(s))) => s == "true",
+                _ => false,
+            };
+            if gold {
+                gold_records += 1;
+            }
+            events.push(JournalEvent::Record {
+                id: 0, // positional id is assigned by ingest_events
+                decision: RecordDecision::Add,
+                text,
+                scope: "global".into(),
+                source,
+                session,
+            });
+        }
+        Ok(LegacyKvlogJournal {
+            path: path.to_path_buf(),
+            events,
+            gold_records,
+            skipped_lines,
+        })
+    }
+
+    /// The parsed event count (for the dry-run/real-import count parity gate).
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// A `KvlogJournal` `append` is the *only* sink. Idempotent via [`ingest_events`].
+    pub fn ingest_into(self, target: &mut KvlogJournal) -> Result<IngestReport, String> {
+        ingest_events(self.events, &self.path, target)
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────────
@@ -622,13 +845,14 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
     ];
     match ev {
         JournalEvent::Record { id: rid, decision, text, scope, source, session } => {
+            let _ = rid; // the allocator's `id` parameter is authoritative on the wire
             let decision_term = match decision {
                 RecordDecision::Add => atom_str("add"),
                 RecordDecision::Supersede { .. } => atom_str("supersede"),
                 RecordDecision::Noop { .. } => atom_str("noop"),
             };
             top.push(("op".to_string(), atom_str("record")));
-            top.push(("id".to_string(), atom_num(*rid as u64)));
+            top.push(("id".to_string(), atom_num(id as u64)));
             top.push(("decision".to_string(), decision_term));
             if let RecordDecision::Supersede { supersedes } = decision {
                 top.push(("supersedes".to_string(), atom_num(*supersedes as u64)));
@@ -648,8 +872,9 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
             top.push(("session".to_string(), atom_num(*session as u64)));
         }
         JournalEvent::Forget { id: rid } => {
+            let _ = rid;
             top.push(("op".to_string(), atom_str("forget")));
-            top.push(("id".to_string(), atom_num(*rid as u64)));
+            top.push(("id".to_string(), atom_num(id as u64)));
         }
         JournalEvent::Doc { doc_id, text, path, format } => {
             top.push(("op".to_string(), atom_str("doc")));
@@ -665,7 +890,6 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
             top.push(("format".to_string(), atom_str(format)));
         }
     }
-    let _ = id; // silence unused warning — the seq-only header is enough
     render_surface(&SyntaxTerm::Bu(top), Surface::Json)
 }
 
@@ -1181,5 +1405,158 @@ mod tests {
             j.events
         );
         let _ = fs::remove_file(&path);
+    }
+
+    // ── LegacyKvlogJournal controls (the real orphan import) ────────────────────
+
+    /// Pinned REAL record from `~/projects/.webfold/memory.kvlog` (the Pi writer):
+    /// `{gold: "false", id: 0, session: 319984477, source_id: nil, text: "undefined: {}",
+    /// turn: 0}` — note `gold` is the STRING "false" (fixstr), `session` an int32.
+    const LEGACY_PI_RECORD: &str = "86a4676f6c64a566616c7365a2696400a773657373696f6ed21312935da9736f757263655f6964c0a474657874ad756e646566696e65643a207b7da47475726e00";
+    /// Pinned REAL record from the webfold-coding-agent `--repo` store: `{gold: "false",
+    /// id: 68, session: 8, source_id: "session-8", text: "more", turn: 68}` — here
+    /// `source_id` is a string.
+    const LEGACY_CODING_AGENT_RECORD: &str = "86a4676f6c64a566616c7365a2696444a773657373696f6e08a9736f757263655f6964a973657373696f6e2d38a474657874a46d6f7265a47475726e44";
+
+    fn legacy_file(name: &str, lines: &[String]) -> PathBuf {
+        let dir = scratch_dir(name);
+        let p = dir.join("legacy.kvlog");
+        fs::write(&p, lines.join("\n") + "\n").unwrap();
+        p
+    }
+
+    /// A msgpack record through the REAL hashtrinity encoder: the `{gold: true}` bool
+    /// path and an integral session the wire writes as an int.
+    fn encoded_record(text: &str, session: usize, gold: bool, source: Option<&str>) -> String {
+        use hashtrinity::codec::msgpack;
+        use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+        let str_term = |s: &str| SyntaxTerm::B(Atom::Str(s.to_string()));
+        let source_term = match source {
+            Some(s) => str_term(s),
+            None => SyntaxTerm::Nb,
+        };
+        let term = SyntaxTerm::Bu(vec![
+            ("gold".into(), SyntaxTerm::B(Atom::Bool(gold))),
+            ("id".into(), SyntaxTerm::B(Atom::Num("0".into()))),
+            ("session".into(), SyntaxTerm::B(Atom::Num(session.to_string()))),
+            ("source_id".into(), source_term),
+            ("text".into(), str_term(text)),
+            ("turn".into(), SyntaxTerm::B(Atom::Num("0".into()))),
+        ]);
+        hashtrinity::hex::encode(msgpack::encode(&term))
+    }
+
+    // The real orphan import: parse pinned writer output, import losslessly, count
+    // parity between dry-run count, parsed events and canonical replay, and a
+    // second run that adds exactly zero events.
+    #[test]
+    fn a_legacy_kvlog_store_is_imported_losslessly_and_idempotently() {
+        let pi = encoded_record("pi-writer shape", 1, false, None);
+        let path = legacy_file("legacy-import", &[
+            format!("S\trec:0\t{}", LEGACY_PI_RECORD),
+            format!("S\trec:68\t{}", LEGACY_CODING_AGENT_RECORD),
+            format!("S\trec:1\t{pi}"),
+        ]);
+        assert_eq!(LegacyKvlogJournal::probe(&path), LegacyKind::Records);
+        let importer = LegacyKvlogJournal::open(&path).unwrap();
+        assert_eq!(importer.len(), 3, "all three legacy lines parsed");
+        assert_eq!(importer.skipped_lines, 0);
+        assert_eq!(importer.gold_records, 0, "all pinned records are gold=false");
+
+        let dir = parent_dir(&path);
+        let mut target = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
+        let report = importer.ingest_into(&mut target).unwrap();
+        // Count parity gate (dry-run count == real import count == canonical replay).
+        assert_eq!(report.in_count, 3);
+        assert_eq!(report.out_count, 3, "every parsed record is imported");
+        let events = target.replay().unwrap();
+        assert_eq!(events.len(), 3, "canonical replay count equals the dry-run count");
+        // Field mapping is faithful to the two real writer shapes.
+        assert!(matches!(
+            &events[0],
+            JournalEvent::Record { text, session: 319984477, source: None, .. }
+                if text == "undefined: {}"
+        ));
+        assert!(matches!(
+            &events[1],
+            JournalEvent::Record { text, session: 8, source: Some(s), .. }
+                if text == "more" && s == "session-8"
+        ));
+        assert!(matches!(
+            &events[2],
+            JournalEvent::Record { text, session: 1, source: None, .. } if text == "pi-writer shape"
+        ));
+
+        // Idempotency, measured: the second run appends zero events.
+        let importer2 = LegacyKvlogJournal::open(&path).unwrap();
+        let report2 = importer2.ingest_into(&mut target).unwrap();
+        assert_eq!(report2.out_count, 0, "a re-run of the same import adds zero events");
+        assert_eq!(target.replay().unwrap().len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // The gold counter: a real msgpack bool true is counted (the string "true" too).
+    #[test]
+    fn legacy_import_counts_gold_records_honestly() {
+        let g = encoded_record("gold one", 7, true, None);
+        let path = legacy_file("legacy-gold", &[format!("S\trec:0\t{g}")]);
+        let importer = LegacyKvlogJournal::open(&path).unwrap();
+        assert_eq!(importer.len(), 1);
+        assert_eq!(importer.gold_records, 1);
+        let _ = fs::remove_dir_all(parent_dir(&path));
+    }
+
+    // Count-parity control for the real import gate: N legacy lines in, N events out,
+    // N canonical events. A mutation that drops every tenth record turns this RED.
+    #[test]
+    fn legacy_import_count_parity_over_a_larger_batch() {
+        let lines: Vec<String> = (0..12)
+            .map(|i| format!("S\trec:{i}\t{}", encoded_record(&format!("record {i}"), i, false, None)))
+            .collect();
+        let path = legacy_file("legacy-parity", &lines);
+        let importer = LegacyKvlogJournal::open(&path).unwrap();
+        assert_eq!(importer.len(), 12, "every legacy line parsed");
+        assert_eq!(importer.skipped_lines, 0);
+        let dir = parent_dir(&path);
+        let mut target = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
+        let report = importer.ingest_into(&mut target).unwrap();
+        assert_eq!(report.in_count, 12);
+        assert_eq!(report.out_count, 12, "dry-run count == real import count");
+        assert_eq!(target.replay().unwrap().len(), 12);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Classification: the rel.kvlog mention index is never imported as records.
+    #[test]
+    fn legacy_probe_separates_records_from_the_relation_index() {
+        let rec = legacy_file("legacy-probe-rec", &[format!("S\trec:0\t{LEGACY_PI_RECORD}")]);
+        assert_eq!(LegacyKvlogJournal::probe(&rec), LegacyKind::Records);
+        let rel = legacy_file(
+            "legacy-probe-rel",
+            &["S\tmemory:rec:0#mentions\tentity:/tmp/seed.ndjson".to_string()],
+        );
+        assert_eq!(LegacyKvlogJournal::probe(&rel), LegacyKind::RelationIndex);
+        let dir = parent_dir(&rec);
+        let _ = fs::remove_dir_all(&dir);
+        let dir = parent_dir(&rel);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Unparseable lines are counted, not silently swallowed: the count-parity gate
+    // would fail loudly if a real store carried any.
+    #[test]
+    fn legacy_import_counts_unparseable_lines() {
+        let path = legacy_file(
+            "legacy-skips",
+            &[
+                format!("S\trec:0\t{LEGACY_PI_RECORD}"),
+                "not-a-kvlog-line".to_string(),
+                "S\trec:1\tzzzz-not-hex".to_string(),
+            ],
+        );
+        let importer = LegacyKvlogJournal::open(&path).unwrap();
+        assert_eq!(importer.len(), 1);
+        assert_eq!(importer.skipped_lines, 2, "garbage and non-hex lines are counted");
+        let _ = fs::remove_dir_all(parent_dir(&path));
     }
 }

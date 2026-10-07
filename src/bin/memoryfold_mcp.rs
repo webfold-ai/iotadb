@@ -52,16 +52,29 @@ use serde_json::{json, Value};
 const PROTOCOL: &str = "2025-06-18";
 
 /// Canonical store path: `$MEMORYFOLD_STORE` (dir) or `$XDG_DATA_HOME/memoryfold` /
-/// `~/.local/share/memoryfold`. The AOF is `<dir>/memoryfold.kvlog`.
+/// `~/.local/share/memoryfold`. The AOF is `<dir>/memoryfold.kvlog`. Pure in
+/// [`store_dir_from`] so the precedence is testable without mutating the process
+/// environment (env mutation in tests races other tests on the same process).
 fn store_dir() -> PathBuf {
-    if let Ok(p) = env::var("MEMORYFOLD_STORE") {
-        return PathBuf::from(p);
+    store_dir_from(
+        env::var("MEMORYFOLD_STORE").ok(),
+        env::var("XDG_DATA_HOME").ok(),
+        env::var("HOME").ok(),
+    )
+}
+
+fn store_dir_from(store: Option<String>, xdg: Option<String>, home: Option<String>) -> PathBuf {
+    if let Some(p) = store {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
     }
-    if let Ok(xdg) = env::var("XDG_DATA_HOME") {
-        return PathBuf::from(xdg).join("memoryfold");
+    if let Some(xdg) = xdg {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("memoryfold");
+        }
     }
-    let home = env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".local/share/memoryfold")
+    PathBuf::from(home.unwrap_or_else(|| ".".into())).join(".local/share/memoryfold")
 }
 
 fn today() -> usize {
@@ -645,15 +658,55 @@ fn run_import_orphans(dry_run: bool) -> Result<Value, String> {
                 }
             }
             OrphanSource::KvlogLegacy(path) => {
-                if dry_run {
-                    let count = count_kvlog_records(&path);
-                    json!({"kind": "kvlog-legacy", "path": path.to_string_lossy(), "in_count": count, "out_count": 0, "status": "dry-run"})
-                } else {
-                    // The legacy `.webfold/memory.kvlog` format is also a kleis kvlog;
-                    // we re-import via the same `JsonlJournal` adapter since the value
-                    // encoding is the v1 JSON shape (not the v3 event shape we just wrote).
-                    // Skipped here for v1; logged as "format unknown, see CLAIMS.md C7".
-                    json!({"kind": "kvlog-legacy", "path": path.to_string_lossy(), "status": "skipped", "reason": "legacy .webfold/memory.kvlog has its own codec; see CLAIMS.md C7 (future work)"})
+                // The legacy `.webfold/memory.kvlog` files are hex-encoded msgpack maps
+                // (the `rel.kvlog` mention index is a different schema and is skipped).
+                match memoryfold::journal::LegacyKvlogJournal::probe(&path) {
+                    memoryfold::journal::LegacyKind::Records => {
+                        if dry_run {
+                            let importer = memoryfold::journal::LegacyKvlogJournal::open(&path)?;
+                            json!({
+                                "kind": "kvlog-legacy",
+                                "path": path.to_string_lossy(),
+                                "in_count": importer.len(),
+                                "gold_records": importer.gold_records,
+                                "skipped_lines": importer.skipped_lines,
+                                "out_count": 0,
+                                "status": "dry-run",
+                            })
+                        } else {
+                            let importer = memoryfold::journal::LegacyKvlogJournal::open(&path)?;
+                            let gold = importer.gold_records;
+                            let skipped = importer.skipped_lines;
+                            let mut target = KvlogJournal::open(&dir, KVLOG_COLL)?;
+                            let r = importer.ingest_into(&mut target)?;
+                            json!({
+                                "kind": "kvlog-legacy",
+                                "path": r.origin.to_string_lossy(),
+                                "in_count": r.in_count,
+                                "out_count": r.out_count,
+                                "gold_records": gold,
+                                "skipped_lines": skipped,
+                                "warnings": r.warnings,
+                                "status": "ingested",
+                            })
+                        }
+                    }
+                    memoryfold::journal::LegacyKind::RelationIndex => {
+                        json!({
+                            "kind": "kvlog-legacy",
+                            "path": path.to_string_lossy(),
+                            "status": "skipped",
+                            "reason": "relation index (memory:rec:N#mentions); re-derivable from the records it indexes, not imported",
+                        })
+                    }
+                    memoryfold::journal::LegacyKind::Unknown => {
+                        json!({
+                            "kind": "kvlog-legacy",
+                            "path": path.to_string_lossy(),
+                            "status": "skipped",
+                            "reason": "unrecognised legacy kvlog schema",
+                        })
+                    }
                 }
             }
         };
@@ -668,8 +721,10 @@ enum OrphanSource {
     KvlogLegacy(PathBuf),
 }
 
-/// A7's fragmentation list, plus the current canonical store (skipped). Re-scans on every
-/// invocation — cheap (a few `exists` checks) and matches the idempotent model.
+/// A7's fragmentation list plus the two big real orphans named in the follow-up task
+/// (`~/projects/.webfold/memory.kvlog`, the webfold-coding-agent `--repo` store), with
+/// the current canonical store skipped. Re-scans on every invocation — cheap (a few
+/// `exists` checks) and matches the idempotent model.
 fn discover_orphan_stores(canonical_dir: &Path) -> Vec<OrphanSource> {
     let canonical = canonical_dir.join(format!("{KVLOG_COLL}.kvlog"));
     let mut out = Vec::new();
@@ -679,6 +734,8 @@ fn discover_orphan_stores(canonical_dir: &Path) -> Vec<OrphanSource> {
         PathBuf::from(&home).join(".memoryfold/memory.kvlog"),
         PathBuf::from(&home).join(".memoryfold/rel.kvlog"),
         PathBuf::from(&home).join(".webfold/memory.kvlog"),
+        PathBuf::from(&home).join("projects/.webfold/memory.kvlog"),
+        PathBuf::from(&home).join("projects/webfold-coding-agent/--repo/.webfold/memory.kvlog"),
     ];
     for p in candidates {
         if !p.exists() {
@@ -694,12 +751,6 @@ fn discover_orphan_stores(canonical_dir: &Path) -> Vec<OrphanSource> {
         }
     }
     out
-}
-
-fn count_kvlog_records(path: &Path) -> usize {
-    fs::read_to_string(path)
-        .map(|s| s.lines().filter(|l| l.starts_with("S\t")).count())
-        .unwrap_or(0)
 }
 
 fn import_orphans(server: &mut Server, args: &Value) -> Result<Value, String> {
@@ -915,11 +966,78 @@ mod tests {
         let report = importer.ingest_into(&mut target).unwrap();
         assert_eq!(report.in_count, 4);
         assert_eq!(report.out_count, 4);
-        // The events now live in the canonical store; the second pass ingests zero
-        // because the JSONL was the only writer and re-reading it now produces the
-        // same ids, but the canonical store already has them.
+        // The events now live in the canonical store; a SECOND ingest of the same
+        // source must add exactly zero events (idempotency is measured, not asserted).
         let events = target.replay().unwrap();
         assert_eq!(events.len(), 5, "1 seed + 4 imported");
+        // The legacy forget {id: 1} must retract the SECOND imported record
+        // ("intent main stopped compiling", canonical id 2) — not the seed at id 1:
+        // forgets are re-addressed to the canonical id the journal allocated for the
+        // legacy position. Proof through the server's own reader: the forgotten text
+        // no longer recalls, the sibling record still does.
+        let mut s2 = Server::open(&dir).unwrap();
+        let forgotten = call(
+            &mut s2,
+            "memory_recall",
+            json!({"query": "stopped compiling"}),
+        );
+        let forgotten_hits = forgotten["memories"].as_array().cloned().unwrap_or_default();
+        assert!(
+            !forgotten_hits.iter().any(|m| m["text"].as_str().unwrap_or("").contains("stopped compiling")),
+            "the forget must retract the second imported record: {forgotten_hits:?}"
+        );
+        assert!(
+            forgotten_hits.iter().any(|m| m["text"].as_str().unwrap_or("") == "seed"),
+            "the seed at canonical id 1 must survive: {forgotten_hits:?}"
+        );
+        let sibling = call(
+            &mut s2,
+            "memory_recall",
+            json!({"query": "Override modal hung unattended agents"}),
+        );
+        let sibling_hits = sibling["memories"].as_array().cloned().unwrap_or_default();
+        assert!(
+            sibling_hits.iter().any(|m| m["text"].as_str().unwrap_or("").contains("Override modal")),
+            "the sibling imported record must still recall: {sibling_hits:?}"
+        );
+        // Second ingest: zero new events.
+        let importer2 = memoryfold::journal::JsonlJournal::open(&jsonl).unwrap();
+        let report2 = importer2.ingest_into(&mut target).unwrap();
+        assert_eq!(report2.in_count, 4);
+        assert_eq!(report2.out_count, 0, "a re-run of the same import adds zero events");
+        let events_after = target.replay().unwrap();
+        assert_eq!(events_after.len(), 5, "store unchanged after the idempotent re-run");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // The canonical store path: MEMORYFOLD_STORE wins over XDG and HOME; empty values
+    // fall through. Pure-function tests (no env mutation in the test process).
+    #[test]
+    fn store_dir_precedence_obeys_the_env_contract() {
+        assert_eq!(
+            store_dir_from(Some("/custom/store".into()), Some("/xdg".into()), Some("/home".into())),
+            PathBuf::from("/custom/store"),
+            "MEMORYFOLD_STORE overrides everything"
+        );
+        assert_eq!(
+            store_dir_from(None, Some("/xdg".into()), Some("/home".into())),
+            PathBuf::from("/xdg/memoryfold"),
+            "XDG_DATA_HOME/memoryfold without the override"
+        );
+        assert_eq!(
+            store_dir_from(None, None, Some("/home".into())),
+            PathBuf::from("/home/.local/share/memoryfold"),
+            "HOME fallback is the historic default"
+        );
+        assert_eq!(
+            store_dir_from(Some(String::new()), None, Some("/home".into())),
+            PathBuf::from("/home/.local/share/memoryfold"),
+            "an EMPTY MEMORYFOLD_STORE is not a path; fall through"
+        );
+        assert_eq!(
+            store_dir_from(None, None, None),
+            PathBuf::from("./.local/share/memoryfold"),
+            "no env at all: relative fallback, never a panic"
+        );
     }
 }
