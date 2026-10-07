@@ -396,9 +396,34 @@ impl MemoryStore {
     /// the most recent assertions of the same subjects — the mem0 update target), capped at
     /// [`MEMOPS_CANDIDATE_TAIL`]; the decision is a fixed 2×2 table on entity Jaccard (same
     /// subjects) × token Jaccard (same content), gated by session recency. No model call.
-    pub fn ingest(&mut self, mut record: MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
+    pub fn ingest(&mut self, record: MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
+        let decision = self.decide(&record, policy);
+        self.apply_recorded(record, &decision);
+        decision
+    }
+
+    /// Apply a decision that was ALREADY made (and, for a durable store, already written to its
+    /// journal) without consulting any policy. Journal replay uses this so that a later change to
+    /// [`MemOpsPolicy`] or to the similarity code cannot rewrite history: what was decided stays
+    /// decided. `Noop` stores nothing.
+    pub fn apply_recorded(&mut self, record: MemoryRecord, op: &MemoryOp) {
+        match op {
+            MemoryOp::Noop { .. } => {}
+            MemoryOp::Supersede { supersedes } => {
+                let new_id = self.records.len();
+                self.add(record);
+                self.superseded_by.put(*supersedes, new_id);
+            }
+            MemoryOp::Add => self.add(record),
+        }
+    }
+
+    /// The pure half of [`ingest`](Self::ingest): decide Add / Noop / Supersede for `record`
+    /// against the current store WITHOUT changing it. A durable caller writes the decision to
+    /// its journal first and only then calls [`apply_recorded`](Self::apply_recorded), so a
+    /// failed write leaves the in-memory store untouched.
+    pub fn decide(&self, record: &MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
         if record.entities.is_empty() {
-            self.add(record);
             return MemoryOp::Add;
         }
         let mut counts: Table<usize, i64> = Table::with_capacity(16);
@@ -442,19 +467,7 @@ impl MemoryStore {
                 }
             })
             .unwrap_or(MemoryOp::Add);
-        match decision {
-            MemoryOp::Noop { .. } => decision,
-            MemoryOp::Supersede { supersedes } => {
-                let new_id = self.records.len();
-                self.add(record);
-                self.superseded_by.put(supersedes, new_id);
-                decision
-            }
-            MemoryOp::Add => {
-                self.add(record);
-                decision
-            }
-        }
+        decision
     }
 
     /// Retract one record by exact unfold: its postings contribution is removed, its slot stays
