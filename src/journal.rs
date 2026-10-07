@@ -47,7 +47,11 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+// `Write` is re-imported inside `append` for the torn-tail repair and inside the
+// test module for fixture writes. The top-level import is `#[allow(unused_imports)]`
+// so the lib build doesn't warn while the test build picks it up.
+#[allow(unused_imports)]
+use std::io::{BufRead, BufReader, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use kleis::kvlog::Kvlog;
@@ -275,7 +279,6 @@ impl Journal for KvlogJournal {
         let aof_path = self.aof_path();
         let _ex = acquire_flock(&lock_path, FlockKind::Exclusive)?;
 
-        // Pull any new lines other processes appended between our last `replay()` and now.
         // Safe under the lock: we hold the EX lock so no one else is writing right now.
         self.refresh_from_file()?;
 
@@ -337,10 +340,8 @@ impl Journal for KvlogJournal {
         self.events.push(event);
         self.parsed_through = self.events.len();
         self.seq = new_seq;
-        if matches!(&self.events.last(), Some(JournalEvent::Record { .. })) {
-            if new_id > 0 {
-                self.next_id = new_id + 1;
-            }
+        if matches!(&self.events.last(), Some(JournalEvent::Record { .. })) && new_id > 0 {
+            self.next_id = new_id + 1;
         }
         // _ex drops here, releasing the lock.
         Ok((new_seq, new_id))
@@ -479,12 +480,6 @@ pub struct IngestReport {
 // flock wrapper
 // ───────────────────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy)]
-enum FlockKind {
-    Shared,
-    Exclusive,
-}
-
 /// An RAII guard for a `flock(2)` acquired on a fresh file handle. The guard owns the
 /// handle; on `Drop` it releases the lock AND closes the handle. `flock(2)` is per-inode,
 /// so each guard opens its own handle to the same path and the OS treats them as the
@@ -507,6 +502,16 @@ impl Drop for FlockGuard {
     }
 }
 
+// Belt-and-braces: the shared flock is for cooperative readers; the canonical
+// KvlogJournal only takes exclusive locks. Keep the variant for parity with
+// the documented (per-inode, two-handle) pattern.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum FlockKind {
+    Shared,
+    Exclusive,
+}
+
 /// Acquire `flock(LOCK_SH|LOCK_EX)` on a fresh handle to `path`. The returned guard
 /// owns the handle and releases the lock on drop.
 fn acquire_flock(path: &Path, kind: FlockKind) -> Result<FlockGuard, String> {
@@ -520,6 +525,7 @@ fn acquire_flock(path: &Path, kind: FlockKind) -> Result<FlockGuard, String> {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(path)
             .map_err(|e| format!("cannot open lock handle {}: {e}", path.display()))?;
         let op = match kind {
@@ -563,8 +569,7 @@ fn unlock_fd(fd: std::os::raw::c_int) -> std::io::Result<()> {
 // Minimal `libc` shim — we only need flock + the three lock op constants + EINTR.
 #[cfg(unix)]
 mod libc {
-    use std::os::raw::{c_int, c_short};
-    pub use std::os::raw::c_int as _CInt;
+    use std::os::raw::c_int;
     pub const LOCK_SH: c_int = 1;
     pub const LOCK_EX: c_int = 2;
     pub const LOCK_UN: c_int = 8;
@@ -572,9 +577,6 @@ mod libc {
     extern "C" {
         pub fn flock(fd: c_int, op: c_int) -> c_int;
     }
-    // Touch `c_short` so the import isn't dead on some build configs.
-    #[allow(dead_code)]
-    fn _suppress_unused(_: c_short) {}
 }
 
 // Belt-and-braces helper for the public sync path. Per-inode, so reopening the file
