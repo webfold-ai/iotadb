@@ -48,6 +48,7 @@ pub mod audit;
 // PageIndex's worst-case-search-cost laws for hierarchical tree
 // indices. Pure Rust; fold-native; no LLM call.
 pub mod tree_optimize;
+pub mod trace_ontology;
 
 /// Per-entity posting tail walked during ingest candidate admission. Postings append in record
 /// order, so the tail is the most recent assertion of the subject — the mem0 update target.
