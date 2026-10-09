@@ -1,0 +1,15 @@
+# Build outputs
+/target
+**/*.rs.bk
+*.pdb
+
+# Lock file is library-local; not committed (matches existing branches)
+Cargo.lock
+
+# Local scratch
+/.box
+
+# Editor
+.vscode/
+.idea/
+*.swp

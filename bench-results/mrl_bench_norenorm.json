@@ -1,0 +1,5 @@
+{"corpus":"synth_gaussian","dim":768,"rows":5000,"queries":200,"renormalize":false,"runs":[
+{"prefix_dim":16,"coarse_bytes_per_vector":20,"build_ms":17.710,"recall_at_10":0.7315,"cold_total_ms":1537.819,"prep_ms":{"min":0.000,"med":0.000,"max":0.001},"coarse_ms":{"min":0.198,"med":0.209,"max":0.353},"fine_ms":{"min":0.989,"med":1.910,"max":2.625}}
+,{"prefix_dim":64,"coarse_bytes_per_vector":44,"build_ms":16.221,"recall_at_10":0.9750,"cold_total_ms":1668.486,"prep_ms":{"min":0.000,"med":0.000,"max":0.001},"coarse_ms":{"min":0.410,"med":0.427,"max":0.742},"fine_ms":{"min":2.132,"med":2.472,"max":3.076}}
+,{"prefix_dim":256,"coarse_bytes_per_vector":140,"build_ms":39.417,"recall_at_10":0.9990,"cold_total_ms":1764.147,"prep_ms":{"min":0.000,"med":0.000,"max":0.001},"coarse_ms":{"min":1.255,"med":1.266,"max":2.429},"fine_ms":{"min":1.795,"med":1.906,"max":2.475}}
+]}
