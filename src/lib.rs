@@ -176,6 +176,16 @@ pub mod mqtt;
 /// workflow feature. The event log is persisted through this module's KV face.
 pub mod workflow;
 
+// ── BM25 lexical face (LXS3, additive to the LXS2 membership face) ────────────────────────────
+//
+// The G2b-1 task builds a BM25 scorer over the same `LexSegment`-shaped posting index the LXS2
+// reader exposes, on a NEW segment format (`LXS3` / version 3) that adds term frequencies and a
+// per-document length column. The old LXS2 reader is untouched (its magic + version check refuses
+// LXS3), and the new module lives next to the existing `LexSegment` so the addition is purely
+// additive — no existing public API changes, no existing on-disk bytes change. See `lex_bm25.rs`
+// for the format and the searcher.
+pub mod lex_bm25;
+
 // ── column · foldKey · B/U : the FOLD face (the 51–517×-vs-DuckDB primitive) ──────────────────────
 
 /// Group-aggregate a stream into a keyed accumulator by the count monoid `merge`. Each row adds at
