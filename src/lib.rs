@@ -158,6 +158,11 @@ pub mod prisma;
 /// Read-only SQLite file reader — the seam that makes an EXISTING garage store readable in place
 /// (its object→version→block mapping lives in `db.sqlite`), with no migration and no second copy.
 pub mod sqlite;
+/// G4 — manifest-driven S3 loop for an immutable-segment index: publish, replicate, cold start.
+/// Additive, sits on top of `Lorelake` and the hashtrinity S3 client without renaming anything in
+/// `lib.rs`. See `crate::s3_loop` for the protocol, the wire format, the conditional-verb
+/// machinery, and the integration-test scaffolding the benchmarks exercise.
+pub mod s3_loop;
 /// OTLP/JSON → Log bridge — the span telemetry decoder (derived-invariants-otel.md gap).
 pub mod otlp;
 /// Native MQTT v3.1.1 client — the protocol itself lives here (no third-party MQTT crate),
