@@ -128,6 +128,7 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
         .unwrap_or(0)
 }
 
+pub mod trace_sink;
 pub mod ontology;
 // Flattened to the crate root: this crate's own pre-existing catalogue/sangorm_onto code
 // (below) references FieldType/ObjectType/foundry/etc bare (crate::X), not crate::ontology::X.
