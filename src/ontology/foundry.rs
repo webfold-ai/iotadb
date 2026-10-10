@@ -898,7 +898,7 @@ pub struct Workflow {
 // §6. RELATIONSHIPS — the link/4th face of the ontology
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
 pub struct Relationship {
     pub relationship_id: String,
     pub from_entity_id: String,

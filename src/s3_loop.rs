@@ -1853,34 +1853,54 @@ pub fn query_serve(
 /// round-trip is unambiguous: read by `load_from_dir_local` is identical to read
 /// from S3.
 pub fn seal_to_dir_local(lake: &Lorelake, dir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dir.join("chunks"))?;
+    seal_to_dir_local_with(&mut crate::durable_fs::RealFs, lake, dir, crate::durable_fs::Defect::None)
+}
+
+/// [`seal_to_dir_local`] over an injectable filesystem; `defect` is the property checker's
+/// mutation seam and production passes `Defect::None`.
+pub fn seal_to_dir_local_with<F: crate::durable_fs::FsOps>(
+    fs: &mut F,
+    lake: &Lorelake,
+    dir: &Path,
+    defect: crate::durable_fs::Defect,
+) -> io::Result<()> {
+    use crate::durable_fs as dfs;
+    let mut dirty = std::collections::BTreeSet::new();
+    dfs::create_dir_all_staged(fs, &dir.join("chunks"), &mut dirty)?;
     let mut buf = Vec::new();
     for hash in lake.iter_hashes() {
         let hash = hash.to_string();
         if !lake.read_chunk_into(&hash, &mut buf) {
             continue;
         }
-        let path = dir.join("chunks").join(&hash[..2.min(hash.len())]).join(&hash);
+        // The layout `load_from_dir` indexes: `chunks/<hash[..2]>/<hash[2..]>`. This function used
+        // to write `chunks/<hash[..2]>/<hash>`, which `load_from_dir` reads back as the hash
+        // `<hash[..2]><hash>` — an unknown chunk — and then drops every manifest naming it.
+        let path = crate::chunk_path(dir, &hash);
+        if fs.file_len(&path) == Some(buf.len() as u64) {
+            continue;
+        }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            dfs::create_dir_all_staged(fs, parent, &mut dirty)?;
         }
-        if !path.exists() {
-            std::fs::write(&path, &buf)?;
-        }
+        dfs::write_file_staged(fs, &path, &buf, defect, &mut dirty)?;
     }
+    // Chunks and their directories are durable before the manifests that name them.
+    dfs::sync_dirs(fs, &mut dirty, defect)?;
     let manifest_text: String = lake
         .manifests
         .iter()
         .map(|(hash, v)| manifest_to_tsv(hash, v))
         .collect();
-    std::fs::write(dir.join("manifests"), manifest_text)?;
+    dfs::write_file_staged(fs, &dir.join("manifests"), manifest_text.as_bytes(), defect, &mut dirty)?;
 
     let refs_text: String = lake
         .refs
         .iter()
-        .map(|(name, hash)| format!("{name}\t{hash}\n"))
+        .map(|(name, hash)| format!("{}\t{hash}\n", crate::esc(name)))
         .collect();
-    std::fs::write(dir.join("refs"), refs_text)?;
+    dfs::write_file_staged(fs, &dir.join("refs"), refs_text.as_bytes(), defect, &mut dirty)?;
+    dfs::sync_dirs(fs, &mut dirty, defect)?;
     Ok(())
 }
 
