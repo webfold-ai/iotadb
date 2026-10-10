@@ -85,3 +85,19 @@ This directory is in the **au-opendata-ontology JSON-Schema shape**, which is th
 The right way to model the corpus is to emit the catalogue in the LIVE substrate's `ObjectType` shape, not the JSON-Schema shape above. The 2338 NDJSON entities here are still valid as a *data interchange contract* (every consumer can validate them against `au-opendata-ontology/schemas/*.json`), but the actual writes go to `bedrock::ontology::OntologyStore`.
 
 The next pass: replace this directory with a Rust file that builds the world model via `domain_ontologies::civic::ot()` and the substrate's `OntologyStore` writers. The JSON-Schema NDJSON is kept as the interchange format.
+
+## Substrate (correct, owner-correction 2026-10-10)
+
+The world model is written via the **sangdb** substrate (soon renamed **iotadb**):
+
+| layer | crate | what |
+|---|---|---|
+| ontology primitives | `bedrock::ontology` | `ObjectType`, `PropertyType`, `LinkType`, `Space` |
+| domain catalogues | `Webfold/domain-ontologies` | `civic::org()`, `infra::*`, `geopolity::*`, etc. |
+| **storage** | **`sangdb::ontology`** (→ iotadb) | **`OntologyStore`, `into_store`, `namespace_graph`, `zero_collision`** |
+| relational graph | `sangdb::ontology::codebase_memory` | `into_store(store, &[&onto]) -> usize` |
+| schema-from-DB bridge | `sangdb::ontology::dbx` | live SQL/Mongo/etc → `Ontology` |
+
+`build_ontology.rs` builds the corpus as an `Ontology` value, then calls `into_store(&mut store, &[&onto])` — the canonical write path every domain catalogue uses. The 2338 NDJSON entities in this directory are the data-interchange contract (JSON-Schema shape, valid against `au-opendata-ontology/schemas/*.json`); the Rust file is the live substrate emission.
+
+`au-opendata-ontology` is archived and not used.

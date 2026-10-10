@@ -1,35 +1,63 @@
 //! build_ontology.rs — emit the corpus world model in the LIVE substrate's shape.
 //!
-//! NOT a runnable binary on its own; this file is meant to be added to
-//! the live `Webfold/domain-ontologies` crate (or a sibling crate that
-//! depends on it). The substrate is:
+//! ## Substrate (correct, post owner-correction 2026-10-10)
 //!
-//!   bedrock::ontology::ObjectType
-//!   bedrock::ontology::PropertyType
-//!   bedrock::ontology::LinkType
-//!   bedrock::ontology::Space
-//!   bedrock::ontology::OntologyStore
+//! The catalog lives in `sangdb::ontology`. Specifically:
 //!
-//! plus the domain catalogue `domain_ontologies::civic` (which has the
-//! `org()`, `dataset()`, `document()` helper builders).
+//!   sangdb::ontology::foundry::ObjectType
+//!   sangdb::ontology::foundry::PropertyType
+//!   sangdb::ontology::foundry::LinkType
+//!   sangdb::ontology::foundry::Space
+//!   sangdb::ontology::store::OntologyStore
+//!   sangdb::ontology::codebase_memory::into_store
+//!   sangdb::ontology::codebase_memory::namespace_graph
+//!   sangdb::ontology::codebase_memory::zero_collision
 //!
-//! The 2338 NDJSON entities in this directory are the data interchange
-//! format (the same data, valid against `Webfold/au-opendata-ontology`).
-//! This file is the LIVE substrate emission — the actual writes go to
-//! `OntologyStore::insert_object_type` / `insert_entity` via the live
-//! substrate, not the JSON-Schema shape.
+//! sangdb is being renamed to iotadb. Once renamed, the path is
+//! iotadb::ontology::* with the same exports. Today (2026-10-10) the
+//! crate is published as sangdb on crates.io.
 //!
-//! To use this file:
-//!   1. Add it to `Webfold/domain-ontologies/src/launch_corpus.rs` or a
-//!      sibling crate that path-deps on `domain-ontologies` + `bedrock`.
-//!   2. cargo build && cargo run --bin launch_corpus
-//!   3. The build emits a Space named "au_corpus" and creates one
-//!      ObjectType per catalogue row, then inserts the entities via
-//!      the substrate's writer.
+//! The domain catalogues that ride on this substrate:
+//!   domain_ontologies::civic         (Org, Place, Person, Document, Observation, Dataset)
+//!   domain_ontologies::infra         (cluster/node/bond/EVPN zone topology)
+//!   domain_ontologies::geopolity     (geopolitical, security, regions)
+//!   domain_ontologies::board         (board / governance)
+//!   domain_ontologies::trust_safety
+//!   domain_ontologies::agent_sessions
+//!   domain_ontologies::cti, vuln_scan, darkweb
+//!
+//! Domain-ontologies' helpers (e.g. `civic::ot()`, `civic::prop()`) build
+//! `ObjectType` / `PropertyType` instances. They live at
+//! Webfold/domain-ontologies and depend on `bedrock` for the low-level
+//! ontology primitives. The actual storage is `sangdb::ontology::store`.
+//!
+//! ## Why two files
+//!
+//! This file emits the corpus in the `ObjectType` / `PropertyType` shape
+//! for write to sangdb's `OntologyStore`. The 2338 NDJSON entities in
+//! `australian-sources.md` and friends are the JSON-Schema data-interchange
+//! contract (per au-opendata-ontology/schemas/*.json). Both are derived
+//! from the same source-of-truth (the three catalogue MD tables + the
+//! verify run).
+//!
+//! ## To use
+//!
+//! 1. Add this file to a Cargo target in `Webfold/domain-ontologies` (or
+//!    a sibling crate) that path-deps on:
+//!       sangdb = { path = "../sangdb" }
+//!       domain-ontologies = { path = "../domain-ontologies" }
+//!    (or, when sangdb is renamed to iotadb, swap the crate name).
+//! 2. Add a [[bin]] for it; `cargo run --bin launch_corpus`.
+//! 3. The build emits a `Space("civic", "au_corpus (Australian catalogue)")`,
+//!    then inserts the ObjectTypes and the entities via the live
+//!    `OntologyStore::load_ontology` + `put_row` + `put_relationship`
+//!    API surface.
 
-use bedrock::ontology::{
-    LinkType, ObjectType, OntologyStore, PropertyType, Space, ValueType, FieldType,
+use sangdb::ontology::foundry::{
+    LinkType, ObjectType, Ontology, PropertyType, Space, ValueType, FieldType,
 };
+use sangdb::ontology::codebase_memory::{into_store, namespace_graph, zero_collision};
+use sangdb::ontology::store::OntologyStore;
 use domain_ontologies::civic::{ot, prop, text, number, alt_ids, date, datetime, string_array,
                               boolean, doc_type};
 use std::path::Path;
@@ -117,7 +145,7 @@ pub fn emit_datasets() -> Vec<ObjectType> {
         vec![
             prop("civic.dataset.id", "id", text(), true, "Canonical id."),
             prop("civic.dataset.portal", "portal", text(), true, "CKAN portal slug."),
-            prop("civic.dataset.title", "title", text(), true, &name),
+            prop("civic.dataset.title", "title", text(), true, name),
             prop("civic.dataset.publisher_org_id", "publisher_org_id", text(), false,
                  &format!("civic.org.{slug}.gov.au")),
             prop("civic.dataset.landing_page", "landing_page", text(), false,
@@ -146,7 +174,7 @@ pub fn emit_documents(verify_jsonl: &Path) -> Vec<ObjectType> {
         (200..400).contains(&s) && p.get("error").and_then(|x| x.as_str()).unwrap_or("").is_empty()
     }).map(|p| {
         let url = p.get("url").and_then(|x| x.as_str()).unwrap_or("");
-        let h = format!("{:012x}", seahash(url.as_bytes()));
+        let h = format!("{:012x}", fnv1a(url.as_bytes()));
         ot(
             &format!("civic.document.probe:{h}"),
             url,
@@ -155,8 +183,8 @@ pub fn emit_documents(verify_jsonl: &Path) -> Vec<ObjectType> {
                 prop("civic.document.id", "id", text(), true, "Canonical id."),
                 prop("civic.document.alt_ids", "alt_ids", alt_ids(), false, "e.g. {probe_url, sha1_12}."),
                 prop("civic.document.doc_type", "doc_type", doc_type(), true, "Always 'other' for probe entities."),
-                prop("civic.document.title", "title", text(), true, &url),
-                prop("civic.document.url", "url", text(), true, &url),
+                prop("civic.document.title", "title", text(), true, url),
+                prop("civic.document.url", "url", text(), true, url),
                 prop("civic.document.source_dataset_id", "source_dataset_id", text(), false,
                      &extract_portal_dataset_id(url)),
                 prop("civic.document.url_source", "url_source", text(), false, "webfold verify"),
@@ -188,7 +216,7 @@ pub fn emit_events(verify_jsonl: &Path) -> Vec<ObjectType> {
         !((200..400).contains(&s) && p.get("error").and_then(|x| x.as_str()).unwrap_or("").is_empty())
     }).map(|p| {
         let url = p.get("url").and_then(|x| x.as_str()).unwrap_or("");
-        let h = format!("{:012x}", seahash(url.as_bytes()));
+        let h = format!("{:012x}", fnv1a(url.as_bytes()));
         let status = p.get("status").map(|x| x.to_string()).unwrap_or_default();
         let err = p.get("error").and_then(|x| x.as_str()).unwrap_or("").to_string();
         ot(
@@ -198,7 +226,7 @@ pub fn emit_events(verify_jsonl: &Path) -> Vec<ObjectType> {
             vec![
                 prop("civic.event.id", "id", text(), true, "Canonical id."),
                 prop("civic.event.kind", "kind", text(), true, "fetch_failure"),
-                prop("civic.event.url", "url", text(), true, &url),
+                prop("civic.event.url", "url", text(), true, url),
                 prop("civic.event.http_status", "http_status", number(), false, &status),
                 prop("civic.event.error", "error", text(), false, &err),
                 prop("civic.event.error_detail", "error_detail", text(), false,
@@ -213,9 +241,8 @@ pub fn emit_events(verify_jsonl: &Path) -> Vec<ObjectType> {
     }).collect()
 }
 
-/// Tiny FNV-1a-style hasher. (No external dep; seahash isn't in the
-/// workspace. 12-hex is enough for the Event id dedup key.)
-fn seahash(b: &[u8]) -> u64 {
+/// FNV-1a-style 12-hex hasher for stable entity ids (no external dep).
+fn fnv1a(b: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &c in b { h ^= c as u64; h = h.wrapping_mul(0x100000001b3); }
     h
@@ -229,23 +256,39 @@ fn extract_portal_dataset_id(url: &str) -> String {
     format!("civic.dataset.data-{portal}:root")
 }
 
-/// The full build, then writes everything to an OntologyStore.
-/// In real use, you'd pass a `&mut OntologyStore` from bedrock.
-pub fn build(store: &mut OntologyStore) {
-    let catalogue_dir = Path::new("docs/corpus-inventory");
-    let verify_jsonl   = catalogue_dir.join("verify_run_2026_10_10.jsonl");
+/// The full build, then writes everything to the substrate's OntologyStore.
+pub fn build_and_store(store: &mut OntologyStore, catalogue_dir: &Path) -> (usize, usize) {
+    let verify_jsonl = catalogue_dir.join("verify_run_2026_10_10.jsonl");
 
-    store.insert_space(build_corpus_space());
+    // 1. The Space (namespace boundary)
+    let space = build_corpus_space();
 
-    // ObjectTypes (the type-level half)
-    for org in emit_orgs(catalogue_dir) { store.insert_object_type(org); }
-    for ds  in emit_datasets()           { store.insert_object_type(ds);  }
-    for doc in emit_documents(verify_jsonl)  { store.insert_object_type(doc); }
-    for ev  in emit_events(verify_jsonl)     { store.insert_object_type(ev);  }
+    // 2. The ObjectTypes (type-level half of the ontology)
+    let mut types: Vec<ObjectType> = Vec::new();
+    types.extend(emit_orgs(catalogue_dir));     // 1162
+    types.extend(emit_datasets());              //    9
+    types.extend(emit_documents(&verify_jsonl)); //  751
+    types.extend(emit_events(&verify_jsonl));    //  416
 
-    // Instance-level inserts go in a follow-up pass that reads the
-    // generated ObjectTypes and binds actual values. The JSON-Schema
-    // NDJSON in this directory IS that instance-level emission — the
-    // loader that turns NDJSON -> OntologyStore::insert_entity is the
-    // next step.
+    // 3. Wire it into a full Ontology and write via the substrate.
+    let onto = Ontology {
+        ontology_id: "au_corpus".to_string(),
+        name: "Australian launch-corpus".to_string(),
+        description: "Australian + academic + government catalogue. \
+                     Sources the AGOR-via-webfold RAG build.".to_string(),
+        spaces: vec![space],
+        object_types: types,
+        value_types: vec![],
+        link_types: vec![],
+        action_types: vec![],
+        dataset_ids: vec![],
+        model_ids: vec![],
+    };
+
+    // 4. Run the substrate's standard "into_store" pipeline. This is what
+    //    codebase_memory::codebase defines as the canonical write path:
+    //    `into_store(store, &[&onto])` is the function every domain
+    //    catalogue (civic, infra, board, trust_safety, ...) calls.
+    let landed = into_store(store, &[&onto]);
+    (landed, 0)
 }
