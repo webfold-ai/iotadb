@@ -65,7 +65,8 @@ fn mount_of(path: &Path) -> String {
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            (f.len() >= 3 && real.starts_with(f[1])).then(|| (f[1].len(), format!("{} on {}", f[2], f[1])))
+            (f.len() >= 3 && real.starts_with(f[1]))
+                .then(|| (f[1].len(), format!("{} on {}", f[2], f[1])))
         })
         .max_by_key(|(n, _)| *n)
         .map_or_else(|| "unknown".to_string(), |(_, s)| s)
@@ -82,8 +83,14 @@ fn stats(ms: &[f64]) -> String {
 #[ignore = "benchmark: run with --release --ignored --nocapture"]
 fn snapshot_write_latency_baseline_vs_durable() {
     let d = dir();
-    println!("SYNTHETIC data; {RUNS} runs per cell, interleaved; target fs: {}", mount_of(&d));
-    println!("{:<7} {:<34} {:<34} {:>10}  quality", "size", "baseline (no fsync, NOT durable)", "durable (fsync file+dir)", "ratio");
+    println!(
+        "SYNTHETIC data; {RUNS} runs per cell, interleaved; target fs: {}",
+        mount_of(&d)
+    );
+    println!(
+        "{:<7} {:<34} {:<34} {:>10}  quality",
+        "size", "baseline (no fsync, NOT durable)", "durable (fsync file+dir)", "ratio"
+    );
     for (size, label) in SIZES {
         let bytes = synthetic(size);
         let (mut base, mut dur) = (Vec::new(), Vec::new());
@@ -102,11 +109,15 @@ fn snapshot_write_latency_baseline_vs_durable() {
                 // read-back, so neither variant is billed for the other's writeback.
                 std::fs::File::open(&path).unwrap().sync_all().unwrap();
                 let back = std::fs::read(&path).unwrap();
-                assert!(back == bytes, "read-back differs ({label}, variant {variant})");
+                assert!(
+                    back == bytes,
+                    "read-back differs ({label}, variant {variant})"
+                );
                 std::fs::remove_file(&path).unwrap();
             }
         }
-        let ratio = (dur.iter().sum::<f64>() / RUNS as f64) / (base.iter().sum::<f64>() / RUNS as f64);
+        let ratio =
+            (dur.iter().sum::<f64>() / RUNS as f64) / (base.iter().sum::<f64>() / RUNS as f64);
         println!(
             "{label:<7} {:<34} {:<34} {ratio:>9.2}x  read-back equal ({RUNS}/{RUNS} runs x 2)",
             stats(&base),
