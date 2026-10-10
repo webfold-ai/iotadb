@@ -12,10 +12,14 @@
    is `codec::syntax` (`Term` derive, `render_surface`, `parse_surface`), which already builds at the
    pinned rev `2c36b99`. The old code also used `serde_json`, which this port drops.
 2. **There is no remaining file-backed append/replay writer in `src/` to convert.** `DurableStore`
-   (`src/workflow/store.rs`) is the only one, and it is already on `sangdb-log`. `REPORT_G3.md` (both
-   revisions: `9423c3d`, and PR #7's) names no unconverted writers; the audit below is from a grep of
-   the tree. So there are zero conversions, no per-writer open/append table, and nothing to hold a
-   torn-tail control. A tripwire test now fails if one appears.
+   (`src/workflow/store.rs`) is the only one, and it is already on `sangdb-log`. The brief says
+   `REPORT_G3.md` lists unconverted writers; I did not find that list. What I checked: `REPORT_G3.md`
+   at `9423c3d` and at `8db87b5` (PR #7's version), the PR #7 body (`gh pr view 7`),
+   `sangdb-log/ADAPTER.md`, `git grep -i kvlog 8db87b5` (every `kvlog` mention outside `sangdb-log/src`
+   before the store was converted: only `workflow/store.rs` and `workflow/api.rs`, and `api.rs` only
+   goes through `DurableStore`), and a grep of the current `src/` (table below). So there are zero
+   conversions, no per-writer open/append table, and nothing to hold a torn-tail control. A tripwire
+   test now fails if one appears.
 3. **Counts: baseline 520 passed / 0 failed / 9 ignored → 544 passed / 0 failed / 10 ignored.**
 
 ## 1. trace_sink
@@ -56,24 +60,27 @@ typed + window queries, empty id/session, pre-epoch refusal, garbage bytes).
 ### Speed (SYNTHETIC, release, box, 3 runs, mean (min–max) ms) — `tests/trace_sink_bench.rs` (`#[ignore]`)
 
 The old sink does not compile, so there is no "before" for it. Baseline = same payload committed
-with **no index**, and the same queries answered by decoding every node. **Quality column:** index
-answer set-equal to the decode-everything answer on every query of every run (asserted).
+with **no index**, and the same queries answered by decoding every node. **Quality column:** for
+commit/reload, every node resolves equal to the committed record after the reload; for queries, the
+index answer is set-equal to the decode-everything answer (both asserted on every run).
 
 | n | measure | indexed (real) | baseline | quality |
 |---:|---|---:|---:|---|
-| 1 000 | commit | 10.60 (9.87–11.98) = 94 383 rec/s | no index: 4.72 (4.36–5.31) = 212 032 rec/s | n/a |
-| 1 000 | reload (`load_from_dir`) | 5.79 (5.65–6.01) | no index: 4.50 (4.47–4.55) | n/a |
-| 1 000 | 2 typed queries | 12.41 (12.18–12.59) via `Lex` | 27.05 (26.78–27.38) decode-all | equal |
-| 1 000 | 1 time window | 0.17 (0.16–0.18) via TOC | 12.10 (12.08–12.11) decode-all | equal |
-| 10 000 | commit | 110.17 (103.18–119.38) = 90 766 rec/s | no index: 48.76 (47.00–52.26) = 205 087 rec/s | n/a |
-| 10 000 | reload | 157.89 (154.73–160.04) | no index: 148.67 (147.85–149.79) | n/a |
-| 10 000 | 2 typed queries | 130.69 (129.15–131.66) via `Lex` | 287.82 (286.67–289.20) decode-all | equal |
-| 10 000 | 1 time window | 5.00 (4.94–5.06) via TOC | 129.53 (128.31–130.65) decode-all | equal |
+| 1 000 | commit | 10.63 (9.87–12.14) = 94 076 rec/s | no index: 4.90 (4.60–5.24) = 204 049 rec/s | all 1 000 resolve equal after reload |
+| 1 000 | reload (`load_from_dir`) | 5.68 (5.64–5.74) | no index: 4.48 (4.44–4.52) | all 1 000 resolve equal |
+| 1 000 | 2 typed queries | 12.07 (12.00–12.19) via `Lex` | 24.20 (23.96–24.58) decode-all | set-equal |
+| 1 000 | 1 time window | 0.17 (0.16–0.18) via TOC | 12.04 (11.80–12.35) decode-all | set-equal |
+| 10 000 | commit | 107.72 (100.73–121.60) = 92 837 rec/s | no index: 47.88 (44.68–54.06) = 208 841 rec/s | all 10 000 resolve equal after reload |
+| 10 000 | reload | 174.75 (162.28–188.55) | no index: 149.16 (138.20–154.76) | all 10 000 resolve equal |
+| 10 000 | 2 typed queries | 132.74 (130.19–136.45) via `Lex` | 265.07 (258.57–270.06) decode-all | set-equal |
+| 10 000 | 1 time window | 4.82 (4.37–5.61) via TOC | 134.45 (132.75–136.45) decode-all | set-equal |
 
-Read honestly: the index costs **~2.2× on commit** (two extra segments per node). It buys **~2.2×
-on a typed query** (it still reads one segment chunk per node, so it is O(refs)) and **~24–26× on a
-time window** (TOC only, no byte read). A per-session aggregate segment would make typed queries
-sublinear; that is not done here.
+Ratios from the table: the index costs **~2.2× on commit** (2.17× at 1k, 2.25× at 10k; two extra
+segments per node) and **~1.2× on reload** (1.27× / 1.17×). It buys **~2.0× on a typed query**
+(2.00× / 2.00×; it still reads one segment chunk per node, so it is O(refs)) and
+**~71× at n=1 000 and ~28× at n=10 000 on a time window** (TOC only, no index byte read). A
+per-session aggregate segment would make typed queries sublinear; that is not done here. The
+quality assertions are in the bench and ran on every run of both sizes.
 
 ## 2. Writers audit (`grep` of `src/` for `OpenOptions`, `.append(true)`, `File::create`, `fs::write`, `write_all`, `sync_*`, `.kvlog`, replay-on-open)
 
@@ -95,7 +102,7 @@ text)` runs on the real tree (Ok), on a tree with an injected `OpenOptions…app
 
 Findings **not** fixed (out of this task's scope, named so they are not lost):
 - `write_atomic` (`lib.rs:7028`), `vector.rs` `save_to` and `s3_loop.rs` `seal_to_dir_local` rename
-  without an `fsync` of file or directory, so a power loss can leave a renamed-but-empty file.
+  without an `fsync` of the file or of its directory (read from the code; not tested).
 - `seal_to_dir` does not persist the ontology `rows`/`edges`/`posting`/`counts`/`log` faces; a
   restart drops them. That is why `trace_sink` keeps no state there.
 - Kvlog writers named in the brief probably live in other repos (`kleis`, `bedrock`, `biota`); none

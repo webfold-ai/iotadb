@@ -65,8 +65,8 @@ use hashtrinity::Term;
 use crate::{tokenize, IndexInput, IndexKind, LexSegment, Lorelake, PostingIndex};
 
 /// The minimum wire shape of a `TraceNode` the sangdb sink needs. Matches the
-/// `memoryfold::trace_ontology::TraceNode` field-for-field so the chunk hash and the index
-/// entries are reproducible across both ends.
+/// `memoryfold::trace_ontology::TraceNode` field-for-field (as documented there; not compared
+/// against memoryfold's source in this crate), so a record renders the same bytes every time.
 #[derive(Clone, Debug, PartialEq, Eq, Term)]
 pub struct TraceNodeRecord {
     /// Stable content-addressed id.

@@ -154,10 +154,28 @@ fn trace_sink_numbers() {
                 .unwrap();
             open_idx.push(ms(t));
             let t = Instant::now();
-            let _base = load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, &db)
+            let base = load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, &db)
                 .unwrap()
                 .unwrap();
             open_base.push(ms(t));
+
+            // Quality for the commit and reload rows (untimed): after the reload, every node
+            // resolves to a record equal to the one committed, on both the indexed and the
+            // unindexed lake.
+            for node in &nodes {
+                assert_eq!(
+                    lake.resolve_tracenode("bench", &node.id).as_ref(),
+                    Some(node),
+                    "QUALITY: indexed lake lost or changed {}",
+                    node.id
+                );
+                assert_eq!(
+                    base.resolve_tracenode("bench", &node.id).as_ref(),
+                    Some(node),
+                    "QUALITY: baseline lake lost or changed {}",
+                    node.id
+                );
+            }
 
             // typed query: kind=action + status=verified, index vs decode-everything. Quality: set-equal.
             let t = Instant::now();
@@ -215,6 +233,8 @@ fn trace_sink_numbers() {
             stats(&w_idx),
             stats(&w_scan)
         );
-        println!("  quality: index == scan on every query of every run (asserted)");
+        println!(
+            "  quality: all {n} nodes resolve equal after reload (indexed and baseline lakes), and index == scan on every query, every run (asserted)"
+        );
     }
 }
