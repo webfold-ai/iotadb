@@ -6807,6 +6807,16 @@ pub struct SealReport {
     /// Refs where neither side descends from the other. Disk was left alone; resolving needs
     /// [`Lorelake::merge`](Lorelake::merge) with reconciled content.
     pub refs_diverged: Vec<RefDivergence>,
+    /// Ontology faces as written: entries in the directory after the union with what was there.
+    pub rows: usize,
+    pub edges: usize,
+    pub posting: usize,
+    pub counts: usize,
+    pub log_events: usize,
+    /// The directory's event log was longer than ours (ours is a prefix of it); it was kept.
+    pub log_behind: bool,
+    /// Neither event log is a prefix of the other; the directory's was kept.
+    pub log_diverged: bool,
 }
 
 /// A ref where the sealing process and the directory disagree, with neither descending from the
@@ -6909,6 +6919,83 @@ fn read_refs(path: &Path) -> io::Result<BTreeMap<String, String>> {
         }
     }
     Ok(out)
+}
+
+/// A term as one line of JSON, via the codec every other face of the store uses.
+fn encode_term(term: &hashtrinity::codec::syntax::SyntaxTerm) -> String {
+    hashtrinity::codec::syntax::render_surface(term, hashtrinity::codec::syntax::Surface::Json)
+}
+
+fn decode_term(text: &str) -> Option<hashtrinity::codec::syntax::SyntaxTerm> {
+    hashtrinity::codec::syntax::parse_surface(hashtrinity::codec::syntax::Surface::Json, text).ok()
+}
+
+/// The ontology faces below share the index files' tolerance: a missing file is an empty face
+/// (a directory sealed before these faces existed still loads), and a malformed line is skipped.
+fn read_lines(path: &Path) -> io::Result<Vec<String>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    Ok(std::fs::read_to_string(path)?.lines().map(str::to_string).collect())
+}
+
+fn read_rows(path: &Path) -> io::Result<BTreeMap<RowKey, String>> {
+    let mut out = BTreeMap::new();
+    for line in read_lines(path)? {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() == 3 {
+            out.insert((unesc(f[0]), unesc(f[1])), f[2].to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn read_edges(path: &Path) -> io::Result<BTreeMap<(String, String), Relationship>> {
+    use hashtrinity::codec::syntax::AsTerm as _;
+    let mut out = BTreeMap::new();
+    for line in read_lines(path)? {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 3 {
+            continue;
+        }
+        if let Some(rel) = decode_term(&unesc(f[2])).and_then(|t| Relationship::from_term(&t).ok()) {
+            out.insert((unesc(f[0]), unesc(f[1])), rel);
+        }
+    }
+    Ok(out)
+}
+
+fn read_posting(path: &Path) -> io::Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for line in read_lines(path)? {
+        if let Some((k, v)) = line.split_once('\t') {
+            out.insert(unesc(k), unesc(v));
+        }
+    }
+    Ok(out)
+}
+
+fn read_counts(path: &Path) -> io::Result<BTreeMap<RowKey, CountStat>> {
+    let mut out = BTreeMap::new();
+    for line in read_lines(path)? {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 5 {
+            continue;
+        }
+        let bits = |s: &str| u64::from_str_radix(s, 16).ok().map(f64::from_bits);
+        if let (Some(sum), Some(sum_sq), Ok(n)) = (bits(f[2]), bits(f[3]), f[4].parse::<i64>()) {
+            out.insert((unesc(f[0]), unesc(f[1])), CountStat { sum, sum_sq, n });
+        }
+    }
+    Ok(out)
+}
+
+fn read_log(path: &Path) -> io::Result<Vec<OntologyEvent>> {
+    use hashtrinity::codec::syntax::AsTerm as _;
+    Ok(read_lines(path)?
+        .iter()
+        .filter_map(|l| decode_term(&unesc(l)).and_then(|t| OntologyEvent::from_term(&t).ok()))
+        .collect())
 }
 
 fn read_notes(path: &Path) -> io::Result<BTreeMap<String, Note>> {
@@ -7052,23 +7139,123 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     dir: &Path,
     defect: durable_fs::Defect,
 ) -> io::Result<SealReport> {
+    use hashtrinity::codec::syntax::AsTerm as _;
     let mut dirty = std::collections::BTreeSet::new();
     durable_fs::create_dir_all_staged(fs, &dir.join("chunks"), &mut dirty)?;
     let mut report = SealReport::default();
 
+    // Chunks first, and durable (file + every bucket directory) before anything names them. A
+    // chunk of the right length is skipped; one of the wrong length is a torn leftover from a
+    // writer that did not fsync, and is replaced rather than trusted forever by `exists()`.
     for (hash, bytes) in lake.chunks.chunks.iter() {
         let hash = hash.to_string();
         let path = chunk_path(dir, &hash);
-        if fs.file_len(&path).is_some() {
+        if fs.file_len(&path) == Some(bytes.len() as u64) {
             report.chunks_skipped += 1;
             continue;
         }
         if let Some(parent) = path.parent() {
             durable_fs::create_dir_all_staged(fs, parent, &mut dirty)?;
         }
-        fs.write_file(&path, bytes)?;
+        durable_fs::write_file_staged(fs, &path, bytes, defect, &mut dirty)?;
         report.chunks_written += 1;
         report.bytes_written += bytes.len();
+    }
+    durable_fs::sync_dirs(fs, &mut dirty, defect)?;
+
+    // ── the ontology faces: rows, edges, posting, counts, log ───────────────────────────────
+    //
+    // None of these is derivable. `rows` is the only place `(kind, id) -> chunk` exists; `posting`
+    // is built from per-type name fields a reopen cannot know; `counts` are fold accumulators; the
+    // `log` is history. They are written before the index files below, so the index never
+    // becomes visible ahead of what a reopen needs.
+    //
+    // A face with nothing in it writes no file, so a lake that holds only chunks still seals to
+    // exactly the four entries (`chunks/`, `manifests`, `refs`, `notes`) it always did.
+    //
+    // Same lost-update rule as the index files: union with what is on disk, memory wins per key,
+    // so a lake that never held (or never loaded) these faces cannot erase another writer's.
+    // The log is append-only, so it is never shrunk or rewritten out from under a longer one.
+    let omit = |name: &str| matches!(defect, durable_fs::Defect::OmitTable(t) if t == name);
+
+    let mut rows = read_rows(&dir.join("rows"))?;
+    for (key, hash) in lake.rows.iter() {
+        rows.insert(key.clone(), hash.clone());
+    }
+    report.rows = rows.len();
+    if !omit("rows") && !rows.is_empty() {
+        let text: String = rows
+            .iter()
+            .map(|((kind, id), hash)| format!("{}\t{}\t{}\n", esc(kind), esc(id), hash))
+            .collect();
+        write_atomic(fs, &dir.join("rows"), &text, defect, &mut dirty)?;
+    }
+
+    let mut edges = read_edges(&dir.join("edges"))?;
+    for (key, rel) in lake.edges.iter() {
+        edges.insert(key.clone(), rel.clone());
+    }
+    report.edges = edges.len();
+    if !omit("edges") && !edges.is_empty() {
+        let text: String = edges
+            .iter()
+            .map(|((from, to), rel)| {
+                format!("{}\t{}\t{}\n", esc(from), esc(to), esc(&encode_term(&rel.to_term())))
+            })
+            .collect();
+        write_atomic(fs, &dir.join("edges"), &text, defect, &mut dirty)?;
+    }
+
+    let mut posting = read_posting(&dir.join("posting"))?;
+    for (key, value) in lake.posting.iter() {
+        posting.insert(key.clone(), value.clone());
+    }
+    report.posting = posting.len();
+    if !omit("posting") && !posting.is_empty() {
+        let text: String =
+            posting.iter().map(|(k, v)| format!("{}\t{}\n", esc(k), esc(v))).collect();
+        write_atomic(fs, &dir.join("posting"), &text, defect, &mut dirty)?;
+    }
+
+    let mut counts = read_counts(&dir.join("counts"))?;
+    for (key, stat) in lake.counts.iter() {
+        counts.insert(key.clone(), *stat);
+    }
+    report.counts = counts.len();
+    if !omit("counts") && !counts.is_empty() {
+        // f64 as its bit pattern: a decimal rendering would not round-trip `sum_sq` exactly.
+        let text: String = counts
+            .iter()
+            .map(|((dim, key), c)| {
+                format!(
+                    "{}\t{}\t{:016x}\t{:016x}\t{}\n",
+                    esc(dim),
+                    esc(key),
+                    c.sum.to_bits(),
+                    c.sum_sq.to_bits(),
+                    c.n
+                )
+            })
+            .collect();
+        write_atomic(fs, &dir.join("counts"), &text, defect, &mut dirty)?;
+    }
+
+    let disk_log = read_log(&dir.join("log"))?;
+    let ours = lake.log.as_slice();
+    let log: &[OntologyEvent] = if ours.starts_with(&disk_log) {
+        ours
+    } else if disk_log.starts_with(ours) {
+        report.log_behind = true;
+        &disk_log
+    } else {
+        report.log_diverged = true;
+        &disk_log
+    };
+    report.log_events = log.len();
+    if !omit("log") && !log.is_empty() {
+        let text: String =
+            log.iter().map(|e| format!("{}\n", esc(&encode_term(&e.to_term())))).collect();
+        write_atomic(fs, &dir.join("log"), &text, defect, &mut dirty)?;
     }
     durable_fs::sync_dirs(fs, &mut dirty, defect)?;
 
@@ -7102,7 +7289,9 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
         ));
         report.versions += 1;
     }
-    write_atomic(fs, &dir.join("manifests"), &manifest_text, defect, &mut dirty)?;
+    if !omit("manifests") {
+        write_atomic(fs, &dir.join("manifests"), &manifest_text, defect, &mut dirty)?;
+    }
 
     // Refs are the one mutable layer, so they get the fast-forward rule rather than a blind
     // write. Ours wins only when it descends from what is on disk; when neither descends from
@@ -7143,7 +7332,9 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
         refs_text.push_str(&format!("{}\t{}\n", esc(name), hash));
         report.refs += 1;
     }
-    write_atomic(fs, &dir.join("refs"), &refs_text, defect, &mut dirty)?;
+    if !omit("refs") {
+        write_atomic(fs, &dir.join("refs"), &refs_text, defect, &mut dirty)?;
+    }
 
     // Notes are annotations, and `annotate` already replaces — so in-memory wins per hash, and
     // a note only this process knows about is preserved rather than dropped.
@@ -7161,7 +7352,9 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
             esc(&note.message)
         ));
     }
-    write_atomic(fs, &dir.join("notes"), &notes_text, defect, &mut dirty)?;
+    if !omit("notes") {
+        write_atomic(fs, &dir.join("notes"), &notes_text, defect, &mut dirty)?;
+    }
     durable_fs::sync_dirs(fs, &mut dirty, defect)?;
 
     Ok(report)
@@ -7206,6 +7399,11 @@ pub fn load_from_dir(
                 let Some(name) = entry.file_name().to_str().map(str::to_string) else {
                     continue;
                 };
+                // A crash between a chunk's write and its rename strands `<name>.tmp.<pid>.<n>`;
+                // it is not a chunk and must not be registered as one.
+                if durable_fs::is_tmp_name(&name) {
+                    continue;
+                }
                 let hash = format!("{}{}", bucket.file_name().to_string_lossy(), name);
                 chunks.mark_backed(&hash, dir);
             }
@@ -7239,17 +7437,40 @@ pub fn load_from_dir(
         notes.put(hash, note);
     }
 
+    // The ontology faces. A directory sealed before they were persisted has none of these files
+    // and loads with the faces empty, exactly as it always did.
+    let mut rows = Table::new();
+    for (key, hash) in read_rows(&dir.join("rows"))? {
+        rows.put(key, hash);
+    }
+    let mut edges = Table::new();
+    for (key, rel) in read_edges(&dir.join("edges"))? {
+        edges.put(key, rel);
+    }
+    let mut posting = Table::new();
+    for (key, value) in read_posting(&dir.join("posting"))? {
+        posting.put(key, value);
+    }
+    let mut counts = Table::new();
+    for (key, stat) in read_counts(&dir.join("counts"))? {
+        counts.put(key, stat);
+    }
+    let mut log = crate::Log::new();
+    for event in read_log(&dir.join("log"))? {
+        log.push(event);
+    }
+
     Ok(Some(Lorelake {
         chunk_size: (min_size, avg_size, max_size),
         chunks,
         manifests,
         refs,
         notes,
-        rows: Table::new(),
-        edges: Table::new(),
-        posting: Table::new(),
-        counts: Table::new(),
-        log: crate::Log::new(),
+        rows,
+        edges,
+        posting,
+        counts,
+        log,
     }))
 }
 

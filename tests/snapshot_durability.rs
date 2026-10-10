@@ -436,6 +436,12 @@ struct Reopen {
     /// `None` = no lake existed before the call.
     old: Option<Dump>,
     new: Dump,
+    /// Compare only these tables (`seal_to_dir_local` persists chunks, manifests and refs only).
+    only: Option<&'static [&'static str]>,
+}
+
+fn restrict(d: Dump, only: Option<&[&str]>) -> Dump {
+    d.into_iter().filter(|(n, _)| only.map_or(true, |o| o.contains(n))).collect()
 }
 
 fn table<'a>(d: &'a Dump, name: &str) -> &'a [String] {
@@ -457,7 +463,12 @@ fn clause_reopen(
     pt: Point,
     img: &BTreeMap<PathBuf, Vec<u8>>,
 ) -> Result<(), String> {
-    let dir = scratch("image");
+    // Beside the case's own root (tests run in parallel; the name must be this case's).
+    let dir = rec.root.parent().expect("root has a parent").join("image");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear the previous image");
+    }
+    std::fs::create_dir_all(&dir).unwrap();
     for (p, bytes) in img {
         let rel = p.strip_prefix(&rec.root).expect("image paths live under the root");
         let to = dir.join(rel);
@@ -473,7 +484,10 @@ fn clause_reopen(
             Ok(())
         };
     };
-    let got = table_dumps(&lake);
+    let got: Dump = table_dumps(&lake)
+        .into_iter()
+        .filter(|(n, _)| spec.only.map_or(true, |only| only.contains(n)))
+        .collect();
     if pt.last {
         let bad = differing_tables(&spec.new, &got);
         if !bad.is_empty() {
@@ -666,7 +680,13 @@ fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, S
             let (old, new) = lakes();
             sangdb::s3_loop::seal_to_dir_local(&old, &root).unwrap();
             let rec = record(&root, |fs| seal_to_dir_local_with(fs, &new, &root, defect));
-            sweep(&rec, &["manifests", "refs"], None)
+            let only: &'static [&'static str] = &["chunks", "manifests", "refs"];
+            let spec = Reopen {
+                old: Some(restrict(table_dumps(&old), Some(only))),
+                new: restrict(table_dumps(&new), Some(only)),
+                only: Some(only),
+            };
+            sweep(&rec, &["manifests", "refs"], with_reopen.then_some(&spec))
         }
         Subject::SealToDir { seeded } => {
             let (old, new) = lakes();
@@ -674,13 +694,11 @@ fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, S
                 seal_to_dir(&old, &root).unwrap();
             }
             let rec = record(&root, |fs| seal_to_dir_with(fs, &new, &root, defect).map(|_| ()));
-            let spec = Reopen { old: seeded.then(|| table_dumps(&old)), new: table_dumps(&new) };
+            let spec = Reopen { old: seeded.then(|| table_dumps(&old)), new: table_dumps(&new), only: None };
             sweep(&rec, &["manifests", "refs", "notes"], with_reopen.then_some(&spec))
         }
     }
 }
-
-// ─── REPRODUCTIONS — each is RED on the code as it stands before the fix ──────────────────────
 
 fn expect_ok(r: Result<usize, String>, what: &str) {
     match r {
@@ -688,6 +706,8 @@ fn expect_ok(r: Result<usize, String>, what: &str) {
         Err(e) => panic!("{what}: {e}"),
     }
 }
+
+// ─── the real implementation: every clause must hold on every crash image ─────────────────────
 
 #[test]
 fn write_file_durable_leaves_old_or_new_and_survives_return() {
@@ -700,18 +720,18 @@ fn vector_save_to_leaves_old_or_new_and_survives_return() {
 }
 
 #[test]
-fn seal_to_dir_local_leaves_old_or_new_and_survives_return() {
-    expect_ok(check(Subject::SealToDirLocal, Defect::None, false), "seal_to_dir_local");
+fn seal_to_dir_local_leaves_old_or_new_and_survives_return_and_reopens() {
+    expect_ok(check(Subject::SealToDirLocal, Defect::None, true), "seal_to_dir_local");
 }
 
 #[test]
-fn seal_to_dir_files_are_atomic_and_durable_on_a_fresh_directory() {
-    expect_ok(check(Subject::SealToDir { seeded: false }, Defect::None, false), "seal_to_dir (fresh)");
+fn seal_to_dir_is_atomic_durable_and_reopens_on_a_fresh_directory() {
+    expect_ok(check(Subject::SealToDir { seeded: false }, Defect::None, true), "seal_to_dir (fresh)");
 }
 
 #[test]
-fn seal_to_dir_files_are_atomic_and_durable_on_an_existing_lake() {
-    expect_ok(check(Subject::SealToDir { seeded: true }, Defect::None, false), "seal_to_dir (re-seal)");
+fn seal_to_dir_is_atomic_durable_and_reopens_on_an_existing_lake() {
+    expect_ok(check(Subject::SealToDir { seeded: true }, Defect::None, true), "seal_to_dir (re-seal)");
 }
 
 /// No crash needed: seal, restart, compare EVERY table. Deterministic on the real filesystem.
@@ -723,4 +743,170 @@ fn seal_then_restart_preserves_every_table() {
     let back = load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, &dir.join("lake")).unwrap().expect("a lake");
     let lost = differing_tables(&table_dumps(&lake), &table_dumps(&back));
     assert!(lost.is_empty(), "tables lost across seal -> restart: {}", lost.join("; "));
+}
+
+// ─── NEGATIVE CONTROLS: the SAME checker on mutants of the real code must fail, on the right clause
+
+/// Run `subject` with `defect` through the same `check` as the real run above; it must be `Err`,
+/// and the failing clause must be one of `clauses`.
+fn mutant_is_caught(subject: Subject, defect: Defect, reopen: bool, clauses: &[&str]) {
+    let verdict = check(subject, defect, reopen);
+    let err = verdict.expect_err(&format!("{subject:?} + {defect:?} slipped past the checker"));
+    for c in clauses {
+        assert!(err.contains(c), "{subject:?} + {defect:?}: expected clause `{c}` to fire, got:\n{err}");
+    }
+}
+
+const WRITERS: [Subject; 5] = [
+    Subject::Helper,
+    Subject::SaveTo,
+    Subject::SealToDirLocal,
+    Subject::SealToDir { seeded: false },
+    Subject::SealToDir { seeded: true },
+];
+
+#[test]
+fn mutant_rename_before_fsync_is_caught_by_the_atomicity_clause() {
+    for s in WRITERS {
+        mutant_is_caught(s, Defect::RenameBeforeFsync, true, &["A (atomic)"]);
+    }
+}
+
+#[test]
+fn mutant_no_file_fsync_is_caught_by_atomicity_and_durability() {
+    for s in WRITERS {
+        mutant_is_caught(s, Defect::NoFileFsync, true, &["A (atomic)", "B (durable"]);
+    }
+}
+
+/// Dropping the directory fsync leaves every intermediate crash image fine (the old file comes
+/// back, whole) — only the durable-after-return clause can see it. This is the mutant that a
+/// "drop everything un-synced" model alone would pass.
+#[test]
+fn mutant_no_directory_fsync_is_caught_only_by_the_durability_clause() {
+    for s in WRITERS {
+        let err = check(s, Defect::NoDirFsync, true)
+            .expect_err(&format!("{s:?} + NoDirFsync slipped past the checker"));
+        assert!(err.contains("B (durable"), "{s:?}: durability clause must fire, got:\n{err}");
+        assert!(!err.contains("A (atomic)"), "{s:?}: atomicity must hold (only the dir entry is lost):\n{err}");
+    }
+}
+
+#[test]
+fn mutant_one_table_omitted_from_seal_is_caught_by_the_restart_comparison() {
+    for table in ["rows", "edges", "posting", "counts", "log", "manifests", "refs", "notes"] {
+        for seeded in [false, true] {
+            let s = Subject::SealToDir { seeded };
+            let err = check(s, Defect::OmitTable(table), true)
+                .expect_err(&format!("{s:?} omitting `{table}` slipped past the checker"));
+            // B: the file the real seal writes is missing. D: the reopened table differs. R: with
+            // no `manifests` at all the lake is not found.
+            assert!(
+                err.contains("B (durable") || err.contains("D (restart") || err.contains("R (reopen)"),
+                "{s:?} omitting `{table}`: expected B, D or R, got:\n{err}"
+            );
+        }
+    }
+    // The restart comparison names the omitted table specifically (fresh directory, so the
+    // manifests / refs / notes files cannot mask it).
+    for table in ["rows", "edges", "posting", "counts", "log"] {
+        let err = check(Subject::SealToDir { seeded: false }, Defect::OmitTable(table), true).unwrap_err();
+        let d = err.lines().find(|l| l.contains("D (restart")).expect("D must fire");
+        assert!(d.contains(&format!("{table} (")), "D must name `{table}`: {d}");
+    }
+}
+
+// ─── the rest of the contract ─────────────────────────────────────────────────────────────────
+
+fn reopen(dir: &Path) -> Lorelake {
+    load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, dir).unwrap().expect("a lake")
+}
+
+/// A lake that holds only chunks (never loaded the ontology faces) sealing into a directory that
+/// has them must not erase them — the lost-update hazard `seal_to_dir`'s index union exists for.
+#[test]
+fn a_chunk_only_lake_does_not_erase_the_ontology_faces_on_disk() {
+    let (_, full) = lakes();
+    let dir = scratch("union").join("lake");
+    seal_to_dir(&full, &dir).unwrap();
+    let mut thin = Lorelake::new(CHUNK.0, CHUNK.1, CHUNK.2);
+    thin.commit("other", b"a different document that only the thin lake knows about, long enough");
+    let report = seal_to_dir(&thin, &dir).unwrap();
+    assert!(report.log_behind, "the longer on-disk log must be reported as ahead of ours");
+    let back = reopen(&dir);
+    let want = table_dumps(&full);
+    for name in ["rows", "edges", "posting", "counts", "log", "notes"] {
+        assert_eq!(table(&table_dumps(&back), name), table(&want, name), "table `{name}` was erased");
+    }
+    assert!(back.resolve_ref("other").is_some(), "the thin lake's own ref must be kept too");
+}
+
+/// Two event logs, neither a prefix of the other: the directory's is kept and the divergence is
+/// reported, never silently overwritten.
+#[test]
+fn a_diverged_event_log_is_reported_and_the_disk_one_kept() {
+    let (old, _) = lakes();
+    let dir = scratch("diverged").join("lake");
+    seal_to_dir(&old, &dir).unwrap();
+    let mut other = Lorelake::new(CHUNK.0, CHUNK.1, CHUNK.2);
+    other.emit_event(OntologyEvent::StepCompleted { workflow_id: "x".into(), step_id: "y".into() });
+    let report = seal_to_dir(&other, &dir).unwrap();
+    assert!(report.log_diverged);
+    assert_eq!(table(&table_dumps(&reopen(&dir)), "log"), table(&table_dumps(&old), "log"));
+}
+
+/// A directory sealed before the ontology faces were persisted has none of those files. It must
+/// still load, with the faces empty and everything else intact.
+#[test]
+fn a_directory_without_ontology_files_still_loads() {
+    let (old, _) = lakes();
+    let dir = scratch("legacy").join("lake");
+    seal_to_dir(&old, &dir).unwrap();
+    for f in ["rows", "edges", "posting", "counts", "log"] {
+        std::fs::remove_file(dir.join(f)).unwrap();
+    }
+    let back = table_dumps(&reopen(&dir));
+    let want = table_dumps(&old);
+    for name in ["chunks", "manifests", "refs", "notes"] {
+        assert_eq!(table(&back, name), table(&want, name), "`{name}` must survive");
+    }
+    for name in ["rows", "edges", "posting", "counts", "log"] {
+        assert!(table(&back, name).is_empty(), "`{name}` has no file, so it loads empty");
+    }
+}
+
+/// A crash between a chunk's write and its rename strands a temp file in the bucket; a reopen
+/// must not register it as a chunk.
+#[test]
+fn a_stranded_temp_file_is_not_a_chunk() {
+    let (old, _) = lakes();
+    let dir = scratch("tmpfile").join("lake");
+    seal_to_dir(&old, &dir).unwrap();
+    let before = table(&table_dumps(&reopen(&dir)), "chunks").to_vec();
+    let bucket = std::fs::read_dir(dir.join("chunks")).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(bucket.join("deadbeef.tmp.4242.7"), b"half a chunk").unwrap();
+    assert_eq!(table(&table_dumps(&reopen(&dir)), "chunks"), before.as_slice());
+}
+
+/// A zero-length chunk left by a writer that did not fsync is replaced by the next seal; the old
+/// `exists()` check trusted it forever.
+#[test]
+fn a_torn_chunk_file_is_replaced_by_the_next_seal() {
+    let (old, _) = lakes();
+    let dir = scratch("torn").join("lake");
+    seal_to_dir(&old, &dir).unwrap();
+    let victim = std::fs::read_dir(dir.join("chunks"))
+        .unwrap()
+        .flatten()
+        .flat_map(|b| std::fs::read_dir(b.path()).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .next()
+        .unwrap();
+    std::fs::write(&victim, b"").unwrap();
+    seal_to_dir(&old, &dir).unwrap();
+    let back = table_dumps(&reopen(&dir));
+    assert!(
+        table(&back, "chunks").iter().all(|l| l.ends_with(" readable")),
+        "every chunk must read back after the re-seal: {:?}",
+        table(&back, "chunks")
+    );
 }

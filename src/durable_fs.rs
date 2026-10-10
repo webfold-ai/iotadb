@@ -82,6 +82,16 @@ impl FsOps for RealFs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Defect {
     None,
+    /// `rename` first, `fsync` of the file after: a crash in between exposes the new name over
+    /// data that was never synced.
+    RenameBeforeFsync,
+    /// The file is fsynced and renamed but the parent directory is never synced, so the rename
+    /// (and any new directory) can be lost after the call returned.
+    NoDirFsync,
+    /// The file is renamed into place without ever being fsynced.
+    NoFileFsync,
+    /// The named table / index file is not written at all by `seal_to_dir`.
+    OmitTable(&'static str),
 }
 
 /// A temp name beside `path`, unique per process and per call: two processes (or threads) sealing
@@ -99,43 +109,85 @@ pub fn is_tmp_name(name: &str) -> bool {
     name.contains(".tmp.")
 }
 
-/// Write `bytes` to a temp file beside `path` and rename it over `path`. The parent directory is
-/// recorded in `dirty` for a later [`sync_dirs`].
+fn parent_of(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// Write `bytes` to a temp file beside `path`, fsync it, and rename it over `path`. A crash at any
+/// point leaves `path` as the old file or the new one, whole. The rename is not yet durable: the
+/// parent directory is recorded in `dirty`, and [`sync_dirs`] makes it so. Batching lets a seal
+/// that writes thousands of chunks into a few bucket directories sync each directory once.
 pub fn write_file_staged<F: FsOps>(
     fs: &mut F,
     path: &Path,
     bytes: &[u8],
-    _defect: Defect,
+    defect: Defect,
     dirty: &mut BTreeSet<PathBuf>,
 ) -> io::Result<()> {
     let tmp = tmp_sibling(path);
     fs.write_file(&tmp, bytes)?;
-    fs.rename(&tmp, path)?;
-    let _ = dirty;
+    match defect {
+        Defect::RenameBeforeFsync => {
+            fs.rename(&tmp, path)?;
+            fs.sync_file(path)?;
+        }
+        Defect::NoFileFsync => fs.rename(&tmp, path)?,
+        _ => {
+            fs.sync_file(&tmp)?;
+            fs.rename(&tmp, path)?;
+        }
+    }
+    dirty.insert(parent_of(path));
     Ok(())
 }
 
-/// Sync every directory in `dirty`, then clear it.
+/// Sync every directory in `dirty`, then clear it. Errors propagate: a directory that cannot be
+/// synced means the rename is not durable, and the caller must not be told it was.
 pub fn sync_dirs<F: FsOps>(
-    _fs: &mut F,
+    fs: &mut F,
     dirty: &mut BTreeSet<PathBuf>,
-    _defect: Defect,
+    defect: Defect,
 ) -> io::Result<()> {
-    dirty.clear();
+    let dirs = std::mem::take(dirty);
+    if defect == Defect::NoDirFsync {
+        return Ok(());
+    }
+    for d in &dirs {
+        fs.sync_dir(d)?;
+    }
     Ok(())
 }
 
-/// `mkdir -p` that records the parent of every directory it creates in `dirty`.
+/// `mkdir -p` that records, in `dirty`, the parent of every directory it creates: a new directory
+/// is a directory entry like any other and is lost with its parent's un-synced state.
 pub fn create_dir_all_staged<F: FsOps>(
     fs: &mut F,
     dir: &Path,
     dirty: &mut BTreeSet<PathBuf>,
 ) -> io::Result<()> {
-    let _ = dirty;
-    fs.create_dir_all(dir)
+    let missing: Vec<PathBuf> = dir
+        .ancestors()
+        .filter(|a| !a.as_os_str().is_empty())
+        .take_while(|a| fs.file_len(a).is_none())
+        .map(Path::to_path_buf)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    fs.create_dir_all(dir)?;
+    for d in &missing {
+        dirty.insert(parent_of(d));
+    }
+    Ok(())
 }
 
-/// Replace the file at `path` with `bytes`.
+/// Replace the file at `path` with `bytes`, durably: when this returns `Ok` the new bytes survive
+/// a power loss, and until then `path` is the old file or the new one.
+///
+/// temp file in the same directory → `fsync` it → `rename` → `fsync` the parent directory.
 pub fn write_file_durable_with<F: FsOps>(
     fs: &mut F,
     path: &Path,
