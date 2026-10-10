@@ -812,3 +812,260 @@ fn r6_real_checkpoint_crc_passes() {
 fn r6_mutant_skip_checkpoint_crc_is_caught() {
     assert!(r6_crc_check(r6_decode_no_crc).is_err());
 }
+// ─────────────────────────────────────────────────────────────────────────────
+// G14 — GroupCommit `max_delay`: a record acknowledged more than `max_delay`
+//       ticks ago is durable once `flush_due` runs or another `append` happens;
+//       a record younger than `max_delay` may be lost (the documented window).
+//
+// ONE checker (`g14_check`) drives the REAL `Log<FaultyWriter, ManualClock>`
+// through (1) a steady drip of appends and (2) a scripted drip / idle /
+// flush_due / crash / reopen schedule, measuring durability from the writer's
+// own `committed` bytes and fsyncs from `FaultyWriter::sync_count` — never from
+// the tracker's own bookkeeping. It runs on the real code (`Mutation::None`,
+// must be Ok) and on three mutants, each a one-line edit inside the real
+// `GroupTracker` / `Log::flush_due` method (`Mutation::*`, compiled only under
+// cfg(test)); each must be rejected, and for the label of the *right* property.
+//   M-a  DelayIgnored          — `is_due` never fires.
+//   M-b  AnchorIsLastAppend    — age measured from the most recent append, not
+//                                from the oldest un-synced one.
+//   M-c  FlushDueForgetsReset  — `flush_due` syncs but leaves the tracker
+//                                (pending counter + anchor) un-reset.
+// ─────────────────────────────────────────────────────────────────────────────
+
+use crate::clock::{Clock, ManualClock};
+use crate::policy::Mutation;
+
+const G14_D: u64 = 30;
+
+fn g14_policy() -> FsyncPolicy {
+    // Count/byte thresholds out of reach: only the time bound can close a group.
+    FsyncPolicy::GroupCommit { max_records: 1_000_000, max_bytes: u64::MAX, max_delay: Some(G14_D) }
+}
+
+fn g14_open(clock: &ManualClock, m: Mutation) -> Log<FaultyWriter, ManualClock> {
+    let (mut log, _) = Log::open_with_clock(
+        FaultyWriter::new(),
+        PathBuf::from("(in-memory)"),
+        g14_policy(),
+        clock.clone(),
+    )
+    .unwrap();
+    log.set_mutation(m);
+    log
+}
+
+fn g14_durable(log: &Log<FaultyWriter, ManualClock>) -> usize {
+    count_records_parseable(&log.writer().committed) as usize
+}
+
+/// (1) Steady drip: one append every 7 ticks (< `G14_D`, so no append ever sees
+/// a "stale" log by gap alone). After EVERY append, the oldest record not yet in
+/// the writer's committed bytes must be younger than `G14_D`.
+fn g14_drip(m: Mutation) -> Result<(), &'static str> {
+    const STEP: u64 = 7;
+    let clock = ManualClock::new(0);
+    let mut log = g14_open(&clock, m);
+    let mut stamped: Vec<u64> = Vec::new();
+    let mut i: u32 = 0;
+    while i < 100 {
+        log.append(format!("G14-drip-{i}").as_bytes()).unwrap();
+        stamped.push(clock.now());
+        let durable = g14_durable(&log);
+        if durable < stamped.len() && clock.now() - stamped[durable] >= G14_D {
+            return Err("G14 drip: a record stayed un-synced for >= max_delay under a steady trickle");
+        }
+        clock.advance(STEP);
+        i += 1;
+    }
+    Ok(())
+}
+
+/// (2) Scripted schedule. Records r0,r1,r2 at t=0,10,20; r3 at t=30 (r0's age is
+/// exactly `max_delay`, so the append must sync r0..r2 first); idle to t=59
+/// (r3 is 29 old: not due); t=60 `flush_due` (r3 is 30 old: due); a second
+/// `flush_due` must be a no-op; r4 at t=1000 is young; crash; reopen.
+fn g14_script(m: Mutation) -> Result<(), &'static str> {
+    let clock = ManualClock::new(0);
+    let mut log = g14_open(&clock, m);
+
+    log.append(b"G14-r0").unwrap();
+    clock.advance(10);
+    log.append(b"G14-r1").unwrap();
+    clock.advance(10);
+    log.append(b"G14-r2").unwrap();
+    clock.advance(10); // t = 30: r0 is exactly max_delay old
+    log.append(b"G14-r3").unwrap();
+    if g14_durable(&log) != 3 || log.writer().sync_count != 1 {
+        return Err("G14 script: append must sync r0..r2 first once the oldest is max_delay old");
+    }
+
+    // Idle. r3 is younger than max_delay: NOT synced, a crash now loses it (the window).
+    clock.set(59);
+    if log.flush_due().unwrap() || g14_durable(&log) != 3 || log.writer().sync_count != 1 {
+        return Err("G14 script: flush_due before max_delay must not sync (window closed early)");
+    }
+    if log.due_in() != Some(1) {
+        return Err("G14 script: due_in must report the ticks left for the oldest record");
+    }
+
+    // t = 60: r3 is exactly max_delay old, flush_due makes it durable.
+    clock.set(60);
+    if !log.flush_due().unwrap() || g14_durable(&log) != 4 || log.writer().sync_count != 2 {
+        return Err("G14 script: flush_due at max_delay must make every acknowledged record durable");
+    }
+
+    // Nothing is pending now: flush_due is a true no-op (no further fsync).
+    clock.set(1000);
+    if log.flush_due().unwrap() || log.writer().sync_count != 2 {
+        return Err("G14 script: flush_due after a flush must not fsync again (tracker not reset)");
+    }
+    if log.due_in().is_some() || log.unsynced_records() != 0 {
+        return Err("G14 script: nothing pending after flush_due");
+    }
+
+    // r4 is young at the crash: lost (documented window). Survivors are exact.
+    log.append(b"G14-r4").unwrap();
+    let mut w = log.into_writer();
+    w.simulate_crash();
+    w.recover();
+    let (log2, rep) = Log::open_with_clock(
+        w,
+        PathBuf::from("(in-memory)"),
+        g14_policy(),
+        clock.clone(),
+    )
+    .unwrap();
+    let survivors: Vec<Vec<u8>> = log2.read_from(0).map(|r| r.unwrap().payload).collect();
+    let want: Vec<Vec<u8>> = vec![
+        b"G14-r0".to_vec(),
+        b"G14-r1".to_vec(),
+        b"G14-r2".to_vec(),
+        b"G14-r3".to_vec(),
+    ];
+    if survivors != want || rep.bytes_dropped != 0 {
+        return Err("G14 script: after a crash, exactly the records older than max_delay survive");
+    }
+    Ok(())
+}
+
+fn g14_check(m: Mutation) -> Result<(), &'static str> {
+    g14_drip(m)?;
+    g14_script(m)
+}
+
+#[test]
+fn g14_real_log_passes() {
+    assert_eq!(g14_check(Mutation::None), Ok(()));
+}
+
+#[test]
+fn g14_mutant_delay_ignored_is_caught() {
+    assert_eq!(
+        g14_check(Mutation::DelayIgnored),
+        Err("G14 drip: a record stayed un-synced for >= max_delay under a steady trickle")
+    );
+}
+
+#[test]
+fn g14_mutant_anchor_is_last_append_is_caught() {
+    // Age measured from the most recent append never reaches max_delay under a
+    // trickle faster than max_delay: caught by the SAME drip phase.
+    assert_eq!(
+        g14_check(Mutation::AnchorIsLastAppend),
+        Err("G14 drip: a record stayed un-synced for >= max_delay under a steady trickle")
+    );
+}
+
+#[test]
+fn g14_mutant_flush_due_forgets_reset_is_caught() {
+    // The drip phase passes (appends reset correctly); the scripted phase
+    // catches the redundant fsync after a flush.
+    assert_eq!(g14_drip(Mutation::FlushDueForgetsReset), Ok(()));
+    assert_eq!(
+        g14_check(Mutation::FlushDueForgetsReset),
+        Err("G14 script: flush_due after a flush must not fsync again (tracker not reset)")
+    );
+}
+
+/// The two non-clock-driven mutants also fail the scripted phase on its own, so
+/// the script is not just riding on the drip phase.
+#[test]
+fn g14_script_alone_also_rejects_delay_mutants() {
+    assert!(g14_script(Mutation::None).is_ok());
+    assert!(g14_script(Mutation::DelayIgnored).is_err());
+    assert!(g14_script(Mutation::AnchorIsLastAppend).is_err());
+}
+
+/// Boundary: `max_delay - 1` is not due, `max_delay` is; a backwards clock never
+/// panics and never syncs; the no-delay / EveryRecord / Manual paths never read
+/// the clock.
+#[test]
+fn g14_boundary_backwards_clock_and_clock_reads() {
+    use std::cell::Cell;
+    struct CountingClock(Cell<u64>);
+    impl Clock for CountingClock {
+        fn now(&self) -> u64 {
+            self.0.set(self.0.get() + 1);
+            0
+        }
+    }
+    for p in [
+        FsyncPolicy::EveryRecord,
+        FsyncPolicy::Manual,
+        FsyncPolicy::GroupCommit { max_records: 8, max_bytes: 1 << 20, max_delay: None },
+    ] {
+        let (mut log, _) = Log::open_with_clock(
+            FaultyWriter::new(),
+            PathBuf::from("(in-memory)"),
+            p,
+            CountingClock(Cell::new(0)),
+        )
+        .unwrap();
+        for _ in 0..20 {
+            log.append(b"x").unwrap();
+            assert!(!log.flush_due().unwrap());
+        }
+        assert_eq!(log.clock().0.get(), 0, "{p:?} must never read the clock");
+    }
+
+    let clock = ManualClock::new(100);
+    let mut log = g14_open(&clock, Mutation::None);
+    log.append(b"a").unwrap(); // anchor = 100
+    clock.set(100 + G14_D - 1);
+    assert!(!log.flush_due().unwrap(), "age max_delay-1 is not due");
+    clock.set(3); // clock steps backwards: age saturates to 0
+    assert!(!log.flush_due().unwrap());
+    assert_eq!(log.due_in(), Some(G14_D));
+    clock.set(100 + G14_D);
+    assert!(log.flush_due().unwrap(), "age max_delay is due");
+    assert_eq!(log.writer().sync_count, 1);
+}
+
+/// An explicit `sync()` clears the group: the delay clock restarts at the next
+/// append instead of firing a spurious fsync for already-durable records.
+#[test]
+fn g14_explicit_sync_clears_the_group() {
+    let clock = ManualClock::new(0);
+    let mut log = g14_open(&clock, Mutation::None);
+    log.append(b"a").unwrap();
+    log.sync().unwrap();
+    clock.advance(10 * G14_D);
+    assert!(!log.flush_due().unwrap(), "nothing pending after sync()");
+    assert_eq!(log.writer().sync_count, 1);
+    log.append(b"b").unwrap(); // must not sync-first for the already-durable "a"
+    assert_eq!(log.writer().sync_count, 1);
+    assert_eq!(log.oldest_unsynced_tick(), Some(10 * G14_D));
+}
+
+/// A failed fsync leaves the group (and its age) intact so the next call retries.
+#[test]
+fn g14_failed_sync_keeps_the_group_pending() {
+    let clock = ManualClock::new(0);
+    let mut log = g14_open(&clock, Mutation::None);
+    log.append(b"a").unwrap();
+    clock.advance(G14_D);
+    log.writer_mut().crashed = true; // every sync now fails
+    assert!(log.flush_due().is_err());
+    assert_eq!(log.unsynced_records(), 1, "group not reset by a failed sync");
+    assert_eq!(log.due_in(), Some(0), "still due");
+}
