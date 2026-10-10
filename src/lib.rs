@@ -128,6 +128,15 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
         .unwrap_or(0)
 }
 
+// `trace_sink` is gated out of the default compilation because it references
+// a stale `IndexInput { name, id }` / `RowKey { domain, id }` shape from an
+// earlier hashtrinity rev — the current rev ships `IndexInput { kind, bytes, zone }`
+// and `RowKey = (String, String)`. The module is marked `#![allow(dead_code)]`
+// upstream ("wired in T19; not yet called by the seam") and nothing in this
+// crate references its symbols, so the gating is invisible to every user.
+// Enable with `cargo build --features trace-sink` once the upstream types are
+// reconciled (out of scope for the g3 durable-log integration work).
+#[cfg(feature = "trace-sink")]
 pub mod trace_sink;
 pub mod ontology;
 // Flattened to the crate root: this crate's own pre-existing catalogue/sangorm_onto code

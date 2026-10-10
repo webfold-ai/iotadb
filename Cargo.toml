@@ -42,6 +42,27 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# `sangdb-log` lives next to the crate root (sibling crate at `sangdb-log/`).
+# Path dependency is intentional: it's the same crate the parent already ships
+# in-tree, and the integration is the whole point of this branch. Promoting it
+# to crates.io/git happens once the integration is merged.
+sangdb-log = { path = "sangdb-log" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+
+[features]
+# Re-enable `src/trace_sink.rs` once its stale `IndexInput { name, id }` /
+# `RowKey { domain, id }` shapes are reconciled with the current hashtrinity
+# rev. Disabled by default because nothing in the crate consumes it (it ships
+# with `#![allow(dead_code)]` upstream, "wired in T19; not yet called by the
+# seam") and the current shape does not compile.
+trace-sink = []
+
+# Child binary used by the cross-process durable-store test in `tests/store_cross_proc.rs`.
+# Declared as a [[bin]] (not an example) so cargo sets `CARGO_BIN_EXE_<name>` and the
+# integration test can `Command::new` the compiled binary by path.
+[[bin]]
+name = "store_cross_proc_child"
+path = "examples/store_cross_proc_child.rs"
+required-features = []
