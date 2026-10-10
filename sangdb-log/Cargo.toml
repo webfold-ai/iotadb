@@ -1,4 +1,10 @@
-[workspace]
+# `[workspace]` removed (was here for the standalone `cargo test` of just the
+# sangdb-log crate): the parent `sangdb` crate now depends on this one via a
+# path dep, and a crate that declares its own `[workspace]` is not usable as a
+# path dep. The standalone test/build of sangdb-log now happens via the parent
+# workspace (`cargo test -p sangdb-log`). The `path = "src/lib.rs"` lib
+# declaration is kept so the lib name `sangdb_log` stays stable for the parent
+# crate's `use sangdb_log::…` imports.
 
 [package]
 name = "sangdb-log"

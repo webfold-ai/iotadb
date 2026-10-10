@@ -8,6 +8,7 @@ Cargo.lock
 
 # Local scratch
 /.box
+/.scratch
 
 # Editor
 .vscode/
