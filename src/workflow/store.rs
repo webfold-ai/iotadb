@@ -44,11 +44,24 @@
 //!
 //! ## Fsync policy
 //!
-//! `GroupCommit { max_records: 256, max_bytes: 1 MiB }`. The old path never `fsync`'d, which
-//! silently dropped events on a process crash. Per-record `fsync` is too expensive for a
-//! workflow engine that takes thousands of events/sec under load; group-commit gives
-//! at-most-one-fsync-per-256-records and still survives a power loss once per group. Documented
-//! here, not in a separate header, so the choice is in the same file the policy is enforced.
+//! `GroupCommit { max_records: 256, max_bytes: 1 MiB, max_delay: 100 ms }`
+//! ([`STORE_FSYNC_POLICY`]). The old path never `fsync`'d, which silently dropped events on a
+//! power loss. Per-record `fsync` is too expensive for a workflow engine that takes thousands of
+//! events/sec under load; group-commit gives at-most-one-fsync-per-256-records. The count/byte
+//! thresholds alone left a hole (G14): on a quiet store the last acknowledged events stayed
+//! un-synced *forever*, because nothing ever closed the group. `max_delay` closes it:
+//!
+//! * **Guarantee:** an event acknowledged by [`DurableStore::append`]/[`DurableStore::link`] more
+//!   than 100 ms ago is fsynced, provided the owner calls [`DurableStore::flush_due`] or another
+//!   `append`/`link` happens (which syncs first when the oldest un-synced event is >= 100 ms old).
+//! * **Residual window:** there is no background thread. A store whose owner neither calls
+//!   `flush_due` nor appends again keeps its last events un-synced exactly as before; an owner loop
+//!   that calls `flush_due` every `p` ms bounds the age at `100 + p` ms (+ fsync latency). Events
+//!   younger than 100 ms may be lost by a power failure. A *process* crash loses nothing that was
+//!   written (the bytes are in the page cache); only a power loss / kernel panic can.
+//!
+//! Documented here, not in a separate header, so the choice is in the same file the policy is
+//! enforced. The full contract is on [`sangdb_log::FsyncPolicy::GroupCommit`].
 //!
 //! Binds to the *real* format: `sang db kv` reads this store's `.kvlog` via
 //! [`DurableStore::export_kvlog_lines`] and vice versa.
@@ -68,12 +81,22 @@ use std::path::{Path, PathBuf};
 /// A workflow id.
 pub type WfId = String;
 
+/// Time bound on un-synced events, in [`sangdb_log::TICKS_PER_SECOND`] ticks (1 tick = 1 ms):
+/// **100 ms**. Derived from the clock's unit, never a bare number, so a ms-vs-µs mismatch cannot
+/// silently scale the guarantee. 100 ms caps the steady-trickle cost at ~10 fsyncs/s while keeping
+/// the power-loss window at a tenth of a second (+ the owner's `flush_due` period, see
+/// [`DurableStore::flush_due`]).
+pub const STORE_MAX_DELAY_TICKS: u64 = 100 * sangdb_log::TICKS_PER_SECOND / 1000;
+
 /// The fsync policy this store uses. `GroupCommit` is the production choice (see module-level
-/// rustdoc for the rationale). Mutating this on a per-instance basis would require re-plumbing
-/// the `Log`; tests that need a different policy construct a `DurableStore::open_with_policy`.
-const STORE_FSYNC_POLICY: FsyncPolicy = FsyncPolicy::GroupCommit {
+/// rustdoc for the rationale), now with a time bound ([`STORE_MAX_DELAY_TICKS`]) so the last
+/// acknowledged events of a quiet store are not left un-synced forever. Mutating this on a
+/// per-instance basis would require re-plumbing the `Log`; tests that need a different policy
+/// construct a `DurableStore::open_with_policy`.
+pub const STORE_FSYNC_POLICY: FsyncPolicy = FsyncPolicy::GroupCommit {
     max_records: 256,
     max_bytes: 1024 * 1024,
+    max_delay: Some(STORE_MAX_DELAY_TICKS),
 };
 
 /// The durable store: a `Web` (node = per-workflow event log, adj = parent→child) over a `.kvlog`.
@@ -215,6 +238,30 @@ impl DurableStore {
     /// ordered (the parallel `Web` reduce over the node map).
     pub fn workflows(&self) -> Vec<WfId> {
         self.node.keys().cloned().collect()
+    }
+
+    /// **`flush_due` — the owner's half of the time bound.** Fsyncs the log iff the oldest
+    /// un-synced event is at least [`STORE_MAX_DELAY_TICKS`] (100 ms) old; returns `true` if it
+    /// did. The store has no background thread, so the *owner's loop must call this* (at least
+    /// every `p` ms; worst-case age of an acknowledged-but-unsynced event is then `100 + p` ms) —
+    /// otherwise the last events of a quiet store stay un-synced until the next `append`/`link`.
+    /// A no-op (no fsync) when nothing is pending. See the module docs for the exact guarantee.
+    pub fn flush_due(&mut self) -> std::io::Result<bool> {
+        let log = self.log.as_mut().expect("log always present while store is alive");
+        log.flush_due().map_err(io_err_from_writer)
+    }
+
+    /// Milliseconds until [`flush_due`](Self::flush_due) would sync (`Some(0)` = due now, `None` =
+    /// nothing pending): lets the owner loop sleep to the next deadline instead of polling.
+    pub fn flush_due_in_ms(&self) -> Option<u64> {
+        self.log.as_ref().expect("log always present while store is alive").due_in()
+    }
+
+    /// Force an fsync now (clean shutdown, or a caller that needs an event durable *before* it
+    /// acknowledges something outward). Also refreshes the checkpoint sidecar.
+    pub fn sync(&mut self) -> std::io::Result<()> {
+        let log = self.log.as_mut().expect("log always present while store is alive");
+        log.sync().map_err(io_err_from_writer)
     }
 
     /// The path this store persists to (for re-opening — the crash-restart).
@@ -472,6 +519,45 @@ mod tests {
         p.push(name);
         let _ = std::fs::remove_file(&p);
         p
+    }
+
+    /// **G14 guard**: the production policy is a *bounded* group commit. If someone drops the
+    /// `max_delay` (re-opening the idle-log hole) or edits it with the wrong unit, this fails.
+    #[test]
+    fn store_fsync_policy_has_a_bounded_delay() {
+        assert_eq!(STORE_MAX_DELAY_TICKS, 100, "100 ms in 1-tick-per-ms units");
+        match STORE_FSYNC_POLICY {
+            FsyncPolicy::GroupCommit { max_records, max_bytes, max_delay } => {
+                assert_eq!(max_records, 256);
+                assert_eq!(max_bytes, 1024 * 1024);
+                assert_eq!(max_delay, Some(STORE_MAX_DELAY_TICKS));
+            }
+            other => panic!("DurableStore must use a bounded GroupCommit, got {other:?}"),
+        }
+    }
+
+    /// **G14, store level (real clock)**: on a quiet store the last acknowledged event becomes
+    /// durable once `max_delay` has passed and the owner calls `flush_due`; `flush_due` is a
+    /// no-op when nothing is pending. Only the sleep-then-sync direction is asserted (the "younger
+    /// than max_delay may be lost" side is pinned deterministically at the `Log` level with a
+    /// `ManualClock`, `sangdb-log/src/properties.rs`).
+    #[test]
+    fn flush_due_makes_the_last_event_of_a_quiet_store_durable() {
+        let path = scratch("flush_due.kvlog");
+        let mut s = DurableStore::open(&path).unwrap();
+        assert!(!s.flush_due().unwrap(), "empty store: nothing pending");
+        assert_eq!(s.flush_due_in_ms(), None);
+        s.append("wf-q", Event::new(1, EventType::WorkflowExecutionStarted)).unwrap();
+        assert!(s.flush_due_in_ms().is_some(), "an acknowledged, un-synced event is pending");
+        std::thread::sleep(std::time::Duration::from_millis(STORE_MAX_DELAY_TICKS + 50));
+        assert_eq!(s.flush_due_in_ms(), Some(0), "past max_delay: due now");
+        assert!(s.flush_due().unwrap(), "flush_due must fsync the quiet store's last event");
+        assert!(!s.flush_due().unwrap(), "and then be a no-op");
+        assert_eq!(s.flush_due_in_ms(), None);
+        drop(s);
+        let s2 = DurableStore::open(&path).unwrap();
+        assert_eq!(s2.history("wf-q").len(), 1);
+        std::fs::remove_file(&path).ok();
     }
 
     /// **Durability**: drive a workflow into the store, drop it, re-open from disk — the recovered

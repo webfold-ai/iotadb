@@ -14,6 +14,9 @@
 //! - [`Log::tail`] — `read_from(current_end_offset)`: a second handle that
 //!   re-reads the file length each iteration, so a separate writer process's
 //!   freshly-appended records become visible.
+//! - [`Log::flush_due`] — owner-driven time bound: sync iff the oldest un-synced
+//!   record is at least `max_delay` ticks old (injected [`Clock`]). No background
+//!   thread; see [`FsyncPolicy::GroupCommit`] for the guarantee and residual window.
 //! - [`Log::sync`] — explicit fsync, whatever the policy. Returns the number
 //!   of bytes committed in this call (the group's size, for diagnostics).
 //! - [`Log::compact`] — produce a new segment from a caller-built snapshot
@@ -24,6 +27,7 @@
 //! trait objects, no `f32`/`f64`, no `unsafe`. `BTreeMap`/`Vec` only.
 
 use crate::frame::{build_record, decode_at, HEADER_LEN, MAX_LEN};
+use crate::clock::{Clock, SystemClock};
 use crate::policy::{FsyncPolicy, GroupTracker};
 use crate::writer::WriterError;
 use std::io;
@@ -65,7 +69,11 @@ pub struct IterRecord {
 
 /// `Log<W: Writer>` — append-only log over an arbitrary `Writer`. The default
 /// is [`crate::FileWriter`] (real on-disk files); tests use `FaultyWriter`.
-pub struct Log<W: crate::writer::Writer> {
+///
+/// The second type parameter is the injected [`Clock`] used for the
+/// `GroupCommit` `max_delay` bound; it defaults to [`SystemClock`], and the
+/// clock is only ever read when the policy has a `max_delay`.
+pub struct Log<W: crate::writer::Writer, C: Clock = SystemClock> {
     writer: W,
     #[allow(dead_code)]
     path: PathBuf,
@@ -75,9 +83,12 @@ pub struct Log<W: crate::writer::Writer> {
     /// Group commit tracker.
     tracker: GroupTracker,
     policy: FsyncPolicy,
+    clock: C,
 }
 
-impl<W: crate::writer::Writer> Log<W> {
+/// Constructors that use the real monotonic [`SystemClock`]. (Kept in their own
+/// impl, like `HashMap::new`, so `Log::open(..)` keeps inferring `C`.)
+impl<W: crate::writer::Writer> Log<W, SystemClock> {
     /// Open `path` for append. `path` is the file the writer writes to; for
     /// [`crate::FileWriter`] it must be a file path.
     pub fn open(
@@ -85,7 +96,38 @@ impl<W: crate::writer::Writer> Log<W> {
         path: PathBuf,
         policy: FsyncPolicy,
     ) -> Result<(Self, RecoveryReport), io::Error> {
-        Self::open_at(writer, path, policy, 0)
+        Self::open_with_clock(writer, path, policy, SystemClock::new())
+    }
+
+    /// [`Log::open_at_hot_with_clock`] with the real [`SystemClock`].
+    pub fn open_at_hot(
+        writer: W,
+        path: PathBuf,
+        policy: FsyncPolicy,
+    ) -> Result<(Self, RecoveryReport), io::Error> {
+        Self::open_at_hot_with_clock(writer, path, policy, SystemClock::new())
+    }
+
+    /// [`Log::open_at_with_clock`] with the real [`SystemClock`].
+    pub fn open_at(
+        writer: W,
+        path: PathBuf,
+        policy: FsyncPolicy,
+        checkpoint_offset: u64,
+    ) -> Result<(Self, RecoveryReport), io::Error> {
+        Self::open_at_with_clock(writer, path, policy, checkpoint_offset, SystemClock::new())
+    }
+}
+
+impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
+    /// [`Log::open`] with an injected [`Clock`] (tests pass a [`crate::ManualClock`]).
+    pub fn open_with_clock(
+        writer: W,
+        path: PathBuf,
+        policy: FsyncPolicy,
+        clock: C,
+    ) -> Result<(Self, RecoveryReport), io::Error> {
+        Self::open_at_with_clock(writer, path, policy, 0, clock)
     }
 
     /// Open with a CRC-protected checkpoint sidecar (if present). On a
@@ -102,10 +144,11 @@ impl<W: crate::writer::Writer> Log<W> {
     /// is `0` on a clean hot open (checkpoint and tail verified); nonzero
     /// if the tail window revealed a torn record that the cold scan
     /// truncated away.
-    pub fn open_at_hot(
+    pub fn open_at_hot_with_clock(
         writer: W,
         path: PathBuf,
         policy: FsyncPolicy,
+        clock: C,
     ) -> Result<(Self, RecoveryReport), io::Error> {
         // Try the checkpoint first (only meaningful for FileWriter-backed
         // logs whose `path` points at a real file).
@@ -123,13 +166,13 @@ impl<W: crate::writer::Writer> Log<W> {
                 .unwrap_or(false);
                 if tail_ok {
                     // Trust the checkpoint; skip the 0..cp scan.
-                    return Self::open_at(writer, path, policy, cp_offset);
+                    return Self::open_at_with_clock(writer, path, policy, cp_offset, clock);
                 }
                 // Tail verification failed: fall through to cold scan.
             }
         }
         // Cold scan from offset 0.
-        Self::open_at(writer, path, policy, 0)
+        Self::open_at_with_clock(writer, path, policy, 0, clock)
     }
 
     /// Open with an optional `checkpoint_offset`: the byte offset below which
@@ -138,11 +181,12 @@ impl<W: crate::writer::Writer> Log<W> {
     /// `checkpoint_offset` is 0 (the default for `open`), the full scan
     /// runs. If a torn tail is detected beyond the checkpoint, the file is
     /// truncated to the longest valid prefix from the checkpoint onward.
-    pub fn open_at(
+    pub fn open_at_with_clock(
         writer: W,
         path: PathBuf,
         policy: FsyncPolicy,
         checkpoint_offset: u64,
+        clock: C,
     ) -> Result<(Self, RecoveryReport), io::Error> {
         let mut log = Self {
             writer,
@@ -150,6 +194,7 @@ impl<W: crate::writer::Writer> Log<W> {
             end: checkpoint_offset,
             tracker: GroupTracker::new(policy),
             policy,
+            clock,
         };
         let report = log.replay_into_end_from(checkpoint_offset)?;
         Ok((log, report))
@@ -173,7 +218,24 @@ impl<W: crate::writer::Writer> Log<W> {
     /// Append `payload`; returns its `offset`. Applies the active fsync
     /// policy — on `EveryRecord`, `fsync` runs synchronously before this
     /// returns.
+    ///
+    /// Under `GroupCommit { max_delay: Some(d), .. }` the oldest un-synced
+    /// record's age is checked **before** the new record is written: if it is
+    /// at least `d` ticks old the log syncs first, so a steady trickle of
+    /// appends can never keep an old record un-synced past `d`. The new record
+    /// then starts a fresh group (and is itself covered by the count/byte
+    /// thresholds, the next `append`, or [`Log::flush_due`]). See
+    /// [`FsyncPolicy::GroupCommit`] for the exact guarantee and residual window.
     pub fn append(&mut self, payload: &[u8]) -> Result<Offset, WriterError> {
+        // Read the clock once, and only if there is a time bound: the
+        // no-delay / EveryRecord / Manual paths never touch it.
+        let now = if self.tracker.has_delay_bound() { Some(self.clock.now()) } else { None };
+        if let Some(now) = now {
+            if self.tracker.is_due(now) {
+                self.sync_and_reset()?;
+            }
+        }
+
         let offset = self.end;
         let rec = build_record(offset, payload);
         let bytes = rec.encode();
@@ -184,13 +246,16 @@ impl<W: crate::writer::Writer> Log<W> {
         // Apply policy.
         match self.policy {
             FsyncPolicy::EveryRecord => {
-                self.writer.sync()?;
-                self.tracker.reset();
+                self.sync_and_reset()?;
             }
             FsyncPolicy::GroupCommit { .. } => {
-                if self.tracker.record_append(len) {
-                    self.writer.sync()?;
-                    self.tracker.reset();
+                let close = self.tracker.record_append(len);
+                if let Some(now) = now {
+                    // Anchor = first append after the last sync (kept, not moved).
+                    self.tracker.note_append_time(now);
+                }
+                if close {
+                    self.sync_and_reset()?;
                 }
             }
             FsyncPolicy::Manual => {
@@ -200,15 +265,101 @@ impl<W: crate::writer::Writer> Log<W> {
         Ok(offset)
     }
 
+    /// The one place that fsyncs the writer on behalf of a policy decision and
+    /// then clears the group. The tracker is reset only after the sync
+    /// returned `Ok`, so a failed fsync leaves the group (and its age) intact
+    /// and the next call retries.
+    fn sync_and_reset(&mut self) -> Result<(), WriterError> {
+        self.writer.sync()?;
+        self.tracker.reset();
+        Ok(())
+    }
+
+    /// Sync if (and only if) the oldest un-synced record is at least
+    /// `max_delay` ticks old. Returns `Ok(true)` if it synced, `Ok(false)` if
+    /// it did nothing (nothing pending, not yet due, or the policy has no time
+    /// bound) — in the `false` case no fsync is issued.
+    ///
+    /// **The owner calls this from its loop.** It is the only thing that bounds
+    /// the age of un-synced records on a log that has gone quiet; there is no
+    /// background thread. Call it at least every `p` ticks and the worst-case
+    /// age of an acknowledged-but-unsynced record is `max_delay + p` (plus the
+    /// fsync's own latency). [`Log::due_in`] says how long the loop may sleep.
+    pub fn flush_due(&mut self) -> Result<bool, WriterError> {
+        if !self.tracker.has_delay_bound() {
+            return Ok(false);
+        }
+        let now = self.clock.now();
+        if !self.tracker.is_due(now) {
+            return Ok(false);
+        }
+        #[cfg(test)]
+        if self.tracker.mutation == crate::policy::Mutation::FlushDueForgetsReset {
+            self.writer.sync()?;
+            return Ok(true);
+        }
+        self.sync_and_reset()?;
+        Ok(true)
+    }
+
+    /// Ticks until the oldest un-synced record becomes due: `Some(0)` = due
+    /// now, `None` = nothing pending (or no time bound). Lets an owner loop
+    /// sleep exactly until the next deadline instead of polling.
+    pub fn due_in(&self) -> Option<u64> {
+        if !self.tracker.has_delay_bound() {
+            return None;
+        }
+        self.tracker.due_in(self.clock.now())
+    }
+
+    /// Records appended since the last sync, as counted by the group. Only
+    /// `GroupCommit` counts (`EveryRecord` is always 0; `Manual` does not
+    /// track). Diagnostics only.
+    pub fn unsynced_records(&self) -> u32 {
+        self.tracker.pending_records()
+    }
+
+    /// Tick (per the injected clock) of the oldest un-synced append; `None` if
+    /// nothing is pending or the policy has no `max_delay`.
+    pub fn oldest_unsynced_tick(&self) -> Option<u64> {
+        self.tracker.oldest_unsynced()
+    }
+
+    /// The injected clock (e.g. to advance a [`crate::ManualClock`] clone).
+    pub fn clock(&self) -> &C {
+        &self.clock
+    }
+
+    #[cfg(test)]
+    pub(crate) fn writer(&self) -> &W {
+        &self.writer
+    }
+
+    #[cfg(test)]
+    pub(crate) fn writer_mut(&mut self) -> &mut W {
+        &mut self.writer
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_writer(self) -> W {
+        self.writer
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_mutation(&mut self, m: crate::policy::Mutation) {
+        self.tracker.mutation = m;
+    }
+
     /// Explicit fsync. Useful under [`FsyncPolicy::Manual`] and as a flush
-    /// point under GroupCommit.
+    /// point under GroupCommit. Clears the group (nothing is un-synced after
+    /// it), so the delay clock restarts at the next append.
     ///
     /// For a `FileWriter`-backed log, also writes a CRC-protected
     /// checkpoint sidecar `<data_path>.checkpoint` with the current
     /// `end_offset` so a subsequent `open_at_hot` can skip the
     /// 0..checkpoint scan (after verifying the K-record tail window).
     pub fn sync(&mut self) -> Result<(), WriterError> {
-        self.writer.sync()?;
+        self.sync_and_reset()?;
         // Update the checkpoint sidecar. We use `self.end` (the
         // log's known end offset, not the writer's current_len) so
         // the checkpoint reflects exactly the bytes that survived
@@ -225,7 +376,7 @@ impl<W: crate::writer::Writer> Log<W> {
     ///
     /// `start` must be `< self.end`; callers that want "everything from now"
     /// use `self.end_offset()`.
-    pub fn read_from(&self, start: Offset) -> ReadFrom<'_, W> {
+    pub fn read_from(&self, start: Offset) -> ReadFrom<'_, W, C> {
         ReadFrom { log: self, pos: start, end: self.end }
     }
 
@@ -233,7 +384,7 @@ impl<W: crate::writer::Writer> Log<W> {
     /// writer on every `next()` call. This is the cross-process path: a
     /// writer in another process fsyncs a record; this reader's `next()`
     /// then sees it.
-    pub fn tail(&self, start: Offset) -> Tail<'_, W> {
+    pub fn tail(&self, start: Offset) -> Tail<'_, W, C> {
         Tail { log: self, pos: start }
     }
 
@@ -285,7 +436,10 @@ impl<W: crate::writer::Writer> Log<W> {
         };
 
         self.end = valid_bytes;
-        let bytes_dropped = file_len - valid_bytes;
+        // saturating: another process may have appended past `file_len` while the scan
+        // ran (valid_bytes > file_len); nothing is torn then, and a plain `-` underflowed
+        // (panic in debug, wrapped garbage in release) in `store_cross_proc`.
+        let bytes_dropped = file_len.saturating_sub(valid_bytes);
         if bytes_dropped > 0 {
             self.writer.truncate(valid_bytes).map_err(ioerr_writer)?;
         }
@@ -353,13 +507,13 @@ impl<W: crate::writer::Writer> Log<W> {
 
 /// Iterator over records starting at `pos`. Decoupled from the log so the
 /// reader can outlive a writer's appends (when used as a tail).
-pub struct ReadFrom<'a, W: crate::writer::Writer> {
-    log: &'a Log<W>,
+pub struct ReadFrom<'a, W: crate::writer::Writer, C: Clock = SystemClock> {
+    log: &'a Log<W, C>,
     pos: Offset,
     end: Offset,
 }
 
-impl<'a, W: crate::writer::Writer> ReadFrom<'a, W> {
+impl<'a, W: crate::writer::Writer, C: Clock> ReadFrom<'a, W, C> {
     /// Refresh the upper bound to the writer's current length. Useful when the
     /// caller wants to subscribe to newly appended records without using
     /// `tail`.
@@ -368,7 +522,7 @@ impl<'a, W: crate::writer::Writer> ReadFrom<'a, W> {
     }
 }
 
-impl<'a, W: crate::writer::Writer> Iterator for ReadFrom<'a, W> {
+impl<'a, W: crate::writer::Writer, C: Clock> Iterator for ReadFrom<'a, W, C> {
     type Item = Result<IterRecord, FrameReadErr>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -378,12 +532,12 @@ impl<'a, W: crate::writer::Writer> Iterator for ReadFrom<'a, W> {
 
 /// Variant of `ReadFrom` that re-queries `log.writer.current_len()` on every
 /// step. This is the cross-process tail iterator.
-pub struct Tail<'a, W: crate::writer::Writer> {
-    log: &'a Log<W>,
+pub struct Tail<'a, W: crate::writer::Writer, C: Clock = SystemClock> {
+    log: &'a Log<W, C>,
     pos: Offset,
 }
 
-impl<'a, W: crate::writer::Writer> Iterator for Tail<'a, W> {
+impl<'a, W: crate::writer::Writer, C: Clock> Iterator for Tail<'a, W, C> {
     type Item = Result<IterRecord, FrameReadErr>;
 
     fn next(&mut self) -> Option<Self::Item> {

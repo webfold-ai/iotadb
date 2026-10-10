@@ -148,11 +148,14 @@ pub struct FaultyWriter {
     pub committed: Vec<u8>,
     pub pending: Vec<u8>,
     pub crashed: bool,
+    /// Number of successful `sync` calls (an fsync-count probe for the G14
+    /// delay checker: a `flush_due` that syncs when nothing is pending shows up here).
+    pub sync_count: u64,
 }
 
 impl FaultyWriter {
     pub fn new() -> Self {
-        Self { committed: Vec::new(), pending: Vec::new(), crashed: false }
+        Self { committed: Vec::new(), pending: Vec::new(), crashed: false, sync_count: 0 }
     }
 
     /// Recover after a crash: drop the pending buffer, clear the crashed flag.
@@ -205,6 +208,7 @@ impl Writer for FaultyWriter {
         if self.crashed {
             return Err(WriterError::SimulatedCrash);
         }
+        self.sync_count += 1;
         // Drain pending into committed atomically.
         let mut i = 0;
         while i < self.pending.len() {

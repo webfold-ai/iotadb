@@ -10,14 +10,15 @@
 //! | gap | this crate |
 //! |-----|-----------|
 //! | whole-file replay on open | reads only the active segment + recovery scan, O(valid prefix) |
-//! | no fsync | three [`FsyncPolicy`] modes — `EveryRecord`, `GroupCommit`, `Manual` |
+//! | no fsync | three [`FsyncPolicy`] modes — `EveryRecord`, `GroupCommit` (count / bytes / `max_delay`), `Manual` |
 //! | no CRC | every record carries a CRC32 of its payload, table-driven |
 //! | torn-tail only | torn bytes ANYWHERE in the segment are detected and the file is truncated to the longest valid prefix |
 //! | second-process blindness | [`Log::tail`] re-reads the file length on every step — a separately-opened writer handle becomes visible the moment it syncs |
 //!
 //! ## Public surface
 //!
-//! - [`Log`] — append / read_from / tail / sync / compact
+//! - [`Log`] — append / flush_due / read_from / tail / sync / compact
+//! - [`Clock`], [`SystemClock`], [`ManualClock`] — injected monotonic ticks for the `GroupCommit` `max_delay` bound
 //! - [`FsyncPolicy`] — durability-mode enum
 //! - [`frame::Record`], [`crate::frame::decode_at`], [`crate::frame::build_record`] — raw frame encode/decode
 //! - [`writer::FileWriter`], [`writer::FaultyWriter`] — production + fault-injecting writers
@@ -40,6 +41,7 @@
 //! are monotonic `u64` and survive across reopens (a fresh `Log::open`
 //! recomputes `end` by replay).
 
+pub mod clock;
 pub mod compat;
 pub mod compact;
 pub mod checkpoint;
@@ -62,5 +64,6 @@ pub mod bench;
 
 pub use crate::frame::{build_record, decode_at, FrameError, Record, HEADER_LEN, MAX_LEN};
 pub use crate::log::{IterRecord, Log, Offset, ReadFrom, RecoveryReport, Tail};
+pub use crate::clock::{Clock, ManualClock, SystemClock, TICKS_PER_SECOND};
 pub use crate::policy::{FsyncPolicy, GroupTracker};
 pub use crate::writer::{FaultyWriter, FileWriter, Reader, Writer, WriterError};

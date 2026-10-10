@@ -21,8 +21,16 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 fn scratch_path(name: &str) -> PathBuf {
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.push(".scratch");
+    // Prefer $BOXRUN_WORK (box-run's persistent work dir, never synced back); fall back
+    // to the crate's `.scratch` (gitignored) when run outside box-run.
+    let mut p = match std::env::var_os("BOXRUN_WORK") {
+        Some(w) => PathBuf::from(w),
+        None => {
+            let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            p.push(".scratch");
+            p
+        }
+    };
     let _ = std::fs::create_dir_all(&p);
     p.push(name);
     let _ = std::fs::remove_file(&p);
@@ -332,8 +340,9 @@ fn bench_append_throughput_group_commit() {
         FsyncPolicy::GroupCommit {
             max_records: 256,
             max_bytes: 1024 * 1024,
+            max_delay: None,
         },
-        "group_commit",
+        "group_commit_no_delay_old",
     );
 }
 
@@ -418,8 +427,9 @@ fn bench_read_from_latency_group_commit() {
         FsyncPolicy::GroupCommit {
             max_records: 256,
             max_bytes: 1024 * 1024,
+            max_delay: None,
         },
-        "group_commit",
+        "group_commit_no_delay_old",
     );
 }
 
@@ -615,4 +625,164 @@ fn synth_in_memory_throughput_smoke() {
     );
     let n_seen = count_records_parseable(&w.committed);
     assert_eq!(n_seen, 10_000);
+}
+// ─── G14: GroupCommit with `max_delay` ──────────────────────────────────────────
+//
+// Speed columns (SYNTHETIC; 100k × 128 B appends, final `sync()` so every policy ends
+// durable; same payloads for every row; mean/min/max of 3 runs):
+//   sangdb-log:every_record               — fsync per append
+//   sangdb-log:group_commit_no_delay_old  — 256 rec / 1 MiB, no time bound (pre-G14)
+//   sangdb-log:group_commit_delay_50ms    — same + max_delay 50 ms (SystemClock; one
+//                                           `Instant::elapsed` per append)
+//   BASELINE:kvlog (no fsync)             — the old kvlog write path (not equal work:
+//                                           open-per-set, hex-doubled value, no fsync)
+
+#[test]
+#[ignore]
+fn bench_append_throughput_group_commit_delay() {
+    bench_append_throughput(
+        FsyncPolicy::GroupCommit {
+            max_records: 256,
+            max_bytes: 1024 * 1024,
+            max_delay: Some(50),
+        },
+        "group_commit_delay_50ms",
+    );
+}
+
+// ─── G14: the un-synced window under a trickle workload ──────────────────────────
+//
+// SYNTHETIC. A trickle is one 128-byte append every `gap` ms. The owner loop runs
+// once per `gap` (after each append: `flush_due()` for the new policy; the old policy
+// has nothing to call). The window is measured from the FaultyWriter's own committed
+// bytes (a record is durable iff its bytes are in `committed`), NOT from the
+// tracker: records = appended - durable, ms = clock - append time of the oldest
+// non-durable record. Virtual time (ManualClock), so the numbers are exact and
+// repeat identically on every run.
+
+use crate::clock::{Clock, ManualClock};
+use crate::frame::HEADER_LEN;
+
+#[derive(Clone, Copy, Default)]
+struct Window {
+    max_records: u64,
+    max_ms: u64,
+    sum_records: u64,
+    steps: u64,
+}
+
+fn trickle_window(policy: FsyncPolicy, gap: u64, n: u64, quiet_ms: u64) -> (Window, u64, u64) {
+    let rec_len = (HEADER_LEN + 128) as u64;
+    let clock = ManualClock::new(0);
+    let (mut log, _) = SdbLog::open_with_clock(
+        FaultyWriter::new(),
+        PathBuf::from("(in-memory)"),
+        policy,
+        clock.clone(),
+    )
+    .unwrap();
+    let mut stamped: Vec<u64> = Vec::with_capacity(n as usize);
+    let mut w = Window::default();
+    let observe = |log: &SdbLog<FaultyWriter, ManualClock>, stamped: &[u64], now: u64, w: &mut Window| {
+        let durable = (log_writer_committed_len(log) / rec_len) as usize;
+        let unsynced = stamped.len() - durable;
+        let age = if unsynced > 0 { now - stamped[durable] } else { 0 };
+        w.max_records = w.max_records.max(unsynced as u64);
+        w.max_ms = w.max_ms.max(age);
+        w.sum_records += unsynced as u64;
+        w.steps += 1;
+    };
+    let mut i: u64 = 0;
+    while i < n {
+        // Sample BEFORE the owner acts this tick: that is the peak (a record has aged a
+        // full `gap` since the owner last ran).
+        observe(&log, &stamped, clock.now(), &mut w);
+        log.append(&synth_payload(i)).unwrap();
+        stamped.push(clock.now());
+        log.flush_due().unwrap(); // owner loop, once per gap (no-op for the old policy)
+        clock.advance(gap);
+        i += 1;
+    }
+    // Trickle stops. The owner loop keeps ticking every `gap` for `quiet_ms`.
+    let mut t = 0;
+    while t < quiet_ms {
+        log.flush_due().unwrap();
+        clock.advance(gap);
+        t += gap;
+    }
+    let durable = (log_writer_committed_len(&log) / rec_len) as usize;
+    let unsynced = stamped.len() - durable;
+    let age = if unsynced > 0 { clock.now() - stamped[durable] } else { 0 };
+    (w, unsynced as u64, age)
+}
+
+fn log_writer_committed_len(log: &SdbLog<FaultyWriter, ManualClock>) -> u64 {
+    log.writer().committed.len() as u64
+}
+
+#[test]
+#[ignore]
+fn bench_unsynced_window_trickle() {
+    let old = FsyncPolicy::GroupCommit { max_records: 256, max_bytes: 1024 * 1024, max_delay: None };
+    let new = FsyncPolicy::GroupCommit { max_records: 256, max_bytes: 1024 * 1024, max_delay: Some(50) };
+    for gap in [1u64, 10, 100] {
+        let n = 5_000u64;
+        for (label, p) in [("old(no delay)", old), ("new(max_delay=50ms)", new)] {
+            let (w, left_records, left_ms) = trickle_window(p, gap, n, 10_000);
+            println!(
+                "BENCH SYNTH unsynced-window | {label} | trickle 1x128B/{gap}ms x{n}, owner loop every {gap}ms, peak sampled just before the owner acts | \
+                 during trickle: max={}rec/{}ms mean={:.1}rec | 10s after the trickle stops: {}rec/{}ms still unsynced \
+                 | virtual clock, deterministic (identical on every run)",
+                w.max_records,
+                w.max_ms,
+                w.sum_records as f64 / w.steps as f64,
+                left_records,
+                left_ms,
+            );
+        }
+    }
+}
+
+/// Real-clock cross-check of the same thing (SystemClock, real sleeps, 3 runs): 300
+/// appends 2 ms apart, `flush_due` after each, window measured against `Instant`.
+#[test]
+#[ignore]
+fn bench_unsynced_window_trickle_real_clock() {
+    use crate::clock::SystemClock;
+    let rec_len = (HEADER_LEN + 128) as u64;
+    for (label, delay) in [("old(no delay)", None), ("new(max_delay=50ms)", Some(50u64))] {
+        let mut max_ms_runs: Vec<f64> = Vec::new();
+        let mut max_rec_runs: Vec<f64> = Vec::new();
+        for _ in 0..3 {
+            let (mut log, _) = SdbLog::open_with_clock(
+                FaultyWriter::new(),
+                PathBuf::from("(in-memory)"),
+                FsyncPolicy::GroupCommit { max_records: 256, max_bytes: 1024 * 1024, max_delay: delay },
+                SystemClock::new(),
+            )
+            .unwrap();
+            let t0 = Instant::now();
+            let mut stamped: Vec<f64> = Vec::new();
+            let (mut max_ms, mut max_rec) = (0f64, 0u64);
+            for i in 0..300u64 {
+                // Sample BEFORE the owner acts (after the 2 ms sleep): the peak.
+                let durable = (log.writer().committed.len() as u64 / rec_len) as usize;
+                if durable < stamped.len() {
+                    max_rec = max_rec.max((stamped.len() - durable) as u64);
+                    let age = t0.elapsed().as_secs_f64() * 1000.0 - stamped[durable];
+                    if age > max_ms {
+                        max_ms = age;
+                    }
+                }
+                log.append(&synth_payload(i)).unwrap();
+                stamped.push(t0.elapsed().as_secs_f64() * 1000.0);
+                log.flush_due().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            max_ms_runs.push(max_ms);
+            max_rec_runs.push(max_rec as f64);
+        }
+        print_bench_row(&format!("unsynced-window {label}"), "real clock, 300 appends 2ms apart, max age", "ms", &max_ms_runs);
+        print_bench_row(&format!("unsynced-window {label}"), "real clock, 300 appends 2ms apart, max records", "records", &max_rec_runs);
+    }
 }
