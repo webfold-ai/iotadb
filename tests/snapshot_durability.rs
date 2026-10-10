@@ -90,7 +90,8 @@ impl FsOps for Rec {
         self.real.create_dir_all(dir)
     }
     fn write_file(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.trace.push(Op::Write(path.to_path_buf(), bytes.to_vec()));
+        self.trace
+            .push(Op::Write(path.to_path_buf(), bytes.to_vec()));
         self.real.write_file(path, bytes)
     }
     fn sync_file(&mut self, path: &Path) -> io::Result<()> {
@@ -98,7 +99,8 @@ impl FsOps for Rec {
         self.real.sync_file(path)
     }
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        self.trace.push(Op::Rename(from.to_path_buf(), to.to_path_buf()));
+        self.trace
+            .push(Op::Rename(from.to_path_buf(), to.to_path_buf()));
         self.real.rename(from, to)
     }
     fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
@@ -279,13 +281,19 @@ fn is_tmp(name: &str) -> bool {
 
 fn read_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in rd.flatten() {
             let p = e.path();
             if p.is_dir() {
                 walk(base, &p, out);
             } else if !is_tmp(&e.file_name().to_string_lossy()) {
-                let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 out.insert(rel, std::fs::read(&p).unwrap());
             }
         }
@@ -318,7 +326,13 @@ fn record(root: &Path, run: impl FnOnce(&mut Rec) -> io::Result<()>) -> Recorded
     let mut rec = Rec::default();
     run(&mut rec).expect("the writer must succeed on a healthy filesystem");
     let new = read_tree(root);
-    Recorded { root: root.to_path_buf(), old, new, trace: rec.trace, model0 }
+    Recorded {
+        root: root.to_path_buf(),
+        old,
+        new,
+        trace: rec.trace,
+        model0,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -333,7 +347,11 @@ struct Point {
 
 impl std::fmt::Display for Point {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "crash after syscall {}/{} (q={}, un-synced data {:?})", self.t, self.n, self.q, self.pol)
+        write!(
+            f,
+            "crash after syscall {}/{} (q={}, un-synced data {:?})",
+            self.t, self.n, self.q, self.pol
+        )
     }
 }
 
@@ -417,7 +435,9 @@ fn clause_c(
     let visible = commit_last.iter().find(|r| {
         rec.new.get(**r) != rec.old.get(**r) && img.get(&rec.root.join(r)) == rec.new.get(**r)
     });
-    let Some(visible) = visible else { return Ok(()) };
+    let Some(visible) = visible else {
+        return Ok(());
+    };
     for (rel, new) in &rec.new {
         if commit_last.contains(&rel.as_str()) || rec.old.get(rel) == Some(new) {
             continue;
@@ -441,11 +461,19 @@ struct Reopen {
 }
 
 fn restrict(d: Dump, only: Option<&[&str]>) -> Dump {
-    d.into_iter().filter(|(n, _)| only.map_or(true, |o| o.contains(n))).collect()
+    d.into_iter()
+        .filter(|(n, _)| match only {
+            Some(o) => o.contains(n),
+            None => true,
+        })
+        .collect()
 }
 
 fn table<'a>(d: &'a Dump, name: &str) -> &'a [String] {
-    d.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_slice()).unwrap_or(&[])
+    d.iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| v.as_slice())
+        .unwrap_or(&[])
 }
 
 /// Names of the tables whose dumps differ, with line counts.
@@ -453,7 +481,13 @@ fn differing_tables(want: &Dump, got: &Dump) -> Vec<String> {
     want.iter()
         .map(|(name, w)| (name, w, table(got, name)))
         .filter(|(_, w, g)| w.as_slice() != *g)
-        .map(|(name, w, g)| format!("{name} ({} lines sealed, {} after reopen)", w.len(), g.len()))
+        .map(|(name, w, g)| {
+            format!(
+                "{name} ({} lines sealed, {} after reopen)",
+                w.len(),
+                g.len()
+            )
+        })
         .collect()
 }
 
@@ -470,7 +504,9 @@ fn clause_reopen(
     }
     std::fs::create_dir_all(&dir).unwrap();
     for (p, bytes) in img {
-        let rel = p.strip_prefix(&rec.root).expect("image paths live under the root");
+        let rel = p
+            .strip_prefix(&rec.root)
+            .expect("image paths live under the root");
         let to = dir.join(rel);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::write(to, bytes).unwrap();
@@ -479,14 +515,19 @@ fn clause_reopen(
         .map_err(|e| format!("R (reopen): {pt}: load_from_dir failed: {e}"))?;
     let Some(lake) = loaded else {
         return if spec.old.is_some() || pt.last {
-            Err(format!("R (reopen): {pt}: a lake that was sealed (or existed before) is not found"))
+            Err(format!(
+                "R (reopen): {pt}: a lake that was sealed (or existed before) is not found"
+            ))
         } else {
             Ok(())
         };
     };
     let got: Dump = table_dumps(&lake)
         .into_iter()
-        .filter(|(n, _)| spec.only.map_or(true, |only| only.contains(n)))
+        .filter(|(n, _)| match spec.only {
+            Some(only) => only.contains(n),
+            None => true,
+        })
         .collect();
     if pt.last {
         let bad = differing_tables(&spec.new, &got);
@@ -506,13 +547,17 @@ fn clause_reopen(
             lines.as_slice() == new || lines.as_slice() == old
         };
         if !ok {
-            return Err(format!("R (reopen): {pt}: table `{name}` is neither its old nor its new version"));
+            return Err(format!(
+                "R (reopen): {pt}: table `{name}` is neither its old nor its new version"
+            ));
         }
     }
     for ((kind, id), hash) in lake.rows.iter() {
         let mut buf = Vec::new();
         if !lake.read_chunk_into(hash, &mut buf) {
-            return Err(format!("R (reopen): {pt}: row ({kind}, {id}) points at unreadable chunk {hash}"));
+            return Err(format!(
+                "R (reopen): {pt}: row ({kind}, {id}) points at unreadable chunk {hash}"
+            ));
         }
     }
     Ok(())
@@ -554,37 +599,80 @@ fn s(v: &str) -> SyntaxTerm {
 fn row(name: &str, rev: u32) -> SyntaxTerm {
     SyntaxTerm::Bu(vec![
         ("name".into(), s(name)),
-        ("note".into(), s(&format!("rev {rev}\twith a tab\nand a newline"))),
-        ("weight".into(), SyntaxTerm::B(Atom::Num(format!("{}", 0.1 + f64::from(rev))))),
+        (
+            "note".into(),
+            s(&format!("rev {rev}\twith a tab\nand a newline")),
+        ),
+        (
+            "weight".into(),
+            SyntaxTerm::B(Atom::Num(format!("{}", 0.1 + f64::from(rev)))),
+        ),
+        ("nasty".into(), s(NASTY)),
     ])
+}
+
+/// A string that has to survive the TSV escape AND the JSON codec: quote, backslash, NUL, DEL, a
+/// non-BMP char, a closing script tag, and a lone CR.
+const NASTY: &str = "q\"uote \\ back \0nul \u{7f} \u{1F600} </script> cr\r.";
+
+/// Numbers a decimal round trip is most likely to break.
+fn nasty_numbers() -> Vec<Property> {
+    [
+        ("nan", f64::NAN),
+        ("inf", f64::INFINITY),
+        ("ninf", f64::NEG_INFINITY),
+        ("negzero", -0.0),
+        ("big", 1e308),
+        ("tiny", f64::MIN_POSITIVE),
+        ("third", 1.0 / 3.0),
+    ]
+    .into_iter()
+    .map(|(k, v)| Property::new(k, PropertyValue::Number(v)))
+    .collect()
 }
 
 fn add_ontology(lake: &mut Lorelake, i: u32) {
     let id = format!("e{i}");
     lake.put_row("entity", &id, &row(&format!("Alpha Beta{i}"), 0));
     lake.index_name(&format!("Alpha Beta{i}"), "entity", &id);
+    let mut props = nasty_numbers();
+    props.push(Property::new(
+        "nastystr",
+        PropertyValue::String(NASTY.into()),
+    ));
     lake.put_relationship(Relationship::new(
         format!("r{i}"),
         "e0",
         id.clone(),
         "links\tto",
-        vec![
-            Property::new("w", PropertyValue::Number(0.1 + f64::from(i))),
-            Property::new("note", PropertyValue::String("a\tb\nc".into())),
-            Property::new("flag", PropertyValue::Boolean(i % 2 == 0)),
-            Property::new("none", PropertyValue::Null),
-            Property::new(
-                "nested",
-                PropertyValue::Object(vec![Property::new("k", PropertyValue::Array(vec![
-                    PropertyValue::Text("x".into()),
-                    PropertyValue::Number(f64::MIN_POSITIVE),
-                ]))]),
-            ),
-        ],
+        [
+            props,
+            vec![
+                Property::new("w", PropertyValue::Number(0.1 + f64::from(i))),
+                Property::new("note", PropertyValue::String("a\tb\nc".into())),
+                Property::new("flag", PropertyValue::Boolean(i & 1 == 0)),
+                Property::new("none", PropertyValue::Null),
+                Property::new(
+                    "nested",
+                    PropertyValue::Object(vec![Property::new(
+                        "k",
+                        PropertyValue::Array(vec![
+                            PropertyValue::Text("x".into()),
+                            PropertyValue::Number(f64::MIN_POSITIVE),
+                        ]),
+                    )]),
+                ),
+            ],
+        ]
+        .concat(),
     ));
     lake.counts.put(
         ("dim\tx".to_string(), format!("k{i}")),
-        CountStat { sum: (f64::from(i) + 1.0) / 3.0, sum_sq: (f64::from(i) + 1.0).sqrt(), n: i64::from(i) + 3 },
+        CountStat {
+            sum: (f64::from(i) + 1.0) / 3.0,
+            sum_sq: (f64::from(i) + 1.0).sqrt(),
+            n: i64::from(i) + 3,
+        },
     );
     lake.emit_event(OntologyEvent::Extracted {
         source_id: format!("s{i}"),
@@ -600,20 +688,29 @@ fn add_ontology(lake: &mut Lorelake, i: u32) {
     lake.emit_event(OntologyEvent::ActionInvoked {
         action_type_id: "act".into(),
         user_id: "u".into(),
-        parameters: vec![("k\t1".into(), "v\n1".into())],
+        parameters: vec![
+            ("k\t1".into(), "v\n1".into()),
+            (format!("q\"\\\0{i}"), NASTY.into()),
+        ],
     });
-    lake.emit_event(OntologyEvent::StepCompleted { workflow_id: "w".into(), step_id: format!("st{i}") });
+    lake.emit_event(OntologyEvent::StepCompleted {
+        workflow_id: "w".into(),
+        step_id: format!("st{i}"),
+    });
 }
 
-/// `(old, new)`: `new` is `old` plus more of everything, and overwrites a row (which emits a
-/// `RowChanged` event), so `new` is the union a second seal onto `old`'s directory must produce.
+/// `(old, new)`: SYNTHETIC. `new` is `old` plus more of everything, overwrites a row (which emits a
+/// `RowChanged` event), and DELETES one row, one edge, one posting key and one count that `old`
+/// had — so a seal onto `old`'s directory must not bring them back.
 fn lakes() -> (Lorelake, Lorelake) {
     let mut old = Lorelake::new(CHUNK.0, CHUNK.1, CHUNK.2);
     for i in 0..2u32 {
         old.commit_with(
             "docs",
             format!("document revision {i}: ").repeat(40).as_bytes(),
-            Note::new(format!("rev {i}\twith tab")).by("al").at(1000 + i64::from(i)),
+            Note::new(format!("rev {i}\twith tab"))
+                .by("al")
+                .at(1000 + i64::from(i)),
         );
         add_ontology(&mut old, i);
     }
@@ -623,12 +720,29 @@ fn lakes() -> (Lorelake, Lorelake) {
     for i in 2..4u32 {
         new.commit_with(
             "docs",
-            format!("document revision {i}, longer: ").repeat(60).as_bytes(),
-            Note::new(format!("rev {i}")).by("bo").at(2000 + i64::from(i)),
+            format!("document revision {i}, longer: ")
+                .repeat(60)
+                .as_bytes(),
+            Note::new(format!("rev {i}"))
+                .by("bo")
+                .at(2000 + i64::from(i)),
         );
         add_ontology(&mut new, i);
     }
     new.put_row("entity", "e0", &row("Alpha Beta0", 2));
+    assert!(new
+        .rows
+        .remove(&("entity".to_string(), "e1".to_string()))
+        .is_some());
+    assert!(new
+        .edges
+        .remove(&("e0".to_string(), "e1".to_string()))
+        .is_some());
+    assert!(new.posting.remove(&"entity:beta1".to_string()).is_some());
+    assert!(new
+        .counts
+        .remove(&("dim\tx".to_string(), "k1".to_string()))
+        .is_some());
     (old, new)
 }
 
@@ -665,7 +779,12 @@ fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, S
             std::fs::write(root.join("snap.bin"), vec![0xAAu8; 4096]).unwrap();
             let new = vec![0xBBu8; 4113];
             let rec = record(&root, |fs| {
-                sangdb::durable_fs::write_file_durable_with(fs, &root.join("snap.bin"), &new, defect)
+                sangdb::durable_fs::write_file_durable_with(
+                    fs,
+                    &root.join("snap.bin"),
+                    &new,
+                    defect,
+                )
             });
             sweep(&rec, &[], None)
         }
@@ -673,7 +792,9 @@ fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, S
             std::fs::create_dir_all(&root).unwrap();
             collection(3).save_to(&root.join("c.vec")).unwrap();
             let new = collection(9);
-            let rec = record(&root, |fs| new.save_to_with(fs, &root.join("c.vec"), defect));
+            let rec = record(&root, |fs| {
+                new.save_to_with(fs, &root.join("c.vec"), defect)
+            });
             sweep(&rec, &[], None)
         }
         Subject::SealToDirLocal => {
@@ -693,9 +814,19 @@ fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, S
             if seeded {
                 seal_to_dir(&old, &root).unwrap();
             }
-            let rec = record(&root, |fs| seal_to_dir_with(fs, &new, &root, defect).map(|_| ()));
-            let spec = Reopen { old: seeded.then(|| table_dumps(&old)), new: table_dumps(&new), only: None };
-            sweep(&rec, &["manifests", "refs", "notes"], with_reopen.then_some(&spec))
+            let rec = record(&root, |fs| {
+                seal_to_dir_with(fs, &new, &root, defect).map(|_| ())
+            });
+            let spec = Reopen {
+                old: seeded.then(|| table_dumps(&old)),
+                new: table_dumps(&new),
+                only: None,
+            };
+            sweep(
+                &rec,
+                &["manifests", "refs", "notes"],
+                with_reopen.then_some(&spec),
+            )
         }
     }
 }
@@ -711,27 +842,42 @@ fn expect_ok(r: Result<usize, String>, what: &str) {
 
 #[test]
 fn write_file_durable_leaves_old_or_new_and_survives_return() {
-    expect_ok(check(Subject::Helper, Defect::None, false), "write_file_durable");
+    expect_ok(
+        check(Subject::Helper, Defect::None, false),
+        "write_file_durable",
+    );
 }
 
 #[test]
 fn vector_save_to_leaves_old_or_new_and_survives_return() {
-    expect_ok(check(Subject::SaveTo, Defect::None, false), "VectorCollection::save_to");
+    expect_ok(
+        check(Subject::SaveTo, Defect::None, false),
+        "VectorCollection::save_to",
+    );
 }
 
 #[test]
 fn seal_to_dir_local_leaves_old_or_new_and_survives_return_and_reopens() {
-    expect_ok(check(Subject::SealToDirLocal, Defect::None, true), "seal_to_dir_local");
+    expect_ok(
+        check(Subject::SealToDirLocal, Defect::None, true),
+        "seal_to_dir_local",
+    );
 }
 
 #[test]
 fn seal_to_dir_is_atomic_durable_and_reopens_on_a_fresh_directory() {
-    expect_ok(check(Subject::SealToDir { seeded: false }, Defect::None, true), "seal_to_dir (fresh)");
+    expect_ok(
+        check(Subject::SealToDir { seeded: false }, Defect::None, true),
+        "seal_to_dir (fresh)",
+    );
 }
 
 #[test]
 fn seal_to_dir_is_atomic_durable_and_reopens_on_an_existing_lake() {
-    expect_ok(check(Subject::SealToDir { seeded: true }, Defect::None, true), "seal_to_dir (re-seal)");
+    expect_ok(
+        check(Subject::SealToDir { seeded: true }, Defect::None, true),
+        "seal_to_dir (re-seal)",
+    );
 }
 
 /// No crash needed: seal, restart, compare EVERY table. Deterministic on the real filesystem.
@@ -740,9 +886,15 @@ fn seal_then_restart_preserves_every_table() {
     let (_, lake) = lakes();
     let dir = scratch("tables");
     seal_to_dir(&lake, &dir.join("lake")).unwrap();
-    let back = load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, &dir.join("lake")).unwrap().expect("a lake");
+    let back = load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, &dir.join("lake"))
+        .unwrap()
+        .expect("a lake");
     let lost = differing_tables(&table_dumps(&lake), &table_dumps(&back));
-    assert!(lost.is_empty(), "tables lost across seal -> restart: {}", lost.join("; "));
+    assert!(
+        lost.is_empty(),
+        "tables lost across seal -> restart: {}",
+        lost.join("; ")
+    );
 }
 
 // ─── NEGATIVE CONTROLS: the SAME checker on mutants of the real code must fail, on the right clause
@@ -751,9 +903,14 @@ fn seal_then_restart_preserves_every_table() {
 /// and the failing clause must be one of `clauses`.
 fn mutant_is_caught(subject: Subject, defect: Defect, reopen: bool, clauses: &[&str]) {
     let verdict = check(subject, defect, reopen);
-    let err = verdict.expect_err(&format!("{subject:?} + {defect:?} slipped past the checker"));
+    let err = verdict.expect_err(&format!(
+        "{subject:?} + {defect:?} slipped past the checker"
+    ));
     for c in clauses {
-        assert!(err.contains(c), "{subject:?} + {defect:?}: expected clause `{c}` to fire, got:\n{err}");
+        assert!(
+            err.contains(c),
+            "{subject:?} + {defect:?}: expected clause `{c}` to fire, got:\n{err}"
+        );
     }
 }
 
@@ -787,22 +944,40 @@ fn mutant_no_directory_fsync_is_caught_only_by_the_durability_clause() {
     for s in WRITERS {
         let err = check(s, Defect::NoDirFsync, true)
             .expect_err(&format!("{s:?} + NoDirFsync slipped past the checker"));
-        assert!(err.contains("B (durable"), "{s:?}: durability clause must fire, got:\n{err}");
-        assert!(!err.contains("A (atomic)"), "{s:?}: atomicity must hold (only the dir entry is lost):\n{err}");
+        assert!(
+            err.contains("B (durable"),
+            "{s:?}: durability clause must fire, got:\n{err}"
+        );
+        assert!(
+            !err.contains("A (atomic)"),
+            "{s:?}: atomicity must hold (only the dir entry is lost):\n{err}"
+        );
     }
 }
 
 #[test]
 fn mutant_one_table_omitted_from_seal_is_caught_by_the_restart_comparison() {
-    for table in ["rows", "edges", "posting", "counts", "log", "manifests", "refs", "notes"] {
+    for table in [
+        "rows",
+        "edges",
+        "posting",
+        "counts",
+        "log",
+        "manifests",
+        "refs",
+        "notes",
+    ] {
         for seeded in [false, true] {
             let s = Subject::SealToDir { seeded };
-            let err = check(s, Defect::OmitTable(table), true)
-                .expect_err(&format!("{s:?} omitting `{table}` slipped past the checker"));
+            let err = check(s, Defect::OmitTable(table), true).expect_err(&format!(
+                "{s:?} omitting `{table}` slipped past the checker"
+            ));
             // B: the file the real seal writes is missing. D: the reopened table differs. R: with
             // no `manifests` at all the lake is not found.
             assert!(
-                err.contains("B (durable") || err.contains("D (restart") || err.contains("R (reopen)"),
+                err.contains("B (durable")
+                    || err.contains("D (restart")
+                    || err.contains("R (reopen)"),
                 "{s:?} omitting `{table}`: expected B, D or R, got:\n{err}"
             );
         }
@@ -810,16 +985,29 @@ fn mutant_one_table_omitted_from_seal_is_caught_by_the_restart_comparison() {
     // The restart comparison names the omitted table specifically (fresh directory, so the
     // manifests / refs / notes files cannot mask it).
     for table in ["rows", "edges", "posting", "counts", "log"] {
-        let err = check(Subject::SealToDir { seeded: false }, Defect::OmitTable(table), true).unwrap_err();
-        let d = err.lines().find(|l| l.contains("D (restart")).expect("D must fire");
-        assert!(d.contains(&format!("{table} (")), "D must name `{table}`: {d}");
+        let err = check(
+            Subject::SealToDir { seeded: false },
+            Defect::OmitTable(table),
+            true,
+        )
+        .unwrap_err();
+        let d = err
+            .lines()
+            .find(|l| l.contains("D (restart"))
+            .expect("D must fire");
+        assert!(
+            d.contains(&format!("{table} (")),
+            "D must name `{table}`: {d}"
+        );
     }
 }
 
 // ─── the rest of the contract ─────────────────────────────────────────────────────────────────
 
 fn reopen(dir: &Path) -> Lorelake {
-    load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, dir).unwrap().expect("a lake")
+    load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, dir)
+        .unwrap()
+        .expect("a lake")
 }
 
 /// A lake that holds only chunks (never loaded the ontology faces) sealing into a directory that
@@ -830,15 +1018,28 @@ fn a_chunk_only_lake_does_not_erase_the_ontology_faces_on_disk() {
     let dir = scratch("union").join("lake");
     seal_to_dir(&full, &dir).unwrap();
     let mut thin = Lorelake::new(CHUNK.0, CHUNK.1, CHUNK.2);
-    thin.commit("other", b"a different document that only the thin lake knows about, long enough");
+    thin.commit(
+        "other",
+        b"a different document that only the thin lake knows about, long enough",
+    );
     let report = seal_to_dir(&thin, &dir).unwrap();
-    assert!(report.log_behind, "the longer on-disk log must be reported as ahead of ours");
+    assert!(
+        report.log_behind,
+        "the longer on-disk log must be reported as ahead of ours"
+    );
     let back = reopen(&dir);
     let want = table_dumps(&full);
     for name in ["rows", "edges", "posting", "counts", "log", "notes"] {
-        assert_eq!(table(&table_dumps(&back), name), table(&want, name), "table `{name}` was erased");
+        assert_eq!(
+            table(&table_dumps(&back), name),
+            table(&want, name),
+            "table `{name}` was erased"
+        );
     }
-    assert!(back.resolve_ref("other").is_some(), "the thin lake's own ref must be kept too");
+    assert!(
+        back.resolve_ref("other").is_some(),
+        "the thin lake's own ref must be kept too"
+    );
 }
 
 /// Two event logs, neither a prefix of the other: the directory's is kept and the divergence is
@@ -849,10 +1050,16 @@ fn a_diverged_event_log_is_reported_and_the_disk_one_kept() {
     let dir = scratch("diverged").join("lake");
     seal_to_dir(&old, &dir).unwrap();
     let mut other = Lorelake::new(CHUNK.0, CHUNK.1, CHUNK.2);
-    other.emit_event(OntologyEvent::StepCompleted { workflow_id: "x".into(), step_id: "y".into() });
+    other.emit_event(OntologyEvent::StepCompleted {
+        workflow_id: "x".into(),
+        step_id: "y".into(),
+    });
     let report = seal_to_dir(&other, &dir).unwrap();
     assert!(report.log_diverged);
-    assert_eq!(table(&table_dumps(&reopen(&dir)), "log"), table(&table_dumps(&old), "log"));
+    assert_eq!(
+        table(&table_dumps(&reopen(&dir)), "log"),
+        table(&table_dumps(&old), "log")
+    );
 }
 
 /// A directory sealed before the ontology faces were persisted has none of those files. It must
@@ -868,10 +1075,17 @@ fn a_directory_without_ontology_files_still_loads() {
     let back = table_dumps(&reopen(&dir));
     let want = table_dumps(&old);
     for name in ["chunks", "manifests", "refs", "notes"] {
-        assert_eq!(table(&back, name), table(&want, name), "`{name}` must survive");
+        assert_eq!(
+            table(&back, name),
+            table(&want, name),
+            "`{name}` must survive"
+        );
     }
     for name in ["rows", "edges", "posting", "counts", "log"] {
-        assert!(table(&back, name).is_empty(), "`{name}` has no file, so it loads empty");
+        assert!(
+            table(&back, name).is_empty(),
+            "`{name}` has no file, so it loads empty"
+        );
     }
 }
 
@@ -883,9 +1097,17 @@ fn a_stranded_temp_file_is_not_a_chunk() {
     let dir = scratch("tmpfile").join("lake");
     seal_to_dir(&old, &dir).unwrap();
     let before = table(&table_dumps(&reopen(&dir)), "chunks").to_vec();
-    let bucket = std::fs::read_dir(dir.join("chunks")).unwrap().next().unwrap().unwrap().path();
+    let bucket = std::fs::read_dir(dir.join("chunks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     std::fs::write(bucket.join("deadbeef.tmp.4242.7"), b"half a chunk").unwrap();
-    assert_eq!(table(&table_dumps(&reopen(&dir)), "chunks"), before.as_slice());
+    assert_eq!(
+        table(&table_dumps(&reopen(&dir)), "chunks"),
+        before.as_slice()
+    );
 }
 
 /// A zero-length chunk left by a writer that did not fsync is replaced by the next seal; the old
@@ -898,15 +1120,75 @@ fn a_torn_chunk_file_is_replaced_by_the_next_seal() {
     let victim = std::fs::read_dir(dir.join("chunks"))
         .unwrap()
         .flatten()
-        .flat_map(|b| std::fs::read_dir(b.path()).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .flat_map(|b| {
+            std::fs::read_dir(b.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .collect::<Vec<_>>()
+        })
         .next()
         .unwrap();
     std::fs::write(&victim, b"").unwrap();
     seal_to_dir(&old, &dir).unwrap();
     let back = table_dumps(&reopen(&dir));
     assert!(
-        table(&back, "chunks").iter().all(|l| l.ends_with(" readable")),
+        table(&back, "chunks")
+            .iter()
+            .all(|l| l.ends_with(" readable")),
         "every chunk must read back after the re-seal: {:?}",
         table(&back, "chunks")
+    );
+}
+
+/// A line this code wrote and cannot read back is an error, not a skip: skipping would let the next
+/// seal rewrite the file without it, turning one unreadable line into a permanent loss.
+#[test]
+fn a_malformed_face_line_is_an_error_not_a_silent_skip() {
+    for (file, junk) in [
+        ("rows", "only\ttwo\n"),
+        ("edges", "a\tb\tnot a relationship\n"),
+        ("posting", "no tab here\n"),
+        ("counts", "d\tk\tzz\tzz\t1\n"),
+        ("log", "not an event\n"),
+    ] {
+        let (old, _) = lakes();
+        let dir = scratch(&format!("strict-{file}")).join("lake");
+        seal_to_dir(&old, &dir).unwrap();
+        let mut text = std::fs::read_to_string(dir.join(file)).unwrap();
+        text.push_str(junk);
+        std::fs::write(dir.join(file), text).unwrap();
+        let err = load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, &dir)
+            .err()
+            .unwrap_or_else(|| panic!("a bad `{file}` line was silently accepted"));
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "`{file}`: {err}");
+    }
+}
+
+/// Deleting an entry must not resurrect it: memory is authoritative for rows, edges, posting and
+/// counts. (The sweep's D clause also covers this, since `lakes().1` deletes one of each.)
+#[test]
+fn a_deleted_entry_is_not_resurrected_by_the_next_seal() {
+    let (old, new) = lakes();
+    let dir = scratch("delete").join("lake");
+    seal_to_dir(&old, &dir).unwrap();
+    seal_to_dir(&new, &dir).unwrap();
+    let back = reopen(&dir);
+    assert!(back
+        .rows
+        .get(&("entity".to_string(), "e1".to_string()))
+        .is_none());
+    assert!(back
+        .edges
+        .get(&("e0".to_string(), "e1".to_string()))
+        .is_none());
+    assert!(back.posting.get(&"entity:beta1".to_string()).is_none());
+    assert!(back
+        .counts
+        .get(&("dim\tx".to_string(), "k1".to_string()))
+        .is_none());
+    assert_eq!(
+        differing_tables(&table_dumps(&new), &table_dumps(&back)),
+        Vec::<String>::new()
     );
 }

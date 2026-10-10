@@ -6921,17 +6921,64 @@ fn read_refs(path: &Path) -> io::Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
+/// The JSON surface cannot carry a non-finite number: the renderer writes bare `NaN` / `inf` /
+/// `-inf`, which its own parser then refuses. Such an atom is carried as a string behind this
+/// marker (NUL, which the TSV layer and JSON both escape). A genuine string that starts with NUL
+/// gets one more NUL in front, so the mapping is injective and reversible.
+const NONFINITE: &str = "\0nonfinite:";
+
+fn map_atoms(
+    t: &hashtrinity::codec::syntax::SyntaxTerm,
+    f: &dyn Fn(&hashtrinity::codec::syntax::Atom) -> hashtrinity::codec::syntax::Atom,
+) -> hashtrinity::codec::syntax::SyntaxTerm {
+    use hashtrinity::codec::syntax::SyntaxTerm as T;
+    match t {
+        T::B(a) => T::B(f(a)),
+        T::Bu(fields) => T::Bu(fields.iter().map(|(k, v)| (k.clone(), map_atoms(v, f))).collect()),
+        T::Fourth(items) => T::Fourth(items.iter().map(|x| map_atoms(x, f)).collect()),
+        other => other.clone(),
+    }
+}
+
 /// A term as one line of JSON, via the codec every other face of the store uses.
 fn encode_term(term: &hashtrinity::codec::syntax::SyntaxTerm) -> String {
-    hashtrinity::codec::syntax::render_surface(term, hashtrinity::codec::syntax::Surface::Json)
+    use hashtrinity::codec::syntax::Atom;
+    let safe = map_atoms(term, &|a| match a {
+        Atom::Num(s) if matches!(s.as_str(), "NaN" | "inf" | "-inf") => {
+            Atom::Str(format!("{NONFINITE}{s}"))
+        }
+        Atom::Str(s) if s.starts_with('\0') => Atom::Str(format!("\0{s}")),
+        other => other.clone(),
+    });
+    hashtrinity::codec::syntax::render_surface(&safe, hashtrinity::codec::syntax::Surface::Json)
 }
 
 fn decode_term(text: &str) -> Option<hashtrinity::codec::syntax::SyntaxTerm> {
-    hashtrinity::codec::syntax::parse_surface(hashtrinity::codec::syntax::Surface::Json, text).ok()
+    use hashtrinity::codec::syntax::Atom;
+    let parsed =
+        hashtrinity::codec::syntax::parse_surface(hashtrinity::codec::syntax::Surface::Json, text)
+            .ok()?;
+    Some(map_atoms(&parsed, &|a| match a {
+        Atom::Str(s) if s.starts_with("\0\0") => Atom::Str(s[1..].to_string()),
+        Atom::Str(s) => match s.strip_prefix(NONFINITE) {
+            Some(rest) => Atom::Num(rest.to_string()),
+            None => a.clone(),
+        },
+        other => other.clone(),
+    }))
 }
 
-/// The ontology faces below share the index files' tolerance: a missing file is an empty face
-/// (a directory sealed before these faces existed still loads), and a malformed line is skipped.
+/// The ontology faces below are STRICT where the index files are lenient. A missing file is an
+/// empty face (a directory sealed before these faces existed still loads), but a line this code
+/// wrote and cannot read back is `InvalidData`: skipping it would let the next seal rewrite the
+/// file without it, turning one unreadable line into a permanent loss.
+fn face_error(path: &Path, line_no: usize, what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{}:{}: {what}", path.display(), line_no + 1),
+    )
+}
+
 fn read_lines(path: &Path) -> io::Result<Vec<String>> {
     if !path.exists() {
         return Ok(Vec::new());
@@ -6941,61 +6988,70 @@ fn read_lines(path: &Path) -> io::Result<Vec<String>> {
 
 fn read_rows(path: &Path) -> io::Result<BTreeMap<RowKey, String>> {
     let mut out = BTreeMap::new();
-    for line in read_lines(path)? {
+    for (n, line) in read_lines(path)?.iter().enumerate() {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() == 3 {
-            out.insert((unesc(f[0]), unesc(f[1])), f[2].to_string());
+        if f.len() != 3 {
+            return Err(face_error(path, n, "a rows line has 3 fields"));
         }
+        out.insert((unesc(f[0]), unesc(f[1])), f[2].to_string());
     }
     Ok(out)
 }
 
 fn read_edges(path: &Path) -> io::Result<BTreeMap<(String, String), Relationship>> {
-    use hashtrinity::codec::syntax::AsTerm as _;
     let mut out = BTreeMap::new();
-    for line in read_lines(path)? {
+    for (n, line) in read_lines(path)?.iter().enumerate() {
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() != 3 {
-            continue;
+            return Err(face_error(path, n, "an edges line has 3 fields"));
         }
-        if let Some(rel) = decode_term(&unesc(f[2])).and_then(|t| Relationship::from_term(&t).ok()) {
-            out.insert((unesc(f[0]), unesc(f[1])), rel);
-        }
+        let rel = decode_term(&unesc(f[2]))
+            .and_then(|t| Relationship::from_term(&t).ok())
+            .ok_or_else(|| face_error(path, n, "the relationship does not decode"))?;
+        out.insert((unesc(f[0]), unesc(f[1])), rel);
     }
     Ok(out)
 }
 
 fn read_posting(path: &Path) -> io::Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
-    for line in read_lines(path)? {
-        if let Some((k, v)) = line.split_once('\t') {
-            out.insert(unesc(k), unesc(v));
-        }
+    for (n, line) in read_lines(path)?.iter().enumerate() {
+        let (k, v) = line
+            .split_once('\t')
+            .ok_or_else(|| face_error(path, n, "a posting line has 2 fields"))?;
+        out.insert(unesc(k), unesc(v));
     }
     Ok(out)
 }
 
 fn read_counts(path: &Path) -> io::Result<BTreeMap<RowKey, CountStat>> {
     let mut out = BTreeMap::new();
-    for line in read_lines(path)? {
+    for (n, line) in read_lines(path)?.iter().enumerate() {
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() != 5 {
-            continue;
+            return Err(face_error(path, n, "a counts line has 5 fields"));
         }
         let bits = |s: &str| u64::from_str_radix(s, 16).ok().map(f64::from_bits);
-        if let (Some(sum), Some(sum_sq), Ok(n)) = (bits(f[2]), bits(f[3]), f[4].parse::<i64>()) {
-            out.insert((unesc(f[0]), unesc(f[1])), CountStat { sum, sum_sq, n });
-        }
+        let (Some(sum), Some(sum_sq), Ok(count)) = (bits(f[2]), bits(f[3]), f[4].parse::<i64>())
+        else {
+            return Err(face_error(path, n, "a counts line has unreadable numbers"));
+        };
+        out.insert((unesc(f[0]), unesc(f[1])), CountStat { sum, sum_sq, n: count });
     }
     Ok(out)
 }
 
 fn read_log(path: &Path) -> io::Result<Vec<OntologyEvent>> {
     use hashtrinity::codec::syntax::AsTerm as _;
-    Ok(read_lines(path)?
-        .iter()
-        .filter_map(|l| decode_term(&unesc(l)).and_then(|t| OntologyEvent::from_term(&t).ok()))
-        .collect())
+    let mut out = Vec::new();
+    for (n, line) in read_lines(path)?.iter().enumerate() {
+        out.push(
+            decode_term(&unesc(line))
+                .and_then(|t| OntologyEvent::from_term(&t).ok())
+                .ok_or_else(|| face_error(path, n, "the event does not decode"))?,
+        );
+    }
+    Ok(out)
 }
 
 fn read_notes(path: &Path) -> io::Result<BTreeMap<String, Note>> {
@@ -7170,74 +7226,85 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     // `log` is history. They are written before the index files below, so the index never
     // becomes visible ahead of what a reopen needs.
     //
+    // Merge rule, which is NOT the index files' union: rows, edges, posting and counts support
+    // removal (`apply_edit` deletes rows and edges), and a union with disk would bring a deleted
+    // entry back on the next reopen. So for these four, MEMORY IS AUTHORITATIVE: what the lake holds
+    // is what is written. The one guard against a lost update is the empty case — a lake that
+    // holds nothing in a face leaves the directory's file alone, so a chunk-only lake cannot erase
+    // another writer's ontology. The price, stated plainly: deleting the LAST entry of a face is
+    // not persisted. And two writers that both hold rows still last-write-win; the shared-directory
+    // transport guarantee is for chunks, manifests, refs and notes, not these faces.
+    //
+    // The log is append-only, so it keeps the never-shrink rule: a log that is a prefix of the
+    // directory's leaves the directory's alone.
+    //
     // A face with nothing in it writes no file, so a lake that holds only chunks still seals to
     // exactly the four entries (`chunks/`, `manifests`, `refs`, `notes`) it always did.
-    //
-    // Same lost-update rule as the index files: union with what is on disk, memory wins per key,
-    // so a lake that never held (or never loaded) these faces cannot erase another writer's.
-    // The log is append-only, so it is never shrunk or rewritten out from under a longer one.
     let omit = |name: &str| matches!(defect, durable_fs::Defect::OmitTable(t) if t == name);
 
-    let mut rows = read_rows(&dir.join("rows"))?;
-    for (key, hash) in lake.rows.iter() {
-        rows.insert(key.clone(), hash.clone());
-    }
-    report.rows = rows.len();
-    if !omit("rows") && !rows.is_empty() {
-        let text: String = rows
-            .iter()
-            .map(|((kind, id), hash)| format!("{}\t{}\t{}\n", esc(kind), esc(id), hash))
-            .collect();
-        write_atomic(fs, &dir.join("rows"), &text, defect, &mut dirty)?;
-    }
-
-    let mut edges = read_edges(&dir.join("edges"))?;
-    for (key, rel) in lake.edges.iter() {
-        edges.insert(key.clone(), rel.clone());
-    }
-    report.edges = edges.len();
-    if !omit("edges") && !edges.is_empty() {
-        let text: String = edges
-            .iter()
-            .map(|((from, to), rel)| {
-                format!("{}\t{}\t{}\n", esc(from), esc(to), esc(&encode_term(&rel.to_term())))
-            })
-            .collect();
-        write_atomic(fs, &dir.join("edges"), &text, defect, &mut dirty)?;
+    if lake.rows.is_empty() {
+        report.rows = read_rows(&dir.join("rows"))?.len();
+    } else {
+        report.rows = lake.rows.len();
+        if !omit("rows") {
+            let text: String = lake
+                .rows
+                .iter()
+                .map(|((kind, id), hash)| format!("{}\t{}\t{}\n", esc(kind), esc(id), hash))
+                .collect();
+            write_atomic(fs, &dir.join("rows"), &text, defect, &mut dirty)?;
+        }
     }
 
-    let mut posting = read_posting(&dir.join("posting"))?;
-    for (key, value) in lake.posting.iter() {
-        posting.insert(key.clone(), value.clone());
-    }
-    report.posting = posting.len();
-    if !omit("posting") && !posting.is_empty() {
-        let text: String =
-            posting.iter().map(|(k, v)| format!("{}\t{}\n", esc(k), esc(v))).collect();
-        write_atomic(fs, &dir.join("posting"), &text, defect, &mut dirty)?;
+    if lake.edges.is_empty() {
+        report.edges = read_edges(&dir.join("edges"))?.len();
+    } else {
+        report.edges = lake.edges.len();
+        if !omit("edges") {
+            let text: String = lake
+                .edges
+                .iter()
+                .map(|((from, to), rel)| {
+                    format!("{}\t{}\t{}\n", esc(from), esc(to), esc(&encode_term(&rel.to_term())))
+                })
+                .collect();
+            write_atomic(fs, &dir.join("edges"), &text, defect, &mut dirty)?;
+        }
     }
 
-    let mut counts = read_counts(&dir.join("counts"))?;
-    for (key, stat) in lake.counts.iter() {
-        counts.insert(key.clone(), *stat);
+    if lake.posting.is_empty() {
+        report.posting = read_posting(&dir.join("posting"))?.len();
+    } else {
+        report.posting = lake.posting.len();
+        if !omit("posting") {
+            let text: String =
+                lake.posting.iter().map(|(k, v)| format!("{}\t{}\n", esc(k), esc(v))).collect();
+            write_atomic(fs, &dir.join("posting"), &text, defect, &mut dirty)?;
+        }
     }
-    report.counts = counts.len();
-    if !omit("counts") && !counts.is_empty() {
-        // f64 as its bit pattern: a decimal rendering would not round-trip `sum_sq` exactly.
-        let text: String = counts
-            .iter()
-            .map(|((dim, key), c)| {
-                format!(
-                    "{}\t{}\t{:016x}\t{:016x}\t{}\n",
-                    esc(dim),
-                    esc(key),
-                    c.sum.to_bits(),
-                    c.sum_sq.to_bits(),
-                    c.n
-                )
-            })
-            .collect();
-        write_atomic(fs, &dir.join("counts"), &text, defect, &mut dirty)?;
+
+    if lake.counts.is_empty() {
+        report.counts = read_counts(&dir.join("counts"))?.len();
+    } else {
+        report.counts = lake.counts.len();
+        if !omit("counts") {
+            // f64 as its bit pattern: a decimal rendering would not round-trip `sum_sq` exactly.
+            let text: String = lake
+                .counts
+                .iter()
+                .map(|((dim, key), c)| {
+                    format!(
+                        "{}\t{}\t{:016x}\t{:016x}\t{}\n",
+                        esc(dim),
+                        esc(key),
+                        c.sum.to_bits(),
+                        c.sum_sq.to_bits(),
+                        c.n
+                    )
+                })
+                .collect();
+            write_atomic(fs, &dir.join("counts"), &text, defect, &mut dirty)?;
+        }
     }
 
     let disk_log = read_log(&dir.join("log"))?;
