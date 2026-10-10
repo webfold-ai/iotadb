@@ -54,7 +54,8 @@ Note: the stated baseline is 518/0/9. On the build box, clean `origin/main` actu
 517/1/9: `store_cross_proc::cross_process_many_children_all_visible` failed 6 of 6 runs
 (a child `Log::open` panicked on `file_len - valid_bytes` underflow when a sibling appended during
 the recovery scan). That one-token fix (`saturating_sub`) is included here because it blocks the
-518 baseline; with it, 518 pre-existing + 2 new store tests = 520.
+518 baseline; with it, the cross-process test passed 20 of 20 repeated runs on the box (it was 0 of 6
+before), and 518 pre-existing + 2 new store tests = 520.
 
 **Property checker, real mutants** (`properties.rs::g14_check`, one checker): drives the real
 `Log<FaultyWriter, ManualClock>` through a 100-append steady drip and a scripted
@@ -80,19 +81,21 @@ a failed fsync leaving the group pending, and the `DurableStore` policy bound + 
 
 ## Speed — SYNTHETIC, box-run `--release`, 100k × 128 B, 3 runs, final `sync()` for equal durable end state
 
-| row | append/s mean | min – max | spread | baseline-relative |
-|---|---|---|---|---|
-| `EveryRecord` | 1,166 | 1,140 – 1,187 | 48 | 0.0058× old group |
-| `GroupCommit` no delay (old, 256 rec / 1 MiB) | 203,152 | 202,502 – 203,524 | 1,022 | 1.00× (reference) |
-| `GroupCommit` + `max_delay` 50 ms (new, `SystemClock`) | 196,307 | 193,272 – 200,043 | 6,771 | 0.966× (−3.4%) |
-| `Manual` (no fsync, reference) | 732,888 | 712,426 – 757,371 | 44,945 | 3.6× |
-| BASELINE old kvlog write path | 87,317 | 87,227 – 87,466 | 240 | 0.43× |
+| row | append/s mean | min – max | spread | baseline-relative | quality: worst-case un-synced window |
+|---|---|---|---|---|---|
+| `EveryRecord` | 1,166 | 1,140 – 1,187 | 48 | 0.0058× old group | 0 records (by construction: fsync before `append` returns) |
+| `GroupCommit` no delay (old, 256 rec / 1 MiB) | 203,152 | 202,502 – 203,524 | 1,022 | 1.00× (reference) | up to 255 records; time **unbounded** when idle (measured: 136 rec still un-synced 10 s after the trickle stops) |
+| `GroupCommit` + `max_delay` 50 ms (new, `SystemClock`) | 196,307 | 193,272 – 200,043 | 6,771 | 0.966× (−3.4%) | ≤ `d + p` (measured: 50–100 ms; 0 records when idle with the owner loop running) |
+| `Manual` (no fsync, reference) | 732,888 | 712,426 – 757,371 | 44,945 | 3.6× | everything since the last explicit `sync()` (by construction: no automatic fsync) |
+| BASELINE old kvlog write path | 87,317 | 87,227 – 87,466 | 240 | 0.43× | everything (by construction: never fsyncs) |
 
-The delay costs ~3% here: one `Instant::elapsed()` per append, no extra fsyncs (a 256-record group
-fills in ~1.3 ms ≪ 50 ms). The ranges do not overlap, so the cost is real but small; the box is
-shared with another benchmark. The kvlog baseline is **not equal work** (opens the file per set,
-hex-doubles the value → ~2× bytes, no fsync, no CRC); it is the old write path, as requested.
-`EveryRecord` ≈ 1.17k/s reproduces runnerd's ~1150 leases/s.
+The −3.4% mean for the delay row is the same size as that row's own spread (≈6.8k/s) and the three
+runs were taken sequentially on a box shared with another benchmark, so **the cost is not isolated**
+(an `Instant::elapsed()` is tens of ns against ~5 µs per append and the delay adds no extra fsyncs
+here: a 256-record group fills in ~1.3 ms ≪ 50 ms; the true overhead is probably below 1%). The
+kvlog baseline is **not equal work** (opens the file per set, hex-doubles the value → ~2× bytes, no
+fsync, no CRC); it is the old write path, as requested. `EveryRecord` ≈ 1.2k/s is the same order of
+magnitude as runnerd's ~1150 leases/s (different workload).
 
 ## Unsynced window under a trickle — SYNTHETIC
 
@@ -117,8 +120,8 @@ Real-clock cross-check (`SystemClock`, 300 appends 2 ms apart, 3 runs): old peak
   clock in `DurableStore`; pinned at the `Log` level with `ManualClock`, store test asserts only
   sleep-then-sync).
 * `syndesi harness verify` locally (V1–V3 are bare `cargo` commands; local cargo is banned);
-  V3 equivalent run via box-run (above); clippy clean for `sangdb-log`; `cargo fmt --check` not
-  clean on this tree at baseline (pre-existing compact style), not reformatted here.
+  V3 equivalent run via box-run (above); clippy clean for `sangdb-log`; rustfmt was only run (check mode) on the two new files, where it
+  reports only line-wrapping diffs (the tree uses a compact style); nothing was reformatted.
 
 ## Follow-ups (not in this PR)
 
