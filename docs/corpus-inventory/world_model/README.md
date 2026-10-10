@@ -70,3 +70,18 @@ most-recent verify output and emits fresh NDJSON. Idempotent
 within a single run.
 
 Operately task: launch-corpus-australian-BeNqhdbEIAZzLgENF2whRa.
+
+---
+
+## Substrate note (2026-10-10, owner correction)
+
+This directory is in the **au-opendata-ontology JSON-Schema shape**, which is the OLD substrate (that repo is archived). The LIVE substrate is:
+
+- `Webfold/domain-ontologies` — the catalog vocabulary (`ObjectType`, `PropertyType`, `LinkType`, `Space`, `ValueType` from `bedrock::ontology`)
+- `Webfold/memoryfold` — the persistence layer (sangdb + hashtrinity tables)
+- The "iotadb" substrate the owner mentioned — likely the relational graph inside memoryfold / iotadb
+- `Webfold/au-opendata-ontology` is archived; do not use it.
+
+The right way to model the corpus is to emit the catalogue in the LIVE substrate's `ObjectType` shape, not the JSON-Schema shape above. The 2338 NDJSON entities here are still valid as a *data interchange contract* (every consumer can validate them against `au-opendata-ontology/schemas/*.json`), but the actual writes go to `bedrock::ontology::OntologyStore`.
+
+The next pass: replace this directory with a Rust file that builds the world model via `domain_ontologies::civic::ot()` and the substrate's `OntologyStore` writers. The JSON-Schema NDJSON is kept as the interchange format.
