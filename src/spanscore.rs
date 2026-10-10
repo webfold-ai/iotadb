@@ -53,7 +53,6 @@ impl SpanFeatures {
         let sentence_tokens = crate::tokenize(sentence);
         let mut overlap = 0usize;
         let mut idf_sum = 0.0f64;
-        let mut present = 0usize;
         for token in question_tokens {
             if sentence_tokens.contains(token) {
                 overlap += 1;
@@ -102,8 +101,8 @@ impl SpanRidge {
                 normal[i][6] += row[i] * target;
             }
         }
-        for i in 0..6 {
-            normal[i][i] += lambda;
+        for (i, row) in normal.iter_mut().enumerate().take(6) {
+            row[i] += lambda;
         }
         SpanRidge {
             weights: solve_6(normal).unwrap_or([0.0; 6]),
@@ -143,16 +142,17 @@ fn solve_6(mut matrix: [[f64; 7]; 6]) -> Option<[f64; 6]> {
             matrix.swap(best, pivot);
         }
         let divisor = matrix[pivot][pivot];
-        for col in pivot..7 {
-            matrix[pivot][col] /= divisor;
+        for x in &mut matrix[pivot][pivot..] {
+            *x /= divisor;
         }
         for row in 0..6 {
             if row == pivot {
                 continue;
             }
             let factor = matrix[row][pivot];
+            let pivot_row = matrix[pivot];
             for col in pivot..7 {
-                matrix[row][col] -= factor * matrix[pivot][col];
+                matrix[row][col] -= factor * pivot_row[col];
             }
         }
     }

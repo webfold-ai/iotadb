@@ -11,7 +11,6 @@
 //! pii-svc already existed — the find-primitive violation this header exists to prevent.
 
 use crate::MemoryRecord;
-use hashtrinity::Table;
 
 /// One screen law: a pure predicate on the record's text plus a rule id for the reject cell.
 #[derive(Clone, Debug)]

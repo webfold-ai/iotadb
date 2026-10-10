@@ -50,6 +50,7 @@ use crate::tree_optimize::{
 };
 use hashtrinity::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
 use hashtrinity::Table;
+
 use std::fmt::Write as _;
 
 // ── tuning ─────────────────────────────────────────────────────────────────────────────────────
@@ -1138,7 +1139,7 @@ impl DocTree {
         };
     }
 
-    /// Build a tree from an explicit node list — the structural arm of PageIndex, where
+/// Build a tree from an explicit node list — the structural arm of PageIndex, where
     /// the tree is over *our own* structure (repos, crates, document sections) rather than
     /// one document's headings.
     ///
@@ -1422,7 +1423,7 @@ impl DocTree {
             heading_path: self.heading_path(id),
             page_range: node.page_range,
             byte_range: node.byte_range,
-            snippet: snippet(&self.section_text(id), 240),
+snippet: snippet(&self.section_text(id), 240),
         }
     }
 
@@ -2119,7 +2120,7 @@ The beta body.
             crate::tree_optimize::expand_decision(&tree.walk_cost(buttons, 1), 1),
             crate::tree_optimize::Decision::TriggerBelowThreshold
         );
-        // The merge law is the other half of the walk: a leaf costs exactly what it is
+// The merge law is the other half of the walk: a leaf costs exactly what it is
         // worth, so it merges; an internal node whose subtree costs more to walk than to
         // read does not. This asserted `== false || true`, which is a tautology — it was
         // a comment wearing a test's clothes, and it let clippy's logic-bug lint (rightly)

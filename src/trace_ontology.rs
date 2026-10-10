@@ -484,7 +484,7 @@ impl TraceStore {
         });
         let mut result: Vec<&TraceNode> = Vec::new();
         for h in &frontier {
-            result.push(*h);
+            result.push(h);
             // The open observations are the children of the hypothesis that are
             // `Observation`s with `status = Active`.
             if let Some(kids) = self.children.get(&Some(h.id.clone())) {
@@ -502,7 +502,7 @@ impl TraceStore {
                         .cmp(&b.temporal_range.0)
                         .then_with(|| a.id.cmp(&b.id))
                 });
-                for o in obs {
+                for o in &obs {
                     result.push(*o);
                 }
             }
