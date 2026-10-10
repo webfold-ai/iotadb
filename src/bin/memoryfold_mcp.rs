@@ -50,6 +50,16 @@ use memoryfold::{FusionModel, MemOpsPolicy, MemoryOp, MemoryRecord, MemoryStore}
 use serde_json::{json, Value};
 
 const PROTOCOL: &str = "2025-06-18";
+/// Journal line format written by this build. Lines without `"v"` are legacy.
+const JOURNAL_VERSION: u64 = 2;
+
+struct Journal {
+    path: PathBuf,
+    /// Opened read + append: appends always land at the end, reads use `read_off`.
+    file: File,
+    /// Bytes of the journal already applied (always at a line boundary).
+    read_off: u64,
+}
 
 /// Canonical store path: `$MEMORYFOLD_STORE` (dir) or `$XDG_DATA_HOME/memoryfold` /
 /// `~/.local/share/memoryfold`. The AOF is `<dir>/memoryfold.kvlog`. Pure in
@@ -102,6 +112,14 @@ struct Server {
     /// What the last replay applied through (so we don't double-apply events on every
     /// tool call). A `Vec` length is enough — events are append-only and we apply in order.
     applied_through: usize,
+}
+
+fn decision_fields(op: &MemoryOp) -> (&'static str, Option<usize>) {
+    match op {
+        MemoryOp::Add => ("add", None),
+        MemoryOp::Supersede { supersedes } => ("supersede", Some(*supersedes)),
+        MemoryOp::Noop { .. } => ("noop", None),
+    }
 }
 
 impl Server {
@@ -204,6 +222,10 @@ impl Server {
                 }
             }
         }
+        j.file.write_all(line.as_bytes()).map_err(|e| err("cannot write", e, &j.path))?;
+        j.file.sync_data().map_err(|e| err("cannot sync", e, &j.path))?;
+        j.read_off = j.file.metadata().map_err(|e| err("cannot stat", e, &j.path))?.len();
+        Ok(())
     }
 
     fn durable(&self) -> bool {
@@ -1039,5 +1061,153 @@ mod tests {
             PathBuf::from("./.local/share/memoryfold"),
             "no env at all: relative fallback, never a panic"
         );
+    }
+
+    // ---- persistence contract (each test is a control: the old build FAILED it) ----
+
+    #[test]
+    fn a_read_only_journal_refuses_to_start_instead_of_silently_keeping_memory_only() {
+        let path = temp_store("readonly");
+        fs::write(&path, "").unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o444);
+        fs::set_permissions(&path, perms).unwrap();
+        // root ignores file modes; the property is only observable for an unprivileged user.
+        if OpenOptions::new().append(true).open(&path).is_ok() {
+            return;
+        }
+        let err = Server::open(Some(path.clone())).err().expect("must refuse to start");
+        assert!(err.contains("cannot open journal"), "{err}");
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o644);
+        let _ = fs::set_permissions(&path, perms);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_failed_write_is_an_error_and_the_memory_is_not_applied() {
+        // A journal handle that can be read and locked but not written: every append fails, which is
+        // what a full disk or a revoked permission looks like to the server. The OLD build swallowed
+        // the error and answered {"op":"add"}.
+        let path = temp_store("failwrite");
+        fs::write(&path, "").unwrap();
+        let mut s = Server::ephemeral();
+        s.journal = Some(Journal { path: path.clone(), file: File::open(&path).unwrap(), read_off: 0 });
+        assert!(is_error(&mut s, "memory_record", json!({"text": "this write must fail loudly"})));
+        assert!(is_error(&mut s, "doc_index", json!({"doc_id": "d", "text": "# T\n\nbody\n"})));
+        assert_eq!(s.docs.len(), 0, "a document whose write failed must not be searchable either");
+        let _ = fs::remove_file(&path);
+        assert_eq!(s.store.len(), 0, "a memory whose write failed must not exist in memory either");
+        let hits = s.recall(&json!({"query": "write must fail"})).unwrap();
+        assert!(hits["memories"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_sessions_share_one_id_space_and_forget_hits_the_named_record() {
+        let path = temp_store("twosessions");
+        let mut one = Server::open(Some(path.clone())).unwrap(); // stays open with a stale view
+        let mut two = Server::open(Some(path.clone())).unwrap();
+        let a = call(&mut two, "memory_record", json!({"text": "A recorded by session two", "scope": "t"}));
+        let b = call(&mut two, "memory_record", json!({"text": "B recorded by session two", "scope": "t"}));
+        assert_eq!((a["id"].as_u64(), b["id"].as_u64()), (Some(0), Some(1)));
+        // The OLD build gave this record id 0 (its own counter) and `forget(0)` then deleted A.
+        let c = call(&mut one, "memory_record", json!({"text": "C recorded by session one", "scope": "t"}));
+        assert_eq!(c["id"].as_u64(), Some(2), "ids must be global across sessions");
+        let f = call(&mut one, "memory_forget", json!({"id": 2}));
+        assert_eq!(f["retracted"], true);
+        let mut fresh = Server::open(Some(path.clone())).unwrap();
+        let texts: Vec<String> = fresh.recall(&json!({"query": "recorded by session", "limit": 10})).unwrap()["memories"]
+            .as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
+        assert!(texts.iter().any(|t| t.starts_with("A recorded")), "A must survive: {texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with("B recorded")), "B must survive: {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("C recorded")), "C was forgotten: {texts:?}");
+        // and a stale reader sees the other session's records without restarting
+        let seen = two.recall(&json!({"query": "recorded by session one"})).unwrap();
+        assert!(seen["memories"].as_array().unwrap().iter().all(|m| !m["text"].as_str().unwrap().starts_with("C recorded")));
+        assert!(is_error(&mut one, "memory_forget", json!({"id": 2})), "double forget is an error");
+        assert!(is_error(&mut one, "memory_forget", json!({"id": 99})), "unknown id is an error");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_indexed_document_survives_its_source_file_being_deleted() {
+        let path = temp_store("docs");
+        let src = path.with_extension("md");
+        fs::write(&src, "# Plan\n\n## Rollback\n\nRestore the previous generation by manifest.\n").unwrap();
+        {
+            let mut s = Server::open(Some(path.clone())).unwrap();
+            let r = call(&mut s, "doc_index", json!({"doc_id": "plan", "path": src.to_str().unwrap()}));
+            assert_eq!(r["durable"], true);
+        }
+        fs::remove_file(&src).unwrap(); // the OLD build re-read this path on every start and lost the document
+        let mut s = Server::open(Some(path.clone())).unwrap();
+        let hits = call(&mut s, "doc_search", json!({"query": "restore previous generation"}));
+        assert!(!hits["hits"].as_array().unwrap().is_empty(), "document must still be searchable");
+        assert!(hits["warnings"].is_null(), "no warning for a v2 document");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_legacy_path_only_document_whose_file_is_gone_is_a_warning_not_a_silent_drop() {
+        let path = temp_store("legacydoc");
+        fs::write(&path, "{\"doc_id\":\"gone\",\"format\":\"markdown\",\"op\":\"doc\",\"path\":\"/nonexistent/dir/gone.md\"}\n").unwrap();
+        let mut s = Server::open(Some(path.clone())).unwrap();
+        let hits = call(&mut s, "doc_search", json!({"query": "anything"}));
+        assert!(hits["warnings"].to_string().contains("gone"), "{hits}");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_torn_tail_is_isolated_and_does_not_swallow_the_next_record() {
+        let path = temp_store("torn");
+        {
+            let mut s = Server::open(Some(path.clone())).unwrap();
+            call(&mut s, "memory_record", json!({"text": "before the crash: durable record one"}));
+        }
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"{\"op\":\"record\",\"text\":\"half a line from a crashed wri").unwrap(); // no newline
+        drop(f);
+        {
+            let mut s = Server::open(Some(path.clone())).unwrap();
+            let r = call(&mut s, "memory_record", json!({"text": "after the crash: durable record two"}));
+            assert_eq!(r["id"].as_u64(), Some(1));
+        }
+        let mut s = Server::open(Some(path.clone())).unwrap();
+        let hits = s.recall(&json!({"query": "durable record", "limit": 10})).unwrap();
+        assert_eq!(hits["memories"].as_array().unwrap().len(), 2, "{hits}");
+        assert!(hits["warnings"].to_string().contains("corrupt"), "the torn line must be counted: {hits}");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_legacy_journal_replays_with_the_same_ids_and_new_writes_continue_after_it() {
+        let path = temp_store("legacy");
+        fs::write(&path, concat!(
+            "{\"op\":\"record\",\"scope\":\"billing\",\"session\":20731,\"source\":null,\"text\":\"Billing backend is OpenMeter, Meteroid is dead\"}\n",
+            "{\"op\":\"record\",\"scope\":\"intent\",\"session\":20731,\"source\":null,\"text\":\"intent main stopped compiling after a dropped fold module\"}\n",
+            "{\"op\":\"record\",\"scope\":\"intent\",\"session\":20731,\"source\":null,\"text\":\"the Pi gate Override modal hung unattended agents\"}\n",
+            "{\"op\":\"forget\",\"id\":1}\n",
+        )).unwrap();
+        let mut s = Server::open(Some(path.clone())).unwrap();
+        assert_eq!(s.store.len(), 3, "legacy ids 0..=2 preserved");
+        let r = call(&mut s, "memory_record", json!({"text": "a brand new memory about lorelake chunks"}));
+        assert_eq!(r["id"].as_u64(), Some(3), "new ids continue after the legacy ones");
+        let gone = s.recall(&json!({"query": "intent main stopped compiling"})).unwrap();
+        assert!(gone["memories"].as_array().unwrap().iter().all(|m| m["id"] != 1), "legacy forget still applies");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn replay_applies_the_recorded_decision_not_the_current_policy() {
+        // Two identical texts. A policy that dedups would Noop the second. The journal says it was
+        // ADDED, so replay must keep both: history is not re-decided after an update.
+        let path = temp_store("decided");
+        let text = "Billing backend is OpenMeter, Meteroid is dead";
+        let line = |id: u32, seq: u32| format!("{{\"v\":2,\"seq\":{seq},\"op\":\"record\",\"id\":{id},\"decision\":\"add\",\"text\":\"{text}\",\"scope\":\"b\",\"source\":null,\"session\":20731}}\n");
+        fs::write(&path, format!("{}{}", line(0, 1), line(1, 2))).unwrap();
+        let s = Server::open(Some(path.clone())).unwrap();
+        assert_eq!(s.store.len(), 2, "both recorded adds must survive replay");
+        assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+        let _ = fs::remove_file(&path);
     }
 }

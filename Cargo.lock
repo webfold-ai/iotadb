@@ -350,7 +350,7 @@ dependencies = [
 [[package]]
 name = "sangsec"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/sangsec#16d7b8f65f43004266a92c46e35a46e03250b182"
+source = "git+https://github.com/webfold-ai/sangsec#d2bdcb87da36a8ae296d58b37e92303a320316d4"
 dependencies = [
  "anyhow",
  "bytes",
@@ -674,11 +674,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "guardfold"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "modelfold"
-version = "0.1.0"

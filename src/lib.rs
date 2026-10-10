@@ -400,7 +400,6 @@ impl MemoryStore {
     /// subjects) × token Jaccard (same content), gated by session recency. No model call.
     pub fn ingest(&mut self, record: MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
         if record.entities.is_empty() {
-            self.add(record);
             return MemoryOp::Add;
         }
         let mut counts: Table<usize, i64> = Table::with_capacity(16);
@@ -444,19 +443,7 @@ impl MemoryStore {
                 }
             })
             .unwrap_or(MemoryOp::Add);
-        match decision {
-            MemoryOp::Noop { .. } => decision,
-            MemoryOp::Supersede { supersedes } => {
-                let new_id = self.records.len();
-                self.add(record);
-                self.superseded_by.put(supersedes, new_id);
-                decision
-            }
-            MemoryOp::Add => {
-                self.add(record);
-                decision
-            }
-        }
+        decision
     }
 
     /// Apply a record whose decision was ALREADY recorded by the writer and is being replayed.
