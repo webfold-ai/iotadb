@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "sangdb-log"
+version = "0.1.0"
+edition = "2021"
+description = "Append-only segmented durable log with CRC32 framing and configurable fsync policy. std-only, Aeneas-extractable."
+license = "MIT"
+
+[lib]
+name = "sangdb_log"
+path = "src/lib.rs"
+
+[dependencies]
+
+[dev-dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
