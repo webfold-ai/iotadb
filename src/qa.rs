@@ -87,7 +87,7 @@ pub fn answer(question: &str, hits: &[crate::Hit], store: &MemoryStore) -> Optio
                 .filter(|token| sentence_tokens.contains(token))
                 .count() as f32;
             let score = overlap / sentence_tokens.len() as f32;
-            if overlap > 0.0 && best.map_or(true, |(b, _)| score > b) {
+            if overlap > 0.0 && best.is_none_or(|(b, _)| score > b) {
                 best = Some((score, sentence));
             }
         }

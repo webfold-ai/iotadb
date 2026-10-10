@@ -11,6 +11,7 @@ use pyramid::PyramidStore;
 use serde_json::Value;
 
 pub mod doctree;
+pub mod journal;
 pub mod json_compat;
 pub mod memos;
 pub mod pyramid;
@@ -262,8 +263,8 @@ impl FusionModel {
                 normal[i][5] += augmented[i] * f64::from(target);
             }
         }
-        for i in 0..5 {
-            normal[i][i] += ridge;
+        for (i, row) in normal.iter_mut().enumerate().take(5) {
+            row[i] += ridge;
         }
         let head = solve_small(normal)?;
         Some(Self {
@@ -307,16 +308,17 @@ fn solve_small(mut matrix: [[f64; 6]; 5]) -> Option<[f64; 5]> {
             matrix.swap(best, pivot);
         }
         let divisor = matrix[pivot][pivot];
-        for col in pivot..6 {
-            matrix[pivot][col] /= divisor;
+        for x in &mut matrix[pivot][pivot..] {
+            *x /= divisor;
         }
         for row in 0..5 {
             if row == pivot {
                 continue;
             }
             let factor = matrix[row][pivot];
+            let pivot_row = matrix[pivot];
             for col in pivot..6 {
-                matrix[row][col] -= factor * matrix[pivot][col];
+                matrix[row][col] -= factor * pivot_row[col];
             }
         }
     }
@@ -397,32 +399,6 @@ impl MemoryStore {
     /// [`MEMOPS_CANDIDATE_TAIL`]; the decision is a fixed 2×2 table on entity Jaccard (same
     /// subjects) × token Jaccard (same content), gated by session recency. No model call.
     pub fn ingest(&mut self, record: MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
-        let decision = self.decide(&record, policy);
-        self.apply_recorded(record, &decision);
-        decision
-    }
-
-    /// Apply a decision that was ALREADY made (and, for a durable store, already written to its
-    /// journal) without consulting any policy. Journal replay uses this so that a later change to
-    /// [`MemOpsPolicy`] or to the similarity code cannot rewrite history: what was decided stays
-    /// decided. `Noop` stores nothing.
-    pub fn apply_recorded(&mut self, record: MemoryRecord, op: &MemoryOp) {
-        match op {
-            MemoryOp::Noop { .. } => {}
-            MemoryOp::Supersede { supersedes } => {
-                let new_id = self.records.len();
-                self.add(record);
-                self.superseded_by.put(*supersedes, new_id);
-            }
-            MemoryOp::Add => self.add(record),
-        }
-    }
-
-    /// The pure half of [`ingest`](Self::ingest): decide Add / Noop / Supersede for `record`
-    /// against the current store WITHOUT changing it. A durable caller writes the decision to
-    /// its journal first and only then calls [`apply_recorded`](Self::apply_recorded), so a
-    /// failed write leaves the in-memory store untouched.
-    pub fn decide(&self, record: &MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
         if record.entities.is_empty() {
             return MemoryOp::Add;
         }
@@ -470,6 +446,28 @@ impl MemoryStore {
         decision
     }
 
+    /// Apply a record whose decision was ALREADY recorded by the writer and is being replayed.
+    /// This is the replay-time path: the journal line carries `id` and the chosen
+    /// `MemoryOp`, and we apply exactly that — the current policy is never re-consulted.
+    /// `record.id` MUST equal `self.records.len()` (the slot is allocated by this call) OR the
+    /// caller pre-pads `records` with tombstones; in both cases the assignment below ensures
+    /// the post-condition.
+    pub fn apply_recorded(&mut self, mut record: MemoryRecord, op: &MemoryOp) {
+        record.id = self.records.len();
+        match op {
+            MemoryOp::Noop { .. } => {
+                // Noop is a no-op on the store; we still touch `record.id` so the caller's
+                // audit log (e.g. a tool reply) sees a stable id.
+            }
+            MemoryOp::Add => self.add(record),
+            MemoryOp::Supersede { supersedes } => {
+                let new_id = self.records.len();
+                self.add(record);
+                self.superseded_by.put(*supersedes, new_id);
+            }
+        }
+    }
+
     /// Retract one record by exact unfold: its postings contribution is removed, its slot stays
     /// as a tombstone so ids remain stable. Search results equal the store where the record was
     /// never added (`SEED-3` at the memory layer); the record stays readable via `record()`.
@@ -512,7 +510,7 @@ impl MemoryStore {
             .records
             .iter()
             .enumerate()
-            .filter(|(i, _)| !self.retracted.has(&*i))
+            .filter(|(i, _)| !self.retracted.has(i))
             .map(|(_, r)| r.tokens.len())
             .sum();
         let live = self.records.len().saturating_sub(self.retracted.len());

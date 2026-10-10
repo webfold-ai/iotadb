@@ -12,7 +12,19 @@ x-rust-standard-profile = "L2"
 hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", default-features = false, features = ["hex", "base64", "codec", "syntax", "derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sangsec = { git = "https://github.com/webfold-ai/sangsec" }
+# sangsec: pinned to the fix/duplicate-is-ident-byte rev (d2bdcb8) — the main branch
+# (16d7b8f) has two `fn is_ident_byte` definitions (lines 347 + 1688 of src/lib.rs) that
+# break the `cargo check` build. The fix is unreleased on main; the branch head is the
+# correct rev.
+sangsec = { git = "https://github.com/webfold-ai/sangsec", rev = "d2bdcb87da36a8ae296d58b37e92303a320316d4" }
+# kleis: the sangdb spec twin — append-only `.kvlog` AOF (readable by `sang db kv`).
+# Pinned to github Webfold/kleis master (a696e1d, 2026-10-04) so the canonical durable store's
+# on-disk format is reproducible for any external consumer. The `kvlog` module is in the default
+# feature set; we use it for both the live store (KvlogJournal) and as the byte-level target for
+# JsonlJournal's import-orphans importer. The local /home/user/projects/kleis checkout sits ahead
+# of this rev on a `spicedb-sync` feature we do not need; the byte-level `S\t{k}\t{v}\n` AOF format
+# is unchanged between the two.
+kleis = { git = "https://github.com/webfold-ai/kleis", rev = "a696e1df11c1a600eb5c6d291a21ddfc0995585f", default-features = false }
 # regex/checksum/identity passes only — the NER pass pulls gline-rs/ort (ONNX) and is a
 # deployment-time option; the screen's deterministic layer does not need it.
 pii-core = { git = "https://github.com/webfold-ai/pii-svc", package = "pii-core", default-features = false }
@@ -100,356 +112,24 @@ path = "src/bin/locobench_agent.rs"
 name = "humaneval"
 path = "src/bin/humaneval.rs"
 
-[[bin]]
-name = "mbpp"
-path = "src/bin/mbpp.rs"
-
-[[bin]]
-name = "apps"
-path = "src/bin/apps.rs"
-
-[[bin]]
-name = "livecodebench"
-path = "src/bin/livecodebench.rs"
-
-[[bin]]
-name = "codecontests"
-path = "src/bin/codecontests.rs"
-
-[[bin]]
-name = "humaneval_x"
-path = "src/bin/humaneval_x.rs"
-
-[[bin]]
-name = "multipl_e"
-path = "src/bin/multipl_e.rs"
-
-[[bin]]
-name = "cruxeval"
-path = "src/bin/cruxeval.rs"
-
-[[bin]]
-name = "repocoder"
-path = "src/bin/repocoder.rs"
-
-[[bin]]
-name = "livecodebench_debug"
-path = "src/bin/livecodebench_debug.rs"
-
 # Math
-[[bin]]
-name = "gsm8k"
-path = "src/bin/gsm8k.rs"
-
-[[bin]]
-name = "math"
-path = "src/bin/math.rs"
-
-[[bin]]
-name = "aime"
-path = "src/bin/aime.rs"
-
-[[bin]]
-name = "olympiadbench"
-path = "src/bin/olympiadbench.rs"
-
-[[bin]]
-name = "mathbench"
-path = "src/bin/mathbench.rs"
-
-[[bin]]
-name = "minerva"
-path = "src/bin/minerva.rs"
-
-[[bin]]
-name = "gsm_symbolic"
-path = "src/bin/gsm_symbolic.rs"
-
-[[bin]]
-name = "metr_math"
-path = "src/bin/metr_math.rs"
-
 # Reasoning
-[[bin]]
-name = "arc"
-path = "src/bin/arc.rs"
-
-[[bin]]
-name = "hellaswag"
-path = "src/bin/hellaswag.rs"
-
-[[bin]]
-name = "mmlu"
-path = "src/bin/mmlu.rs"
-
-[[bin]]
-name = "mmlu_pro"
-path = "src/bin/mmlu_pro.rs"
-
-[[bin]]
-name = "bbh"
-path = "src/bin/bbh.rs"
-
-[[bin]]
-name = "agieval"
-path = "src/bin/agieval.rs"
-
-[[bin]]
-name = "triviaqa"
-path = "src/bin/triviaqa.rs"
-
-[[bin]]
-name = "truthfulqa"
-path = "src/bin/truthfulqa.rs"
-
-[[bin]]
-name = "winogrande"
-path = "src/bin/winogrande.rs"
-
-[[bin]]
-name = "arc_agi"
-path = "src/bin/arc_agi.rs"
-
 # Reading comprehension
-[[bin]]
-name = "race"
-path = "src/bin/race.rs"
-
-[[bin]]
-name = "squad2"
-path = "src/bin/squad2.rs"
-
-[[bin]]
-name = "openbookqa"
-path = "src/bin/openbookqa.rs"
-
-[[bin]]
-name = "narrativeqa"
-path = "src/bin/narrativeqa.rs"
-
-[[bin]]
-name = "drop"
-path = "src/bin/drop.rs"
-
 # Code understanding
-[[bin]]
-name = "swe_bench"
-path = "src/bin/swe_bench.rs"
-
-[[bin]]
-name = "swe_bench_lite"
-path = "src/bin/swe_bench_lite.rs"
-
-[[bin]]
-name = "repobench"
-path = "src/bin/repobench.rs"
-
-[[bin]]
-name = "crosscodeeval"
-path = "src/bin/crosscodeeval.rs"
-
-[[bin]]
-name = "livecodebench_test"
-path = "src/bin/livecodebench_test.rs"
-
 # Translation
-[[bin]]
-name = "wmt"
-path = "src/bin/wmt.rs"
-
-[[bin]]
-name = "iwslt"
-path = "src/bin/iwslt.rs"
-
-[[bin]]
-name = "flores_101"
-path = "src/bin/flores_101.rs"
-
-[[bin]]
-name = "flores_200"
-path = "src/bin/flores_200.rs"
-
 # Summarization
-[[bin]]
-name = "cnn_dailymail"
-path = "src/bin/cnn_dailymail.rs"
-
-[[bin]]
-name = "xsum"
-path = "src/bin/xsum.rs"
-
-[[bin]]
-name = "samsum"
-path = "src/bin/samsum.rs"
-
-[[bin]]
-name = "govreport"
-path = "src/bin/govreport.rs"
-
 # Dialogue
-[[bin]]
-name = "multiwoz"
-path = "src/bin/multiwoz.rs"
-
-[[bin]]
-name = "sgd"
-path = "src/bin/sgd.rs"
-
-[[bin]]
-name = "coqa"
-path = "src/bin/coqa.rs"
-
 # Tool use
-[[bin]]
-name = "toolbench"
-path = "src/bin/toolbench.rs"
-
-[[bin]]
-name = "api_bank"
-path = "src/bin/api_bank.rs"
-
-[[bin]]
-name = "tooleval"
-path = "src/bin/tooleval.rs"
-
-[[bin]]
-name = "gta_bench"
-path = "src/bin/gta_bench.rs"
-
 # Safety / bias
-[[bin]]
-name = "realtoxicity"
-path = "src/bin/realtoxicity.rs"
-
-[[bin]]
-name = "bbq"
-path = "src/bin/bbq.rs"
-
-[[bin]]
-name = "crows_pairs"
-path = "src/bin/crows_pairs.rs"
-
-[[bin]]
-name = "stereoset"
-path = "src/bin/stereoset.rs"
-
 # Tabular
-[[bin]]
-name = "openml_cc18"
-path = "src/bin/openml_cc18.rs"
-
-[[bin]]
-name = "tabularbench"
-path = "src/bin/tabularbench.rs"
-
-[[bin]]
-name = "tabzoo"
-path = "src/bin/tabzoo.rs"
-
 # Vision / Multimodal (Phase 1)
-[[bin]]
-name = "vqa"
-path = "src/bin/vqa.rs"
-
-[[bin]]
-name = "mmmu"
-path = "src/bin/mmmu.rs"
-
-[[bin]]
-name = "mmbench"
-path = "src/bin/mmbench.rs"
-
-[[bin]]
-name = "mm_vet"
-path = "src/bin/mm_vet.rs"
-
 # Speech
-[[bin]]
-name = "librispeech"
-path = "src/bin/librispeech.rs"
-
-[[bin]]
-name = "common_voice"
-path = "src/bin/common_voice.rs"
-
-[[bin]]
-name = "tedlium"
-path = "src/bin/tedlium.rs"
-
 # IR
-[[bin]]
-name = "beir"
-path = "src/bin/beir.rs"
-
-[[bin]]
-name = "ms_marco"
-path = "src/bin/ms_marco.rs"
-
-[[bin]]
-name = "trec_covid"
-path = "src/bin/trec_covid.rs"
-
 # Instruction following
-[[bin]]
-name = "alpacaeval"
-path = "src/bin/alpacaeval.rs"
-
-[[bin]]
-name = "mt_bench"
-path = "src/bin/mt_bench.rs"
-
-[[bin]]
-name = "lmsys_chat"
-path = "src/bin/lmsys_chat.rs"
-
 # Multilingual
-[[bin]]
-name = "xtreme"
-path = "src/bin/xtreme.rs"
-
-[[bin]]
-name = "flores_multi"
-path = "src/bin/flores_multi.rs"
-
-[[bin]]
-name = "xcopa"
-path = "src/bin/xcopa.rs"
-
 # Code review / debug
-[[bin]]
-name = "defects4j"
-path = "src/bin/defects4j.rs"
-
-[[bin]]
-name = "bugs_in_py"
-path = "src/bin/bugs_in_py.rs"
-
-[[bin]]
-name = "swe_instruct"
-path = "src/bin/swe_instruct.rs"
-
 # Time series
-[[bin]]
-name = "monash"
-path = "src/bin/monash.rs"
-
-[[bin]]
-name = "uea"
-path = "src/bin/uea.rs"
-
-[[bin]]
-name = "tsdb"
-path = "src/bin/tsdb.rs"
-
 # Recommendation
-[[bin]]
-name = "movielens"
-path = "src/bin/movielens.rs"
-
-[[bin]]
-name = "amazon_reviews"
-path = "src/bin/amazon_reviews.rs"
-
 # ── Plan-07 N113–N124: agent eval (research / browser / embodied / appworld) ──
 [[bin]]
 name = "gaia"
