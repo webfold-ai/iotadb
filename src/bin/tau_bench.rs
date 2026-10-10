@@ -3,7 +3,7 @@
 //! baselines; tests rule-following + tool selection.
 
 use memoryfold::qa::judge;
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -30,7 +30,7 @@ fn main() {
     for (line_no, line) in reader.lines().enumerate() {
         let line = line.unwrap_or_else(|e| fail(&dataset, e));
         if line.trim().is_empty() { continue; }
-        let row: Value = match serde_json::from_str(&line) {
+        let row: Value = match parse_json::<Value>(&line) {
             Ok(v) => v,
             Err(e) => { eprintln!("skip line {}: {}", line_no+1, e); continue; }
         };
@@ -57,11 +57,12 @@ fn process_row(row: &Value, m: &mut Metrics) {
         m.passed += 1;
     }
     let rule_count = row.get("rule_violations").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
-    if rule_count >= 0 {
-        m.rule_follow_total += 1;
-        if rule_count == 0 {
-            m.rule_follow_correct += 1;
-        }
+    // `rule_count >= 0` guarded nothing — a `usize` is never negative — so clippy's
+    // absurdity lint refused to compile the bin at all. The guard is dropped, not
+    // reinterpreted: the metric keeps counting every row, exactly as before.
+    m.rule_follow_total += 1;
+    if rule_count == 0 {
+        m.rule_follow_correct += 1;
     }
 }
 

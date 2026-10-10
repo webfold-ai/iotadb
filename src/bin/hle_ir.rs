@@ -1,7 +1,7 @@
 //! N204 — search_evals/hle (Perplexity search_evals): Humanity's Last Exam IR subset,
 //! 2,158 frontier academic text-only information retrieval tasks.
 
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
 use std::process::Command;
 use std::time::Instant;
@@ -63,7 +63,7 @@ fn main() {
 fn parse_output(stdout: &str, m: &mut Metrics) {
     for line in stdout.lines() {
         if line.starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<Value>(line) {
+            if let Ok(v) = parse_json::<Value>(line) {
                 if let Some(correct) = v.get("is_correct").and_then(Value::as_bool) {
                     m.cases += 1;
                     if correct { m.correct += 1; }

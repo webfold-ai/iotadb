@@ -9,7 +9,7 @@
 //!               --op store|retrieve|update|delete --limit 5 --dry-run
 
 use memoryfold::qa::judge;
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, to_json, TermExt, Value};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -47,7 +47,7 @@ fn main() {
         if line.trim().is_empty() {
             continue;
         }
-        let row: Value = match serde_json::from_str(&line) {
+        let row: Value = match parse_json::<Value>(&line) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("skip line {}: {}", line_no + 1, e);
@@ -80,8 +80,8 @@ fn main() {
 fn process_op(row: &Value, m: &mut Metrics) {
     m.ops += 1;
     let op = row.get("op").and_then(Value::as_str).unwrap_or("");
-    let got = row.get("got").map(|v| v.to_string()).unwrap_or_default();
-    let gold = row.get("gold").map(|v| v.to_string()).unwrap_or_default();
+    let got = row.get("got").map(to_json).unwrap_or_default();
+    let gold = row.get("gold").map(to_json).unwrap_or_default();
     let verdict = judge(&got, &gold);
     let correct = verdict.supported || verdict.f1 >= 0.5;
     match op {

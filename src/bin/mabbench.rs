@@ -23,7 +23,7 @@
 
 use hashtrinity::Table;
 use memoryfold::{qa, FusionModel, MemoryRecord, MemoryStore};
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
 use std::time::Instant;
 
@@ -148,7 +148,7 @@ fn main() {
                 break;
             }
         }
-        let row: Value = match serde_json::from_str(line) {
+        let row: Value = match parse_json::<Value>(line) {
             Ok(v) => v,
             Err(_) => continue,
         };

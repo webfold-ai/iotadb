@@ -15,7 +15,7 @@
 //!     cargo build -p memoryfold --bin draco
 //!     draco --draco-repo /home/user-admin/agent-bench-repos/draco --task <name> --limit 1
 
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
 use std::process::Command;
 use std::time::Instant;
@@ -83,7 +83,7 @@ fn main() {
 fn parse_draco_output(stdout: &str, m: &mut Metrics) {
     for line in stdout.lines() {
         if line.starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<Value>(line) {
+            if let Ok(v) = parse_json::<Value>(line) {
                 accumulate(m, &v);
             }
         }
@@ -91,7 +91,7 @@ fn parse_draco_output(stdout: &str, m: &mut Metrics) {
     if let Ok(s) = std::fs::read_to_string("/home/user-admin/draco-runs/scores.jsonl") {
         for line in s.lines() {
             if line.starts_with('{') {
-                if let Ok(v) = serde_json::from_str::<Value>(line) {
+                if let Ok(v) = parse_json::<Value>(line) {
                     accumulate(m, &v);
                 }
             }

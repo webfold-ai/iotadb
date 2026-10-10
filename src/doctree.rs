@@ -1081,8 +1081,8 @@ impl DocTree {
             // The body is the node's whole byte range, so an internal node's body terms are
             // the aggregate over its subtree.
             let body = self.section_text(id);
-            lengths.push(crate::tokenize(body).len() as f64);
-            body_terms.push(crate::tokenize(body));
+            lengths.push(crate::tokenize(&body).len() as f64);
+            body_terms.push(crate::tokenize(&body));
             lead.push(l);
         }
         // Cumulative lead terms per subtree, bottom-up. Ids are in document order, so a
@@ -1137,6 +1137,41 @@ impl DocTree {
             avg_len,
             n_docs,
         };
+    }
+
+/// Build a tree from an explicit node list — the structural arm of PageIndex, where
+    /// the tree is over *our own* structure (repos, crates, document sections) rather than
+    /// one document's headings.
+    ///
+    /// `nodes` must be in pre-order: a parent always gets a lower id than its children,
+    /// which is what the bottom-up `subtree_pages` sweep in `finalise` requires. `parent`
+    /// and `children` are taken from the caller; `id` is reassigned to the position in
+    /// `nodes` so the two can never disagree. Node 0 is the root and must have
+    /// `parent: None`.
+    ///
+    /// Every non-root node must carry a **non-empty** `summary`: `finalise` only computes
+    /// an extractive summary for a node that arrives empty, and that computation reads
+    /// `section_text`, which is empty for a tree with no `source`. This is the whole point
+    /// of the structural arm — the summaries are computed once, deterministically, by
+    /// whoever owns the structure (see `landscape_tree`), and the walk reads them.
+    ///
+    /// `source` may be empty; `section_text` then returns `""` for every node and BM25 runs
+    /// on title + summary vocabulary alone, which is exactly the node contract PageIndex
+    /// indexes. `page_range` is the node's own span in whatever unit the owner counts in
+    /// (lines for `landscape_tree`), and it is what the cost laws read.
+    #[must_use]
+    pub fn from_structure(source: String, mut nodes: Vec<DocNode>) -> Self {
+        for (id, node) in nodes.iter_mut().enumerate() {
+            node.id = id;
+        }
+        let mut tree = Self {
+            nodes,
+            source,
+            detector: "structure",
+            index: DocIndex::default(),
+        };
+        tree.finalise();
+        tree
     }
 
     /// The root node (id 0).
@@ -1388,7 +1423,7 @@ impl DocTree {
             heading_path: self.heading_path(id),
             page_range: node.page_range,
             byte_range: node.byte_range,
-            snippet: snippet(self.section_text(id), 240),
+snippet: snippet(&self.section_text(id), 240),
         }
     }
 
@@ -2085,9 +2120,18 @@ The beta body.
             crate::tree_optimize::expand_decision(&tree.walk_cost(buttons, 1), 1),
             crate::tree_optimize::Decision::TriggerBelowThreshold
         );
+// The merge law is the other half of the walk: a leaf costs exactly what it is
+        // worth, so it merges; an internal node whose subtree costs more to walk than to
+        // read does not. This asserted `== false || true`, which is a tautology — it was
+        // a comment wearing a test's clothes, and it let clippy's logic-bug lint (rightly)
+        // fail the crate. It now asserts both branches, so a regression in either shows up.
         assert!(
-            crate::tree_optimize::should_merge(&tree.walk_cost(pairing, 1), 1) == false || true,
-            "merge decision is evaluated per node during the walk"
+            crate::tree_optimize::should_merge(&tree.walk_cost(buttons, 1), 1),
+            "a one-page leaf is not worth a routing step"
+        );
+        assert!(
+            !crate::tree_optimize::should_merge(&tree.walk_cost(pairing, 1), 1),
+            "a multi-page internal node is cheaper to descend into than to read whole"
         );
 
         // The walk reports collapsed hits separately from descended ones.

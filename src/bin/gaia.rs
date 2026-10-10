@@ -13,7 +13,7 @@
 //! Three-column target (REG-1): accuracy × wall × published GAIA leaderboard.
 
 use memoryfold::qa::judge;
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -44,7 +44,7 @@ fn main() {
     for (line_no, line) in reader.lines().enumerate() {
         let line = line.unwrap_or_else(|e| fail(&dataset, e));
         if line.trim().is_empty() { continue; }
-        let row: Value = match serde_json::from_str(&line) {
+        let row: Value = match parse_json::<Value>(&line) {
             Ok(v) => v,
             Err(e) => { eprintln!("skip line {}: {}", line_no+1, e); continue; }
         };

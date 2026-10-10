@@ -3,7 +3,7 @@
 //!
 //! Reports per-row f1_by_row (the widesearch metric in the published leaderboard).
 
-use serde_json::Value;
+use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
 use std::process::Command;
 use std::time::Instant;
@@ -65,7 +65,7 @@ fn main() {
 fn parse_output(stdout: &str, m: &mut Metrics) {
     for line in stdout.lines() {
         if line.starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<Value>(line) {
+            if let Ok(v) = parse_json::<Value>(line) {
                 if let Some(f1) = v.get("f1_by_row").and_then(Value::as_f64) {
                     m.cases += 1;
                     m.f1_sum += f1;

@@ -192,16 +192,10 @@ fn store_for<'a>(
 }
 
 fn sentences(text: &str) -> Vec<&str> {
-    let parts: Vec<&str> = text
-        .split(['.', '!', '?'])
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
-    if parts.is_empty() {
-        vec![text.trim()]
-    } else {
-        parts
-    }
+    crate::qa::sentences_with_offsets(text)
+        .into_iter()
+        .map(|(_, sentence)| sentence)
+        .collect()
 }
 
 fn unique_tokens(text: &str) -> Vec<String> {
@@ -224,18 +218,35 @@ pub fn answer_scored(
     store: &MemoryStore,
     model: &SpanRidge,
 ) -> Option<String> {
+    answer_scored_span(question, hits, store, model).map(|span| span.answer)
+}
+
+/// [`answer_scored`] plus the byte range of the winning sentence inside its record.
+///
+/// Same ridge read, same honest abstention — the offsets are kept so the answer can be cited
+/// without a second lookup.
+#[must_use]
+pub fn answer_scored_span(
+    question: &str,
+    hits: &[Hit],
+    store: &MemoryStore,
+    model: &SpanRidge,
+) -> Option<crate::qa::AnswerSpan> {
     let question_tokens = unique_tokens(question);
     if question_tokens.is_empty() {
         return None;
     }
     let df = df_of(store);
     let store_len = store.len();
-    let mut best: Option<(f64, &str)> = None;
+    let mut best: Option<(f64, usize, &str, usize)> = None;
     for hit in hits {
         let Some(record) = store.record(hit.id) else {
             continue;
         };
-        for (index, sentence) in sentences(&record.text).iter().enumerate() {
+        for (index, (offset, sentence)) in crate::qa::sentences_with_offsets(&record.text)
+            .iter()
+            .enumerate()
+        {
             let features =
                 SpanFeatures::new(&question_tokens, sentence, index == 0, &df, store_len);
             let shares = features.dims[0] > 0.0 || features.dims[1] > 0.0;
@@ -243,12 +254,16 @@ pub fn answer_scored(
                 continue;
             }
             let score = model.score(&features.dims);
-            if best.is_none_or(|(b, _)| score > b) {
-                best = Some((score, sentence));
+            if best.map_or(true, |(b, _, _, _)| score > b) {
+                best = Some((score, *offset, sentence, record.id));
             }
         }
     }
-    best.map(|(_, sentence)| sentence.to_string())
+    best.map(|(_, offset, sentence, record_id)| crate::qa::AnswerSpan {
+        answer: sentence.to_string(),
+        byte_range: (offset, offset + sentence.len()),
+        record_id: Some(record_id),
+    })
 }
 
 /// Per-case sentence supervision for the span read, over the top-`k` hits of one case.
@@ -430,5 +445,64 @@ mod tests {
         println!(
             "longmemeval_s: train supported {train:.4} | heldout supported {heldout:.4} | heldout mean_f1 {f1:.4} (baselines: supported 0.202, retrieval 0.844)"
         );
+    }
+    /// SYNTHETIC — the ridge face must keep the winning sentence's coordinates, exactly as the
+    /// string face keeps its text.
+    #[test]
+    fn answer_scored_span_slices_back_to_the_answer() {
+        let mut store = MemoryStore::from_records(Vec::new());
+        let policy = crate::MemOpsPolicy::default();
+        for (id, text) in [
+            "Alice lives in Berlin. Bob rides a bike. Berlin is cold.",
+            "Carol deploys the invoice pipeline on Fridays.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            store.ingest(
+                crate::MemoryRecord::from_text(id, 1, id, None, false, *text),
+                &policy,
+            );
+        }
+        let hits = store.search(
+            "Where does Alice live?",
+            1,
+            5,
+            &crate::FusionModel::default(),
+        );
+        // Fit a model that prefers the gold-shaped feature vector, so the read is deterministic.
+        let samples: Vec<[f64; 6]> = (0..10)
+            .map(|i| {
+                if i % 2 == 0 {
+                    [0.8, 0.9, 0.2, 5.0, 0.0, 0.8]
+                } else {
+                    [0.1, 0.2, 0.6, 0.4, 1.0, 0.0]
+                }
+            })
+            .collect();
+        let targets: Vec<f64> = (0..10)
+            .map(|i| if i % 2 == 0 { 1.0 } else { 0.0 })
+            .collect();
+        let model = SpanRidge::fit(&samples, &targets, 1.0);
+
+        let plain = answer_scored("Where does Alice live?", &hits, &store, &model);
+        let span = answer_scored_span("Where does Alice live?", &hits, &store, &model);
+        if let (Some(plain), Some(span)) = (plain.clone(), span.clone()) {
+            assert_eq!(
+                span.answer, plain,
+                "the span face must not change the ranking"
+            );
+            let record = store
+                .record(span.record_id.expect("record id"))
+                .expect("record");
+            assert_eq!(
+                &record.text[span.byte_range.0..span.byte_range.1],
+                span.answer,
+                "slicing the source record by the returned range yields exactly the answer"
+            );
+        } else {
+            // Honest abstention: both faces must abstain together, never one without the other.
+            assert!(span.is_none() && plain.is_none());
+        }
     }
 }

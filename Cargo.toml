@@ -5,11 +5,15 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Fold-native episodic memory retrieval and held-out benchmark runner"
 
+[workspace]
+
 [package.metadata]
 x-rust-standard-profile = "L2"
 
 [dependencies]
 hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", default-features = false, features = ["hex", "base64", "codec", "syntax", "derive"] }
+# Note: rev above is a placeholder for the actual Webfold/hashtrinity rev on main; verify
+# against current main before tagging a release.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # sangsec: pinned to the fix/duplicate-is-ident-byte rev (d2bdcb8) — the main branch
@@ -21,13 +25,54 @@ sangsec = { git = "https://github.com/webfold-ai/sangsec", rev = "d2bdcb87da36a8
 # Pinned to github Webfold/kleis master (a696e1d, 2026-10-04) so the canonical durable store's
 # on-disk format is reproducible for any external consumer. The `kvlog` module is in the default
 # feature set; we use it for both the live store (KvlogJournal) and as the byte-level target for
-# JsonlJournal's import-orphans importer. The local /home/user/projects/kleis checkout sits ahead
-# of this rev on a `spicedb-sync` feature we do not need; the byte-level `S\t{k}\t{v}\n` AOF format
-# is unchanged between the two.
+# JsonlJournal's import-orphans importer.
 kleis = { git = "https://github.com/webfold-ai/kleis", rev = "a696e1df11c1a600eb5c6d291a21ddfc0995585f", default-features = false }
 # regex/checksum/identity passes only — the NER pass pulls gline-rs/ort (ONNX) and is a
 # deployment-time option; the screen's deterministic layer does not need it.
 pii-core = { git = "https://github.com/webfold-ai/pii-svc", package = "pii-core", default-features = false }
+
+# ── trace-ontology / RRSI additions from yokoszn/t19-trace-ontology ──────────
+# modelfold: the RRSI search loop substrate — `auto::contract::{regex_scope_check,
+# differential_replay}` are the per-trial correctness check and leakage screen
+# RRSI reuses. TODO(codex P1): replace path with git URL once Webfold/modelfold is
+# published; blocked on upstream visibility.
+modelfold = { path = "../modelfold" }
+# guardfold: gate precondition / outcome validation. TODO(codex P1): replace path.
+guardfold = { path = "../guardfold" }
+# Webfold agent-observability substrate (Phase 6.1 + 6.4):
+# aim-core provides the canonical webfold.agent_usage.v1 wire shape;
+# the audit module accepts and emits that shape. TODO(codex P1): replace path.
+aim-core = { path = "../aim-core" }
+# RRSI search loop deps (used by memoryfold::auto::rrsi).
+regex = "1"
+thiserror = "2"
+tempfile = "3"
+sha2 = "0.10"
+chrono = "0.4"
+# Local one-shot fused-retrieval CLI for coding agents (add/retrieve/stats, JSONL-persisted).
+tracing = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+
+# sangdb — note: this is the *Webfold* sangdb crate, NOT the same as kleis. usage_rollup
+# uses its count face (fold_count / read_count / merge_counts) and session_log uses
+# the row + chunk-store faces. TODO(codex P1): replace path once Webfold/sangdb git URL
+# is published.
+sangdb = { path = "../sangdb" }
+
+[features]
+default = []
+# ClickHouse HTTP insert path. Without this feature, ClickHouseSink
+# buffers rows in-memory and exposes `drain()` for the caller to
+# flush themselves (suitable for tests + the audit_collector process
+# that ships to ClickHouse via the existing pipeline). With the
+# feature, `flush_to(endpoint, table)` is enabled.
+clickhouse = ["dep:reqwest"]
+# The webfold.agent_usage.v1 audit substrate (`memoryfold::audit`). OFF by
+# default: as of 2026-10-05 `audit::LorelakeAuditSink` targets a sangdb API
+# (`Lorelake::open`, `Lorelake::put_note`) that no longer exists, so enabling it
+# breaks the build for every consumer. Re-enable once the sink is rewritten onto
+# `Lorelake::annotate` / the commit surface. See docs/landscape-census.md.
+observability = []
 
 [[bin]]
 name = "memorybench"
@@ -392,3 +437,16 @@ path = "src/bin/widesearch.rs"
 [[bin]]
 name = "memoryfold-mcp"
 path = "src/bin/memoryfold_mcp.rs"
+
+# ── trace-ontology additions from yokoszn/t19-trace-ontology ──
+[[bin]]
+name = "doctree_demo"
+path = "src/bin/doctree_demo.rs"
+
+[[bin]]
+name = "landscape_mcp"
+path = "src/bin/landscape_mcp.rs"
+
+[[bin]]
+name = "memfold"
+path = "src/bin/memfold.rs"
