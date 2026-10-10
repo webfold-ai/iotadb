@@ -1853,7 +1853,20 @@ pub fn query_serve(
 /// round-trip is unambiguous: read by `load_from_dir_local` is identical to read
 /// from S3.
 pub fn seal_to_dir_local(lake: &Lorelake, dir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dir.join("chunks"))?;
+    seal_to_dir_local_with(&mut crate::durable_fs::RealFs, lake, dir, crate::durable_fs::Defect::None)
+}
+
+/// [`seal_to_dir_local`] over an injectable filesystem; `defect` is the property checker's
+/// mutation seam and production passes `Defect::None`.
+pub fn seal_to_dir_local_with<F: crate::durable_fs::FsOps>(
+    fs: &mut F,
+    lake: &Lorelake,
+    dir: &Path,
+    defect: crate::durable_fs::Defect,
+) -> io::Result<()> {
+    use crate::durable_fs as dfs;
+    let mut dirty = std::collections::BTreeSet::new();
+    dfs::create_dir_all_staged(fs, &dir.join("chunks"), &mut dirty)?;
     let mut buf = Vec::new();
     for hash in lake.iter_hashes() {
         let hash = hash.to_string();
@@ -1862,25 +1875,26 @@ pub fn seal_to_dir_local(lake: &Lorelake, dir: &Path) -> io::Result<()> {
         }
         let path = dir.join("chunks").join(&hash[..2.min(hash.len())]).join(&hash);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            dfs::create_dir_all_staged(fs, parent, &mut dirty)?;
         }
-        if !path.exists() {
-            std::fs::write(&path, &buf)?;
+        if fs.file_len(&path).is_none() {
+            fs.write_file(&path, &buf)?;
         }
     }
+    dfs::sync_dirs(fs, &mut dirty, defect)?;
     let manifest_text: String = lake
         .manifests
         .iter()
         .map(|(hash, v)| manifest_to_tsv(hash, v))
         .collect();
-    std::fs::write(dir.join("manifests"), manifest_text)?;
+    fs.write_file(&dir.join("manifests"), manifest_text.as_bytes())?;
 
     let refs_text: String = lake
         .refs
         .iter()
         .map(|(name, hash)| format!("{name}\t{hash}\n"))
         .collect();
-    std::fs::write(dir.join("refs"), refs_text)?;
+    fs.write_file(&dir.join("refs"), refs_text.as_bytes())?;
     Ok(())
 }
 

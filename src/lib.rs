@@ -128,6 +128,7 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
         .unwrap_or(0)
 }
 
+pub mod durable_fs;
 pub mod trace_sink;
 pub mod ontology;
 // Flattened to the crate root: this crate's own pre-existing catalogue/sangorm_onto code
@@ -7025,10 +7026,14 @@ pub use tsv_unescape as unesc;
 /// directory clobbered each other's half-written file and then renamed it into place, which is
 /// the one way this store could genuinely be corrupted. With distinct temp names each rename is
 /// atomic and the loser simply loses the race — last writer wins, nothing is torn.
-fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, contents.as_bytes())?;
-    std::fs::rename(&tmp, path)
+fn write_atomic<F: durable_fs::FsOps>(
+    fs: &mut F,
+    path: &Path,
+    contents: &str,
+    defect: durable_fs::Defect,
+    dirty: &mut std::collections::BTreeSet<PathBuf>,
+) -> io::Result<()> {
+    durable_fs::write_file_staged(fs, path, contents.as_bytes(), defect, dirty)
 }
 
 /// Persist the whole lake under `dir`, creating it if needed.
@@ -7036,23 +7041,36 @@ fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
 /// Incremental in the chunks (the bulk) and full-rewrite in the three index files (small, and a
 /// rewrite is what makes them atomic).
 pub fn seal_to_dir(lake: &Lorelake, dir: &Path) -> io::Result<SealReport> {
-    std::fs::create_dir_all(dir.join("chunks"))?;
+    seal_to_dir_with(&mut durable_fs::RealFs, lake, dir, durable_fs::Defect::None)
+}
+
+/// [`seal_to_dir`] over an injectable filesystem. `defect` is the property checker's mutation
+/// seam; production passes [`durable_fs::Defect::None`].
+pub fn seal_to_dir_with<F: durable_fs::FsOps>(
+    fs: &mut F,
+    lake: &Lorelake,
+    dir: &Path,
+    defect: durable_fs::Defect,
+) -> io::Result<SealReport> {
+    let mut dirty = std::collections::BTreeSet::new();
+    durable_fs::create_dir_all_staged(fs, &dir.join("chunks"), &mut dirty)?;
     let mut report = SealReport::default();
 
     for (hash, bytes) in lake.chunks.chunks.iter() {
         let hash = hash.to_string();
         let path = chunk_path(dir, &hash);
-        if path.exists() {
+        if fs.file_len(&path).is_some() {
             report.chunks_skipped += 1;
             continue;
         }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            durable_fs::create_dir_all_staged(fs, parent, &mut dirty)?;
         }
-        std::fs::write(&path, bytes)?;
+        fs.write_file(&path, bytes)?;
         report.chunks_written += 1;
         report.bytes_written += bytes.len();
     }
+    durable_fs::sync_dirs(fs, &mut dirty, defect)?;
 
     // ── the index files: union with disk, never overwrite ──────────────────────────────────
     //
@@ -7084,7 +7102,7 @@ pub fn seal_to_dir(lake: &Lorelake, dir: &Path) -> io::Result<SealReport> {
         ));
         report.versions += 1;
     }
-    write_atomic(&dir.join("manifests"), &manifest_text)?;
+    write_atomic(fs, &dir.join("manifests"), &manifest_text, defect, &mut dirty)?;
 
     // Refs are the one mutable layer, so they get the fast-forward rule rather than a blind
     // write. Ours wins only when it descends from what is on disk; when neither descends from
@@ -7125,7 +7143,7 @@ pub fn seal_to_dir(lake: &Lorelake, dir: &Path) -> io::Result<SealReport> {
         refs_text.push_str(&format!("{}\t{}\n", esc(name), hash));
         report.refs += 1;
     }
-    write_atomic(&dir.join("refs"), &refs_text)?;
+    write_atomic(fs, &dir.join("refs"), &refs_text, defect, &mut dirty)?;
 
     // Notes are annotations, and `annotate` already replaces — so in-memory wins per hash, and
     // a note only this process knows about is preserved rather than dropped.
@@ -7143,7 +7161,8 @@ pub fn seal_to_dir(lake: &Lorelake, dir: &Path) -> io::Result<SealReport> {
             esc(&note.message)
         ));
     }
-    write_atomic(&dir.join("notes"), &notes_text)?;
+    write_atomic(fs, &dir.join("notes"), &notes_text, defect, &mut dirty)?;
+    durable_fs::sync_dirs(fs, &mut dirty, defect)?;
 
     Ok(report)
 }
@@ -7243,6 +7262,54 @@ pub fn open(
 ) -> io::Result<Lorelake> {
     Ok(load_from_dir(min_size, avg_size, max_size, dir)?
         .unwrap_or_else(|| Lorelake::new(min_size, avg_size, max_size)))
+}
+
+/// A canonical, order-independent dump of every table a lake holds, one `(name, sorted lines)`
+/// per table. Two lakes with equal dumps hold the same data in every face; the restart checker
+/// compares a sealed lake with its reopened self through this, so a table that a seal forgets
+/// shows up as the *named* table that differs rather than as a count somewhere.
+///
+/// `chunks` lists every known chunk hash with whether its bytes can be read back (and re-hash to
+/// their name), because a hash that is only an index entry is not a stored chunk.
+pub fn table_dumps(lake: &Lorelake) -> Vec<(&'static str, Vec<String>)> {
+    fn sorted(mut v: Vec<String>) -> Vec<String> {
+        v.sort();
+        v
+    }
+    let mut buf = Vec::new();
+    let chunks = lake
+        .iter_hashes()
+        .map(|h| {
+            let ok = lake.read_chunk_into(h, &mut buf);
+            format!("{h} {}", if ok { "readable" } else { "UNREADABLE" })
+        })
+        .collect();
+    let manifests = lake.manifests.iter().map(|(h, v)| format!("{h} {v:?}")).collect();
+    let refs = lake.refs.iter().map(|(n, h)| format!("{n:?} {h}")).collect();
+    let notes = lake.notes.iter().map(|(h, n)| format!("{h} {n:?}")).collect();
+    let rows = lake.rows.iter().map(|((k, i), h)| format!("{k:?} {i:?} {h}")).collect();
+    let edges = lake.edges.iter().map(|((f, t), r)| format!("{f:?} {t:?} {r:?}")).collect();
+    let posting = lake.posting.iter().map(|(k, v)| format!("{k:?} {v:?}")).collect();
+    let counts = lake
+        .counts
+        .iter()
+        .map(|((d, k), c)| {
+            format!("{d:?} {k:?} {:016x} {:016x} {}", c.sum.to_bits(), c.sum_sq.to_bits(), c.n)
+        })
+        .collect();
+    // The log is ordered history, so it is dumped in order and NOT sorted.
+    let log = lake.log.as_slice().iter().map(|e| format!("{e:?}")).collect();
+    vec![
+        ("chunks", sorted(chunks)),
+        ("manifests", sorted(manifests)),
+        ("refs", sorted(refs)),
+        ("notes", sorted(notes)),
+        ("rows", sorted(rows)),
+        ("edges", sorted(edges)),
+        ("posting", sorted(posting)),
+        ("counts", sorted(counts)),
+        ("log", log),
+    ]
 }
 
 /// History for a ref, as a plain list — what a `/history` endpoint serves.
