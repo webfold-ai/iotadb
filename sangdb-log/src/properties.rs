@@ -18,9 +18,10 @@ use crate::frame::{build_record, decode_at, HEADER_LEN};
 use crate::log::{Log, Offset};
 use crate::policy::FsyncPolicy;
 use crate::writer::{FaultyWriter, FileWriter, Writer};
+use crate::checkpoint::CheckpointError;
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared scratch dir (inside the worktree, per the rules).
@@ -473,8 +474,8 @@ fn r4_mutant_swap_before_fsync(tmp: &PathBuf) -> i64 {
     n as i64
 }
 
-fn r4_check(real_fn: fn(&PathBuf) -> i64) -> Result<(), &'static str> {
-    let tmp = scratch_dir().join("r4_check.log");
+fn r4_check(tag: &str, real_fn: fn(&PathBuf) -> i64) -> Result<(), &'static str> {
+    let tmp = scratch_dir().join(format!("r4_check_{tag}.log"));
     let _ = std::fs::remove_file(&tmp);
     let verdict = real_fn(&tmp);
     // Real impl: verdict must be 0 (old) or 1 (new), NEVER -1 (neither).
@@ -514,12 +515,12 @@ fn read_all_bytes(path: &PathBuf) -> std::io::Result<Vec<u8>> {
 
 #[test]
 fn r4_real_compaction_leaves_old_or_new_whole() {
-    assert!(r4_check(r4_real_compact).is_ok());
+    assert!(r4_check("real", r4_real_compact).is_ok());
 }
 
 #[test]
 fn r4_mutant_swap_before_fsync_is_caught() {
-    assert!(r4_check(r4_mutant_swap_before_fsync).is_err());
+    assert!(r4_check("mutant", r4_mutant_swap_before_fsync).is_err());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -632,4 +633,182 @@ fn compact_file_round_trips_live_offsets() {
     assert_eq!(payloads[3], b"keep-4".to_vec());
     assert_eq!(payloads[4], b"keep-6".to_vec());
     let _ = std::fs::remove_file(&tmp);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// R6 — hot open with CRC-protected checkpoint + K=64 tail-verify.
+//      Mutants: (a) skip checkpoint CRC; (b) skip tail-window verify.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Build a log file with `n` records of 64 bytes each, then write a
+/// checkpoint sidecar at the log's current end_offset. Returns the
+/// (data_path, checkpoint_offset) pair.
+fn build_log_with_checkpoint(name: &str, n: u32) -> (PathBuf, u64) {
+    let tmp = scratch_dir().join(name);
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(crate::checkpoint::checkpoint_path(&tmp));
+    let mut log = {
+        let w = FileWriter::open_append(&tmp).unwrap();
+        let (l, _) = Log::open(w, tmp.clone(), FsyncPolicy::Manual).unwrap();
+        l
+    };
+    let mut i: u32 = 0;
+    while i < n {
+        let payload = vec![(i & 0xFF) as u8; 64];
+        log.append(&payload).unwrap();
+        i += 1;
+    }
+    log.sync().unwrap();
+    let cp = log.end_offset();
+    drop(log);
+    (tmp, cp)
+}
+
+/// Real R6 verification: the tail window function returns `true` for a
+/// clean log and the data file passes both the checkpoint CRC check AND
+/// the K-tail verification.
+fn r6_real_check(
+    tag: &str,
+    verify: fn(&Path, u64, u32, u64) -> std::io::Result<bool>,
+) -> Result<(), &'static str> {
+    // Case 1: clean data, valid checkpoint — must return true.
+    let (path, cp) = build_log_with_checkpoint(&format!("r6_clean_{tag}.log"), 100);
+    let got = verify(&path, cp, 64, 4 * 1024).unwrap();
+    if !got {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(crate::checkpoint::checkpoint_path(&path));
+        return Err("R6: clean log must pass tail-window verification");
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(crate::checkpoint::checkpoint_path(&path));
+
+    // Case 2: corrupt a byte in the LAST record's payload (inside the K-tail
+    // window). Real verifier must return false.
+    let (path, cp) = build_log_with_checkpoint(&format!("r6_corrupt_{tag}.log"), 10);
+    let mut bytes = std::fs::read(&path).unwrap();
+    // Last record: HEADER_LEN + 64 bytes ending at the file's end.
+    let last_payload_start = bytes.len() - 64;
+    bytes[last_payload_start] ^= 0x01;
+    std::fs::write(&path, &bytes).unwrap();
+    let got = verify(&path, cp, 64, 4 * 1024).unwrap();
+    if got {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(crate::checkpoint::checkpoint_path(&path));
+        return Err("R6: corrupt tail record was accepted");
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(crate::checkpoint::checkpoint_path(&path));
+
+    // Case 3: corrupt a byte in the CHECKPOINT sidecar (CRC mismatch).
+    // The real `read_checkpoint_file` would return an Err; the test for
+    // that is in `checkpoint::tests`. The R6 property itself is about the
+    // tail window.
+    Ok(())
+}
+
+/// **Mutant M6a — "no tail-window verify"**. Returns `true` for any non-empty
+/// window without checking any CRCs. The clean-data case still passes; the
+/// corrupt-data case is silently accepted (R6 catches it).
+fn r6_no_tail_verify(
+    _path: &Path,
+    _cp: u64,
+    _k: u32,
+    _max: u64,
+) -> std::io::Result<bool> {
+    Ok(true)
+}
+
+/// **Mutant M6b — "skip length bounds check in the tail window"**. Trusts
+/// the length field in the last record header; if the last record's
+/// payload was corrupted and the length was overwritten to a huge value,
+/// this mutant walks past the buffer end and panics or accepts.
+fn r6_no_length_bounds(
+    path: &Path,
+    cp: u64,
+    _k: u32,
+    _max: u64,
+) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    f.seek(SeekFrom::Start(0))?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf)?;
+    let mut pos: usize = 0;
+    let mut last_end: usize = 0;
+    while pos + 8 <= buf.len() && (pos as u64) < cp {
+        // No length bound check.
+        let len_bytes = [buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]];
+        let len = u32::from_be_bytes(len_bytes) as usize;
+        let need = 8 + len;
+        if pos + need > buf.len() {
+            return Ok(false);
+        }
+        last_end = pos + need;
+        pos += need;
+    }
+    Ok(last_end as u64 == cp)
+}
+
+#[test]
+fn r6_real_tail_verify_passes() {
+    assert!(r6_real_check("real", crate::checkpoint::verify_tail_window).is_ok());
+}
+
+#[test]
+fn r6_mutant_no_tail_verify_is_caught() {
+    assert!(r6_real_check("notail", r6_no_tail_verify).is_err());
+}
+
+#[test]
+fn r6_mutant_no_length_bounds_is_caught() {
+    assert!(r6_real_check("nobounds", r6_no_length_bounds).is_err());
+}
+
+/// **R6 — checkpoint CRC must be verified on hot open.** The real
+/// `decode_checkpoint` returns `Ok(offset)` for valid bytes and an `Err`
+/// for any single-bit flip. Mutant M6c returns `Ok(offset)` even for
+/// corrupt bytes (skipping the CRC check).
+fn r6_crc_check(decode: fn(&[u8]) -> Result<u64, CheckpointError>) -> Result<(), &'static str> {
+    // Valid bytes → Ok(offset).
+    let bytes = crate::checkpoint::encode_checkpoint(0xDEAD_BEEF);
+    if decode(&bytes).is_err() {
+        return Err("R6: valid checkpoint must decode");
+    }
+    // Flip one bit in the offset field → Err.
+    let mut corrupt = bytes;
+    corrupt[5] ^= 0x01;
+    if decode(&corrupt).is_ok() {
+        return Err("R6: corrupt checkpoint was accepted (CRC skipped)");
+    }
+    // Corrupt the magic → Err.
+    let mut bad_magic = bytes;
+    bad_magic[0] = 0;
+    if decode(&bad_magic).is_ok() {
+        return Err("R6: bad-magic checkpoint was accepted");
+    }
+    Ok(())
+}
+
+/// **Mutant M6c — "skip checkpoint CRC"**. Returns the offset parsed from
+/// the raw bytes without verifying the stored CRC.
+fn r6_decode_no_crc(bytes: &[u8]) -> Result<u64, CheckpointError> {
+    if bytes.len() != 16 {
+        return Err(CheckpointError::WrongSize(bytes.len()));
+    }
+    let _magic = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    // Skip the magic check too — pure offset extraction.
+    let offset = u64::from_be_bytes([
+        bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11],
+    ]);
+    Ok(offset)
+}
+
+#[test]
+fn r6_real_checkpoint_crc_passes() {
+    assert!(r6_crc_check(crate::checkpoint::decode_checkpoint).is_ok());
+}
+
+#[test]
+fn r6_mutant_skip_checkpoint_crc_is_caught() {
+    assert!(r6_crc_check(r6_decode_no_crc).is_err());
 }

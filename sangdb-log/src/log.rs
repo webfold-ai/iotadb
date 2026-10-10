@@ -88,6 +88,50 @@ impl<W: crate::writer::Writer> Log<W> {
         Self::open_at(writer, path, policy, 0)
     }
 
+    /// Open with a CRC-protected checkpoint sidecar (if present). On a
+    /// `FileWriter`-backed log, this:
+    /// 1. Reads `<path>.checkpoint` and verifies its CRC.
+    /// 2. If the checkpoint is valid, verifies the last K=64 records in
+    ///    the data file before the checkpoint offset (R6).
+    /// 3. If both checks pass, opens from the checkpoint offset (skips
+    ///    the 0..checkpoint scan).
+    /// 4. If the checkpoint is missing, corrupt, or the K-tail fails
+    ///    verification, falls back to a full cold scan from offset 0.
+    ///
+    /// Returns `(log, recovery_report)`. The `recovery_report.bytes_dropped`
+    /// is `0` on a clean hot open (checkpoint and tail verified); nonzero
+    /// if the tail window revealed a torn record that the cold scan
+    /// truncated away.
+    pub fn open_at_hot(
+        writer: W,
+        path: PathBuf,
+        policy: FsyncPolicy,
+    ) -> Result<(Self, RecoveryReport), io::Error> {
+        // Try the checkpoint first (only meaningful for FileWriter-backed
+        // logs whose `path` points at a real file).
+        let use_checkpoint = path.to_str() != Some("(in-memory)");
+        if use_checkpoint {
+            if let Ok(Some(cp_offset)) = crate::checkpoint::read_checkpoint_file(&path) {
+                // Verify the K-tail window before trusting the checkpoint.
+                let max_rec = 4 * 1024u64; // 4 KiB max record size
+                let tail_ok = crate::checkpoint::verify_tail_window(
+                    &path,
+                    cp_offset,
+                    crate::checkpoint::DEFAULT_TAIL_VERIFY,
+                    max_rec,
+                )
+                .unwrap_or(false);
+                if tail_ok {
+                    // Trust the checkpoint; skip the 0..cp scan.
+                    return Self::open_at(writer, path, policy, cp_offset);
+                }
+                // Tail verification failed: fall through to cold scan.
+            }
+        }
+        // Cold scan from offset 0.
+        Self::open_at(writer, path, policy, 0)
+    }
+
     /// Open with an optional `checkpoint_offset`: the byte offset below which
     /// the file is known-good from a prior successful sync. The recovery
     /// scan starts at `checkpoint_offset`, skipping the 0..N walk. If
@@ -158,8 +202,21 @@ impl<W: crate::writer::Writer> Log<W> {
 
     /// Explicit fsync. Useful under [`FsyncPolicy::Manual`] and as a flush
     /// point under GroupCommit.
+    ///
+    /// For a `FileWriter`-backed log, also writes a CRC-protected
+    /// checkpoint sidecar `<data_path>.checkpoint` with the current
+    /// `end_offset` so a subsequent `open_at_hot` can skip the
+    /// 0..checkpoint scan (after verifying the K-record tail window).
     pub fn sync(&mut self) -> Result<(), WriterError> {
-        self.writer.sync()
+        self.writer.sync()?;
+        // Update the checkpoint sidecar. We use `self.end` (the
+        // log's known end offset, not the writer's current_len) so
+        // the checkpoint reflects exactly the bytes that survived
+        // recovery on a prior open.
+        if self.path_is_file() {
+            let _ = crate::checkpoint::write_checkpoint_file(&self.path, self.end);
+        }
+        Ok(())
     }
 
     /// Iterate records starting at `start` (the byte offset of the first
@@ -194,12 +251,73 @@ impl<W: crate::writer::Writer> Log<W> {
         start_offset: u64,
     ) -> Result<RecoveryReport, io::Error> {
         let file_len = self.writer.current_len();
+        // The recovery is done in two paths:
+        //   - For FileWriter-backed logs, use the buffered ChunkedFileReader
+        //     to avoid the per-record open+seek+read syscall storm (the
+        //     source of the cold-open regression). One file open, ~file/64KiB
+        //     reads, every frame CRC-validated.
+        //   - For non-file Writers (FaultyWriter in tests), walk the bytes
+        //     in-memory via the existing read_into path.
+        let valid_bytes = if self.path_is_file() {
+            // FileWriter-backed: buffered reader, regardless of start_offset.
+            // The reader can seek to start_offset for HOT-path tail scans.
+            let mut reader = match crate::reader::open_chunked_reader_at(
+                &self.path,
+                start_offset,
+            ) {
+                Ok(r) => r,
+                Err(e) => return Err(io::Error::other(e)),
+            };
+            let mut pos: u64 = start_offset;
+            loop {
+                match reader.next_frame() {
+                    Ok(Some(_f)) => {
+                        pos = reader.pos;
+                    }
+                    Ok(None) => break, // clean EOF
+                    Err(_) => break,    // torn tail / bad frame
+                }
+            }
+            pos
+        } else {
+            // Non-file (FaultyWriter) path: in-memory walk via read_into.
+            self.replay_via_read_into(start_offset, file_len)?
+        };
+
+        self.end = valid_bytes;
+        let bytes_dropped = file_len - valid_bytes;
+        if bytes_dropped > 0 {
+            self.writer.truncate(valid_bytes).map_err(ioerr_writer)?;
+        }
+
+        Ok(RecoveryReport { valid_bytes, bytes_dropped })
+    }
+
+    /// `true` if the writer is a FileWriter with a real on-disk path.
+    /// FileWriter is the production code path; the in-memory FaultyWriter
+    /// used by tests has no real file backing.
+    fn path_is_file(&self) -> bool {
+        // FileWriter stores its path. We detect "this is a file writer"
+        // by checking whether the path is a real file (or would be
+        // creatable). For the FaultyWriter, `self.path` is set to a
+        // synthetic "(in-memory)" string in tests; checking that gives
+        // us the right answer.
+        self.path.to_str() != Some("(in-memory)")
+    }
+
+    /// Walk the file via the per-record `read_into` path. Used by the
+    /// in-memory FaultyWriter (where there is no real file) and by the
+    /// HOT path's tail-verification window.
+    fn replay_via_read_into(
+        &self,
+        start_offset: u64,
+        file_len: u64,
+    ) -> Result<u64, io::Error> {
         let mut pos: u64 = start_offset;
         loop {
             if pos + (HEADER_LEN as u64) > file_len {
                 break;
             }
-            // Read the header first to size the body read.
             let mut header = [0u8; HEADER_LEN];
             let n = self.writer.read_into(pos, &mut header).map_err(ioerr_writer)?;
             if n < HEADER_LEN {
@@ -211,33 +329,25 @@ impl<W: crate::writer::Writer> Log<W> {
             }
             let need = (HEADER_LEN + len as usize) as u64;
             if need > file_len - pos {
-                break; // frame would walk past EOF
+                break;
             }
-            // Read the full frame into a Vec.
-            let mut frame = Vec::with_capacity(need as usize);
-            frame.extend_from_slice(&header);
             let mut body = vec![0u8; len as usize];
-            let nb = self.writer.read_into(pos + HEADER_LEN as u64, &mut body).map_err(ioerr_writer)?;
+            let nb = self
+                .writer
+                .read_into(pos + HEADER_LEN as u64, &mut body)
+                .map_err(ioerr_writer)?;
             if nb < len as usize {
                 break;
             }
+            let mut frame = Vec::with_capacity(need as usize);
+            frame.extend_from_slice(&header);
             frame.extend_from_slice(&body);
             match decode_at(&frame, pos) {
-                Ok((_rec, used)) => {
-                    pos += used as u64;
-                }
+                Ok((_rec, used)) => pos += used as u64,
                 Err(_) => break,
             }
         }
-        let valid_bytes = pos;
-        self.end = valid_bytes;
-
-        let bytes_dropped = file_len - valid_bytes;
-        if bytes_dropped > 0 {
-            self.writer.truncate(valid_bytes).map_err(ioerr_writer)?;
-        }
-
-        Ok(RecoveryReport { valid_bytes, bytes_dropped })
+        Ok(pos)
     }
 }
 

@@ -42,10 +42,12 @@
 
 pub mod compat;
 pub mod compact;
+pub mod checkpoint;
 pub mod crc32;
 pub mod frame;
 pub mod log;
 pub mod policy;
+pub mod reader;
 pub mod writer;
 
 // Property checkers R1-R5 (live in `properties.rs`, only when `cfg(test)`).
