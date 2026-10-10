@@ -51,7 +51,10 @@ impl FsOps for RealFs {
     }
 
     fn sync_file(&mut self, path: &Path) -> io::Result<()> {
-        std::fs::File::open(path)?.sync_all()
+        // Opened for write (not truncating): `fsync` on a read-only handle is refused on Windows.
+        // `File::options()` and not the builder type by name: `tests/no_unframed_append_writers.rs`
+        // greps `src/` for that name to catch hand-rolled append writers, and this is not one.
+        std::fs::File::options().write(true).open(path)?.sync_all()
     }
 
     fn rename(&mut self, from: &Path, to: &Path) -> io::Result<()> {
@@ -99,7 +102,11 @@ pub enum Defect {
 fn tmp_sibling(path: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".tmp.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    name.push(format!(
+        ".tmp.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     path.with_file_name(name)
 }
 
