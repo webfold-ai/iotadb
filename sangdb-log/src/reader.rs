@@ -5,7 +5,8 @@
 //! opened a fresh `File` handle on every call (so the recovery scan did
 //! `2 × N` opens for `N` records — 20 000 opens for 10 000 records).
 //! `ChunkedFileReader` opens the file ONCE and walks it sequentially
-//! through a fixed 64 KiB in-memory buffer: `N / 64 KiB × 136 B` reads
+//! through a 64 KiB in-memory buffer (grown for one frame that is bigger, up to
+//! `MAX_LEN`, then given back): `N / 64 KiB × 136 B` reads
 //! per cold scan (22 reads for 1.36 MB = 10 000 records).
 //!
 //! CRC verification happens frame-by-frame as the buffer is consumed: the
@@ -111,11 +112,28 @@ impl ChunkedFileReader {
         let need = HEADER_LEN + len as usize;
         // Ensure the buffer has the full frame.
         if self.buf_valid - self.buf_start < need {
-            if !self.refill()? {
-                return Err(ReaderError::Eof);
+            if need > self.buf.len() {
+                // A frame bigger than the buffer (legal up to `MAX_LEN`) is not
+                // end-of-segment: grow the buffer to hold this one frame. Bounded
+                // by the bytes the file really has from here, so a header that
+                // claims `MAX_LEN` over a short tail is `Eof` without a 1 GiB
+                // allocation. The length is re-read (not the one from `open`) so a
+                // frame appended since then is still seen.
+                let file_len = self.inner.metadata().map_err(ReaderError::Io)?.len();
+                if (need as u64) > file_len.saturating_sub(self.pos) {
+                    return Err(ReaderError::Eof);
+                }
+                self.compact();
+                self.buf.resize(need, 0);
             }
-            if self.buf_valid - self.buf_start < need {
-                return Err(ReaderError::Eof);
+            // `refill` makes one `read`; loop until the frame is in, or a refill
+            // adds nothing (EOF: a torn frame).
+            while self.buf_valid - self.buf_start < need {
+                let have = self.buf_valid - self.buf_start;
+                self.refill()?;
+                if self.buf_valid - self.buf_start == have {
+                    return Err(ReaderError::Eof);
+                }
             }
         }
         // Copy the frame out of the buffer (we need to advance buf_start
@@ -128,6 +146,13 @@ impl ChunkedFileReader {
         // Advance the buffer.
         self.buf_start += need;
         self.pos += need as u64;
+        // Give back the memory a big frame grew the buffer to (the leftover, if
+        // any, is moved to the front first so nothing unread is cut off).
+        if self.buf.len() > DEFAULT_BUF && self.buf_valid - self.buf_start <= DEFAULT_BUF {
+            self.compact();
+            self.buf.truncate(DEFAULT_BUF);
+            self.buf.shrink_to(DEFAULT_BUF);
+        }
         // Validate CRC.
         let got = crate::crc32::crc32(&payload);
         let expected = u32::from_be_bytes([frame_bytes[4], frame_bytes[5], frame_bytes[6], frame_bytes[7]]);
@@ -141,10 +166,8 @@ impl ChunkedFileReader {
         }))
     }
 
-    /// Refill the in-memory buffer from the file. Returns `true` if
-    /// there's anything more to read, `false` on EOF.
-    fn refill(&mut self) -> Result<bool, ReaderError> {
-        // Compact: drop already-consumed bytes.
+    /// Drop already-consumed bytes: move `buf_start..buf_valid` to the front.
+    fn compact(&mut self) {
         if self.buf_start > 0 {
             let remaining = self.buf_valid - self.buf_start;
             let mut i = 0;
@@ -155,6 +178,12 @@ impl ChunkedFileReader {
             self.buf_start = 0;
             self.buf_valid = remaining;
         }
+    }
+
+    /// Refill the in-memory buffer from the file. Returns `true` if
+    /// there's anything more to read, `false` on EOF.
+    fn refill(&mut self) -> Result<bool, ReaderError> {
+        self.compact();
         // If the buffer is already full, no refill possible.
         if self.buf_valid == self.buf.len() {
             return Ok(true);

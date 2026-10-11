@@ -125,7 +125,9 @@ pub fn read_checkpoint_file(data_path: &Path) -> std::io::Result<Option<u64>> {
 /// 2. Walk the buffer forward. The first bytes are likely torn (the
 ///    window started mid-record); slide byte-by-byte until we find a
 ///    valid record header (a length field that produces a CRC-matching
-///    body).
+///    body). A length-0 header is never a
+///    record: before alignment it is skipped, after alignment it fails the
+///    window (a zeroed record).
 /// 3. Once aligned, walk records forward; every record must have a
 ///    valid CRC AND its end must be ≤ `window_len`. The last record's
 ///    end MUST equal `window_len` (= the byte offset of the
@@ -159,6 +161,18 @@ pub fn verify_tail_window(
     let mut aligned: Option<usize> = None;
     while pos + 8 <= buf.len() {
         let len = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+        if len == 0 {
+            // Length 0 is not a frame (`[0;8]` is `len 0, crc 0`, and the CRC of
+            // nothing is 0, so it would pass the CRC check below), same as
+            // recovery and the read path. Before alignment these bytes are just
+            // a zero run inside a payload or a torn start: slide. After
+            // alignment a zero frame is a zeroed record: corruption.
+            if aligned.is_some() {
+                return Ok(false);
+            }
+            pos += 1;
+            continue;
+        }
         if (len as u64) > max_record_size {
             pos += 1;
             continue;
