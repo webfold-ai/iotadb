@@ -226,7 +226,16 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
     /// then starts a fresh group (and is itself covered by the count/byte
     /// thresholds, the next `append`, or [`Log::flush_due`]). See
     /// [`FsyncPolicy::GroupCommit`] for the exact guarantee and residual window.
+    /// An empty payload is refused (`InvalidInput`, nothing written): its frame would be
+    /// `[0;8]`, and a length-0 frame is torn to recovery and the read path, so every
+    /// record after it would be lost on the next open.
     pub fn append(&mut self, payload: &[u8]) -> Result<Offset, WriterError> {
+        if payload.is_empty() {
+            return Err(WriterError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty payload: a length-0 frame is torn, not a record",
+            )));
+        }
         // Read the clock once, and only if there is a time bound: the
         // no-delay / EveryRecord / Manual paths never touch it.
         let now = if self.tracker.has_delay_bound() { Some(self.clock.now()) } else { None };
@@ -478,7 +487,8 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
                 break;
             }
             let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
-            if len > MAX_LEN {
+            // Length 0 is torn, as in `read_step` and `ChunkedFileReader::next_frame`.
+            if len == 0 || len > MAX_LEN {
                 break;
             }
             let need = (HEADER_LEN + len as usize) as u64;

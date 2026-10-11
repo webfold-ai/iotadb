@@ -102,7 +102,8 @@ impl ChunkedFileReader {
         let len = {
             let h = &self.buf[self.buf_start..self.buf_start + HEADER_LEN];
             let n = u32::from_be_bytes([h[0], h[1], h[2], h[3]]);
-            if n > MAX_LEN {
+            // Length 0 is not a frame (a zero-filled tail is torn), same as `Log::read_from`.
+            if n == 0 || n > MAX_LEN {
                 return Err(ReaderError::InvalidLength(n));
             }
             n
