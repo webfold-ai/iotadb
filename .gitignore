@@ -1,0 +1,20 @@
+# Build outputs
+/target
+**/*.rs.bk
+*.pdb
+
+# Lock file is library-local; not committed (matches existing branches)
+Cargo.lock
+
+# Local scratch
+/.box
+/.scratch
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# sangdb-log scratch (test artifacts)
+/sangdb-log/.scratch
+/sangdb-log/target

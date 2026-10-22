@@ -2328,9 +2328,21 @@ impl<P: Clone> VectorCollection<P> {
     where
         P: PayloadTerm,
     {
-        let tmp = path.with_extension("vec.tmp");
-        std::fs::write(&tmp, self.to_bytes())?;
-        std::fs::rename(&tmp, path)
+        self.save_to_with(&mut crate::durable_fs::RealFs, path, crate::durable_fs::Defect::None)
+    }
+
+    /// [`save_to`](Self::save_to) over an injectable filesystem; `defect` is the property
+    /// checker's mutation seam and production passes `Defect::None`.
+    pub fn save_to_with<F: crate::durable_fs::FsOps>(
+        &self,
+        fs: &mut F,
+        path: &Path,
+        defect: crate::durable_fs::Defect,
+    ) -> io::Result<()>
+    where
+        P: PayloadTerm,
+    {
+        crate::durable_fs::write_file_durable_with(fs, path, &self.to_bytes(), defect)
     }
 
     /// Load a collection from a file, if present.
