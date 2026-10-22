@@ -141,9 +141,7 @@ pub mod gossip;
 pub mod shuffle;
 pub mod lsh;
 pub mod vector;
-pub mod mrl;
-pub mod graph_vec;
-pub mod jev;
+pub mod matryoshka; // Matryoshka Representation Learning — variable-dim embeddings on the vector face
 pub mod partition;
 pub mod resp;
 pub mod raw_sync;

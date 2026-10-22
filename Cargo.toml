@@ -51,10 +51,4 @@ sangdb-log = { path = "sangdb-log" }
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 
-# Child binary used by the cross-process durable-store test in `tests/store_cross_proc.rs`.
-# Declared as a [[bin]] (not an example) so cargo sets `CARGO_BIN_EXE_<name>` and the
-# integration test can `Command::new` the compiled binary by path.
-[[bin]]
-name = "store_cross_proc_child"
-path = "examples/store_cross_proc_child.rs"
-required-features = []
+[workspace]
