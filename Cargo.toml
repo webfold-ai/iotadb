@@ -34,15 +34,18 @@ pii-core = { git = "https://github.com/webfold-ai/pii-svc", package = "pii-core"
 # ── trace-ontology / RRSI additions from yokoszn/t19-trace-ontology ──────────
 # modelfold: the RRSI search loop substrate — `auto::contract::{regex_scope_check,
 # differential_replay}` are the per-trial correctness check and leakage screen
-# RRSI reuses. TODO(codex P1): replace path with git URL once Webfold/modelfold is
-# published; blocked on upstream visibility.
-modelfold = { path = "../modelfold" }
-# guardfold: gate precondition / outcome validation. TODO(codex P1): replace path.
-guardfold = { path = "../guardfold" }
+# RRSI reuses. Git dependency (was `path = "../modelfold"`); no `rev`, like guardfold: verdict
+# (via sangsec) depends on modelfold's default branch, so a `rev` here would put two copies of
+# modelfold in the graph. Cargo.lock pins the commit.
+modelfold = { git = "https://github.com/webfold-ai/modelfold" }
+# guardfold: gate precondition / outcome validation. Git dependency, no `rev` (modelfold names the
+# default branch; Cargo.lock pins the commit).
+guardfold = { git = "https://github.com/webfold-ai/guardfold" }
 # Webfold agent-observability substrate (Phase 6.1 + 6.4):
 # aim-core provides the canonical webfold.agent_usage.v1 wire shape;
-# the audit module accepts and emits that shape. TODO(codex P1): replace path.
-aim-core = { path = "../aim-core" }
+# the audit module accepts and emits that shape. Git dependency on the aim workspace (was
+# `path = "../aim-core"`).
+aim-core = { git = "https://github.com/webfold-ai/aim", package = "aim-core", rev = "1ab27ad9bfe8b25d95beec8a11da32813e6a709f" }
 # RRSI search loop deps (used by memoryfold::auto::rrsi).
 regex = "1"
 thiserror = "2"
@@ -55,9 +58,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 # sangdb — note: this is the *Webfold* sangdb crate, NOT the same as kleis. usage_rollup
 # uses its count face (fold_count / read_count / merge_counts) and session_log uses
-# the row + chunk-store faces. TODO(codex P1): replace path once Webfold/sangdb git URL
-# is published.
-sangdb = { path = "../sangdb" }
+# the row + chunk-store faces. Git dependency on the default branch's 20acbcd (was
+# `path = "../sangdb"`).
+sangdb = { git = "https://github.com/webfold-ai/sangdb", rev = "20acbcd201afc4f6a8a52da918e51b495a6ee39c" }
 
 [features]
 default = []
