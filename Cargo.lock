@@ -56,6 +56,11 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "apeiron"
 version = "0.1.0"
+source = "git+https://github.com/webfold-ai/apeiron.git?rev=255ca3018a0f06300153d905cb19b37ea548bb56#255ca3018a0f06300153d905cb19b37ea548bb56"
+
+[[package]]
+name = "apeiron"
+version = "0.1.0"
 source = "git+https://github.com/webfold-ai/apeiron.git?rev=a2b50938679888cba22e5174e8dce92dfb6414cc#a2b50938679888cba22e5174e8dce92dfb6414cc"
 
 [[package]]
@@ -568,7 +573,7 @@ name = "hashtrinity"
 version = "0.1.0"
 source = "git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0#2c36b995c82c073c71df7c28b14c62665d62cbf0"
 dependencies = [
- "apeiron",
+ "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron.git?rev=a2b50938679888cba22e5174e8dce92dfb6414cc)",
  "hashtrinity_derive 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
  "rustls",
  "serde",
@@ -578,10 +583,10 @@ dependencies = [
 [[package]]
 name = "hashtrinity"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f#8de00eff38d3ffa5393190c2358a9e54dac5bc2f"
+source = "git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa#92a88636ab0e59ffe366ace07c019cd1f35a0bfa"
 dependencies = [
- "apeiron",
- "hashtrinity_derive 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f)",
+ "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron.git?rev=255ca3018a0f06300153d905cb19b37ea548bb56)",
+ "hashtrinity_derive 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa)",
  "rustls",
  "serde",
  "serde_json",
@@ -595,7 +600,7 @@ source = "git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df
 [[package]]
 name = "hashtrinity_derive"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f#8de00eff38d3ffa5393190c2358a9e54dac5bc2f"
+source = "git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa#92a88636ab0e59ffe366ace07c019cd1f35a0bfa"
 
 [[package]]
 name = "hex"
@@ -958,7 +963,7 @@ dependencies = [
  "aim-core",
  "chrono",
  "guardfold",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa)",
  "kleis",
  "modelfold",
  "pii-core",
@@ -1402,9 +1407,9 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "relayfold"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/relayfold?rev=2a79c5aa9f9988d6376ec2f135ccd143ae8473b1#2a79c5aa9f9988d6376ec2f135ccd143ae8473b1"
+source = "git+https://github.com/webfold-ai/relayfold?rev=84169b1a5720828eb0d4925fb840c1afd88f9df8#84169b1a5720828eb0d4925fb840c1afd88f9df8"
 dependencies = [
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f)",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa)",
 ]
 
 [[package]]
@@ -1553,11 +1558,11 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "sangdb"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/sangdb?rev=20acbcd201afc4f6a8a52da918e51b495a6ee39c#20acbcd201afc4f6a8a52da918e51b495a6ee39c"
+source = "git+https://github.com/webfold-ai/sangdb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20#657dc93c3506ccb7f1c7d9169d4e149964857f20"
 dependencies = [
  "async-trait",
  "bytes",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f)",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa)",
  "rustls",
  "rustls-native-certs",
  "sangdb-log",
@@ -1571,7 +1576,7 @@ dependencies = [
 [[package]]
 name = "sangdb-log"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/sangdb?rev=20acbcd201afc4f6a8a52da918e51b495a6ee39c#20acbcd201afc4f6a8a52da918e51b495a6ee39c"
+source = "git+https://github.com/webfold-ai/sangdb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20#657dc93c3506ccb7f1c7d9169d4e149964857f20"
 
 [[package]]
 name = "sangsec"
@@ -2087,13 +2092,13 @@ source = "git+https://github.com/webfold-ai/transcode?rev=f855e4217105863354f58c
 
 [[package]]
 name = "transport"
-version = "0.3.0"
-source = "git+https://github.com/webfold-ai/transport?rev=1f1513393e3fd870ba1d1529797ae0dd87a8f787#1f1513393e3fd870ba1d1529797ae0dd87a8f787"
+version = "0.4.0"
+source = "git+https://github.com/webfold-ai/transport?rev=829b91fe7295559649842dcacd6a224b69ac6999#829b91fe7295559649842dcacd6a224b69ac6999"
 dependencies = [
  "aws-lc-rs",
  "bytes",
  "flate2",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f)",
+ "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa)",
  "relayfold",
  "rustls",
  "rustls-native-certs",

@@ -19,24 +19,24 @@
     tas-nix.url = "git+https://github.com/Tasmanian-Cloud/hosting-runtime?dir=nix&rev=b42be0f2381f77a09e6cc86bb42f6d398b2e7b7a&shallow=1";
 
     # hashtrinity is built from this input as a path dependency (see `manifest` below), not through
-    # the Cargo git source: the graph holds hashtrinity at TWO revisions (2c36b99 for memoryfold,
-    # modelfold and sangsec; 8de00ef for sangdb, transport and relayfold; the sources are identical,
+    # the Cargo git source: the graph holds hashtrinity at TWO revisions (2c36b99 for modelfold,
+    # guardfold, sangsec and kleis; 92a8863 for memoryfold, sangdb, transport and relayfold; the sources are identical,
     # only Cargo.toml/README/workflows differ) and the build layer takes one input per repository.
-    hashtrinity = { url = "git+https://github.com/webfold-ai/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f&shallow=1"; flake = false; };
+    hashtrinity = { url = "git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa&shallow=1"; flake = false; };
 
     # Git dependencies of nix/Cargo.lock, each pinned by the rev the lock names. Several are private
     # (docs/NIX.md, "Private inputs"): put in the store from a trusted checkout at the pinned rev.
     aim = { url = "git+https://github.com/webfold-ai/aim?rev=1ab27ad9bfe8b25d95beec8a11da32813e6a709f&shallow=1"; flake = false; };
-    apeiron = { url = "git+https://github.com/webfold-ai/apeiron?rev=a2b50938679888cba22e5174e8dce92dfb6414cc&shallow=1"; flake = false; };
+    apeiron = { url = "git+https://github.com/webfold-ai/apeiron?rev=255ca3018a0f06300153d905cb19b37ea548bb56&shallow=1"; flake = false; };
     guardfold = { url = "git+https://github.com/webfold-ai/guardfold?rev=d9ef868bcc571c8518e918541c2edae41f48c71f&shallow=1"; flake = false; };
     kleis = { url = "git+https://github.com/webfold-ai/kleis?rev=a696e1df11c1a600eb5c6d291a21ddfc0995585f&shallow=1"; flake = false; };
     modelfold = { url = "git+https://github.com/webfold-ai/modelfold?rev=a546c524e0bd148d52cc50e319a33c974d756d90&shallow=1"; flake = false; };
     pii-svc = { url = "git+https://github.com/webfold-ai/pii-svc?rev=834a647fbd5d7ebac9561b65872562a011ae8a9b&shallow=1"; flake = false; };
-    relayfold = { url = "git+https://github.com/webfold-ai/relayfold?rev=2a79c5aa9f9988d6376ec2f135ccd143ae8473b1&shallow=1"; flake = false; };
-    sangdb = { url = "git+https://github.com/webfold-ai/sangdb?rev=20acbcd201afc4f6a8a52da918e51b495a6ee39c&shallow=1"; flake = false; };
+    relayfold = { url = "git+https://github.com/webfold-ai/relayfold?rev=84169b1a5720828eb0d4925fb840c1afd88f9df8&shallow=1"; flake = false; };
+    sangdb = { url = "git+https://github.com/webfold-ai/sangdb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20&shallow=1"; flake = false; };
     sangsec = { url = "git+https://github.com/webfold-ai/sangsec?rev=d2bdcb87da36a8ae296d58b37e92303a320316d4&shallow=1"; flake = false; };
     transcode = { url = "git+https://github.com/webfold-ai/transcode?rev=f855e4217105863354f58c1d1c840685fff6e44b&shallow=1"; flake = false; };
-    transport = { url = "git+https://github.com/webfold-ai/transport?rev=1f1513393e3fd870ba1d1529797ae0dd87a8f787&shallow=1"; flake = false; };
+    transport = { url = "git+https://github.com/webfold-ai/transport?rev=829b91fe7295559649842dcacd6a224b69ac6999&shallow=1"; flake = false; };
     verdict = { url = "git+https://github.com/webfold-ai/verdict?rev=0317f35e171a791db3524d0d878ee484b280b9da&shallow=1"; flake = false; };
   };
 

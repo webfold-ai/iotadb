@@ -11,7 +11,7 @@ description = "Fold-native episodic memory retrieval and held-out benchmark runn
 x-rust-standard-profile = "L2"
 
 [dependencies]
-hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", default-features = false, features = ["hex", "base64", "codec", "syntax", "derive"] }
+hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "92a88636ab0e59ffe366ace07c019cd1f35a0bfa", default-features = false, features = ["hex", "base64", "codec", "syntax", "derive"] }
 # Note: rev above is a placeholder for the actual Webfold/hashtrinity rev on main; verify
 # against current main before tagging a release.
 serde = { version = "1", features = ["derive"] }
@@ -60,7 +60,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # uses its count face (fold_count / read_count / merge_counts) and session_log uses
 # the row + chunk-store faces. Git dependency on the default branch's 20acbcd (was
 # `path = "../sangdb"`).
-sangdb = { git = "https://github.com/webfold-ai/sangdb", rev = "20acbcd201afc4f6a8a52da918e51b495a6ee39c" }
+sangdb = { git = "https://github.com/webfold-ai/sangdb", rev = "657dc93c3506ccb7f1c7d9169d4e149964857f20" }
 
 [features]
 default = []

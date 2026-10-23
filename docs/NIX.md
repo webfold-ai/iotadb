@@ -50,7 +50,7 @@ library) but are compiled by the clippy, test and doc gates (`--all-targets`). I
   repositories exist). Now: `Webfold/modelfold` and `Webfold/guardfold` on their default branches **without `rev`**
   (`verdict`, reached through `sangsec`, depends on modelfold's default branch, and modelfold names guardfold's; a `rev`
   here would put two copies of each in the graph; `Cargo.lock` pins the commit, like `pii-core` already did),
-  `Webfold/aim` (package `aim-core`, `rev 1ab27ad`) and `Webfold/sangdb` (`rev 20acbcd`, its default branch).
+  `Webfold/aim` (package `aim-core`, `rev 1ab27ad`) and `Webfold/sangdb` (`rev 657dc93`, on the branch of this series, not on the default branch).
 * `Cargo.lock`: the committed lock matched neither layout (`guardfold 0.0.0`, `modelfold 0.0.0`, `[[patch.unused]]`,
   `aim-core` without a source). Regenerated minimally with `cargo metadata` (existing versions kept; 195 -> 266 packages).
 * `flake.nix`, `flake.lock`: 14 inputs pinned by rev and narHash. `rustChannel = "1.99.0"` (no `rust-toolchain.toml`).
@@ -64,15 +64,17 @@ library) but are compiled by the clippy, test and doc gates (`--all-targets`). I
 
 | Piece | Why |
 |---|---|
-| hashtrinity as a path through `.cargo/config.toml` `[patch]` to the pinned input (`8de00ef`) | the graph holds hashtrinity at two revisions (`2c36b99` for memoryfold, modelfold, guardfold, sangsec; `8de00ef` for sangdb, transport, relayfold) and the build layer takes one input per repository. The two revisions have identical sources (their diff is a version requirement in `Cargo.toml`, a README and workflows). The path is the input's store path, **outside** the tree, because Crane stubs every package inside the tree during the dependency build (third-party crates then fail against the stub) and refuses a store path inside a `Cargo.toml` (`builtins.toFile`). `extraBuildInputs` puts the input in every build's closure. The same path makes `hashtrinity_derive`'s `#[path = "../../src/proc_masq.rs"]` resolve |
+| hashtrinity as a path through `.cargo/config.toml` `[patch]` to the pinned input (`92a8863`) | the graph holds hashtrinity at two revisions (`2c36b99` for modelfold, guardfold, sangsec, kleis; `92a8863` for memoryfold, sangdb, transport, relayfold) and the build layer takes one input per repository. The two revisions have identical sources apart from `Cargo.toml` (the apeiron pin and version requirement), a README and workflows. The path is the input's store path, **outside** the tree, because Crane stubs every package inside the tree during the dependency build (third-party crates then fail against the stub) and refuses a store path inside a `Cargo.toml` (`builtins.toFile`). `extraBuildInputs` puts the input in every build's closure. The same path makes `hashtrinity_derive`'s `#[path = "../../src/proc_masq.rs"]` resolve |
 | `verdictVendorable` (TEMPORARY, defect 03) | verdict's workspace has a member (`verdict-companion`) with a path dependency outside the repository; Crane runs `cargo metadata` on the whole checkout. Same tree without that member, same rev |
 | the tree's own `src`, named `memoryfold-src` | assembled derivation (`Cargo.toml` verbatim + `src`, `tests`, `examples` + `.cargo/config.toml`), so the lock, the toolchain and `cleanSource = false` are given explicitly; `fmtArgs = "-p memoryfold"` keeps `cargo fmt` off the path dependency. The name matters: Crane names the dependency source after it, so the real and the diagnostic build share one dependency derivation only if both sources are named alike |
 | `crateNativeBuildInputs = [ git ]` | `git_history`'s tests run `git init` / `git commit` |
 
 Revisions that are not on their repository's default branch (the layer's policy is "default branch only"; these are the
 revisions the upstream manifests and locks name): `sangsec d2bdcb8` (the `fix/duplicate-is-ident-byte` branch,
-as `Cargo.toml` says), `transport 1f15133` (14 commits ahead of main), `transcode f855e42` (diverged), `relayfold
-2a79c5a` (one ahead). `kleis a696e1d` is one behind master.
+as `Cargo.toml` says), `transport 829b91f` (the series branch head, ahead of main), `transcode f855e42` (diverged), `relayfold
+84169b1` (ahead of main) and `sangdb 657dc93` (series branch head). `kleis a696e1d` is one behind master and stays: it
+is on hashtrinity `2c36b99`, and a newer kleis changes `Kvlog::open` to return `KvlogError`, which `src/room.rs` does not handle
+(4 errors, found by trying `319eac2`).
 
 ## Results (2026-10-23, x86_64-linux, Nix 2.34.6, `sandbox-fallback = false`, cold start for every memoryfold derivation)
 
@@ -82,7 +84,7 @@ as `Cargo.toml` says), `transport 1f15133` (14 commits ahead of main), `transcod
 | `.#memoryfold-sbom` | builds: 221 components, CycloneDX 1.5; `repro-check`: REPRODUCIBLE. hashtrinity appears with a `file:///nix/store/...` purl rather than its git rev (it is a path in the build) |
 | gate `fmt` | **fail**: 596 diff hunks in 86 files (the largest: `memoryfold_mcp.rs` 47, `landscape_tree.rs` 30, `journal.rs` 24, `landscape.rs` 21, `trace_ontology.rs` 15, `memfold.rs` 13). The CI runs `cargo fmt --all -- --check` too |
 | gates `clippy`, `doc`, `test` | **fail to compile** the library (above). `test` additionally cannot compile the `memoryfold-mcp` test target |
-| gate `deny` (shared policy) | **fail**: `bans`: 8 wildcard dependencies on `memoryfold` (git dependencies without a version); `licenses`: `modelfold` is `FSL-1.1-ALv2` (not in the shared allow-list; the repository's own `deny.toml` allows it), `kleis`, `sangdb`, `transcode` have no `license` field, `apeiron@a2b5093` ships a GPL-3.0-or-later `LICENSE`; `sources` ok |
+| gate `deny` (shared policy) | **fail**: `bans`: 8 wildcard dependencies on `memoryfold` (git dependencies without a version); `licenses`: `modelfold` is `FSL-1.1-ALv2` (not in the shared allow-list; the repository's own `deny.toml` allows it), `kleis`, `sangdb`, `transcode` have no `license` field. The former `apeiron@a2b5093` GPL-3.0 `LICENSE` finding is gone (re-run 2026-10-23: the build patches every hashtrinity to the one `92a8863` input, whose apeiron pin is `255ca30`, Apache-2.0 with the SPDX field); `sources` ok |
 | gate `audit` | **fail**: 6 advisories in the lock: `rustls 0.23.45` RUSTSEC-2026-0346/0347/0348/0349, `rustls-webpki 0.103.15` RUSTSEC-2026-0382, `webpki-roots 1.0.9` RUSTSEC-2026-0381 (`cargo update -p rustls -p rustls-webpki -p webpki-roots` in both locks, then `nix/gen-lock.sh --check`, is the likely fix; not done here, it changes what was measured). The log prints a "couldn't check if the package is yanked" line per crate (no network in the sandbox; the gate ignores `yanked` on purpose) |
 | diagnostic `diag-memfold`, `diag-memorybench`, `diag-doctree_demo`, `diag-landscape_mcp` | build. `diag-memoryfold-mcp`: **does not build** (20 errors) |
 | diagnostic `diag-memfold-oci[-layout]` | build; layout manifest digest `sha256:73d3db2bf0069f9f59a7976f9e55fd5b3aa12c86e5135b8484ca7db4f6e24e08` |
@@ -144,8 +146,8 @@ The builders require `sandbox = true`, `sandbox-fallback = false`, `accept-flake
   ```
   (one `nix flake lock` for all of them, because locking one at a time needs the others fetchable; it refuses an input not
   pinned by a 40-hex rev and a checkout that is not at that rev or not clean; it puts the real URLs back). The tree
-  reaches builders through the signed binary cache by narHash. Expected `apeiron` narHash at `a2b5093`:
-  `sha256-G+JFSyUH51XTRxG7+U20AVOz/X+FAgEJDx975RgiRck=`.
+  reaches builders through the signed binary cache by narHash. Expected `apeiron` narHash at `255ca30`:
+  `sha256-ABYuC2cGsd/4lrogqKsRc2u2RUyJps5toPVj4HfoKRk=`.
 
 ## Known limits (tas-nix defects found while doing this)
 
