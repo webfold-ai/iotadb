@@ -61,30 +61,17 @@
     let
       system = "x86_64-linux";
       name = "sangdb";
-      # sangdb is a library: no binary. mkRustFlake would name a `default` package after the first
-      # binary and fail evaluation on an empty list (tas-nix defect 01), so compose the pipeline
-      # per system here and publish the same output names mkRustFlake does (minus `default`).
-      p = tas-nix.lib.mkRustPipeline {
+      common = {
         inherit system name;
         src = ./.;
         # No rust-toolchain.toml in this repository (CI uses `stable`); an exact release keeps the
         # build reproducible without changing every developer's rustup. Same release as hosting-runtime.
         rustChannel = "1.99.0";
+        # sangdb is a library: no binary. mkRustFlake would name a `default` package after the first
+        # binary and fail evaluation on an empty list (tas-nix defect 01), so compose the pipeline
+        # per system here and publish the same output names mkRustFlake does (minus `default`).
         bins = { };
-        # The repository's CI runs `cargo test --workspace --lib` (.github/workflows/ci.yml). The
-        # default `cargo test` also builds the examples, and examples/mrl_bench.rs no longer compiles
-        # (`sangdb::mrl` was replaced by `sangdb::matryoshka` in PR #15): a finding, recorded in
-        # docs/NIX.md. This keeps the test gate on the command the repository itself gates on.
-        cargoExtraArgs = "--locked --workspace --lib";
-        # These tests hard-code /var/tmp ("/tmp is tmpfs here ... /var/tmp is disk", src/lib.rs
-        # `tmpdir`, src/vector.rs `save_and_load_round_trips_via_file`), which does not exist in the Nix
-        # build sandbox: 13 lorelake persistence tests and 1 vector test fail with ENOENT/EACCES. They
-        # stay in cargo CI (docs/NIX.md). Everything else (486 lib tests + sangdb-log) runs.
-        testSkip = [
-          "lorelake_persist_tests::"
-          "vector::tests::save_and_load_round_trips_via_file"
-        ];
-        # The repository's deny.toml is not valid TOML; nix/deny.toml is it, repaired (see the header).
+        # The repository's deny.toml is not valid TOML; nix/deny.toml is it, repaired (see its header).
         denyConfig = ./nix/deny.toml;
         # src/lib.rs include_str!s assets/ontologies/*.json: keep them in the build input.
         extraSourceFilter = path: _type: builtins.match ".*/assets/.*" path != null;
@@ -95,10 +82,34 @@
           "https://github.com/webfold-ai/transport" = inputs.transport;
         };
       };
+      # fmt, doc, deny, audit and the SBOM: the library's defaults.
+      p = tas-nix.lib.mkRustPipeline common;
+      # test and clippy: the command the repository's CI gates on (`cargo test --workspace --lib`,
+      # .github/workflows/ci.yml). The default `cargo test` also builds the examples, and
+      # examples/mrl_bench.rs no longer compiles (`sangdb::mrl` was replaced by `sangdb::matryoshka`
+      # in PR #15): a finding, recorded in docs/NIX.md. `--workspace` here (not in `p`) because the
+      # library's doc gate adds `--workspace` itself and cargo rejects it twice (tas-nix defect 06).
+      pt = tas-nix.lib.mkRustPipeline (
+        common
+        // {
+          cargoExtraArgs = "--locked --workspace --lib";
+          # These tests hard-code /var/tmp ("/tmp is tmpfs here ... /var/tmp is disk", src/lib.rs
+          # `tmpdir`, src/vector.rs `save_and_load_round_trips_via_file`), which does not exist in the
+          # Nix build sandbox: 13 lorelake persistence tests and 1 vector test fail with ENOENT/EACCES
+          # (22 tests match the prefix). They stay in cargo CI (docs/NIX.md).
+          testSkip = [
+            "lorelake_persist_tests::"
+            "vector::tests::save_and_load_round_trips_via_file"
+          ];
+        }
+      );
+      checks = p.checks // {
+        inherit (pt.checks) test clippy;
+      };
     in
     {
       packages.${system} = builtins.removeAttrs p.packages [ "default" ];
-      checks.${system} = pkgs.lib.mapAttrs' (g: v: pkgs.lib.nameValuePair "${name}-${g}" v) p.checks;
+      checks.${system} = pkgs.lib.mapAttrs' (g: v: pkgs.lib.nameValuePair "${name}-${g}" v) checks;
       apps.${system} = p.apps;
       devShells.${system}.default = p.devShell;
     };

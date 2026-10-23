@@ -41,8 +41,11 @@ Only git-tracked files are visible to Nix: `git add` new files first. Required N
   that policy with exactly those two lines repaired and `allow-git` left empty for the flake to fill with the
   git inputs (instead of the wildcard `https://github.com/webfold-ai/*`). **Please repair `deny.toml` itself** and
   delete the copy.
-- `cargoExtraArgs = "--locked --workspace --lib"`: the repository's CI runs `cargo test --workspace --lib`; the
-  default `cargo test` also builds the examples and `examples/mrl_bench.rs` does not compile (finding below).
+- Two pipelines are composed in `flake.nix`: the library defaults (fmt, doc, deny, audit, SBOM) and one with
+  `cargoExtraArgs = "--locked --workspace --lib"` for test and clippy. The repository's CI runs
+  `cargo test --workspace --lib`; the default `cargo test` also builds the examples and `examples/mrl_bench.rs`
+  does not compile (finding below). Two because the library's doc gate adds `--workspace` itself and cargo rejects
+  it twice (tas-nix defect 06).
 - `extraSourceFilter` keeps `assets/**` (`src/lib.rs` `include_str!`s `assets/ontologies/*.json`).
 - `testSkip`: `lorelake_persist_tests::*` and `vector::tests::save_and_load_round_trips_via_file` hard-code
   `/var/tmp`, which does not exist in the Nix sandbox. They stay in cargo CI. 22 tests are skipped, 476 lib
@@ -58,7 +61,7 @@ Only git-tracked files are visible to Nix: `git add` new files first. Required N
 | gate `test` | **pass**: 476 passed, 2 ignored (lib); 74 passed, 12 ignored (`sangdb-log`) |
 | gate `fmt` | **fail**: 847 diff hunks (the tree is not `cargo fmt` clean) |
 | gate `clippy` | **fail**: 79 errors in the lib, 96 in the lib tests (`unexpected cfg` for features `native`/`wasm`, unused imports, `contains()` vs `iter().any()`, `too_many_arguments`, doc-comment formatting, ...) |
-| gate `doc` | **fail**: `sangdb-log` has 3 unresolved intra-doc links (`crate::properties`, `Log::compact`, `read_from`) |
+| gate `doc` | **fail**: `sangdb-log` has 3 unresolved intra-doc links (`crate::properties`, `Log::compact`, `read_from`); cargo stops there, so the `sangdb` crate's own docs were not checked |
 | gate `deny` | **fail**: bans: 3 wildcard dependencies (`hashtrinity` and `transport` git dependencies without `version`, path dependency `sangdb-log`); licences: `apeiron` at the pinned rev carries a GPL-3.0-or-later `LICENSE` (known: apeiron's later commit `255ca30` replaced it with Apache-2.0 text), and `sangdb` itself has no `license` field and no `publish = false` |
 | gate `audit` | **fail**, for a configuration reason: `.cargo/audit.toml` has `database.source`, which cargo-audit 0.22 rejects (`unknown field database`). Run with that file out of the way, the lock has **5 advisories**: `rustls 0.23.45` RUSTSEC-2026-0346/0347/0348/0349 and `rustls-webpki 0.103.15` RUSTSEC-2026-0382 (fix: update the lock) |
 | default `cargo test` (examples included) | **fail**: `examples/mrl_bench.rs` imports `sangdb::mrl`, which PR #15 replaced by `sangdb::matryoshka` |
@@ -91,6 +94,7 @@ from the signed cache by narHash.
 
 - 01: a library-only workspace (`bins = { }`) fails `nix flake check` because `packages.default` is `head []`;
   `flake.nix` composes `mkRustPipeline` itself and leaves `default` out.
+- 06: `cargoExtraArgs` containing `--workspace` makes the library's doc gate fail with "the argument '--workspace' cannot be used multiple times" (the doc gate appends `--workspace`); see the two pipelines above.
 - 02: a git dependency whose crate reaches outside its own directory cannot be vendored (hashtrinity's
   `hashtrinity_derive` has `#[path = "../../src/proc_masq.rs"]`). The flake hands the lib the same tree with that
   file also inside the crate.
