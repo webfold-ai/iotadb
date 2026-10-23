@@ -85,7 +85,7 @@ as `Cargo.toml` says), `transport 1f15133` (14 commits ahead of main), `transcod
 | gate `deny` (shared policy) | **fail**: `bans`: 8 wildcard dependencies on `memoryfold` (git dependencies without a version); `licenses`: `modelfold` is `FSL-1.1-ALv2` (not in the shared allow-list; the repository's own `deny.toml` allows it), `kleis`, `sangdb`, `transcode` have no `license` field, `apeiron@a2b5093` ships a GPL-3.0-or-later `LICENSE`; `sources` ok |
 | gate `audit` | **fail**: 6 advisories in the lock: `rustls 0.23.45` RUSTSEC-2026-0346/0347/0348/0349, `rustls-webpki 0.103.15` RUSTSEC-2026-0382, `webpki-roots 1.0.9` RUSTSEC-2026-0381 (`cargo update -p rustls -p rustls-webpki -p webpki-roots` in both locks, then `nix/gen-lock.sh --check`, is the likely fix; not done here, it changes what was measured). The log prints a "couldn't check if the package is yanked" line per crate (no network in the sandbox; the gate ignores `yanked` on purpose) |
 | diagnostic `diag-memfold`, `diag-memorybench`, `diag-doctree_demo`, `diag-landscape_mcp` | build. `diag-memoryfold-mcp`: **does not build** (20 errors) |
-| diagnostic `diag-memfold-oci[-layout]` | build; layout manifest digest `sha256:d80db8f94b7e57b85a5003390bf36de72c4dee3a2a2dde35033ee36c15f9dd1d` |
+| diagnostic `diag-memfold-oci[-layout]` | build; layout manifest digest `sha256:73d3db2bf0069f9f59a7976f9e55fd5b3aa12c86e5135b8484ca7db4f6e24e08` |
 | `repro-check` | REPRODUCIBLE: `diag-memfold`, `diag-memorybench`, `diag-memfold-oci-layout`, `memoryfold-sbom` |
 | diagnostic `diag-test-lib` (`cargo test --lib`, the CI command) | **282 passed, 13 failed, 3 ignored**. The same 13 fail under plain `cargo test --lib` outside Nix (debug profile): `auto::rrsi::driver` 1, `auto::rrsi::integration` 2, `memos` 3, `qa` 3, `screen` 1, crate root 3 (`context_windows_drop_superseded_and_retracted_anchors`, `memops_add_noop_supersede`, `noop_arm_skips_supersede`). The memory-operation tests expect `MemoryOp::Supersede`/`Noop` and the RRSI critic expects `Reject`; the code returns another outcome. Findings in the code; the one sandbox-caused failure (`git` missing) is fixed by `crateNativeBuildInputs` |
 | diagnostic `diag-test` (all targets) | does not compile (`memoryfold-mcp` test target, 36 errors) |
@@ -109,7 +109,7 @@ rewritten). Mutation check: a wrapper that corrupts the top hit's id fails 2 ass
 count fails 1. Note: the store is a `.kvlog` pair (the sangdb AOF twin), not JSONL; the default location is
 `$HOME/.memoryfold` (files are created with the process umask, 0644).
 
-The image runs too: `diag-memfold-oci` loaded into a local Docker daemon and run with `--network none --read-only
+The image runs too (this run was on the build one commit of flake changes earlier than the digest above: same sources, `git` not yet among the native inputs; the final tree's image was built and `repro-check`ed but not re-run in Docker): `diag-memfold-oci` loaded into a local Docker daemon and run with `--network none --read-only
 --cap-drop ALL` as `65532:65532`, `MEMORYFOLD_STORE` on a mounted volume: `add` x2, `retrieve` (the right record),
 `stats`, `help` all work; the files are owned by 65532. `doctree_demo` answered a query over a markdown file with
 the right section; `memorybench --help` prints its usage (it needs a LongMemEval dataset, not run); `landscape_mcp`
