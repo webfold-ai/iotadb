@@ -413,6 +413,228 @@ pub fn evaluate(triples: &[Triple], cutoff: u64, k: usize) -> Eval {
     ev
 }
 
+// ── Hakken-style protocol ─────────────────────────────────────────────────────────────────────────────────────────
+//
+// `evaluate` above counts every test triple and calls a hit when the true object is in the top k. Two things about it
+// matter. First, a repeated triple is not discovery, so the protocol below scores only triples whose exact
+// `(subject, relation, object)` was first observed after the cutoff, each once. Second, the subject-aware count
+// model can only predict objects it has already seen with that `(subject, relation)`, so on first-seen triples its
+// hit count is zero by construction (the `subj` arm below is kept as that sanity check). The arms that can hit a
+// first-seen triple are the relation popularity baseline (filtered: objects already linked to the subject for that
+// relation are not proposed, since they cannot be new) and a Common-Neighbors-plus-Preferential-Attachment rule.
+
+/// Recall of one arm at each requested `k`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Arm {
+    /// Hits among the positives, aligned with the `ks` passed in.
+    pub hits: Vec<usize>,
+    /// Mean over relations that have at least one positive of that relation's recall, aligned with `ks`.
+    pub macro_recall: Vec<f64>,
+}
+
+/// One frozen-cutoff, one-window evaluation on first-seen triples.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProtoEval {
+    /// Triples observed at or before the cutoff (the model's training set).
+    pub train: usize,
+    /// Unique triples first observed in `(cutoff, end]`.
+    pub positives: usize,
+    /// Relations with at least one positive.
+    pub relations: usize,
+    /// Subject-aware counts. Zero on first-seen triples by construction.
+    pub subj: Arm,
+    /// Relation popularity, filtered of objects already linked to the subject.
+    pub pop: Arm,
+    /// Common Neighbors, then Preferential Attachment, then relation popularity, filtered the same way.
+    pub cnpa: Arm,
+}
+
+fn rank_cmp(a: &(u128, i64, i64, i64), b: &(u128, i64, i64, i64)) -> std::cmp::Ordering {
+    // (object, cn, pa, popularity): more common neighbors, then higher PA, then more popular, then identity.
+    b.1.cmp(&a.1)
+        .then(b.2.cmp(&a.2))
+        .then(b.3.cmp(&a.3))
+        .then(a.0.cmp(&b.0))
+}
+
+fn arm_new(nk: usize) -> Arm {
+    Arm {
+        hits: vec![0; nk],
+        macro_recall: vec![0.0; nk],
+    }
+}
+
+/// Train on triples with `time <= cutoff` and score the unique triples whose first observation lies in `(cutoff, end]`
+/// (`end = u64::MAX` for an open window). The predictors are frozen at the cutoff.
+#[must_use]
+pub fn evaluate_protocol(triples: &[Triple], cutoff: u64, end: u64, ks: &[usize]) -> ProtoEval {
+    protocol_core(triples, cutoff, cutoff, end, ks)
+}
+
+/// Model frozen at `cutoff`; positives are the unique triples first observed in `(lo, hi]`, `lo >= cutoff`.
+fn protocol_core(triples: &[Triple], cutoff: u64, lo: u64, hi: u64, ks: &[usize]) -> ProtoEval {
+    let nk = ks.len();
+    let mut idx = LinkIndex::new();
+    let mut adj: Table<u128, Vec<u128>> = Table::new();
+    let mut first: Table<(u128, u128, u128), u64> = Table::new();
+    for t in triples {
+        let key = (id(&t.subject), id(&t.relation), id(&t.object));
+        let f = first.get(&key).copied().unwrap_or(u64::MAX);
+        if t.time < f {
+            first.put(key, t.time);
+        }
+    }
+    let mut ev = ProtoEval {
+        subj: arm_new(nk),
+        pop: arm_new(nk),
+        cnpa: arm_new(nk),
+        ..ProtoEval::default()
+    };
+    for t in triples.iter().filter(|t| t.time <= cutoff) {
+        idx.fold(t);
+        ev.train += 1;
+        let (s, o) = (id(&t.subject), id(&t.object));
+        for (a, b) in [(s, o), (o, s)] {
+            let mut v = adj.get(&a).cloned().unwrap_or_default();
+            if let Err(p) = v.binary_search(&b) {
+                v.insert(p, b);
+            }
+            adj.put(a, v);
+        }
+    }
+    // popularity order per relation, computed once
+    let mut pop_order: Table<u128, Vec<(u128, i64)>> = Table::new();
+    for (rk, d) in &idx.by_rel {
+        let mut v: Vec<(u128, i64)> = d.iter().copied().filter(|(_, c)| *c > 0).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        pop_order.put(*rk, v);
+    }
+    let kmax = ks.iter().copied().max().unwrap_or(0);
+    // positives: unique triples first seen in (cutoff, end], in a fixed order
+    let mut seen_pos: Table<(u128, u128, u128), bool> = Table::new();
+    // per relation: (positives, hits per arm per k)
+    let mut per_rel: Table<u128, (usize, Vec<usize>, Vec<usize>, Vec<usize>)> = Table::new();
+    for t in triples {
+        let key = (id(&t.subject), id(&t.relation), id(&t.object));
+        let f = first.get(&key).copied().unwrap_or(u64::MAX);
+        if !(f > lo && f <= hi) || seen_pos.get(&key).is_some() {
+            continue;
+        }
+        seen_pos.put(key, true);
+        ev.positives += 1;
+        let (sid, rid, oid) = key;
+        // subject-aware counts (unfiltered)
+        let subj_top = idx.predict(&t.subject, &t.relation, kmax);
+        let subj_rank = subj_top.iter().position(|o| *o == t.object);
+        // known objects for (subject, relation)
+        let known: Vec<u128> = idx
+            .by_ctx
+            .get(&ctx_key(&t.subject, &t.relation))
+            .map(|d| d.iter().filter(|(_, c)| *c > 0).map(|(o, _)| *o).collect())
+            .unwrap_or_default();
+        // filtered popularity
+        let mut pop_rank: Option<usize> = None;
+        let mut taken = 0usize;
+        let empty: Vec<(u128, i64)> = Vec::new();
+        for (o, _) in pop_order.get(&rid).unwrap_or(&empty) {
+            if known.contains(o) || *o == sid {
+                continue;
+            }
+            if *o == oid {
+                pop_rank = Some(taken);
+                break;
+            }
+            taken += 1;
+            if taken >= kmax {
+                break;
+            }
+        }
+        // CN + PA
+        let ns = adj.get(&sid).cloned().unwrap_or_default();
+        let ds = ns.len() as i64;
+        let mut cands: Vec<(u128, i64, i64, i64)> = Vec::new();
+        for (o, c) in pop_order.get(&rid).unwrap_or(&empty) {
+            if known.contains(o) || *o == sid {
+                continue;
+            }
+            let no = adj.get(o);
+            let (cn, dgo) = match no {
+                Some(v) => {
+                    let (mut i, mut j, mut n) = (0usize, 0usize, 0i64);
+                    while i < ns.len() && j < v.len() {
+                        match ns[i].cmp(&v[j]) {
+                            std::cmp::Ordering::Less => i += 1,
+                            std::cmp::Ordering::Greater => j += 1,
+                            std::cmp::Ordering::Equal => {
+                                n += 1;
+                                i += 1;
+                                j += 1;
+                            }
+                        }
+                    }
+                    (n, v.len() as i64)
+                }
+                None => (0, 0),
+            };
+            cands.push((*o, cn, ds * dgo, *c));
+        }
+        cands.sort_by(rank_cmp);
+        let cnpa_rank = cands.iter().take(kmax).position(|c| c.0 == oid);
+        let mut row =
+            per_rel
+                .get(&rid)
+                .cloned()
+                .unwrap_or((0, vec![0; nk], vec![0; nk], vec![0; nk]));
+        row.0 += 1;
+        for (i, &k) in ks.iter().enumerate() {
+            if subj_rank.is_some_and(|r| r < k) {
+                ev.subj.hits[i] += 1;
+                row.1[i] += 1;
+            }
+            if pop_rank.is_some_and(|r| r < k) {
+                ev.pop.hits[i] += 1;
+                row.2[i] += 1;
+            }
+            if cnpa_rank.is_some_and(|r| r < k) {
+                ev.cnpa.hits[i] += 1;
+                row.3[i] += 1;
+            }
+        }
+        per_rel.put(rid, row);
+    }
+    for (_, (n, a, b, c)) in &per_rel {
+        ev.relations += 1;
+        for i in 0..nk {
+            ev.subj.macro_recall[i] += a[i] as f64 / *n as f64;
+            ev.pop.macro_recall[i] += b[i] as f64 / *n as f64;
+            ev.cnpa.macro_recall[i] += c[i] as f64 / *n as f64;
+        }
+    }
+    if ev.relations > 0 {
+        for i in 0..nk {
+            ev.subj.macro_recall[i] /= ev.relations as f64;
+            ev.pop.macro_recall[i] /= ev.relations as f64;
+            ev.cnpa.macro_recall[i] /= ev.relations as f64;
+        }
+    }
+    ev
+}
+
+/// The same frozen model scored on `n` consecutive disjoint windows `(t, t+w]`, `(t+w, t+2w]`, ...: how fast recall
+/// decays as the future moves away from the cutoff. A triple first seen in an earlier window is not a positive of a later one.
+#[must_use]
+pub fn evaluate_windows(
+    triples: &[Triple],
+    cutoff: u64,
+    w: u64,
+    n: usize,
+    ks: &[usize],
+) -> Vec<ProtoEval> {
+    (0..n as u64)
+        .map(|i| protocol_core(triples, cutoff, cutoff + i * w, cutoff + (i + 1) * w, ks))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,5 +929,87 @@ mod tests {
         }
         assert_eq!(idx.total, 100_000);
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn evidence_log_round_trips() {
+        for e in ev_alphabet() {
+            assert_eq!(Evidence::decode(&e.encode()), Some(e));
+        }
+        assert_eq!(Evidence::decode("established"), None);
+        let log: Vec<String> = ev_alphabet().iter().map(|e| e.encode()).collect();
+        assert_eq!(parse_log(&log.join(";")), ev_alphabet());
+        assert_eq!(parse_log(""), Vec::new());
+        assert!(
+            is_claim_key(keys::STATUS) && is_claim_key("claim.note") && !is_claim_key("origin")
+        );
+    }
+
+    #[test]
+    fn protocol_scores_only_first_seen_triples_once_and_the_count_model_cannot_hit_them() {
+        let ts = vec![
+            t("s", "r", "a", 1),
+            t("s", "r", "a", 20), // repeat of a seen triple: not a positive
+            t("s", "r", "b", 20), // first seen after the cutoff
+            t("s", "r", "b", 25), // repeated after the cutoff: still one positive
+            t("q", "r", "a", 2),
+        ];
+        let ev = evaluate_protocol(&ts, 10, u64::MAX, &[1, 5]);
+        assert_eq!((ev.train, ev.positives), (2, 1), "{ev:?}");
+        assert_eq!(
+            ev.subj.hits,
+            vec![0, 0],
+            "the count model only proposes objects it has already seen with the subject"
+        );
+        // existing `evaluate` has the same blind spot on its novel subset
+        let old = evaluate(&ts, 10, 5);
+        assert_eq!(old.hit_model_novel, 0);
+    }
+
+    #[test]
+    fn common_neighbors_find_a_first_seen_link_that_popularity_misses() {
+        let mut ts = vec![
+            t("s", "r", "a", 1),
+            t("a", "r", "c", 1),
+            t("c", "r", "z", 1),
+        ];
+        for i in 0..4 {
+            ts.push(t(&format!("q{i}"), "r", "p", 2)); // p is the popular object of r
+        }
+        ts.push(t("s", "r", "c", 50)); // s - a - c: one common neighbor
+        let ev = evaluate_protocol(&ts, 10, u64::MAX, &[1, 3]);
+        assert_eq!(ev.positives, 1);
+        assert_eq!(ev.cnpa.hits[0], 1, "{ev:?}");
+        assert_eq!(ev.pop.hits[0], 0, "{ev:?}");
+        assert_eq!(ev.subj.hits, vec![0, 0]);
+    }
+
+    #[test]
+    fn macro_recall_averages_over_relations_and_windows_are_disjoint() {
+        let mut ts = vec![
+            t("s1", "A", "x", 1),
+            t("s2", "A", "x", 1),
+            t("s3", "A", "x", 1),
+            t("s4", "B", "y", 1),
+            t("s5", "B", "y", 1),
+        ];
+        // relation A: two positives, one is the popular object x for a new subject (a hit), one is not
+        ts.push(t("s6", "A", "x", 15));
+        ts.push(t("s7", "A", "w", 16));
+        // relation B: one positive, a hit
+        ts.push(t("s8", "B", "y", 17));
+        // a triple first seen in window 1 and repeated in window 2 is a positive only in window 1
+        ts.push(t("s9", "A", "x", 25));
+        ts.push(t("s9", "A", "x", 35));
+        let ev = evaluate_protocol(&ts, 10, 20, &[1]);
+        assert_eq!((ev.positives, ev.relations), (3, 2), "{ev:?}");
+        assert_eq!(ev.pop.hits, vec![2]);
+        assert!((ev.pop.macro_recall[0] - 0.75).abs() < 1e-12, "{ev:?}");
+        let w = evaluate_windows(&ts, 10, 10, 3, &[1]);
+        assert_eq!(
+            w.iter().map(|e| e.positives).collect::<Vec<_>>(),
+            vec![3, 1, 0]
+        );
+        assert!(w.iter().all(|e| e.train == 5));
     }
 }
