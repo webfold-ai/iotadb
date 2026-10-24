@@ -1,0 +1,70 @@
+mode=authors repos=1 triples=75842 unique=44017 subjects=476 objects=14871 span=2024-12-20..2026-10-24
+
+== cutoff 2026-04-15 (epoch 1776295486) ==
+existing evaluate (train: time < cutoff, test: every triple at or after it)
+  k=1   n_train=37905 n_test=37937 n_novel=31754 | all: model 0.3% baseline 0.3% | novel: model 0.0% baseline 0.2%
+  k=5   n_train=37905 n_test=37937 n_novel=31754 | all: model 1.2% baseline 1.7% | novel: model 0.0% baseline 0.9%
+  k=10  n_train=37905 n_test=37937 n_novel=31754 | all: model 1.9% baseline 2.6% | novel: model 0.0% baseline 1.2%
+first-seen protocol (train: time <= cutoff, positives: unique triples first observed after it)
+  open window: train=37928 first-seen positives=21057 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.2% (macro   0.2%) hit@5=  0.8% (macro   0.8%) hit@10=  1.2% (macro   1.2%)
+  CN then PA (filtered)        hit@1=  0.2% (macro   0.2%) hit@5=  0.7% (macro   0.7%) hit@10=  1.2% (macro   1.2%)
+  window 1 (2026-04-15..2026-05-15]: train=37928 first-seen positives=2436 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.3% (macro   0.3%) hit@5=  0.8% (macro   0.8%) hit@10=  1.6% (macro   1.6%)
+  CN then PA (filtered)        hit@1=  0.2% (macro   0.2%) hit@5=  0.8% (macro   0.8%) hit@10=  1.5% (macro   1.5%)
+  window 2 (2026-05-15..2026-06-14]: train=37928 first-seen positives=2802 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.4% (macro   0.4%) hit@5=  1.0% (macro   1.0%) hit@10=  1.6% (macro   1.6%)
+  CN then PA (filtered)        hit@1=  0.3% (macro   0.3%) hit@5=  1.0% (macro   1.0%) hit@10=  1.6% (macro   1.6%)
+  window 3 (2026-06-14..2026-07-14]: train=37928 first-seen positives=2298 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.3% (macro   0.3%) hit@5=  1.0% (macro   1.0%) hit@10=  1.7% (macro   1.7%)
+  CN then PA (filtered)        hit@1=  0.2% (macro   0.2%) hit@5=  1.0% (macro   1.0%) hit@10=  1.9% (macro   1.9%)
+
+== cutoff 2026-07-16 (epoch 1784205153) ==
+existing evaluate (train: time < cutoff, test: every triple at or after it)
+  k=1   n_train=53062 n_test=22780 n_novel=18026 | all: model 0.4% baseline 0.7% | novel: model 0.0% baseline 0.3%
+  k=5   n_train=53062 n_test=22780 n_novel=18026 | all: model 1.7% baseline 1.9% | novel: model 0.0% baseline 0.8%
+  k=10  n_train=53062 n_test=22780 n_novel=18026 | all: model 2.8% baseline 2.8% | novel: model 0.0% baseline 1.2%
+first-seen protocol (train: time <= cutoff, positives: unique triples first observed after it)
+  open window: train=53114 first-seen positives=13435 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.2% (macro   0.2%) hit@5=  0.8% (macro   0.8%) hit@10=  1.3% (macro   1.3%)
+  CN then PA (filtered)        hit@1=  0.2% (macro   0.2%) hit@5=  0.8% (macro   0.8%) hit@10=  1.4% (macro   1.4%)
+  window 1 (2026-07-16..2026-08-15]: train=53114 first-seen positives=4953 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.2% (macro   0.2%) hit@5=  0.7% (macro   0.7%) hit@10=  1.2% (macro   1.2%)
+  CN then PA (filtered)        hit@1=  0.2% (macro   0.2%) hit@5=  0.8% (macro   0.8%) hit@10=  1.3% (macro   1.3%)
+  window 2 (2026-08-15..2026-09-14]: train=53114 first-seen positives=3463 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.3% (macro   0.3%) hit@5=  0.8% (macro   0.8%) hit@10=  1.2% (macro   1.2%)
+  CN then PA (filtered)        hit@1=  0.2% (macro   0.2%) hit@5=  0.7% (macro   0.7%) hit@10=  1.1% (macro   1.1%)
+  window 3 (2026-09-14..2026-10-14]: train=53114 first-seen positives=3437 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.3% (macro   0.3%) hit@5=  1.0% (macro   1.0%) hit@10=  1.6% (macro   1.6%)
+  CN then PA (filtered)        hit@1=  0.3% (macro   0.3%) hit@5=  1.1% (macro   1.1%) hit@10=  1.8% (macro   1.8%)
+
+== cutoff 2026-08-31 (epoch 1788200934) ==
+existing evaluate (train: time < cutoff, test: every triple at or after it)
+  k=1   n_train=64452 n_test=11390 n_novel=8056 | all: model 1.2% baseline 0.8% | novel: model 0.0% baseline 0.3%
+  k=5   n_train=64452 n_test=11390 n_novel=8056 | all: model 3.1% baseline 2.4% | novel: model 0.0% baseline 0.9%
+  k=10  n_train=64452 n_test=11390 n_novel=8056 | all: model 4.6% baseline 3.5% | novel: model 0.0% baseline 1.4%
+first-seen protocol (train: time <= cutoff, positives: unique triples first observed after it)
+  open window: train=64473 first-seen positives=6677 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.3% (macro   0.3%) hit@5=  1.0% (macro   1.0%) hit@10=  1.6% (macro   1.6%)
+  CN then PA (filtered)        hit@1=  0.3% (macro   0.3%) hit@5=  1.2% (macro   1.2%) hit@10=  1.8% (macro   1.8%)
+  window 1 (2026-08-31..2026-09-30]: train=64473 first-seen positives=3018 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.4% (macro   0.4%) hit@5=  1.4% (macro   1.4%) hit@10=  2.1% (macro   2.1%)
+  CN then PA (filtered)        hit@1=  0.4% (macro   0.4%) hit@5=  1.7% (macro   1.7%) hit@10=  2.2% (macro   2.2%)
+  window 2 (2026-09-30..2026-10-30]: train=64473 first-seen positives=3659 relations=1
+  subject-aware counts         hit@1=  0.0% (macro   0.0%) hit@5=  0.0% (macro   0.0%) hit@10=  0.0% (macro   0.0%)
+  relation popularity (filtered) hit@1=  0.2% (macro   0.2%) hit@5=  0.7% (macro   0.7%) hit@10=  1.3% (macro   1.3%)
+  CN then PA (filtered)        hit@1=  0.2% (macro   0.2%) hit@5=  0.9% (macro   0.9%) hit@10=  1.5% (macro   1.5%)
+  window 3 (2026-10-30..2026-11-29]: train=64473 first-seen positives=0 relations=0
+  subject-aware counts         hit@1=   n/a (macro   0.0%) hit@5=   n/a (macro   0.0%) hit@10=   n/a (macro   0.0%)
+  relation popularity (filtered) hit@1=   n/a (macro   0.0%) hit@5=   n/a (macro   0.0%) hit@10=   n/a (macro   0.0%)
+  CN then PA (filtered)        hit@1=   n/a (macro   0.0%) hit@5=   n/a (macro   0.0%) hit@10=   n/a (macro   0.0%)

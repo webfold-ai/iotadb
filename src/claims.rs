@@ -476,6 +476,7 @@ fn protocol_core(triples: &[Triple], cutoff: u64, lo: u64, hi: u64, ks: &[usize]
     let nk = ks.len();
     let mut idx = LinkIndex::new();
     let mut adj: Table<u128, Vec<u128>> = Table::new();
+    let mut edge_seen: Table<(u128, u128), bool> = Table::new();
     let mut first: Table<(u128, u128, u128), u64> = Table::new();
     for t in triples {
         let key = (id(&t.subject), id(&t.relation), id(&t.object));
@@ -495,10 +496,12 @@ fn protocol_core(triples: &[Triple], cutoff: u64, lo: u64, hi: u64, ks: &[usize]
         ev.train += 1;
         let (s, o) = (id(&t.subject), id(&t.object));
         for (a, b) in [(s, o), (o, s)] {
-            let mut v = adj.get(&a).cloned().unwrap_or_default();
-            if let Err(p) = v.binary_search(&b) {
-                v.insert(p, b);
+            if a == b || edge_seen.get(&(a, b)).is_some() {
+                continue;
             }
+            edge_seen.put((a, b), true);
+            let mut v = adj.remove(&a).unwrap_or_default();
+            v.push(b);
             adj.put(a, v);
         }
     }
@@ -508,6 +511,23 @@ fn protocol_core(triples: &[Triple], cutoff: u64, lo: u64, hi: u64, ks: &[usize]
         let mut v: Vec<(u128, i64)> = d.iter().copied().filter(|(_, c)| *c > 0).collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         pop_order.put(*rk, v);
+    }
+    // per relation: (degree, popularity, identity) order, and popularity by (relation, object)
+    let mut deg_order: Table<u128, Vec<(u128, i64)>> = Table::new();
+    let mut pop_count: Table<(u128, u128), i64> = Table::new();
+    for (rk, v) in &pop_order {
+        let mut w: Vec<(u128, i64)> = v.clone();
+        for (o, c) in v {
+            pop_count.put((*rk, *o), *c);
+        }
+        let dg = |o: &u128| adj.get(o).map_or(0, |n| n.len() as i64);
+        w.sort_by(|a, b| {
+            dg(&b.0)
+                .cmp(&dg(&a.0))
+                .then(b.1.cmp(&a.1))
+                .then(a.0.cmp(&b.0))
+        });
+        deg_order.put(*rk, w);
     }
     let kmax = ks.iter().copied().max().unwrap_or(0);
     // positives: unique triples first seen in (cutoff, end], in a fixed order
@@ -549,37 +569,55 @@ fn protocol_core(triples: &[Triple], cutoff: u64, lo: u64, hi: u64, ks: &[usize]
                 break;
             }
         }
-        // CN + PA
-        let ns = adj.get(&sid).cloned().unwrap_or_default();
+        // CN + PA. CN is counted by walking two hops from the subject; candidates with CN > 0 come first, ordered by
+        // (CN, PA, popularity, identity); the rest follow in the precomputed (degree, popularity, identity) order, which is
+        // the PA order because PA(s, o) = deg(s) * deg(o) and deg(s) is the same for every candidate.
+        let ns: &[u128] = adj.get(&sid).map(|v| v.as_slice()).unwrap_or(&[]);
         let ds = ns.len() as i64;
-        let mut cands: Vec<(u128, i64, i64, i64)> = Vec::new();
-        for (o, c) in pop_order.get(&rid).unwrap_or(&empty) {
-            if known.contains(o) || *o == sid {
-                continue;
-            }
-            let no = adj.get(o);
-            let (cn, dgo) = match no {
-                Some(v) => {
-                    let (mut i, mut j, mut n) = (0usize, 0usize, 0i64);
-                    while i < ns.len() && j < v.len() {
-                        match ns[i].cmp(&v[j]) {
-                            std::cmp::Ordering::Less => i += 1,
-                            std::cmp::Ordering::Greater => j += 1,
-                            std::cmp::Ordering::Equal => {
-                                n += 1;
-                                i += 1;
-                                j += 1;
-                            }
-                        }
-                    }
-                    (n, v.len() as i64)
+        let mut cn: Table<u128, i64> = Table::new();
+        let mut touched: Vec<u128> = Vec::new();
+        for n in ns {
+            for o in adj.get(n).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if *o == sid || known.contains(o) || pop_count.get(&(rid, *o)).is_none() {
+                    continue;
                 }
-                None => (0, 0),
-            };
-            cands.push((*o, cn, ds * dgo, *c));
+                if cn.get(o).is_none() {
+                    touched.push(*o);
+                }
+                cn.add(*o, 1);
+            }
         }
-        cands.sort_by(rank_cmp);
-        let cnpa_rank = cands.iter().take(kmax).position(|c| c.0 == oid);
+        let mut head: Vec<(u128, i64, i64, i64)> = touched
+            .iter()
+            .map(|o| {
+                let dgo = adj.get(o).map_or(0, |v| v.len() as i64);
+                (
+                    *o,
+                    cn.get(o).copied().unwrap_or(0),
+                    ds * dgo,
+                    pop_count.get(&(rid, *o)).copied().unwrap_or(0),
+                )
+            })
+            .collect();
+        head.sort_by(rank_cmp);
+        let mut order: Vec<u128> = head.iter().take(kmax).map(|c| c.0).collect();
+        if order.len() < kmax {
+            let tail: &Vec<(u128, i64)> = if ds > 0 {
+                deg_order.get(&rid).unwrap_or(&empty)
+            } else {
+                pop_order.get(&rid).unwrap_or(&empty)
+            };
+            for (o, _) in tail {
+                if order.len() >= kmax {
+                    break;
+                }
+                if *o == sid || known.contains(o) || touched.contains(o) {
+                    continue;
+                }
+                order.push(*o);
+            }
+        }
+        let cnpa_rank = order.iter().position(|o| *o == oid);
         let mut row =
             per_rel
                 .get(&rid)
