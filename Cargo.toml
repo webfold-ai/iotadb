@@ -26,10 +26,10 @@ edition = "2021"
 # during extraction). Treat it as a first pass.
 
 [dependencies]
-hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "8de00eff38d3ffa5393190c2358a9e54dac5bc2f", default-features = false, features = ["codec", "derive", "validate", "base32", "hex", "base64", "rustls-provider", "syncfold"] }
+hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "92a88636ab0e59ffe366ace07c019cd1f35a0bfa", default-features = false, features = ["codec", "derive", "validate", "base32", "hex", "base64", "rustls-provider", "syncfold"] }
 # Pinned by rev, not left on transport's default branch: the default branch is whatever it names
 # for hashtrinity and relayfold, and every consumer must hold exactly one hashtrinity.
-transport = { git = "https://github.com/webfold-ai/transport", rev = "1f1513393e3fd870ba1d1529797ae0dd87a8f787" }
+transport = { git = "https://github.com/webfold-ai/transport", rev = "829b91fe7295559649842dcacd6a224b69ac6999" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"

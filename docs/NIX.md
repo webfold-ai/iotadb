@@ -1,0 +1,100 @@
+# Building sangdb with Nix (tas-nix-build)
+
+`flake.nix` builds this repository on the Tasmanian Cloud build layer
+(`Tasmanian-Cloud/hosting-runtime`, `nix/`; design `docs/tas-nix-build.md` there): the same compiler, the same
+six gates, the same SBOM and the same reproducibility check as every other platform repository.
+
+## This repository and its siblings
+
+| Repository | What | Nix |
+|---|---|---|
+| `sangdb` (this) | the storage engine crate (`sangdb`) plus `sangdb-log`, one workspace. A **library**: it has no binary since PR #15 (`store_cross_proc_child` was removed). Consumers: `lore-runner` (git dependency). It does **not** depend on `sangdb-core` or `sangdb-server` | flake here: SBOM + six gates |
+| `sangdb-core` | the extracted engine library (rel/kv/sql faces) over `bedrock-http`/`bedrock-transport` | own flake (library; see its `docs/NIX.md`) |
+| `sangdb-server` | the standalone daemon over `sangdb-core` (the only binary of the three) | own flake (daemon, SBOM, OCI image) |
+
+Layout decision: one flake per repository, because each has its own `Cargo.lock` and its own remote; a flake
+cannot build a repository's dependency graph from another repository's lock. A repository that is only a
+dependency of another is consumed there as a pinned git input (`flake = false`), as `lore-runner` consumes
+this one at rev `20acbcd`. Rejected: one umbrella flake over all three (they share no workspace, no lock and
+no git history; it would pin them all to each other's revs).
+
+## Commands
+
+```sh
+nix build .#sangdb-sbom                          # CycloneDX 1.5 (sangdb, sangdb-log)
+nix build .#checks.x86_64-linux.sangdb-test      # one gate: fmt clippy test doc deny audit
+nix flake check                                  # all six gates
+nix run .#repro-check -- .#sangdb-sbom           # build twice, compare byte for byte
+nix develop                                      # pinned toolchain + cargo-deny/audit/cyclonedx
+```
+
+Only git-tracked files are visible to Nix: `git add` new files first. Required Nix settings on any builder:
+`sandbox = true`, `sandbox-fallback = false`, `accept-flake-config = false` (the default), Nix >= 2.34.5.
+
+## What was changed to make it build, and why
+
+- `flake.nix`, `flake.lock`: inputs pinned by rev in the URL and by narHash in the lock (`tas-nix`, and the four
+  git sources of `Cargo.lock`: apeiron, hashtrinity, relayfold, transport). Toolchain: `rustChannel = "1.99.0"`
+  (the repository has no `rust-toolchain.toml`; CI uses `stable`).
+- `nix/deny.toml`: `deny.toml` is not valid TOML (`unknown-git` is defined twice under `[sources]`; `allow-org`
+  is a string where cargo-deny wants a table), so neither `cargo deny` nor Nix can read it. `nix/deny.toml` is
+  that policy with exactly those two lines repaired and `allow-git` left empty for the flake to fill with the
+  git inputs (instead of the wildcard `https://github.com/webfold-ai/*`). **Please repair `deny.toml` itself** and
+  delete the copy.
+- Two pipelines are composed in `flake.nix`: the library defaults (fmt, doc, deny, audit, SBOM) and one with
+  `cargoExtraArgs = "--locked --workspace --lib"` for test and clippy. The repository's CI runs
+  `cargo test --workspace --lib`; the default `cargo test` also builds the examples and `examples/mrl_bench.rs`
+  does not compile (finding below). Two because the library's doc gate adds `--workspace` itself and cargo rejects
+  it twice (tas-nix defect 06).
+- `extraSourceFilter` keeps `assets/**` (`src/lib.rs` `include_str!`s `assets/ontologies/*.json`).
+- `testSkip`: `lorelake_persist_tests::*` and `vector::tests::save_and_load_round_trips_via_file` hard-code
+  `/var/tmp`, which does not exist in the Nix sandbox. They stay in cargo CI. 22 tests are skipped, 476 lib
+  tests and 74 `sangdb-log` tests run.
+- The `hashtrinity-vendorable` block in `flake.nix` is a **temporary** workaround for tas-nix defect 02 (below).
+
+## Results (2026-10-23, x86_64-linux, Nix 2.34.6, `sandbox-fallback = false`, cold start)
+
+| Item | Result |
+|---|---|
+| `sangdb-sbom` | builds (two components: `sangdb`, `sangdb-log`) |
+| `repro-check` of `sangdb-sbom` | reproducible (`nix run .#repro-check -- .#sangdb-sbom`: REPRODUCIBLE; the SBOM is the only artifact of a library) |
+| gate `test` | **pass**: 476 passed, 2 ignored (lib); 74 passed, 12 ignored (`sangdb-log`) |
+| gate `fmt` | **fail**: 847 diff hunks (the tree is not `cargo fmt` clean) |
+| gate `clippy` | **fail**: 79 errors in the lib, 96 in the lib tests (`unexpected cfg` for features `native`/`wasm`, unused imports, `contains()` vs `iter().any()`, `too_many_arguments`, doc-comment formatting, ...) |
+| gate `doc` | **fail**: `sangdb-log` has 3 unresolved intra-doc links (`crate::properties`, `Log::compact`, `read_from`); cargo stops there, so the `sangdb` crate's own docs were not checked |
+| gate `deny` | **fail**, two items remain (re-run 2026-10-23 at apeiron `255ca30`, hashtrinity `92a8863`, transport `829b91f`): bans: 3 wildcard dependencies (`hashtrinity` and `transport` git dependencies without `version`, path dependency `sangdb-log`); licences: `sangdb` itself has no `license` field and no `publish = false`. The `apeiron` item is gone: `255ca30` replaced the GPL-3.0 `LICENSE` text with Apache-2.0 and declares `license = "Apache-2.0"` |
+| gate `audit` | **fail**, for a configuration reason: `.cargo/audit.toml` has `database.source`, which cargo-audit 0.22 rejects (`unknown field database`). Run with that file out of the way, the lock has **5 advisories**: `rustls 0.23.45` RUSTSEC-2026-0346/0347/0348/0349 and `rustls-webpki 0.103.15` RUSTSEC-2026-0382 (fix: update the lock) |
+| default `cargo test` (examples included) | **fail**: `examples/mrl_bench.rs` imports `sangdb::mrl`, which PR #15 replaced by `sangdb::matryoshka` |
+
+No gate was weakened to obtain these results, and no product code was edited. The findings are the repository's.
+
+Run: a library has nothing to start. What ran is the test gate (above): `sangdb`'s own tests, which include a
+RESP server tests on loopback sockets (`src/resp.rs`) and durable-store tests on files inside the sandbox. The integration tests in `tests/` (including the cross-process store tests) are not run: `--lib` only, as in the repository's CI.
+
+## Pinning and re-pinning the build layer
+
+`inputs.tas-nix.url` names `hosting-runtime` rev `b42be0f2381f77a09e6cc86bb42f6d398b2e7b7a` (head of branch
+`claude/vigilant-heisenberg-kjspke` when this was written). **That branch is not merged.** After the squash
+merge the rev may become unreachable, and every consumer must move to the merge commit:
+
+1. Edit `rev=` in `flake.nix`.
+2. `nix flake lock --update-input tas-nix` where the repository is readable, otherwise from a trusted checkout
+   at the new rev: `FLAKE_DIR=. <hosting-runtime>/nix/scripts/pin-input.sh tas-nix <checkout>` (it refuses a
+   checkout at another rev or with local changes, locks, and restores the real URL).
+3. Review the `flake.lock` diff like a `Cargo.lock` diff; `nix flake check`.
+4. If the new tas-nix carries the fix for defect 02, delete the `hashtrinity-vendorable` block and use
+   `inputs.hashtrinity` directly.
+
+Git dependencies are pinned the same way: change the rev in `Cargo.toml`/`Cargo.lock` and in `flake.nix` together
+(the library refuses a flake input at another rev than the lock), then re-lock the input. Private repositories
+cannot be fetched by a builder: lock them from a checkout at the pinned rev, as above; builders substitute the tree
+from the signed cache by narHash.
+
+## Known limits (tas-nix defects found while doing this; patches are in the lead's report)
+
+- 01: a library-only workspace (`bins = { }`) fails `nix flake check` because `packages.default` is `head []`;
+  `flake.nix` composes `mkRustPipeline` itself and leaves `default` out.
+- 06: `cargoExtraArgs` containing `--workspace` makes the library's doc gate fail with "the argument '--workspace' cannot be used multiple times" (the doc gate appends `--workspace`); see the two pipelines above.
+- 02: a git dependency whose crate reaches outside its own directory cannot be vendored (hashtrinity's
+  `hashtrinity_derive` has `#[path = "../../src/proc_masq.rs"]`). The flake hands the lib the same tree with that
+  file also inside the crate.
