@@ -72,3 +72,43 @@ fn union_of_shipped_catalogues_reports_counts() {
     assert!(out_path.exists());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn list_mode_fails_on_a_malformed_core() {
+    let dir = scratch("malformed");
+    let bad = dir.join("bad.json");
+    std::fs::write(&bad, "{ not json").unwrap();
+    let out = bin().arg(&bad).output().unwrap();
+    assert!(!out.status.success(), "a core that cannot be parsed must not exit 0");
+    assert!(!String::from_utf8_lossy(&out.stderr).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn default_emit_without_a_path_writes_into_the_working_directory() {
+    // The bundled core has no checkout directory to sit beside, so the default output is the cwd.
+    let dir = scratch("cwd");
+    let out = bin().current_dir(&dir).arg("--emit").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(dir.join("UNIVERSAL_ONTOLOGY_REFLECTED.json").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn union_never_claims_collisions_were_resolved() {
+    let dir = scratch("nonamespace");
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/ontologies");
+    let out = bin()
+        .arg(core())
+        .arg("--union")
+        .arg(assets.join("MEDICAL_ONTOLOGY.json"))
+        .arg("--no-namespace")
+        .arg("--out")
+        .arg(dir.join("u.json"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("resolved by namespacing"), "got: {text}");
+    let _ = std::fs::remove_dir_all(dir);
+}
