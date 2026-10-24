@@ -46,6 +46,11 @@ use memoryfold::doctree::{render_tree, DocTree, WalkParams};
 use memoryfold::journal::{
     Journal, JournalEvent, JsonlJournal, KvlogJournal, RecordDecision, KVLOG_COLL,
 };
+use hashtrinity::Table;
+use memoryfold::claims::{
+    is_claim_key, keys as ckeys, parse_log, status_after, triple_from_metadata, Evidence,
+    LinkIndex, Status, Triple,
+};
 use memoryfold::{FusionModel, MemOpsPolicy, MemoryOp, MemoryRecord, MemoryStore};
 use serde_json::{json, Value};
 
@@ -102,6 +107,34 @@ struct Server {
     /// What the last replay applied through (so we don't double-apply events on every
     /// tool call). A `Vec` length is enough — events are append-only and we apply in order.
     applied_through: usize,
+    /// claim id (id of the first record) -> state. Rebuilt only by replay of journal events; no tool sets it.
+    claims: Table<usize, ClaimState>,
+    /// any record id of a claim's chain -> claim id
+    claim_of: Table<usize, usize>,
+    /// `subject \x01 relation \x01 object` -> claim id
+    claim_by_triple: Table<String, usize>,
+}
+
+#[derive(Clone)]
+struct ClaimState {
+    /// Id of the record currently standing for the claim.
+    current: usize,
+    triple: Triple,
+    source_id: Option<String>,
+    /// Evidence in order. The status is always `status_after(log)`; a stored `claim.status` is never read back.
+    log: Vec<Evidence>,
+    chain: Vec<usize>,
+    retracted: bool,
+}
+
+impl ClaimState {
+    fn status(&self) -> Status {
+        status_after(&self.log)
+    }
+}
+
+fn triple_key(t: &Triple) -> String {
+    format!("{}\x01{}\x01{}", t.subject, t.relation, t.object)
 }
 
 impl Server {
@@ -119,6 +152,9 @@ impl Server {
             docs: HashMap::new(),
             warnings: Vec::new(),
             applied_through: 0,
+            claims: Table::new(),
+            claim_of: Table::new(),
+            claim_by_triple: Table::new(),
         }
     }
 
@@ -160,7 +196,7 @@ impl Server {
 
     fn apply_one(&mut self, ev: JournalEvent) {
         match ev {
-            JournalEvent::Record { id, decision, text, scope, source, session } => {
+            JournalEvent::Record { id, decision, text, scope, source, session, metadata } => {
                 // Pad the store so the assigned id matches the journal's id (defends
                 // against a writer that allocated a future id we haven't seen yet — the
                 // journal seq+id monotonically increase, so this is only the case for
@@ -180,14 +216,26 @@ impl Server {
                     RecordDecision::Supersede { supersedes } => MemoryOp::Supersede { supersedes: *supersedes },
                     RecordDecision::Noop { .. } => MemoryOp::Noop { duplicate_of: id.saturating_sub(1) },
                 };
-                let record = MemoryRecord::from_text(id, session, 0, source.clone(), false, &text);
+                let record = MemoryRecord::from_text(id, session, 0, source.clone(), false, &text)
+                    .with_metadata_pairs(metadata.clone());
                 self.store.apply_recorded(record, &op);
+                if !matches!(decision, RecordDecision::Noop { .. }) {
+                    self.apply_claim_record(id, &metadata, &source);
+                }
                 self.meta.insert(id, (scope, source, false));
                 if id >= self.next_id {
                     self.next_id = id + 1;
                 }
             }
             JournalEvent::Forget { id } => {
+                if let Some(root) = self.claim_of.get(&id).copied() {
+                    if let Some(mut c) = self.claims.get(&root).cloned() {
+                        if c.current == id {
+                            c.retracted = true;
+                            self.claims.put(root, c);
+                        }
+                    }
+                }
                 if let Some(m) = self.meta.get_mut(&id) {
                     m.2 = true;
                 }
@@ -217,6 +265,21 @@ impl Server {
     }
 
     fn record(&mut self, args: &Value) -> Result<Value, String> {
+        Self::refuse_claim_keys(args)?;
+        let mut metadata: Vec<(String, String)> = Vec::new();
+        match args.get("metadata") {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(md)) => {
+                for (k, v) in md {
+                    if is_claim_key(k) {
+                        return Err(format!("metadata key `{k}` is in the claim namespace and cannot be set through memory_record; use claim_add and claim_evidence"));
+                    }
+                    let v = v.as_str().ok_or_else(|| format!("metadata value for `{k}` must be a string"))?;
+                    metadata.push((k.clone(), v.to_string()));
+                }
+            }
+            Some(_) => return Err("`metadata` must be an object of strings".into()),
+        }
         let text = args
             .get("text")
             .and_then(Value::as_str)
@@ -235,7 +298,8 @@ impl Server {
         // is current (this is the read step in the read-modify-write below).
         self.refresh_and_apply()?;
         let id = self.next_id;
-        let record = MemoryRecord::from_text(id, session, 0, source.clone(), false, &text);
+        let record = MemoryRecord::from_text(id, session, 0, source.clone(), false, &text)
+            .with_metadata_pairs(metadata.clone());
         let op = self.store.ingest(record.clone(), &self.policy);
         let outcome = match &op {
             MemoryOp::Add => json!({"op": "add", "id": id}),
@@ -257,6 +321,7 @@ impl Server {
                 scope: scope.clone(),
                 source: source.clone(),
                 session,
+                metadata: metadata.clone(),
             };
             let (seq, new_id) = match self.journal.as_mut() {
                 Some(j) => j.append(event)?,
@@ -267,7 +332,8 @@ impl Server {
             // refreshed first).
             debug_assert_eq!(new_id, id);
             self.store.apply_recorded(
-                MemoryRecord::from_text(id, session, 0, source.clone(), false, &text),
+                MemoryRecord::from_text(id, session, 0, source.clone(), false, &text)
+                    .with_metadata_pairs(metadata.clone()),
                 &op,
             );
             self.meta.insert(id, (scope, source, false));
@@ -457,6 +523,284 @@ impl Server {
         }))
     }
 
+    // ── claim ledger ────────────────────────────────────────────────────────────────
+    //
+    // A claim is an ordinary record whose metadata carries the `claim.*` keys. The status of a claim is never
+    // read from a stored key: it is `status_after(evidence log)`, recomputed on every replay. The only writers of
+    // `claim.*` keys are the three claim tools below; the generic `memory_record` refuses them.
+
+    /// Update the claim tables from one replayed record. Called only from `apply_one`.
+    fn apply_claim_record(&mut self, id: usize, metadata: &[(String, String)], source: &Option<String>) {
+        let get = |k: &str| metadata.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        let Some(root) = get(ckeys::ROOT).and_then(|r| r.parse::<usize>().ok()) else { return };
+        let Some(triple) = triple_from_metadata(metadata) else { return };
+        let log = parse_log(get(ckeys::LOG).unwrap_or(""));
+        if root == id {
+            if self.claims.get(&root).is_some() {
+                return;
+            }
+            // A creation record carries no evidence: whatever it says, the status starts at `suggested`.
+            let state = ClaimState {
+                current: id,
+                triple: triple.clone(),
+                source_id: source.clone(),
+                log: Vec::new(),
+                chain: vec![id],
+                retracted: false,
+            };
+            self.claims.put(root, state);
+            self.claim_of.put(id, root);
+            self.claim_by_triple.put(triple_key(&triple), root);
+        } else if let Some(mut c) = self.claims.get(&root).cloned() {
+            let prev = get(ckeys::PREV).and_then(|p| p.parse::<usize>().ok());
+            // Each step must extend the log of the record it supersedes by exactly one entry.
+            if prev != Some(c.current) || log.len() != c.log.len() + 1 || log[..c.log.len()] != c.log[..] {
+                return;
+            }
+            c.current = id;
+            c.log = log;
+            c.chain.push(id);
+            self.claims.put(root, c);
+            self.claim_of.put(id, root);
+        }
+    }
+
+    /// Write one event durably and then apply it through replay, so memory only ever holds what the journal holds.
+    fn commit(&mut self, event: JournalEvent) -> Result<u64, String> {
+        match self.journal.as_mut() {
+            Some(j) => {
+                let (seq, _) = j.append(event)?;
+                self.refresh_and_apply()?;
+                Ok(seq)
+            }
+            None => {
+                self.apply_one(event);
+                self.applied_through += 1;
+                Ok(0)
+            }
+        }
+    }
+
+    fn claim_metadata(
+        root: usize,
+        prev: Option<usize>,
+        t: &Triple,
+        status: Status,
+        log: &[Evidence],
+        last: Option<Evidence>,
+        note: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let mut m = vec![
+            (ckeys::ROOT.to_string(), root.to_string()),
+            (ckeys::SUBJECT.to_string(), t.subject.clone()),
+            (ckeys::RELATION.to_string(), t.relation.clone()),
+            (ckeys::OBJECT.to_string(), t.object.clone()),
+            (ckeys::VALID_TIME.to_string(), t.time.to_string()),
+            (ckeys::STATUS.to_string(), status.name().to_string()),
+            (
+                ckeys::LOG.to_string(),
+                log.iter().map(|e| e.encode()).collect::<Vec<_>>().join(";"),
+            ),
+        ];
+        if let Some(p) = prev {
+            m.push((ckeys::PREV.to_string(), p.to_string()));
+        }
+        if let Some(e) = last {
+            m.push((ckeys::EVIDENCE.to_string(), e.encode()));
+        }
+        if let Some(n) = note {
+            m.push(("claim.note".to_string(), n.to_string()));
+        }
+        m
+    }
+
+    fn refuse_claim_keys(args: &Value) -> Result<(), String> {
+        if let Some(o) = args.as_object() {
+            for k in o.keys() {
+                if is_claim_key(k) {
+                    return Err(format!("`{k}` is in the claim namespace and cannot be set by a caller; claim status is computed from evidence by the claim tools"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn claim_add(&mut self, args: &Value) -> Result<Value, String> {
+        Self::refuse_claim_keys(args)?;
+        if let Some(Value::Object(md)) = args.get("metadata") {
+            Self::refuse_claim_keys(&Value::Object(md.clone()))?;
+        }
+        let text_arg = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| format!("`{k}` is required"))
+        };
+        let subject = text_arg("subject")?;
+        let relation = text_arg("relation")?;
+        let object = text_arg("object")?;
+        let time = match args.get("valid_time") {
+            Some(Value::Number(n)) => n.as_u64(),
+            Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+            _ => None,
+        }
+        .ok_or("`valid_time` is required: a non-negative integer such as a year or an epoch day")?;
+        let source_id = args.get("source_id").and_then(Value::as_str).map(str::to_string);
+        let triple = Triple { subject, relation, object, time };
+        let ignored_status = args.get("status").is_some();
+
+        self.refresh_and_apply()?;
+        if let Some(root) = self.claim_by_triple.get(&triple_key(&triple)).copied() {
+            if let Some(c) = self.claims.get(&root) {
+                if !c.retracted {
+                    return Ok(json!({
+                        "claim_id": root, "existing": true, "status": c.status().name(),
+                        "durable": self.durable(),
+                    }));
+                }
+            }
+        }
+        let id = self.next_id;
+        let text = format!("{} {} {}", triple.subject, triple.relation, triple.object);
+        let metadata = Self::claim_metadata(id, None, &triple, Status::Suggested, &[], None, None);
+        let seq = self.commit(JournalEvent::Record {
+            id,
+            decision: RecordDecision::Add,
+            text,
+            scope: "claims".into(),
+            source: source_id,
+            session: today(),
+            metadata,
+        })?;
+        let mut out = json!({
+            "claim_id": id, "status": Status::Suggested.name(), "existing": false,
+            "durable": self.durable(), "seq": seq,
+            "store_path": self.store_path_for_reply(), "store_kind": "kvlog",
+        });
+        if ignored_status {
+            out["status_ignored"] = json!("a caller-supplied `status` is ignored; claims are created `suggested`");
+        }
+        Ok(out)
+    }
+
+    fn claim_evidence(&mut self, args: &Value) -> Result<Value, String> {
+        Self::refuse_claim_keys(args)?;
+        let rid = args
+            .get("claim_id")
+            .and_then(Value::as_u64)
+            .ok_or("`claim_id` is required")? as usize;
+        let flag = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let kind = args.get("kind").and_then(Value::as_str).ok_or("`kind` is required")?;
+        let ev = match kind {
+            "source" => Evidence::Source { in_context: flag("in_context") },
+            "run" => Evidence::Run { baseline: flag("baseline"), controls: flag("controls") },
+            "replication" => Evidence::Replication,
+            "contradiction" => Evidence::Contradiction,
+            "agent" => Evidence::AgentConclusion,
+            other => return Err(format!("unknown evidence kind `{other}` (source, run, replication, contradiction, agent)")),
+        };
+        let note = args.get("note").and_then(Value::as_str);
+        self.refresh_and_apply()?;
+        let root = self.claim_of.get(&rid).copied().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self.claims.get(&root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        if c.retracted {
+            return Err(format!("claim {root} is retracted"));
+        }
+        let old = c.status();
+        let mut log = c.log.clone();
+        log.push(ev);
+        let new = status_after(&log);
+        debug_assert_eq!(new, memoryfold::claims::promote(old, ev));
+        let id = self.next_id;
+        let metadata = Self::claim_metadata(root, Some(c.current), &c.triple, new, &log, Some(ev), note);
+        let seq = self.commit(JournalEvent::Record {
+            id,
+            decision: RecordDecision::Supersede { supersedes: c.current },
+            text: format!("{} {} {}", c.triple.subject, c.triple.relation, c.triple.object),
+            scope: "claims".into(),
+            source: c.source_id.clone(),
+            session: today(),
+            metadata,
+        })?;
+        Ok(json!({
+            "claim_id": root, "record_id": id, "supersedes": c.current,
+            "evidence": ev.encode(), "old_status": old.name(), "new_status": new.name(),
+            "changed": old != new, "durable": self.durable(), "seq": seq,
+        }))
+    }
+
+    fn claim_status(&mut self, args: &Value) -> Result<Value, String> {
+        let rid = args
+            .get("claim_id")
+            .and_then(Value::as_u64)
+            .ok_or("`claim_id` is required")? as usize;
+        self.refresh_and_apply()?;
+        let root = self.claim_of.get(&rid).copied().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self.claims.get(&root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let mut s = Status::Suggested;
+        let mut history = Vec::new();
+        for (i, e) in c.log.iter().enumerate() {
+            let before = s;
+            s = memoryfold::claims::promote(s, *e);
+            history.push(json!({
+                "step": i + 1, "evidence": e.encode(), "before": before.name(), "after": s.name(),
+                "record_id": c.chain.get(i + 1),
+            }));
+        }
+        Ok(json!({
+            "claim_id": root, "current_record_id": c.current, "records": c.chain,
+            "subject": c.triple.subject, "relation": c.triple.relation, "object": c.triple.object,
+            "valid_time": c.triple.time, "source_id": c.source_id,
+            "status": c.status().name(), "retracted": c.retracted, "history": history,
+        }))
+    }
+
+    fn claim_predict(&mut self, args: &Value) -> Result<Value, String> {
+        let text_arg = |k: &str| {
+            args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| format!("`{k}` is required"))
+        };
+        let subject = text_arg("subject")?;
+        let relation = text_arg("relation")?;
+        let k = args.get("k").and_then(Value::as_u64).unwrap_or(5).clamp(1, 50) as usize;
+        let min = match args.get("min_status").and_then(Value::as_str) {
+            Some(s) => Status::parse(s).ok_or_else(|| format!("unknown status `{s}`"))?,
+            None => Status::Suggested,
+        };
+        self.refresh_and_apply()?;
+        let mut rows: Vec<(usize, ClaimState)> = self.claims.iter().map(|(root, c)| (*root, c.clone())).collect();
+        rows.sort_by_key(|(r, _)| *r);
+        let mut idx = LinkIndex::new();
+        let mut n = 0usize;
+        for (_, c) in &rows {
+            if !c.retracted && c.status() >= min {
+                idx.fold(&c.triple);
+                n += 1;
+            }
+        }
+        let describe = |objs: Vec<String>| -> Vec<Value> {
+            objs.into_iter()
+                .map(|o| {
+                    let key = triple_key(&Triple { subject: subject.to_string(), relation: relation.to_string(), object: o.clone(), time: 0 });
+                    let existing = self.claim_by_triple.get(&key).and_then(|r| self.claims.get(r).map(|c| (*r, c.status())));
+                    json!({
+                        "object": o,
+                        "existing_claim": existing.map(|(r, _)| r),
+                        "existing_status": existing.map(|(_, s)| s.name()),
+                    })
+                })
+                .collect()
+        };
+        Ok(json!({
+            "subject": subject, "relation": relation, "k": k, "min_status": min.name(),
+            "n_triples": n,
+            "predictions": describe(idx.predict(subject, relation, k)),
+            "relation_only_baseline": describe(idx.predict_relation_only(relation, k)),
+            "note": "frequency counts over the stored claims, not evidence: a predicted object is not a claim until it is added and evidenced",
+        }))
+    }
+
     fn store_path_for_reply(&self) -> String {
         match &self.journal {
             Some(j) => j.aof_path().to_string_lossy().into_owned(),
@@ -481,7 +825,8 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "text": {"type": "string", "description": "The memory, self-contained, one fact."},
                 "scope": {"type": "string", "description": "Project or repo the memory belongs to."},
-                "source": {"type": "string", "description": "Where it came from: commit, PR URL, Operately task id."}
+                "source": {"type": "string", "description": "Where it came from: commit, PR URL, Operately task id."},
+                "metadata": {"type": "object", "description": "Optional string key/values. Keys starting with `claim.` are refused: use the claim tools."}
             }, "required": ["text"]}
         },
         {
@@ -519,6 +864,39 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
         },
         {
+            "name": "claim_add",
+            "description": "Add a claim (subject, relation, object, valid time). It is always created with status `suggested`; a status cannot be supplied. Adding the same triple again returns the existing claim.",
+            "inputSchema": {"type": "object", "properties": {
+                "subject": {"type": "string"}, "relation": {"type": "string"}, "object": {"type": "string"},
+                "valid_time": {"type": "integer", "description": "When the assertion was true or published, e.g. a year or epoch day."},
+                "source_id": {"type": "string"}
+            }, "required": ["subject", "relation", "object", "valid_time"]}
+        },
+        {
+            "name": "claim_evidence",
+            "description": "Record one piece of evidence about a claim. The new status is computed by the promotion rule (one step at a time: suggested -> supported on an in-context source, supported -> tested on a run with baseline and controls, tested -> established on a replication; a contradiction lowers one step; an agent conclusion never moves it). A new superseding record is appended; history stays. Returns the old and new status.",
+            "inputSchema": {"type": "object", "properties": {
+                "claim_id": {"type": "integer"},
+                "kind": {"type": "string", "enum": ["source", "run", "replication", "contradiction", "agent"]},
+                "in_context": {"type": "boolean"}, "baseline": {"type": "boolean"}, "controls": {"type": "boolean"},
+                "note": {"type": "string"}
+            }, "required": ["claim_id", "kind"]}
+        },
+        {
+            "name": "claim_status",
+            "description": "Current status of a claim and its evidence history (every step with the status before and after).",
+            "inputSchema": {"type": "object", "properties": {"claim_id": {"type": "integer"}}, "required": ["claim_id"]}
+        },
+        {
+            "name": "claim_predict",
+            "description": "Top-k objects for (subject, relation) by frequency over the stored claims, plus the relation-only baseline. Counts, not evidence.",
+            "inputSchema": {"type": "object", "properties": {
+                "subject": {"type": "string"}, "relation": {"type": "string"},
+                "k": {"type": "integer", "minimum": 1, "maximum": 50},
+                "min_status": {"type": "string", "enum": ["suggested", "supported", "tested", "established"]}
+            }, "required": ["subject", "relation"]}
+        },
+        {
             "name": "import_orphans",
             "description": "Fold the legacy JSONL store and the orphan `.webfold/memory.kvlog` files into the canonical `<dir>/memoryfold.kvlog`. Idempotent (a re-run adds zero events because the canonical store is the only writer). Never deletes or modifies the originals.",
             "inputSchema": {"type": "object", "properties": {
@@ -547,6 +925,10 @@ fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
                 "memory_record" => server.record(&args),
                 "memory_recall" => server.recall(&args),
                 "memory_forget" => server.forget(&args),
+                "claim_add" => server.claim_add(&args),
+                "claim_evidence" => server.claim_evidence(&args),
+                "claim_status" => server.claim_status(&args),
+                "claim_predict" => server.claim_predict(&args),
                 "doc_index" => server.doc_index(&args),
                 "doc_search" => server.doc_search(&args),
                 "import_orphans" => import_orphans(server, &args),
@@ -849,7 +1231,7 @@ mod tests {
         let init = handle(&mut s, &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "memoryfold");
         let list = handle(&mut s, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
         let _ = fs::remove_dir_all(&dir);
         let _ = s.warnings;
     }
@@ -1039,5 +1421,202 @@ mod tests {
             PathBuf::from("./.local/share/memoryfold"),
             "no env at all: relative fallback, never a panic"
         );
+    }
+
+    // ---- claim ledger: the promotion rule cannot be bypassed through the server ----
+
+    fn add_claim(s: &mut Server, subj: &str, rel: &str, obj: &str, t: u64) -> u64 {
+        let r = call(s, "claim_add", json!({"subject": subj, "relation": rel, "object": obj, "valid_time": t}));
+        r["claim_id"].as_u64().unwrap_or_else(|| panic!("claim_add failed: {r}"))
+    }
+
+    fn evidence(s: &mut Server, id: u64, args: Value) -> Value {
+        let mut a = args;
+        a["claim_id"] = json!(id);
+        call(s, "claim_evidence", a)
+    }
+
+    #[test]
+    fn claims_start_suggested_whatever_the_caller_passes_and_climb_one_step_at_a_time() {
+        let dir = scratch_dir("claim-ladder");
+        let mut s = Server::open(&dir).unwrap();
+        let r = call(&mut s, "claim_add", json!({
+            "subject": "geneA", "relation": "regulates", "object": "geneB", "valid_time": 2019, "status": "established"
+        }));
+        assert_eq!(r["status"], "suggested");
+        assert!(r["status_ignored"].is_string(), "{r}");
+        let id = r["claim_id"].as_u64().unwrap();
+        // adding the same triple again returns the same claim and writes nothing
+        let again = call(&mut s, "claim_add", json!({"subject": "geneA", "relation": "regulates", "object": "geneB", "valid_time": 2019}));
+        assert_eq!(again["claim_id"].as_u64(), Some(id));
+        assert_eq!(again["existing"], true);
+        // evidence out of order or too weak does nothing
+        for weak in [
+            json!({"kind": "replication"}),
+            json!({"kind": "run", "baseline": true, "controls": true}),
+            json!({"kind": "source", "in_context": false}),
+            json!({"kind": "agent"}),
+        ] {
+            let e = evidence(&mut s, id, weak.clone());
+            assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("suggested"), Some("suggested")), "{weak} {e}");
+        }
+        let e = evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
+        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("suggested"), Some("supported")));
+        let e = evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": false}));
+        assert_eq!(e["new_status"], "supported");
+        let e = evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": true}));
+        assert_eq!(e["new_status"], "tested");
+        let e = evidence(&mut s, id, json!({"kind": "replication"}));
+        assert_eq!(e["new_status"], "established");
+        let e = evidence(&mut s, id, json!({"kind": "contradiction"}));
+        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("established"), Some("tested")));
+        let st = call(&mut s, "claim_status", json!({"claim_id": id}));
+        assert_eq!(st["status"], "tested");
+        assert_eq!(st["history"].as_array().unwrap().len(), 9);
+        assert_eq!(st["records"].as_array().unwrap().len(), 10, "one creation record plus one superseding record per evidence call");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_agents_conclusion_never_changes_status_through_the_server() {
+        let dir = scratch_dir("claim-agent");
+        let mut s = Server::open(&dir).unwrap();
+        let id = add_claim(&mut s, "x", "causes", "y", 1);
+        for _ in 0..3 {
+            let e = evidence(&mut s, id, json!({"kind": "agent", "note": "I am sure"}));
+            assert_eq!(e["old_status"], "suggested");
+            assert_eq!(e["new_status"], "suggested");
+            assert_eq!(e["changed"], false);
+        }
+        evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
+        for _ in 0..3 {
+            let e = evidence(&mut s, id, json!({"kind": "agent"}));
+            assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("supported"), Some("supported")));
+        }
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "supported");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_status_cannot_be_set_directly_on_any_path() {
+        let dir = scratch_dir("claim-refuse");
+        let mut s = Server::open(&dir).unwrap();
+        let before = s.store.len();
+        // the generic add, as a top-level key and as metadata
+        assert!(is_error(&mut s, "memory_record", json!({"text": "geneA regulates geneB", "claim.status": "established"})));
+        assert!(is_error(&mut s, "memory_record", json!({"text": "geneA regulates geneB", "metadata": {"claim.status": "established"}})));
+        assert!(is_error(&mut s, "memory_record", json!({"text": "t", "metadata": {"claim.subject": "a", "claim.relation": "r", "claim.object": "o", "claim.valid_time": "1", "claim.root": "0"}})));
+        // the claim tools
+        assert!(is_error(&mut s, "claim_add", json!({"subject": "a", "relation": "r", "object": "o", "valid_time": 1, "claim.status": "established"})));
+        assert!(is_error(&mut s, "claim_add", json!({"subject": "a", "relation": "r", "object": "o", "valid_time": 1, "metadata": {"claim.status": "tested"}})));
+        let id = add_claim(&mut s, "a", "r", "o", 1);
+        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": id, "kind": "agent", "claim.status": "established"})));
+        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": id, "kind": "established"})));
+        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": 999, "kind": "agent"})));
+        assert_eq!(s.store.len(), before + 1, "only the one legitimate claim_add wrote a record");
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "suggested");
+        // a harmless generic add with ordinary metadata still works
+        let ok = call(&mut s, "memory_record", json!({"text": "plain note about something else", "metadata": {"origin": "test"}}));
+        assert_eq!(ok["op"], "add");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_and_history_survive_a_restart_by_journal_replay() {
+        let dir = scratch_dir("claim-restart");
+        let (id, other);
+        {
+            let mut s = Server::open(&dir).unwrap();
+            id = add_claim(&mut s, "geneA", "regulates", "geneB", 2019);
+            other = add_claim(&mut s, "geneA", "regulates", "geneC", 2020);
+            add_claim(&mut s, "geneD", "regulates", "geneB", 2021);
+            evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
+            evidence(&mut s, id, json!({"kind": "agent"}));
+            evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": true}));
+        }
+        let mut s = Server::open(&dir).unwrap();
+        let st = call(&mut s, "claim_status", json!({"claim_id": id}));
+        assert_eq!(st["status"], "tested", "{st}");
+        assert_eq!(st["history"].as_array().unwrap().len(), 3);
+        assert_eq!(st["history"][1]["evidence"], "agent");
+        assert_eq!(st["history"][1]["after"], "supported");
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": other}))["status"], "suggested");
+        // evidence continues from the replayed state
+        let e = evidence(&mut s, id, json!({"kind": "replication"}));
+        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("tested"), Some("established")));
+        drop(s);
+        let mut s = Server::open(&dir).unwrap();
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "established");
+        // a record id inside the chain addresses the same claim
+        let st = call(&mut s, "claim_status", json!({"claim_id": id}));
+        let mid = st["records"][2].as_u64().unwrap();
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": mid}))["claim_id"].as_u64(), Some(id));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A journal line that claims `established` with no evidence behind it (written by hand, or by a bad writer) does
+    /// not create an established claim: the status is recomputed from the evidence log on replay.
+    #[test]
+    fn a_forged_status_in_the_journal_is_not_believed_on_replay() {
+        let dir = scratch_dir("claim-forged");
+        {
+            let mut j = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
+            let md = |k: &str, v: &str| (k.to_string(), v.to_string());
+            j.append(JournalEvent::Record {
+                id: 0,
+                decision: RecordDecision::Add,
+                text: "a r o".into(),
+                scope: "claims".into(),
+                source: None,
+                session: 1,
+                metadata: vec![
+                    md("claim.root", "0"), md("claim.subject", "a"), md("claim.relation", "r"), md("claim.object", "o"),
+                    md("claim.valid_time", "1"), md("claim.status", "established"),
+                ],
+            })
+            .unwrap();
+            // a second forged record that supersedes it and claims three evidence entries at once
+            j.append(JournalEvent::Record {
+                id: 1,
+                decision: RecordDecision::Supersede { supersedes: 0 },
+                text: "a r o".into(),
+                scope: "claims".into(),
+                source: None,
+                session: 1,
+                metadata: vec![
+                    md("claim.root", "0"), md("claim.prev", "0"), md("claim.subject", "a"), md("claim.relation", "r"),
+                    md("claim.object", "o"), md("claim.valid_time", "1"), md("claim.status", "established"),
+                    md("claim.log", "source:1;run:11;replication"),
+                ],
+            })
+            .unwrap();
+        }
+        let mut s = Server::open(&dir).unwrap();
+        let st = call(&mut s, "claim_status", json!({"claim_id": 0}));
+        assert_eq!(st["status"], "suggested", "{st}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claim_predict_counts_stored_claims_and_reports_the_relation_only_baseline() {
+        let dir = scratch_dir("claim-predict");
+        let mut s = Server::open(&dir).unwrap();
+        for (i, (sub, obj)) in [("a", "x"), ("a", "x"), ("b", "y"), ("c", "y"), ("d", "y")].iter().enumerate() {
+            // distinct triples: vary the valid time is not enough (same triple dedups), so vary the relation target
+            let o = format!("{obj}");
+            let sub = format!("{sub}{}", if i == 1 { "2" } else { "" });
+            let _ = add_claim(&mut s, &sub, "links", &o, i as u64);
+        }
+        add_claim(&mut s, "a", "links", "z", 9);
+        let p = call(&mut s, "claim_predict", json!({"subject": "a", "relation": "links", "k": 2}));
+        let objs: Vec<&str> = p["predictions"].as_array().unwrap().iter().map(|v| v["object"].as_str().unwrap()).collect();
+        assert!(objs.contains(&"x") && objs.contains(&"z"), "{p}");
+        assert_eq!(p["relation_only_baseline"][0]["object"], "y", "{p}");
+        assert_eq!(p["n_triples"], 6);
+        // restricting to claims with evidence leaves nothing to count
+        let p = call(&mut s, "claim_predict", json!({"subject": "a", "relation": "links", "min_status": "supported"}));
+        assert_eq!(p["n_triples"], 0);
+        assert!(p["predictions"].as_array().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

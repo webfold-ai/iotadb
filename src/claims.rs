@@ -27,6 +27,18 @@ pub mod keys {
     pub const STATUS: &str = "claim.status";
     /// Who produced the evidence: `source | agent | run | replication`.
     pub const EVIDENCE: &str = "claim.evidence";
+    /// Id of the first record of the claim (the claim id); every superseding record repeats it.
+    pub const ROOT: &str = "claim.root";
+    /// Id of the record this one supersedes.
+    pub const PREV: &str = "claim.prev";
+    /// Evidence history, `;`-joined, see [`super::Evidence::encode`]. The status is always recomputed from this.
+    pub const LOG: &str = "claim.log";
+}
+
+/// True for any metadata key in the claim namespace. The generic record path refuses these.
+#[must_use]
+pub fn is_claim_key(k: &str) -> bool {
+    k.starts_with("claim.")
 }
 
 /// How far a claim has been established. Ordered: `Suggested < Supported < Tested < Established`.
@@ -114,6 +126,57 @@ pub fn promote(s: Status, e: Evidence) -> Status {
         (_, Evidence::Contradiction) => s.down(),
         _ => s,
     }
+}
+
+impl Evidence {
+    /// Stable text form used in the journal: `agent`, `source:1`, `run:11`, `replication`, `contradiction`.
+    #[must_use]
+    pub fn encode(self) -> String {
+        match self {
+            Evidence::AgentConclusion => "agent".into(),
+            Evidence::Source { in_context } => format!("source:{}", u8::from(in_context)),
+            Evidence::Run { baseline, controls } => {
+                format!("run:{}{}", u8::from(baseline), u8::from(controls))
+            }
+            Evidence::Replication => "replication".into(),
+            Evidence::Contradiction => "contradiction".into(),
+        }
+    }
+
+    /// Inverse of [`Evidence::encode`]; `None` on anything else.
+    #[must_use]
+    pub fn decode(s: &str) -> Option<Evidence> {
+        Some(match s {
+            "agent" => Evidence::AgentConclusion,
+            "source:1" => Evidence::Source { in_context: true },
+            "source:0" => Evidence::Source { in_context: false },
+            "run:11" => Evidence::Run {
+                baseline: true,
+                controls: true,
+            },
+            "run:10" => Evidence::Run {
+                baseline: true,
+                controls: false,
+            },
+            "run:01" => Evidence::Run {
+                baseline: false,
+                controls: true,
+            },
+            "run:00" => Evidence::Run {
+                baseline: false,
+                controls: false,
+            },
+            "replication" => Evidence::Replication,
+            "contradiction" => Evidence::Contradiction,
+            _ => return None,
+        })
+    }
+}
+
+/// Parse a `;`-joined evidence log. Unreadable entries are skipped (they carry no weight).
+#[must_use]
+pub fn parse_log(log: &str) -> Vec<Evidence> {
+    log.split(';').filter_map(Evidence::decode).collect()
 }
 
 /// Fold a sequence of evidence from `Suggested`, in order.
