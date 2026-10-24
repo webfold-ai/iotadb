@@ -13,7 +13,10 @@ fn core() -> PathBuf {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("ontology_reflect_cli_{}_{name}", std::process::id()));
+    let d = std::env::temp_dir().join(format!(
+        "ontology_reflect_cli_{}_{name}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -21,7 +24,11 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn list_mode_loads_the_shipped_core_by_default() {
     let out = bin().output().expect("run ontology_reflect");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("static core:"), "got: {text}");
     assert!(text.contains("registered sangorm models:"), "got: {text}");
@@ -33,8 +40,16 @@ fn leading_flag_is_not_taken_as_the_core_path() {
     let copy = dir.join("UNIVERSAL_ONTOLOGY.json");
     std::fs::copy(core(), &copy).unwrap();
     // `--emit` first: must fall back to the shipped core, not exit "core ontology not found: --emit".
-    let out = bin().arg("--emit").arg(dir.join("o.json")).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = bin()
+        .arg("--emit")
+        .arg(dir.join("o.json"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(dir.join("o.json").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -67,7 +82,11 @@ fn union_of_shipped_catalogues_reports_counts() {
         .arg(&out_path)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("object types"));
     assert!(out_path.exists());
     let _ = std::fs::remove_dir_all(dir);
@@ -79,7 +98,10 @@ fn list_mode_fails_on_a_malformed_core() {
     let bad = dir.join("bad.json");
     std::fs::write(&bad, "{ not json").unwrap();
     let out = bin().arg(&bad).output().unwrap();
-    assert!(!out.status.success(), "a core that cannot be parsed must not exit 0");
+    assert!(
+        !out.status.success(),
+        "a core that cannot be parsed must not exit 0"
+    );
     assert!(!String::from_utf8_lossy(&out.stderr).is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -89,7 +111,11 @@ fn default_emit_without_a_path_writes_into_the_working_directory() {
     // The bundled core has no checkout directory to sit beside, so the default output is the cwd.
     let dir = scratch("cwd");
     let out = bin().current_dir(&dir).arg("--emit").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(dir.join("UNIVERSAL_ONTOLOGY_REFLECTED.json").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -107,7 +133,11 @@ fn union_never_claims_collisions_were_resolved() {
         .arg(dir.join("u.json"))
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("resolved by namespacing"), "got: {text}");
     let _ = std::fs::remove_dir_all(dir);
