@@ -73,6 +73,8 @@ pub enum JournalEvent {
         scope: String,
         source: Option<String>,
         session: usize,
+        /// Caller metadata (`claim.*` keys come only from the claim tools). Absent on old lines.
+        metadata: Vec<(String, String)>,
     },
     Forget {
         id: usize,
@@ -341,8 +343,8 @@ impl Journal for KvlogJournal {
         // carries the ALLOCATED id (the wire id), not the caller's prediction, so the
         // mirror always agrees with what a fresh replay of the journal returns.
         let stored = match event {
-            JournalEvent::Record { decision, text, scope, source, session, .. } => {
-                JournalEvent::Record { id: new_id, decision, text, scope, source, session }
+            JournalEvent::Record { decision, text, scope, source, session, metadata, .. } => {
+                JournalEvent::Record { id: new_id, decision, text, scope, source, session, metadata }
             }
             other => other,
         };
@@ -488,7 +490,7 @@ pub fn ingest_events(
     let mut skipped_duplicates = 0usize;
     for (legacy_pos, ev) in events.into_iter().enumerate() {
         match ev {
-            JournalEvent::Record { decision, text, scope, source, session, .. } => {
+            JournalEvent::Record { decision, text, scope, source, session, metadata, .. } => {
                 let key = (text.clone(), session, source.clone());
                 if let Some(existing_id) = seen_records.get(&key) {
                     legacy_to_canonical.insert(legacy_pos, *existing_id);
@@ -502,6 +504,7 @@ pub fn ingest_events(
                     scope,
                     source,
                     session,
+                    metadata,
                 })?;
                 seen_records.insert(key, allocated);
                 legacy_to_canonical.insert(legacy_pos, allocated);
@@ -674,6 +677,7 @@ impl LegacyKvlogJournal {
                 scope: "global".into(),
                 source,
                 session,
+                metadata: Vec::new(),
             });
         }
         Ok(LegacyKvlogJournal {
@@ -844,7 +848,7 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
         ("seq".to_string(), atom_num(seq)),
     ];
     match ev {
-        JournalEvent::Record { id: rid, decision, text, scope, source, session } => {
+        JournalEvent::Record { id: rid, decision, text, scope, source, session, metadata } => {
             let _ = rid; // the allocator's `id` parameter is authoritative on the wire
             let decision_term = match decision {
                 RecordDecision::Add => atom_str("add"),
@@ -870,6 +874,12 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
                     .unwrap_or_else(atom_null),
             ));
             top.push(("session".to_string(), atom_num(*session as u64)));
+            if !metadata.is_empty() {
+                top.push((
+                    "meta".to_string(),
+                    SyntaxTerm::Bu(metadata.iter().map(|(k, v)| (k.clone(), atom_str(v))).collect()),
+                ));
+            }
         }
         JournalEvent::Forget { id: rid } => {
             let _ = rid;
@@ -955,6 +965,16 @@ fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
             let scope = get_str(&mut map, "scope").unwrap_or_else(|| "global".into());
             let source = get_str(&mut map, "source");
             let session = get_num(&mut map, "session").unwrap_or(0) as usize;
+            let metadata: Vec<(String, String)> = match map.remove("meta") {
+                Some(SyntaxTerm::Bu(kv)) => kv
+                    .iter()
+                    .filter_map(|(k, v)| match v {
+                        SyntaxTerm::B(Atom::Str(s)) => Some((k.clone(), s.clone())),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             Ok(JournalEvent::Record {
                 id,
                 decision,
@@ -962,6 +982,7 @@ fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
                 scope,
                 source,
                 session,
+                metadata,
             })
         }
         "forget" => {
@@ -1113,6 +1134,7 @@ mod tests {
                     scope: "fleet".into(),
                     source: None,
                     session: 20733,
+                    metadata: Vec::new(),
                 })
                 .unwrap();
             assert_eq!((s1, i1), (1, 0));
@@ -1124,6 +1146,7 @@ mod tests {
                     scope: "fleet".into(),
                     source: None,
                     session: 20733,
+                    metadata: Vec::new(),
                 })
                 .unwrap();
             let (s3, i3) = j.append(JournalEvent::Forget { id: 1 }).unwrap();
@@ -1155,6 +1178,7 @@ mod tests {
                     scope: "b".into(),
                     source: None,
                     session: 20733,
+                    metadata: Vec::new(),
                 },
             )
         };
@@ -1193,6 +1217,7 @@ mod tests {
                     scope: "t".into(),
                     source: None,
                     session: 20733,
+                    metadata: Vec::new(),
                 })
                 .unwrap();
         }
@@ -1208,6 +1233,7 @@ mod tests {
                     scope: "t".into(),
                     source: None,
                     session: 20733,
+                    metadata: Vec::new(),
                 })
                 .unwrap();
             assert_eq!((seq, id), (2, 1), "ids must be global; the OLD build would say (1, 0)");
@@ -1233,6 +1259,7 @@ mod tests {
             scope: "t".into(),
             source: None,
             session: 1,
+            metadata: Vec::new(),
         };
         let (seq_a, id_a) = a.append(rec("from handle A")).unwrap();
         let (seq_b, id_b) = b.append(rec("from handle B")).unwrap();
@@ -1284,6 +1311,7 @@ mod tests {
                     scope: "x".into(),
                     source: None,
                     session: 20733,
+                    metadata: Vec::new(),
                 })
                 .unwrap();
         }
@@ -1305,6 +1333,7 @@ mod tests {
                     scope: "x".into(),
                     source: None,
                     session: 20733,
+                    metadata: Vec::new(),
                 })
                 .unwrap();
             assert_eq!((seq, id), (2, 1), "the torn line must not have claimed a seq");
@@ -1370,6 +1399,7 @@ mod tests {
             scope: "t".into(),
             source: None,
             session: 20733,
+            metadata: Vec::new(),
         });
         if res.is_ok() {
             // root; restore and skip
