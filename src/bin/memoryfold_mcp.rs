@@ -300,7 +300,7 @@ impl Server {
         let id = self.next_id;
         let record = MemoryRecord::from_text(id, session, 0, source.clone(), false, &text)
             .with_metadata_pairs(metadata.clone());
-        let op = self.store.ingest(record.clone(), &self.policy);
+        let op = self.store.decide(&record, &self.policy);
         let outcome = match &op {
             MemoryOp::Add => json!({"op": "add", "id": id}),
             MemoryOp::Noop { duplicate_of } => json!({"op": "noop", "duplicate_of": duplicate_of}),

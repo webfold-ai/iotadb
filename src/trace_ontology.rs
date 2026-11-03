@@ -31,7 +31,7 @@
 
 use std::fmt::Write as _;
 
-use hashtrinity::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
+use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
 
 use crate::citation::{Citation, SourceInfo};
 use crate::doctree::DocTree;
@@ -526,17 +526,17 @@ pub fn citations_from(
         .iter()
         .zip(byte_range_per_cite.iter().zip(quote_per_cite.iter()))
         .map(|(info, (range, quote))| {
-            let mut c = Citation::new(
-                SourceInfo::new(info.source_id.clone()),
-                quote.clone(),
-                *range,
-            );
-            if let Some(_arc) = &info.archive {
-                // The full ArchiveRef mapping is wired at the intent side; the memoryfold
-                // surface already exposes `archive: Option<ArchiveRef>` on Citation, so the
-                // adapter is a one-liner once the writer produces the field.
+            // `Citation::new` does not exist; build the struct directly. The archive pointer
+            // the trace recorded on the `SourceInfo` is carried through onto the citation.
+            Citation {
+                source_id: info.source_id.clone(),
+                archive: info.archive.clone(),
+                heading_path: Vec::new(),
+                page_range: None,
+                byte_range: *range,
+                quote: quote.clone(),
+                quote_sha: crate::citation::quote_digest(quote),
             }
-            c
         })
         .collect()
 }
@@ -546,39 +546,45 @@ pub fn citations_from(
 /// Render a `TraceStore` to a PageIndex-shaped JSON tree for the Operately doc, using
 /// `hashtrinity::codec::syntax` (never `serde_json`, per the doctree rule).
 #[must_use]
-pub fn store_to_pageindex_json(store: &TraceStore, session_id: &str) -> Surface {
+pub fn store_to_pageindex_json(store: &TraceStore, session_id: &str) -> SyntaxTerm {
     let mut nodes: Vec<SyntaxTerm> = Vec::new();
     for n in store.nodes.values().filter(|n| n.session_id == session_id) {
         let mut obj: std::collections::BTreeMap<String, SyntaxTerm> = Default::default();
-        obj.insert("id".into(), SyntaxTerm::Atom(Atom::String(n.id.clone())));
-        obj.insert("kind".into(), SyntaxTerm::Atom(Atom::String(n.kind_str().into())));
+        obj.insert("id".into(), SyntaxTerm::B(Atom::Str(n.id.clone())));
+        // The wire contract (see `pageindex_surface_is_well_formed`) is that every node
+        // carries its session id, so a consumer can tell sessions apart.
+        obj.insert(
+            "session_id".into(),
+            SyntaxTerm::B(Atom::Str(n.session_id.clone())),
+        );
+        obj.insert("kind".into(), SyntaxTerm::B(Atom::Str(n.kind_str().into())));
         obj.insert(
             "parent_id".into(),
             match &n.parent_id {
-                Some(p) => SyntaxTerm::Atom(Atom::String(p.clone())),
-                None => SyntaxTerm::Atom(Atom::Null),
+                Some(p) => SyntaxTerm::B(Atom::Str(p.clone())),
+                None => SyntaxTerm::Nb,
             },
         );
         obj.insert(
             "actor".into(),
-            SyntaxTerm::Atom(Atom::String(n.actor.as_str().into())),
+            SyntaxTerm::B(Atom::Str(n.actor.as_str().into())),
         );
         obj.insert(
             "status".into(),
-            SyntaxTerm::Atom(Atom::String(n.status.as_str().into())),
+            SyntaxTerm::B(Atom::Str(n.status.as_str().into())),
         );
         obj.insert(
             "confidence".into(),
-            SyntaxTerm::Atom(Atom::String(n.confidence.as_str().into())),
+            SyntaxTerm::B(Atom::Str(n.confidence.as_str().into())),
         );
         obj.insert(
             "provenance_hash".into(),
-            SyntaxTerm::Atom(Atom::String(n.provenance_hash.clone())),
+            SyntaxTerm::B(Atom::Str(n.provenance_hash.clone())),
         );
         if let Some(branch) = &n.branch_scope {
             obj.insert(
                 "branch_scope".into(),
-                SyntaxTerm::Atom(Atom::String(branch.clone())),
+                SyntaxTerm::B(Atom::Str(branch.clone())),
             );
         }
         // PageIndex OSS shape (matches doctree::to_pageindex_json):
@@ -590,21 +596,21 @@ pub fn store_to_pageindex_json(store: &TraceStore, session_id: &str) -> Surface 
             _ => n.kind.as_str(),
         };
         let mut wrapper: std::collections::BTreeMap<String, SyntaxTerm> = Default::default();
-        wrapper.insert("structure".into(), SyntaxTerm::Atom(Atom::String("single".into())));
-        wrapper.insert("title".into(), SyntaxTerm::Atom(Atom::String(title.into())));
+        wrapper.insert("structure".into(), SyntaxTerm::B(Atom::Str("single".into())));
+        wrapper.insert("title".into(), SyntaxTerm::B(Atom::Str(title.into())));
         wrapper.insert(
             "node_id".into(),
-            SyntaxTerm::Atom(Atom::String(n.id.clone())),
+            SyntaxTerm::B(Atom::Str(n.id.clone())),
         );
         wrapper.insert(
             "start_index".into(),
-            SyntaxTerm::Atom(Atom::Int(n.temporal_range.0 as i64)),
+            SyntaxTerm::B(Atom::Num((n.temporal_range.0 as i64).to_string())),
         );
         wrapper.insert(
             "end_index".into(),
-            SyntaxTerm::Atom(Atom::Int(n.temporal_range.1 as i64)),
+            SyntaxTerm::B(Atom::Num((n.temporal_range.1 as i64).to_string())),
         );
-        wrapper.insert("body".into(), SyntaxTerm::Atom(Atom::String(n.content.clone())));
+        wrapper.insert("body".into(), SyntaxTerm::B(Atom::Str(n.content.clone())));
         let mut children = Vec::new();
         if let Some(kids) = store.children.get(&Some(n.id.clone())) {
             for k in kids {
@@ -613,24 +619,24 @@ pub fn store_to_pageindex_json(store: &TraceStore, session_id: &str) -> Surface 
                         Default::default();
                     child_obj.insert(
                         "id".into(),
-                        SyntaxTerm::Atom(Atom::String(c.id.clone())),
+                        SyntaxTerm::B(Atom::Str(c.id.clone())),
                     );
                     child_obj.insert(
                         "kind".into(),
-                        SyntaxTerm::Atom(Atom::String(c.kind.as_str().into())),
+                        SyntaxTerm::B(Atom::Str(c.kind.as_str().into())),
                     );
-                    children.push(SyntaxTerm::Record(child_obj));
+                    children.push(SyntaxTerm::Bu(child_obj.into_iter().collect()));
                 }
             }
         }
-        wrapper.insert("nodes".into(), SyntaxTerm::Array(children));
+        wrapper.insert("nodes".into(), SyntaxTerm::Fourth(children));
         obj.insert(
             "pageindex".into(),
-            SyntaxTerm::Record(wrapper),
+            SyntaxTerm::Bu(wrapper.into_iter().collect()),
         );
-        nodes.push(SyntaxTerm::Record(obj));
+        nodes.push(SyntaxTerm::Bu(obj.into_iter().collect()));
     }
-    SyntaxTerm::Array(nodes)
+    SyntaxTerm::Fourth(nodes)
 }
 
 #[must_use]
@@ -677,7 +683,7 @@ pub fn store_to_doctree(store: &TraceStore, session_id: &str) -> DocTree {
         let _ = writeln!(md, "{h} {} ({})\n", n.kind.as_str(), n.id);
         let _ = writeln!(md, "{}\n", n.content);
     }
-    DocTree::from_markdown(md)
+    DocTree::from_markdown(&md)
 }
 
 // ── hash ──────────────────────────────────────────────────────────────────────────────────────
@@ -704,6 +710,7 @@ pub fn short_sha256(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use hashtrinity::codec::syntax::{render_surface, Surface};
     use super::*;
     use crate::citation::SourceInfo;
 
@@ -868,7 +875,7 @@ mod tests {
         let mut store = TraceStore::new();
         store.insert(transcribe(intent()).unwrap()).unwrap();
         let surface = store_to_pageindex_json(&store, "sess_a");
-        let rendered = render_surface(&surface);
+        let rendered = render_surface(&surface, Surface::Json);
         // Surface must contain both the kind label and the session id; this is the
         // negative-control for the wire contract: a determinism-replay run gets the same
         // bytes from the same JSONL.
@@ -885,7 +892,7 @@ mod tests {
         // DocTree exposes a public `to_pageindex_json` surface; we just assert it
         // contains the intent id (negative control for the markdown emission).
         let surface = tree.to_pageindex_json();
-        let rendered = render_surface(&surface);
+        let rendered = render_surface(&surface, Surface::Json);
         assert!(rendered.contains("h_root"));
     }
 }

@@ -948,6 +948,16 @@ impl MemoryStore {
     /// [`MEMOPS_CANDIDATE_TAIL`]; the decision is a fixed 2×2 table on entity Jaccard (same
     /// subjects) × token Jaccard (same content), gated by session recency. No model call.
     pub fn ingest(&mut self, record: MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
+        let decision = self.decide(&record, policy);
+        self.apply_recorded(record, &decision);
+        decision
+    }
+
+    /// The pure half of [`ingest`](Self::ingest): decide Add / Noop / Supersede for `record`
+    /// against the current store WITHOUT changing it. A durable caller writes the decision to
+    /// its journal first and only then calls [`apply_recorded`](Self::apply_recorded), so a
+    /// failed write leaves the in-memory store untouched.
+    pub fn decide(&self, record: &MemoryRecord, policy: &MemOpsPolicy) -> MemoryOp {
         if record.entities.is_empty() {
             return MemoryOp::Add;
         }

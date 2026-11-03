@@ -781,6 +781,9 @@ mod tests {
         fn name(&self) -> &str {
             "stub"
         }
+        fn critic_patterns(&self) -> Vec<(String, String)> {
+            vec![(r"webfold-[a-z0-9-]+".to_owned(), "task id hard-coded".to_owned())]
+        }
         fn harness_path(&self) -> &str {
             "."
         }
