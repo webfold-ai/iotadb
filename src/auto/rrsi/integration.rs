@@ -76,6 +76,10 @@ impl StubDomain {
     }
 }
 
+/// Leakage-denylist pattern the stub domain registers: a Webfold task name such as
+/// `webfold-cli-help`.
+const STUB_TASK_ID_PATTERN: &str = r"webfold-[a-z0-9-]+";
+
 impl Domain for StubDomain {
     fn name(&self) -> &str {
         "stub-rrsi-test"
@@ -127,13 +131,10 @@ impl Domain for StubDomain {
     }
 
     fn critic_patterns(&self) -> Vec<(String, String)> {
-        // Stub keeps an empty leakage denylist; WebfoldCoding's patterns
-        // live in webfold-coding-agent and are tested there.
-        Vec::new()
-    }
-
-    fn critic(&self) -> Critic {
-        Critic::new()
+        // The generic precheck only knows credentials; task ids are the domain's denylist
+        // (WebfoldCoding's real patterns live in webfold-coding-agent). The stub denies the
+        // Webfold task-name shape so the "hard-coded task id" leakage tests are exercised.
+        vec![(STUB_TASK_ID_PATTERN.to_owned(), "task id hard-coded".to_owned())]
     }
 }
 
@@ -440,7 +441,7 @@ fn critic_rejects_task_id_even_when_evaluation_would_pass() {
     // been — the search loop's noise floor is not the gate for
     // leakage; the critic is.
     let witnesses = make_witnesses();
-    let critic: Critic = Critic::new();
+    let critic: Critic = Critic::new().with_domain_pattern(STUB_TASK_ID_PATTERN, "task id hard-coded");
     let diff = "+TASK_NAME = 'webfold-cli-help'\n";
     let outcome = critic.review(diff, &witnesses, 0, ".*");
     match outcome {
