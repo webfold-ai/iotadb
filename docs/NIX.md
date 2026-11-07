@@ -41,7 +41,7 @@ nix/memfold-smoke.sh "$(nix build .#diag-memfold --no-link --print-out-paths)/bi
 Packages: `memfold`, `memoryfold-mcp`, `memorybench`, `doctree_demo`, `landscape_mcp`; the other 76 `[[bin]]` entries
 (benchmark adapters) have no package of their own (every package is one `cargo build --bin X` that recompiles the
 library) but are compiled by the clippy, test and doc gates (`--all-targets`). Images: `memfold`, `memoryfold-mcp`
-(`org.opencontainers.image.licenses = MIT OR Apache-2.0`; the library's default label is AGPL).
+(`org.opencontainers.image.licenses = Apache-2.0`; the library's default label is AGPL).
 
 ## What changed in the repository, and why
 

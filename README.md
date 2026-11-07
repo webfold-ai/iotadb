@@ -33,7 +33,7 @@ Webfold substrate: crates.io: `memoryfold`
 
 ## License
 
-SPDX: `MIT`. Webfold substrate (fold-extracted).
+SPDX: `Apache-2.0`. Webfold substrate (fold-extracted).
 
 ## Claims and link prediction (`src/claims.rs`, `proof/ClaimPromotion.lean`)
 

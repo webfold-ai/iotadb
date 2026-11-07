@@ -117,7 +117,7 @@
           inherit (verdict) rev;
         };
 
-      licence = "MIT OR Apache-2.0";
+      licence = "Apache-2.0";
 
       args = {
         name = "memoryfold";
@@ -157,7 +157,7 @@
           "https://github.com/webfold-ai/transport" = transport;
           "https://github.com/webfold-ai/verdict" = verdictVendorable;
         };
-        # The library's default licence label is the platform's AGPL; this package is MIT OR Apache-2.0
+        # The library's default licence label is the platform's AGPL; this package is Apache-2.0
         # (Cargo.toml `license`).
         oci.memfold.labels."org.opencontainers.image.licenses" = licence;
         oci.memoryfold-mcp.labels."org.opencontainers.image.licenses" = licence;
