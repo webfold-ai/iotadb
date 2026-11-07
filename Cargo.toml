@@ -2,6 +2,7 @@
 name = "sangdb"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 
 # Extracted out of bedrock (bedrock::sangdb) back into its own crate — sangdb lived standalone
 # before a 2026-07-10 consolidation directive merged it into bedrock; this repo is that boundary

@@ -51,4 +51,4 @@ and must not carry their own copy. The former copies were consolidated here:
 
 ## License
 
-SPDX: `MIT`. Webfold substrate (fold-extracted).
+SPDX: `Apache-2.0`. Webfold substrate (fold-extracted).
