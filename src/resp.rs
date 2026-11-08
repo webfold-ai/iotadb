@@ -43,8 +43,13 @@ pub struct RespState {
     pub hashes: SharedHash,
     /// Wakes blocking-pop waiters when any list key is pushed to.
     pub list_notify: Arc<tokio::sync::Notify>,
+    /// Write-ahead journal of the string face; `None` for an explicitly ephemeral state. See
+    /// [`crate::resp_durable`]: lists, sorted sets and hashes are not journaled.
+    pub journal: Option<Arc<std::sync::Mutex<crate::resp_durable::RowJournal>>>,
 }
 
+/// A RAM-only state: everything is gone when the process ends. Use [`open_durable`] for anything that is
+/// supposed to be kept; this exists for tests and for an explicit, loudly named ephemeral mode.
 #[must_use]
 pub fn new_state() -> RespState {
     RespState {
@@ -53,7 +58,56 @@ pub fn new_state() -> RespState {
         zsets: Arc::new(Mutex::new(Table::new())),
         hashes: Arc::new(Mutex::new(Table::new())),
         list_notify: Arc::new(tokio::sync::Notify::new()),
+        journal: None,
     }
+}
+
+/// A state whose string face is journaled in `dir` and replayed on open. A damaged journal is an error, never a
+/// silent empty store.
+pub fn open_durable(dir: &std::path::Path) -> io::Result<RespState> {
+    let (journal, rows) = crate::resp_durable::RowJournal::open(dir)?;
+    let mut table: RowTable = Table::new();
+    for (key, val, exp) in rows {
+        let expiry = exp.and_then(crate::resp_durable::to_instant);
+        // A row whose expiry has passed was already dropped by the journal's own replay; one that passes in
+        // the instant between is treated as expired.
+        if exp.is_some() && expiry.is_none() {
+            continue;
+        }
+        table.insert_with(key, (val, expiry), |new, _old| new);
+    }
+    let mut st = new_state();
+    st.strings = Arc::new(Mutex::new(table));
+    st.journal = Some(Arc::new(std::sync::Mutex::new(journal)));
+    Ok(st)
+}
+
+/// Journal the effect of a string command that succeeded, while the table locks are still held, so the
+/// journal's order is the mutation's order. A failure to write turns the reply into an error: an
+/// acknowledged write that is not durable is the one thing this must not do.
+fn journal_effect(state: &RespState, cmd: &str, args: &[Vec<u8>], sl: &RowTable) -> Option<Reply> {
+    let j = state.journal.as_ref()?;
+    let key_at = |i: usize| args.get(i).and_then(|b| std::str::from_utf8(b).ok()).map(str::to_string);
+    let keys: Vec<String> = match cmd {
+        "SET" | "GETDEL" | "INCR" | "INCRBY" | "DECR" | "DECRBY" | "EXPIRE" | "PEXPIRE" => key_at(1).into_iter().collect(),
+        "DEL" => (1..args.len()).filter_map(key_at).collect(),
+        "FLUSHALL" | "FLUSHDB" => {
+            let mut g = j.lock().unwrap_or_else(|e| e.into_inner());
+            return g.flush_all().err().map(|e| Reply::Error(format!("ERR durable write failed: {e}")));
+        }
+        _ => return None,
+    };
+    let mut g = j.lock().unwrap_or_else(|e| e.into_inner());
+    for key in keys {
+        let r = match sl.get(&key) {
+            Some((val, exp)) => g.put(&key, val, exp.map(crate::resp_durable::abs_ms)),
+            None => g.del(&key),
+        };
+        if let Err(e) = r {
+            return Some(Reply::Error(format!("ERR durable write failed: {e}")));
+        }
+    }
+    None
 }
 
 /// Convenience: an isolated strings-only table for embedders (e.g. `WalletStore`) that pre-date
@@ -214,7 +268,7 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
     // For now, transactions are a no-op (commands execute immediately).
     // BullMQ uses them sparingly — most commands are standalone.
 
-    match cmd.as_str() {
+    let reply = match cmd.as_str() {
         "PING" => Reply::Simple("PONG"),
         "INFO" => Reply::Bulk(Some(b"# Server\r\nredis_version:6.2.0\r\n".to_vec())),
         "CLIENT" => Reply::Simple("OK"),
@@ -741,7 +795,14 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         }
 
         _ => Reply::Error(format!("ERR unknown command '{cmd}'")),
+    };
+    // A command that failed (an early `return` above) changed nothing and is not journaled.
+    if !matches!(reply, Reply::Error(_)) {
+        if let Some(failure) = journal_effect(state, &cmd, &args, &sl) {
+            return failure;
+        }
     }
+    reply
 }
 
 /// Update the TTL counters — called when we detect expiry.
@@ -1094,6 +1155,136 @@ mod tests {
             }
         });
         addr
+    }
+
+    /// A server over `state`, as a fresh process would start one.
+    async fn spawn_server_over(state: std::sync::Arc<RespState>) -> std::net::SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(handle_connection(stream, state.clone()));
+            }
+        });
+        addr
+    }
+
+    fn data_dir(tag: &str) -> std::path::PathBuf {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("resp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    /// The writes every restart test makes, then "the process ends": the state and its server are dropped. The
+    /// journal is fsynced per write, so dropping is what a kill -9 leaves on disk.
+    async fn write_then_crash(state: RespState) {
+        let addr = spawn_server_over(std::sync::Arc::new(state)).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["SET", "plain", "no-ttl"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["SET", "leased", "ttl", "EX", "600"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["SET", "deleted", "x"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["DEL", "deleted"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["SET", "overwritten", "first"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["SET", "overwritten", "second"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["INCR", "counter"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["INCRBY", "counter", "41"]).await, b":42\r\n");
+        assert_eq!(send(&mut c, &["SET", "burn", "once"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["GETDEL", "burn"]).await, b"$4\r\nonce\r\n");
+    }
+
+    async fn read_back(state: RespState) -> Vec<(&'static str, Vec<u8>)> {
+        let addr = spawn_server_over(std::sync::Arc::new(state)).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        let mut out = Vec::new();
+        for k in ["plain", "leased", "deleted", "overwritten", "counter", "burn"] {
+            out.push((k, send(&mut c, &["GET", k]).await));
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn restart_survives_every_string_write() {
+        let dir = data_dir("survives");
+        write_then_crash(open_durable(&dir).unwrap()).await;
+        let got = read_back(open_durable(&dir).unwrap()).await;
+        let by = |k: &str| got.iter().find(|(n, _)| *n == k).unwrap().1.clone();
+        assert_eq!(by("plain"), b"$6\r\nno-ttl\r\n");
+        assert_eq!(by("leased"), b"$3\r\nttl\r\n");
+        assert_eq!(by("deleted"), b"$-1\r\n", "a deleted key stays deleted");
+        assert_eq!(by("overwritten"), b"$6\r\nsecond\r\n", "the last write wins");
+        assert_eq!(by("counter"), b"$2\r\n42\r\n");
+        assert_eq!(by("burn"), b"$-1\r\n", "a consumed single-use token is not resurrected");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The control: the same writes against the RAM-only state lose everything. If this ever passes the
+    /// "restart survives" test above is not testing durability.
+    #[tokio::test]
+    async fn control_the_ram_only_state_loses_every_write_on_restart() {
+        write_then_crash(new_state()).await;
+        let got = read_back(new_state()).await;
+        assert!(got.iter().all(|(_, v)| v == b"$-1\r\n"), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_ttl_survives_as_a_deadline_and_a_key_that_expired_while_down_stays_gone() {
+        let dir = data_dir("ttl");
+        {
+            let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
+            let mut c = ClientStream::connect(addr).await.unwrap();
+            send(&mut c, &["SET", "short", "v", "PX", "200"]).await;
+            send(&mut c, &["SET", "long", "v", "EX", "600"]).await;
+            send(&mut c, &["SET", "touched", "v"]).await;
+            assert_eq!(send(&mut c, &["EXPIRE", "touched", "600"]).await, b":1\r\n");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["GET", "short"]).await, b"$-1\r\n", "expired while the server was down");
+        assert_eq!(send(&mut c, &["GET", "long"]).await, b"$1\r\nv\r\n");
+        let ttl = String::from_utf8(send(&mut c, &["TTL", "long"]).await).unwrap();
+        let secs: i64 = ttl.trim_start_matches(':').trim().parse().unwrap();
+        assert!((590..=600).contains(&secs), "the remaining life carried over: {ttl}");
+        let ttl = String::from_utf8(send(&mut c, &["TTL", "touched"]).await).unwrap();
+        let secs: i64 = ttl.trim_start_matches(':').trim().parse().unwrap();
+        assert!((590..=600).contains(&secs), "EXPIRE on an existing key is journaled too: {ttl}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn flushall_survives_and_writes_after_it_survive_too() {
+        let dir = data_dir("flush");
+        {
+            let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
+            let mut c = ClientStream::connect(addr).await.unwrap();
+            send(&mut c, &["SET", "a", "1"]).await;
+            assert_eq!(send(&mut c, &["FLUSHALL"]).await, b"+OK\r\n");
+            send(&mut c, &["SET", "b", "2"]).await;
+        }
+        let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["GET", "a"]).await, b"$-1\r\n");
+        assert_eq!(send(&mut c, &["GET", "b"]).await, b"$1\r\n2\r\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_refused_command_and_a_failed_conditional_write_leave_nothing_in_the_journal() {
+        let dir = data_dir("noop");
+        {
+            let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
+            let mut c = ClientStream::connect(addr).await.unwrap();
+            send(&mut c, &["SET", "lease", "first", "NX"]).await;
+            assert_eq!(send(&mut c, &["SET", "lease", "second", "NX"]).await, b"$-1\r\n");
+            send(&mut c, &["SET", "absent", "v", "XX"]).await;
+            send(&mut c, &["SET"]).await;
+        }
+        let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["GET", "lease"]).await, b"$5\r\nfirst\r\n", "the refused NX write did not overwrite");
+        assert_eq!(send(&mut c, &["GET", "absent"]).await, b"$-1\r\n");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
