@@ -1,0 +1,82 @@
+# sangdb-server
+
+A standalone, Dockerized SangDB daemon. Ported from the monolith's own `src/bin/sangdb_server.rs`
+onto the `sangdb` engine crate in this workspace (formerly the separate [`sangdb-core`](https://github.com/webfold-ai/sangdb-core) repo), which carries the
+[`servelet`](https://github.com/webfold-ai/servelet) HTTP stack and the
+[`transport`](https://github.com/webfold-ai/transport) crate, instead of depending on the whole
+monolith.
+
+## What's real
+
+Three network faces, all backed by genuinely-implemented code in `sangdb`:
+
+| Port | Protocol | Face | Backing code |
+|---|---|---|---|
+| `:8080` | HTTP | column/fold, posting, vector faces | `sangdb::http` |
+| `:8080` | HTTP | `/rel/write`, `/rel/delete`, `/rel/check` — authzed-shaped rel-graph | `sangdb::RelGraph::{relate,unrelate,check}` |
+| `:6379` | RESP2 | row face — real `redis-cli`/`ioredis` compatible | `sangdb::resp::serve` |
+| `:5432` | Postgres wire | SQL face | `sangdb::resp::pg_serve` |
+
+### The rel-graph face
+
+`sangdb::RelGraph` is a real, tested authzed/Zanzibar-shaped relationship-tuple engine —
+`relate`/`unrelate` write and delete edges, `check` is a faithful FIFO-worklist port of
+`SangDb.lean:351-357`'s transitive userset-rewrite walk (see `sangdb`'s own doc comments).
+It existed in sangdb as a Rust API but was **not previously wired to any wire protocol** — this
+binary is the first thing to expose it over HTTP:
+
+```
+POST /rel/write  {"ns":"docs","object":"doc1","relation":"viewer","subject":"user:alice"}
+POST /rel/check  {"ns":"docs","object":"doc1","relation":"viewer","subject":"user:alice"}
+  -> {"allowed":true}
+POST /rel/delete {"ns":"docs","object":"doc1","relation":"viewer","subject":"user:alice"}
+```
+
+### The Postgres-wire face
+
+`sangdb::resp::pg_serve` is a genuine, socket-tested implementation (StartupMessage
+handling, simple query protocol) — confirmed via `sangdb`'s own `resp::tests::spawn_pg_server`
+and `resp::tests` module. A real `psql` client can connect. **Scope, stated honestly** (per
+`sangdb`'s own doc comments): `SELECT <agg>(<col>|*) FROM <table> [WHERE ...] [GROUP BY ...]
+[LIMIT n]` plus DDL/DML (`CREATE`/`INSERT`/`UPDATE`/`DELETE`) — not ORDER BY, not joins, not
+multi-row `INSERT ... VALUES (...), (...)`.
+
+## What's NOT real (disclosed gaps, not fabricated)
+
+- **No dedicated-space-vs-shared-datalake deployment mode switch.** Checked
+  `sangdb`'s `partition.rs`, `mod.rs`, and `client.rs` for this concept before writing
+  anything. It does not exist. The closest real things are `SangDbMode::{Embedded,Remote,None}`
+  (a *client* connection topology, not a server tenancy mode) and a per-table
+  `space: Option<&'static str>` ontology annotation (a schema field, not a deployment mode). This
+  binary runs one process serving one address space; there is no per-tenant isolation switch to
+  turn on.
+- **No dedicated authzed-compatible gRPC API.** `/rel/*` is a plain HTTP/JSON face over the real
+  `RelGraph` primitive, not the SpiceDB/authzed gRPC wire protocol itself.
+
+## Running
+
+```
+docker build -f sangdb-server/Dockerfile -t sangdb-server .   # from the repository root
+docker run -v sangdb-data:/data -p 8080:8080 -p 6379:6379 -p 5432:5432 sangdb-server
+
+curl http://localhost:8080/
+redis-cli -p 6379 SET foo bar
+psql -h localhost -p 5432 -U anyone -d anything
+```
+
+## Building from source
+
+```
+cargo build --release
+```
+
+Depends on the `sangdb` engine crate by path (workspace member; see `Cargo.toml`); its HTTP types are re-exported as
+`sangdb::http_stack`. Never depends on the monolith itself.
+
+## Durability
+
+Only the **row face (RESP2) string keys** are durable: `SET`, `GETDEL`, `INCR*`, `DEL`, `EXPIRE`, `FLUSHALL`
+are journaled to `$SANGDB_DATA_DIR/rows.log` (fsynced before the reply) and replayed on start; TTLs are kept as
+absolute deadlines, so a key that expired while the server was down stays gone. Checked with `kill -9` and a
+restart. **Not durable yet:** RESP lists, sorted sets and hashes, the column/posting/vector faces, the rel-graph
+and the SQL face. Without `SANGDB_DATA_DIR` the server exits; `SANGDB_EPHEMERAL=1` opts in to a RAM-only run.

@@ -1,0 +1,5 @@
+target
+.git
+.merge-logs
+.test-data
+.scratch
