@@ -75,8 +75,10 @@ Depends on the `sangdb` engine crate by path (workspace member; see `Cargo.toml`
 
 ## Durability
 
-Only the **row face (RESP2) string keys** are durable: `SET`, `GETDEL`, `INCR*`, `DEL`, `EXPIRE`, `FLUSHALL`
-are journaled to `$SANGDB_DATA_DIR/rows.log` (fsynced before the reply) and replayed on start; TTLs are kept as
+The whole **row face (RESP2)** is durable: every write to a string, list, sorted set or hash key (`SET`, `GETDEL`,
+`INCR*`, `RPUSH`/`LPUSH`, `BLPOP`/`BRPOP`, `LREM`, `LTRIM`, `ZADD`, `ZREM`, `ZREMRANGEBYSCORE`, `HSET`, `HDEL`, `HINCRBY`,
+`DEL`, `EXPIRE`/`PEXPIRE`, `FLUSHALL`) is journaled to `$SANGDB_DATA_DIR/rows.log` (fsynced before the reply) and replayed on start; TTLs are kept as
 absolute deadlines, so a key that expired while the server was down stays gone. Checked with `kill -9` and a
-restart. **Not durable yet:** RESP lists, sorted sets and hashes, the column/posting/vector faces, the rel-graph
-and the SQL face. Without `SANGDB_DATA_DIR` the server exits; `SANGDB_EPHEMERAL=1` opts in to a RAM-only run.
+restart (strings), and by restart tests with a RAM-only control for every face. The record is the key's whole state, so
+a write to a very large list, sorted set or hash rewrites all of it. **Not durable yet:** the column/posting/vector
+faces, the rel-graph and the SQL face. Without `SANGDB_DATA_DIR` the server exits; `SANGDB_EPHEMERAL=1` opts in to a RAM-only run.

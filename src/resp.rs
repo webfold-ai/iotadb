@@ -43,8 +43,7 @@ pub struct RespState {
     pub hashes: SharedHash,
     /// Wakes blocking-pop waiters when any list key is pushed to.
     pub list_notify: Arc<tokio::sync::Notify>,
-    /// Write-ahead journal of the string face; `None` for an explicitly ephemeral state. See
-    /// [`crate::resp_durable`]: lists, sorted sets and hashes are not journaled.
+    /// Write-ahead journal of all four faces; `None` for an explicitly ephemeral state. See [`crate::resp_durable`].
     pub journal: Option<Arc<std::sync::Mutex<crate::resp_durable::RowJournal>>>,
 }
 
@@ -63,34 +62,106 @@ pub fn new_ephemeral_state() -> RespState {
     }
 }
 
-/// A state whose string face is journaled in `dir` and replayed on open. A damaged journal is an error, never a
-/// silent empty store.
+/// A state whose four faces (strings, lists, sorted sets, hashes) are journaled in `dir` and replayed on open. A
+/// damaged journal is an error, never a silent empty store.
 pub fn open_durable(dir: &std::path::Path) -> io::Result<RespState> {
-    let (journal, rows) = crate::resp_durable::RowJournal::open(dir)?;
-    let mut table: RowTable = Table::new();
-    for (key, val, exp) in rows {
-        let expiry = exp.and_then(crate::resp_durable::to_instant);
-        // A row whose expiry has passed was already dropped by the journal's own replay; one that passes in
-        // the instant between is treated as expired.
-        if exp.is_some() && expiry.is_none() {
-            continue;
+    let (journal, rec) = crate::resp_durable::RowJournal::open(dir)?;
+    // The journal drops rows whose expiry passed before the open; one that passes in the instant between is
+    // dropped here too (`to_instant` is `None`).
+    fn expiry(exp: Option<u64>) -> Option<Option<Instant>> {
+        match exp {
+            None => Some(None),
+            Some(ms) => crate::resp_durable::to_instant(ms).map(Some),
         }
-        table.insert_with(key, (val, expiry), |new, _old| new);
     }
     let mut st = new_ephemeral_state();
-    st.strings = Arc::new(Mutex::new(table));
+    let mut strings: RowTable = Table::new();
+    for (key, val, exp) in rec.strings {
+        if let Some(e) = expiry(exp) {
+            strings.insert_with(key, (val, e), |new, _old| new);
+        }
+    }
+    let mut lists: ListTable = Table::new();
+    for (key, val, exp) in rec.lists {
+        if let Some(e) = expiry(exp) {
+            lists.insert_with(key, (val, e), |new, _old| new);
+        }
+    }
+    let mut zsets: ZSetTable = Table::new();
+    for (key, val, exp) in rec.zsets {
+        if let Some(e) = expiry(exp) {
+            zsets.insert_with(key, (val, e), |new, _old| new);
+        }
+    }
+    let mut hashes: HashTable = Table::new();
+    for (key, val, exp) in rec.hashes {
+        if let Some(e) = expiry(exp) {
+            hashes.insert_with(key, (val, e), |new, _old| new);
+        }
+    }
+    st.strings = Arc::new(Mutex::new(strings));
+    st.lists = Arc::new(Mutex::new(lists));
+    st.zsets = Arc::new(Mutex::new(zsets));
+    st.hashes = Arc::new(Mutex::new(hashes));
     st.journal = Some(Arc::new(std::sync::Mutex::new(journal)));
     Ok(st)
 }
 
-/// Journal the effect of a string command that succeeded, while the table locks are still held, so the
-/// journal's order is the mutation's order. A failure to write turns the reply into an error: an
-/// acknowledged write that is not durable is the one thing this must not do.
-fn journal_effect(state: &RespState, cmd: &str, args: &[Vec<u8>], sl: &RowTable) -> Option<Reply> {
+/// The commands that change a key named at argument 1. Every command in `dispatch` is either here, `DEL`/`FLUSH*`
+/// (handled in [`journal_effect`]) or in [`READ_ONLY`]; a test holds the three lists to the match arms, so a new
+/// mutating command cannot be added and silently stay RAM-only.
+const MUTATES_KEY_1: &[&str] = &[
+    "SET", "GETDEL", "INCR", "INCRBY", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "RPUSH", "LPUSH", "LREM", "LTRIM", "ZADD",
+    "ZREM", "ZREMRANGEBYSCORE", "HSET", "HDEL", "HINCRBY",
+];
+
+/// Commands that change nothing a client can read back.
+#[cfg(test)]
+const READ_ONLY: &[&str] = &[
+    "PING", "INFO", "CLIENT", "SELECT", "COMMAND", "MULTI", "EXEC", "DISCARD", "GET", "EXISTS", "TYPE", "TTL", "PTTL",
+    "KEYS", "LLEN", "LRANGE", "ZCARD", "ZRANGE", "ZRANGEBYSCORE", "HGET", "HGETALL", "HLEN", "HEXISTS", "HKEYS",
+];
+
+/// Journal what `key` now is on every face that holds it, or that it is gone.
+fn journal_key(
+    g: &mut crate::resp_durable::RowJournal, key: &str, sl: &RowTable, ll: &ListTable, zl: &ZSetTable, hl: &HashTable,
+) -> io::Result<()> {
+    let ms = |e: &Option<Instant>| e.map(crate::resp_durable::abs_ms);
+    let k = key.to_string();
+    let mut held = false;
+    if let Some((v, e)) = sl.get(&k) {
+        held = true;
+        g.put(key, v, ms(e))?;
+    }
+    if let Some((v, e)) = ll.get(&k) {
+        held = true;
+        g.put_list(key, v, ms(e))?;
+    }
+    if let Some((v, e)) = zl.get(&k) {
+        held = true;
+        g.put_zset(key, v, ms(e))?;
+    }
+    if let Some((v, e)) = hl.get(&k) {
+        held = true;
+        g.put_hash(key, v, ms(e))?;
+    }
+    if held {
+        Ok(())
+    } else {
+        g.del(key)
+    }
+}
+
+/// Journal the effect of a command that succeeded, while the table locks are still held, so the journal's order is
+/// the mutation's order. A failure to write turns the reply into an error: an acknowledged write that is not
+/// durable is the one thing this must not do.
+fn journal_effect(
+    state: &RespState, cmd: &str, args: &[Vec<u8>], sl: &RowTable, ll: &ListTable, zl: &ZSetTable, hl: &HashTable,
+) -> Option<Reply> {
     let j = state.journal.as_ref()?;
     let key_at = |i: usize| args.get(i).and_then(|b| std::str::from_utf8(b).ok()).map(str::to_string);
     let keys: Vec<String> = match cmd {
-        "SET" | "GETDEL" | "INCR" | "INCRBY" | "DECR" | "DECRBY" | "EXPIRE" | "PEXPIRE" => key_at(1).into_iter().collect(),
+        c if MUTATES_KEY_1.contains(&c) => key_at(1).into_iter().collect(),
         "DEL" => (1..args.len()).filter_map(key_at).collect(),
         "FLUSHALL" | "FLUSHDB" => {
             let mut g = j.lock().unwrap_or_else(|e| e.into_inner());
@@ -100,11 +171,7 @@ fn journal_effect(state: &RespState, cmd: &str, args: &[Vec<u8>], sl: &RowTable)
     };
     let mut g = j.lock().unwrap_or_else(|e| e.into_inner());
     for key in keys {
-        let r = match sl.get(&key) {
-            Some((val, exp)) => g.put(&key, val, exp.map(crate::resp_durable::abs_ms)),
-            None => g.del(&key),
-        };
-        if let Err(e) = r {
+        if let Err(e) = journal_key(&mut g, &key, sl, ll, zl, hl) {
             return Some(Reply::Error(format!("ERR durable write failed: {e}")));
         }
     }
@@ -511,19 +578,21 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             };
             let Some((items, exp)) = ll.get(&key) else { return Reply::Integer(0); };
             if exp.map(|e| e <= Instant::now()).unwrap_or(false) { ll.remove(&key); return Reply::Integer(0); }
+            let exp = *exp;
             let mut items = items.clone();
+            // Redis: count > 0 removes that many from the head, count < 0 from the tail, 0 removes every match.
+            let limit = if count == 0 { i64::MAX } else { count.abs() };
+            let mut removed = 0i64;
             if count >= 0 {
-                let mut removed = 0i64;
-                items.retain(|v| { if removed < count && v == element { removed += 1; false } else { true } });
-                Reply::Integer(removed)
+                items.retain(|v| { if removed < limit && v == element { removed += 1; false } else { true } });
             } else {
-                let c = (-count) as usize;
-                let mut removed = 0i64;
                 items.reverse();
-                items.retain(|v| { if removed < c as i64 && v == element { removed += 1; false } else { true } });
+                items.retain(|v| { if removed < limit && v == element { removed += 1; false } else { true } });
                 items.reverse();
-                Reply::Integer(removed)
             }
+            // The shortened list was computed on a copy and never stored, so LREM reported removals it did not make.
+            ll.insert_with(key, (items, exp), |new, _old| new);
+            Reply::Integer(removed)
         }
         "LTRIM" => {
             let (Some(key), Some(start), Some(stop)) = (
@@ -800,7 +869,7 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
     };
     // A command that failed (an early `return` above) changed nothing and is not journaled.
     if !matches!(reply, Reply::Error(_)) {
-        if let Some(failure) = journal_effect(state, &cmd, &args, &sl) {
+        if let Some(failure) = journal_effect(state, &cmd, &args, &sl, &ll, &zl, &hl) {
             return failure;
         }
     }
@@ -874,7 +943,28 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<RespState>) {
                                 };
                                 if let Some((mut items, exp)) = entry {
                                     if is_right { items.pop(); } else { items.remove(0); }
-                                    state.lists.lock().await.insert_with(key.clone(), (items, exp), |new, _old| new);
+                                    // This pop mutates a list outside `dispatch`, so it journals itself, under the
+                                    // list lock. A journal failure is the client's error, and the element is not
+                                    // handed out (it stays in the durable list), so a failed write never loses one.
+                                    let failure: Option<String> = {
+                                        let mut stored = state.lists.lock().await;
+                                        stored.insert_with(key.clone(), (items, exp), |new, _old| new);
+                                        state.journal.as_ref().and_then(|j| {
+                                            let mut g = j.lock().unwrap_or_else(|e| e.into_inner());
+                                            match stored.get(&key) {
+                                                Some((v, e)) => g.put_list(&key, v, e.map(crate::resp_durable::abs_ms)),
+                                                None => g.del(&key),
+                                            }
+                                            .err()
+                                            .map(|e| format!("ERR durable write failed: {e}"))
+                                        })
+                                    };
+                                    if let Some(msg) = failure {
+                                        let mut buf = Vec::new();
+                                        encode(&Reply::Error(msg), &mut buf);
+                                        let _ = stream.write_all(&buf).await;
+                                        break;
+                                    }
                                 }
                                 let reply = Reply::Array(vec![
                                     Reply::Bulk(Some(key.into_bytes())),
@@ -1252,6 +1342,121 @@ mod tests {
         let secs: i64 = ttl.trim_start_matches(':').trim().parse().unwrap();
         assert!((590..=600).contains(&secs), "EXPIRE on an existing key is journaled too: {ttl}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// LREM used to compute the shortened list on a copy and never store it, and treated count 0 as "remove none".
+    #[tokio::test]
+    async fn lrem_removes_for_real_by_the_redis_count_rules() {
+        let addr = spawn_server().await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        send(&mut c, &["RPUSH", "l", "x", "a", "x", "b", "x"]).await;
+        assert_eq!(send(&mut c, &["LREM", "l", "1", "x"]).await, b":1\r\n", "from the head");
+        assert_eq!(send(&mut c, &["LRANGE", "l", "0", "-1"]).await, b"*4\r\n$1\r\na\r\n$1\r\nx\r\n$1\r\nb\r\n$1\r\nx\r\n");
+        assert_eq!(send(&mut c, &["LREM", "l", "-1", "x"]).await, b":1\r\n", "from the tail");
+        assert_eq!(send(&mut c, &["LRANGE", "l", "0", "-1"]).await, b"*3\r\n$1\r\na\r\n$1\r\nx\r\n$1\r\nb\r\n");
+        assert_eq!(send(&mut c, &["LREM", "l", "0", "x"]).await, b":1\r\n", "0 removes every match");
+        assert_eq!(send(&mut c, &["LRANGE", "l", "0", "-1"]).await, b"*2\r\n$1\r\na\r\n$1\r\nb\r\n");
+    }
+
+    /// Writes on every face, ending with a blocking pop (which mutates outside `dispatch`).
+    async fn write_all_faces_then_crash(state: RespState) {
+        let addr = spawn_server_over(std::sync::Arc::new(state)).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["RPUSH", "q", "a", "b", "c"]).await, b":3\r\n");
+        assert_eq!(send(&mut c, &["LPUSH", "q", "z"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["LREM", "q", "0", "b"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["BLPOP", "q", "1"]).await, b"*2\r\n$1\r\nq\r\n$1\r\nz\r\n");
+        assert_eq!(send(&mut c, &["RPUSH", "t", "1", "2", "3", "4"]).await, b":4\r\n");
+        send(&mut c, &["LTRIM", "t", "1", "2"]).await;
+        assert_eq!(send(&mut c, &["ZADD", "z", "1", "a", "2", "b", "3", "c"]).await, b":3\r\n");
+        assert_eq!(send(&mut c, &["ZREM", "z", "a"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["ZREMRANGEBYSCORE", "z", "3", "3"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["HSET", "h", "f1", "v1"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["HSET", "h", "f2", "v2"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["HDEL", "h", "f2"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["HINCRBY", "h", "n", "5"]).await, b":5\r\n");
+        assert_eq!(send(&mut c, &["RPUSH", "gone", "x"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["DEL", "gone"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["RPUSH", "leased", "x"]).await, b":1\r\n");
+        assert_eq!(send(&mut c, &["EXPIRE", "leased", "600"]).await, b":1\r\n");
+    }
+
+    async fn read_all_faces(state: RespState) -> Vec<Vec<u8>> {
+        let addr = spawn_server_over(std::sync::Arc::new(state)).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        let mut out = Vec::new();
+        for cmd in [
+            &["LRANGE", "q", "0", "-1"][..],
+            &["LRANGE", "t", "0", "-1"],
+            &["ZRANGE", "z", "0", "-1"],
+            &["ZCARD", "z"],
+            &["HGET", "h", "f1"],
+            &["HGET", "h", "f2"],
+            &["HGET", "h", "n"],
+            &["LLEN", "gone"],
+        ] {
+            out.push(send(&mut c, cmd).await);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn restart_survives_lists_sorted_sets_and_hashes() {
+        let dir = data_dir("faces");
+        write_all_faces_then_crash(open_durable(&dir).unwrap()).await;
+        let got = read_all_faces(open_durable(&dir).unwrap()).await;
+        assert_eq!(got[0], b"*2\r\n$1\r\na\r\n$1\r\nc\r\n", "push, remove and the blocking pop all applied");
+        assert_eq!(got[1], b"*2\r\n$1\r\n2\r\n$1\r\n3\r\n", "LTRIM applied");
+        assert_eq!(got[2], b"*1\r\n$1\r\nb\r\n", "ZREM and ZREMRANGEBYSCORE applied");
+        assert_eq!(got[3], b":1\r\n");
+        assert_eq!(got[4], b"$2\r\nv1\r\n");
+        assert_eq!(got[5], b"$-1\r\n", "a deleted hash field stays deleted");
+        assert_eq!(got[6], b"$1\r\n5\r\n");
+        assert_eq!(got[7], b":0\r\n", "DEL removes a list key too");
+        // The expiry set on a list is a deadline that carried over.
+        let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        let ttl = String::from_utf8(send(&mut c, &["TTL", "leased"]).await).unwrap();
+        let secs: i64 = ttl.trim_start_matches(':').trim().parse().unwrap();
+        assert!((590..=600).contains(&secs), "{ttl}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The control for the test above: the same writes against the RAM-only state leave nothing.
+    #[tokio::test]
+    async fn control_lists_sorted_sets_and_hashes_are_gone_from_a_ram_only_state() {
+        write_all_faces_then_crash(new_ephemeral_state()).await;
+        let got = read_all_faces(new_ephemeral_state()).await;
+        assert_eq!(got[0], b"*0\r\n");
+        assert_eq!(got[3], b":0\r\n");
+        assert_eq!(got[4], b"$-1\r\n");
+    }
+
+    /// Every command `dispatch` handles is classified: journaled, handled by name in `journal_effect`, or
+    /// read-only. A command added to the match without being placed fails here, instead of being silently RAM-only.
+    #[test]
+    fn every_dispatched_command_is_journaled_or_declared_read_only() {
+        let src = include_str!("resp.rs");
+        let from = src.find("let reply = match cmd.as_str() {").expect("dispatch match");
+        let to = src[from..].find("_ => Reply::Error(format!(\"ERR unknown command").expect("dispatch end") + from;
+        let mut arms = Vec::new();
+        for line in src[from..to].lines() {
+            let Some(head) = line.strip_prefix("        \"") else { continue };
+            let Some((names, _)) = head.split_once(" =>") else { continue };
+            for n in names.split(" | ") {
+                arms.push(n.trim_matches('"').to_string());
+            }
+        }
+        assert!(arms.len() > 40, "the scan found too few commands: {arms:?}");
+        for a in &arms {
+            let known = MUTATES_KEY_1.contains(&a.as_str())
+                || ["DEL", "FLUSHALL", "FLUSHDB"].contains(&a.as_str())
+                || READ_ONLY.contains(&a.as_str());
+            assert!(known, "{a} is dispatched but is neither journaled nor declared read-only");
+        }
+        for m in MUTATES_KEY_1.iter().chain(READ_ONLY) {
+            assert!(arms.iter().any(|a| a == m), "{m} is listed but dispatch has no such command");
+        }
     }
 
     #[tokio::test]

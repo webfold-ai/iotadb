@@ -127,7 +127,7 @@ async fn main() {
     // examples sangdb_server.rs documents still work unmodified.
     let http_state = sangdb::http::demo_state();
     // Row face (RESP2).
-    // Durable by default: the string face is journaled in SANGDB_DATA_DIR and replayed on start. A store that
+    // Durable by default: the RESP face (strings, lists, sorted sets, hashes) is journaled in SANGDB_DATA_DIR and replayed on start. A store that
     // quietly starts empty is the failure this guards against, so with no directory the server refuses to start
     // unless SANGDB_EPHEMERAL=1 says RAM-only is what is wanted (tests only).
     let resp_state = Arc::new(match std::env::var("SANGDB_DATA_DIR").ok().filter(|d| !d.trim().is_empty()) {
