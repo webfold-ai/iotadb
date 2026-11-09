@@ -1,0 +1,4 @@
+S	sess:fcddde439dabe0039efabca674bcbcf8da0dad5411f5892f2c72c35ca0795c57:tenant	t
+S	sess:fcddde439dabe0039efabca674bcbcf8da0dad5411f5892f2c72c35ca0795c57:exp	1000
+S	sess:fcddde439dabe0039efabca674bcbcf8da0dad5411f5892f2c72c35ca0795c57:user	alice
+S	code:c	t|alice|||||1000

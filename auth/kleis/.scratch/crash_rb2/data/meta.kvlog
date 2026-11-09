@@ -1,0 +1,9 @@
+S	id	37a53a08d79e9069b92cc8c1823f9734
+S	intent	1	rel+	743a7265766f6b6564236163746f72	6130
+S	ev:00000000000000000001	784f7a16237611a9daf40c8b0c59049af35bc91e6584a531aee0a56e046bb7f7	keys:217,rel:0,rl:0,sec:0,lease:0,accounts:181,sessions:245	0	monotone_tuple_written	tenant=t revoked#actor @ a0
+S	applied	1	keys:217,rel:21,rl:0,sec:0,lease:0,accounts:181,sessions:245
+D	intent
+S	pending_invalidate	1
+S	rolled_back_from:00000000000000000004	3|1|abdc3b04b24866b7c1b9a96fb2a4584263548bfc7f28281f755b7ad21807f789
+S	ev:00000000000000000004	2320ac23f93bca4eb90e7a346d22f80eb66eae47558e6489562f62a12935ffcb	keys:217,rel:21,rl:0,sec:0,lease:0,accounts:181,sessions:245	1	rolled_back_from	anchor_epoch=3 store_epoch=1 anchor_digest=abdc3b04b24866b7c1b9a96fb2a4584263548bfc7f28281f755b7ad21807f789
+S	pending_invalidate	0

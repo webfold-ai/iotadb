@@ -1,0 +1,5 @@
+S	id	07186e5579bbd02281ec3928c7721350
+S	intent	1	rel-	743a646f633a3123766965776572	757365723a616c696365
+S	ev:00000000000000000001	927fe9a134cd1649bf35878b819448336ac1a405a6cc5b74cab3bc1c87a81673	keys:217,rel:28,rl:0,sec:0,lease:0,accounts:181,sessions:271	0	tuple_deleted	tenant=t doc:1#viewer @ user:alice
+S	applied	1	keys:217,rel:45,rl:0,sec:0,lease:0,accounts:181,sessions:271
+D	intent

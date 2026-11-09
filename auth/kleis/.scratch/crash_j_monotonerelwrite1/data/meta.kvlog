@@ -1,0 +1,5 @@
+S	id	de10b2da1db0fd3585fb5fb1678a8a37
+S	intent	1	rel+	743a7265766f6b6564236163746f72	6139
+S	ev:00000000000000000001	dd6a8c92540b6e6dc3aadf8c37b953fff67e26c832c5e0b0dc4d98e69cb38905	keys:217,rel:28,rl:0,sec:0,lease:0,accounts:181,sessions:271	0	monotone_tuple_written	tenant=t revoked#actor @ a9
+S	applied	1	keys:217,rel:49,rl:0,sec:0,lease:0,accounts:181,sessions:271
+D	intent

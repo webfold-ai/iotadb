@@ -7,6 +7,21 @@ Sangdb — the canonical sangorm/data store engine, extracted from bedrock. Webf
 sangdb is part of the Webfold substrate — a Rust-native stack extracted from
 the Webfold fold monorepo and now published as a stand-alone crate.
 
+## One repo, one workspace
+
+This repository is the single home of the engine, its wire/server modules, the journal and the application binary
+(owner decision 2026-10-06). Each file exists once.
+
+| Member | What |
+|---|---|
+| `.` (`sangdb`) | the engine (five faces) plus `http`, `http_stack`, `s3`, `meili`, `crud`, `masq`, `geo_embed`, `resp` and `resp_durable` (formerly the separate `sangdb-core` repo) |
+| `sangdb-log/` | CRC-framed, fsync'd append-only log; the RESP journal is built on it |
+| `sangdb-server/` | the application binary (HTTP + RESP2 + Postgres wire); refuses to start without `SANGDB_DATA_DIR` (`SANGDB_EPHEMERAL=1` opts in to RAM-only) |
+| `auth/kleis/` | the credential plane (root `kleis` crate; its `provider/` sub-workspace is not imported yet) |
+
+RAM-only state is named so at every call site: `resp::new_ephemeral_state()` and `resp::new_ephemeral_row_table()`. Use
+`resp::open_durable(dir)` for anything that must survive a restart.
+
 ## Build
 
 ```sh

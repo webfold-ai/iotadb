@@ -1,0 +1,12 @@
+S	acct:t:alice:salt	8386ee5c1691fdb0044e09dd76bb7ada
+S	acct:t:alice:email	
+S	acct:t:alice:name	
+S	acct:t:alice:hash	7c2ee96162ac4fba9df3396b64cfa31323d032496bcf23606bc0ff1a79890286
+S	gone:t:alice	pending:74:616c696365
+D	acct:t:alice:hash
+D	acct:t:alice:salt
+D	acct:t:alice:email
+D	acct:t:alice:name
+S	gone:t:alice	done
+S	gone:t:alice	pending:74:616c696365
+S	gone:t:alice	done

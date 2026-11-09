@@ -1,0 +1,8 @@
+S	t:key:e20ff887b5c3446ea118fb2c#perm	deploy
+S	t:key:bfeb808bf45c3700dd2844f5#perm	deploy
+S	t:key:c847735fb69f35b0eed90963#perm	deploy
+S	t:group:admins#member	user:alice
+S	t:group:admins#member	user:alice user:bob
+D	t:key:bfeb808bf45c3700dd2844f5#perm
+D	t:key:e20ff887b5c3446ea118fb2c#perm
+S	t:group:admins#member	user:bob

@@ -1,0 +1,6 @@
+S	acct:t:alice:salt	37b7d7ac0bcf14ab8d2a806d12e745ba
+S	acct:t:alice:email	
+S	acct:t:alice:name	
+S	acct:t:alice:hash	7b22d34b99f24a99e71f46ee09f12e16b94842fa7ea4c56433528464c0c507a8
+S	acct:t:alice:disabled	purge:74:616c696365
+S	acct:t:alice:disabled	1

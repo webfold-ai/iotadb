@@ -1,0 +1,10 @@
+S	sess:ffe6e3365eabf81fb83b4d3f357c9b37f4614a684956a2c1f35b5feaea6ce282:tenant	t
+S	sess:ffe6e3365eabf81fb83b4d3f357c9b37f4614a684956a2c1f35b5feaea6ce282:exp	100
+S	sess:ffe6e3365eabf81fb83b4d3f357c9b37f4614a684956a2c1f35b5feaea6ce282:user	alice
+S	atok:b1d6b91b67c2afa5e322988d9462638d354ddf8a1ef79dba987f815c22b4baee	t|alice|100
+S	code:c	t|alice|||||100
+D	atok:b1d6b91b67c2afa5e322988d9462638d354ddf8a1ef79dba987f815c22b4baee
+D	code:c
+D	sess:ffe6e3365eabf81fb83b4d3f357c9b37f4614a684956a2c1f35b5feaea6ce282:tenant
+D	sess:ffe6e3365eabf81fb83b4d3f357c9b37f4614a684956a2c1f35b5feaea6ce282:user
+D	sess:ffe6e3365eabf81fb83b4d3f357c9b37f4614a684956a2c1f35b5feaea6ce282:exp

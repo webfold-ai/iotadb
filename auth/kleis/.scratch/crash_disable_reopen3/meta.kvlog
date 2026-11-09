@@ -1,0 +1,7 @@
+S	id	6dd9fdb239f2ff53416ded0084a6dd48
+S	intent	1	ops	accounts	S:616363743a743a616c6963653a64697361626c6564:70757267653a37343a36313663363936333635
+S	ev:00000000000000000001	fbf2f9b322db6443035339353f25e8204cd7fa197ed6adb5f54b376431cb6339	keys:0,rel:0,rl:0,sec:0,lease:0,accounts:354,sessions:682	0	account_disabled	tenant=t user=alice 
+S	applied	1	keys:0,rel:0,rl:0,sec:0,lease:0,accounts:424,sessions:995
+D	intent
+S	ev:00000000000000000002	2a64d452aea98849f4f13d036ab22236c985f29f81970bf5f7567d496b5eb945	keys:0,rel:0,rl:0,sec:0,lease:0,accounts:424,sessions:995	0	account_enabled	tenant=t user=alice by=ops@x reason=drill
+S	applied	2	keys:0,rel:0,rl:0,sec:0,lease:0,accounts:448,sessions:995

@@ -1,0 +1,3 @@
+S	t1:doc:1#viewer	org:acme#member
+S	t1:org:acme#member	team:core#member
+S	t1:team:core#member	user:alice

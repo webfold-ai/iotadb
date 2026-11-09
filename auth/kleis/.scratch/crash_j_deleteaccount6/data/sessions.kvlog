@@ -1,0 +1,8 @@
+S	sess:742a62f900a68c5a4c876f0e043b9cbbf92c76e010cd079aafb335571cdf2cdd:tenant	t
+S	sess:742a62f900a68c5a4c876f0e043b9cbbf92c76e010cd079aafb335571cdf2cdd:exp	1000
+S	sess:742a62f900a68c5a4c876f0e043b9cbbf92c76e010cd079aafb335571cdf2cdd:user	alice
+S	code:c	t|alice|||||1000
+D	code:c
+D	sess:742a62f900a68c5a4c876f0e043b9cbbf92c76e010cd079aafb335571cdf2cdd:tenant
+D	sess:742a62f900a68c5a4c876f0e043b9cbbf92c76e010cd079aafb335571cdf2cdd:user
+D	sess:742a62f900a68c5a4c876f0e043b9cbbf92c76e010cd079aafb335571cdf2cdd:exp

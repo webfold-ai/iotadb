@@ -1,0 +1,5 @@
+S	id	c97e973cc656e1d7e3c5e046cfbeb3f0
+S	intent	1	ops	accounts	S:676f6e653a743a65763a696c:70656e64696e673a37343a36353736336136393663
+S	ev:00000000000000000001	d7aa777b4685a8a39e4127e255ef5de73b85f329ff99476e5cc25c3d827c71f5	keys:0,rel:0,rl:0,sec:0,lease:0,accounts:88,sessions:0	0	account_deleted	tenant=t user=ev:il legacy-identifier by=ops@x reason=drill
+S	applied	1	keys:0,rel:0,rl:0,sec:0,lease:0,accounts:185,sessions:0
+D	intent

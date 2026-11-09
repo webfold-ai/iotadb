@@ -1,0 +1,11 @@
+S	acct:t:alice:salt	292789fbd53f0bd12c589f72abaae95d
+S	acct:t:alice:email	
+S	acct:t:alice:name	
+S	acct:t:alice:hash	8f57476198aff290e5b484656d9e730b3df2454d8913275b652631f5c7f3ba83
+S	acct:t:bob:salt	d4d224d8d7ee6c88a8840932489c704b
+S	acct:t:bob:email	
+S	acct:t:bob:name	
+S	acct:t:bob:hash	706248a2e006990e78fee3fca30be8fe0f24a369d322d5e11f86d5748ec4e038
+S	acct:t:alice:disabled	purge:74:616c696365
+S	acct:t:alice:disabled	1
+D	acct:t:alice:disabled

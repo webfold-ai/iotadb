@@ -1,0 +1,4 @@
+S	sess:751978af647088dd34bf118c9a3c1b964f03f1f8dcbda90aba2633e4a9ac5913:tenant	t
+S	sess:751978af647088dd34bf118c9a3c1b964f03f1f8dcbda90aba2633e4a9ac5913:exp	1000
+S	sess:751978af647088dd34bf118c9a3c1b964f03f1f8dcbda90aba2633e4a9ac5913:user	alice
+S	code:c	t|alice|||||1000

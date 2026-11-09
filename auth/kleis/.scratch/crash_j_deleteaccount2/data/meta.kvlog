@@ -1,0 +1,5 @@
+S	id	5765df32eb9eb311081582795627e95e
+S	intent	1	ops	accounts	S:676f6e653a743a616c696365:70656e64696e673a37343a36313663363936333635
+S	ev:00000000000000000001	49be5842e456f6a7fadd2051991d19fb35756cbfbac7086f6809618aef7b786f	keys:217,rel:28,rl:0,sec:0,lease:0,accounts:181,sessions:271	0	account_deleted	tenant=t user=alice 
+S	applied	1	keys:389,rel:83,rl:0,sec:0,lease:0,accounts:319,sessions:512
+D	intent

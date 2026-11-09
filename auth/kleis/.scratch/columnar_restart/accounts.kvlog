@@ -1,0 +1,8 @@
+S	acct:acme:alice:salt	6acb0999c3345f58c1ca4af51f7c4831
+S	acct:acme:alice:email	a@x
+S	acct:acme:alice:name	A
+S	acct:acme:alice:hash	5606220bb35d5398730c26596bb2de3e86d79fce80b56e91bf3aab4b3ced139b
+S	acct:globex:carol:salt	c521d8443e611860f883dd892afdfc31
+S	acct:globex:carol:email	c@x
+S	acct:globex:carol:name	C
+S	acct:globex:carol:hash	122b238ed50aaa8221efb68f86428e6b9d7483365384a7b6810983e7001e6dfb

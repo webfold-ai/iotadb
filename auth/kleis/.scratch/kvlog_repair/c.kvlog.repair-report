@@ -1,0 +1,7 @@
+kleis-repair-report v1
+log: /home/user/orca/workspaces/webfold-ai/sangdb-merge/auth/kleis/.scratch/kvlog_repair/c.kvlog
+truncated_at_offset: 12
+dropped_bytes: 17
+dropped_sha256: afa74cfc7b1356c921729a5c3dc983a7bffd12e1abcea30063d4b0dc44dbe834
+reason: torn final record (no terminating newline)
+---

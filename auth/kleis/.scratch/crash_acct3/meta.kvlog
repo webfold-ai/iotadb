@@ -1,0 +1,9 @@
+S	id	7e89e6e391ee27bae1abc7a3e5908271
+S	intent	1	ops	accounts	S:676f6e653a743a616c696365:70656e64696e673a37343a36313663363936333635
+S	ev:00000000000000000001	5c1bca49b28353af75284d209081fe67dd2312745ee640ee9b38ae4dc34782e8	keys:650,rel:214,rl:0,sec:0,lease:0,accounts:354,sessions:353	0	account_deleted	tenant=t user=alice 
+S	applied	1	keys:994,rel:323,rl:0,sec:0,lease:0,accounts:492,sessions:666
+D	intent
+S	intent	2	ops	accounts	S:676f6e653a743a616c696365:70656e64696e673a37343a36313663363936333635
+S	ev:00000000000000000002	6a14629546fab9f38957a4edd2e1288920639feacbff5a3edef6b4c4550285e2	keys:994,rel:323,rl:0,sec:0,lease:0,accounts:492,sessions:666	0	account_deleted	tenant=t user=alice 
+S	applied	2	keys:994,rel:323,rl:0,sec:0,lease:0,accounts:549,sessions:666
+D	intent
