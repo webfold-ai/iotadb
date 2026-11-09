@@ -396,7 +396,7 @@ mod tests {
         ] {
             assert!(
                 store
-                    .get_row::<bedrock::ontology::ObjectType>("object_type", id)
+                    .get_row::<crate::ontology::ObjectType>("object_type", id)
                     .is_some(),
                 "{id} did not land"
             );
