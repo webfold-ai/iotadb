@@ -603,6 +603,15 @@ pub mod core {
         }
     }
 
+    // The kleis kvlog refuses a torn final record on `open` and repairs it only through `open_repairing` (which writes
+    // `<log>.repair-report` first). The room store and journal always dropped a partial last line left by a crash, so
+    // they use the repairing open; corruption anywhere before the tail is still refused.
+    /// A kvlog failure keeps its typed text (file, offset, kind) as the source of the io error: the kleis kvlog
+    /// returns `KvlogError`, and `RoomError::Io` is what every caller of the room store already matches on.
+    fn kv_err(e: kleis::kvlog::KvlogError) -> RoomError {
+        RoomError::Io(io::Error::other(e))
+    }
+
     /// The room store — one directory of room files under the data root.
     pub struct RoomStore {
         data_dir: PathBuf,
@@ -669,7 +678,7 @@ pub mod core {
             if !dir.exists() {
                 return Err(RoomError::NotFound(id.to_string()));
             }
-            let kv = Kvlog::open(&dir, "room").map_err(RoomError::Io)?;
+            let kv = Kvlog::open_repairing(&dir, "room").map(|(kv, _report)| kv).map_err(kv_err)?;
             match kv.get("head") {
                 Some(json) => parse_surface(Surface::Json, json)
                     .map_err(json_err)
@@ -733,7 +742,7 @@ pub mod core {
                 parent_id: room.parent_id.clone(),
                 stats: room.stats,
             };
-            let mut head_kv = Kvlog::open(&dir, "room").map_err(RoomError::Io)?;
+            let mut head_kv = Kvlog::open_repairing(&dir, "room").map(|(kv, _report)| kv).map_err(kv_err)?;
             head_kv
                 .set("head", &render_surface(&head.to_term(), Surface::Json))
                 .map_err(RoomError::Io)?;
@@ -1616,7 +1625,7 @@ pub mod core {
     }
 
     fn load_table<V: AsTerm>(dir: &Path, coll: &str) -> Result<Vec<V>, RoomError> {
-        let kv = Kvlog::open(dir, coll).map_err(RoomError::Io)?;
+        let kv = Kvlog::open_repairing(dir, coll).map(|(kv, _report)| kv).map_err(kv_err)?;
         kv.keys()
             .filter_map(|k| kv.get(k))
             .map(|json| {
@@ -1632,7 +1641,7 @@ pub mod core {
         coll: &str,
         current: impl Iterator<Item = (String, &'a V)>,
     ) -> Result<(), RoomError> {
-        let mut kv = Kvlog::open(dir, coll).map_err(RoomError::Io)?;
+        let mut kv = Kvlog::open_repairing(dir, coll).map(|(kv, _report)| kv).map_err(kv_err)?;
         let existing: Vec<String> = kv.keys().cloned().collect();
         let current: Vec<(String, String)> = current
             .map(|(k, v)| (k, render_surface(&v.to_term(), Surface::Json)))

@@ -168,7 +168,8 @@ impl KvlogJournal {
     pub fn open(dir: &Path, coll: &str) -> Result<Self, String> {
         fs::create_dir_all(dir)
             .map_err(|e| format!("cannot create store dir {}: {e}", dir.display()))?;
-        let aof = Kvlog::open(dir, coll)
+        let aof = Kvlog::open_repairing(dir, coll)
+            .map(|(kv, _report)| kv)
             .map_err(|e| format!("cannot open journal {}/{}.kvlog: {e}", dir.display(), coll))?;
         let mut j = KvlogJournal {
             dir: dir.to_path_buf(),

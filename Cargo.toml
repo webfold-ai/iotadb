@@ -54,5 +54,5 @@ tokio = { version = "1", features = ["test-util"] }
 object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
 [workspace]
-members = [".", "sangdb-log", "sangdb-server", "auth/kleis"]
+members = [".", "sangdb-log", "sangdb-server", "auth/kleis", "memoryfold"]
 resolver = "2"
