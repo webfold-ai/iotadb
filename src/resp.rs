@@ -48,10 +48,11 @@ pub struct RespState {
     pub journal: Option<Arc<std::sync::Mutex<crate::resp_durable::RowJournal>>>,
 }
 
-/// A RAM-only state: everything is gone when the process ends. Use [`open_durable`] for anything that is
-/// supposed to be kept; this exists for tests and for an explicit, loudly named ephemeral mode.
+/// A RAM-ONLY state: every key is gone when the process ends, a `kill -9` included. Named `ephemeral` on purpose
+/// (it was `new_state`): nothing that holds state anyone needs afterwards may use it. Use [`open_durable`] for
+/// that; this exists for tests and for the server's explicit `SANGDB_EPHEMERAL=1` mode.
 #[must_use]
-pub fn new_state() -> RespState {
+pub fn new_ephemeral_state() -> RespState {
     RespState {
         strings: Arc::new(Mutex::new(Table::new())),
         lists: Arc::new(Mutex::new(Table::new())),
@@ -76,7 +77,7 @@ pub fn open_durable(dir: &std::path::Path) -> io::Result<RespState> {
         }
         table.insert_with(key, (val, expiry), |new, _old| new);
     }
-    let mut st = new_state();
+    let mut st = new_ephemeral_state();
     st.strings = Arc::new(Mutex::new(table));
     st.journal = Some(Arc::new(std::sync::Mutex::new(journal)));
     Ok(st)
@@ -110,10 +111,11 @@ fn journal_effect(state: &RespState, cmd: &str, args: &[Vec<u8>], sl: &RowTable)
     None
 }
 
-/// Convenience: an isolated strings-only table for embedders (e.g. `WalletStore`) that pre-date
-/// the full `RespState` and only need the row face.
+/// An isolated RAM-ONLY strings table for embedders (e.g. `WalletStore`) that pre-date the full `RespState`
+/// and only need the row face. Nothing here is journaled: it is lost on exit (renamed from `new_row_table` so
+/// that RAM-only is visible at every call site).
 #[must_use]
-pub fn new_row_table() -> SharedRow {
+pub fn new_ephemeral_row_table() -> SharedRow {
     Arc::new(Mutex::new(Table::new()))
 }
 
@@ -1146,7 +1148,7 @@ mod tests {
     async fn spawn_server() -> std::net::SocketAddr {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let state = std::sync::Arc::new(new_state());
+        let state = std::sync::Arc::new(new_ephemeral_state());
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -1222,8 +1224,8 @@ mod tests {
     /// "restart survives" test above is not testing durability.
     #[tokio::test]
     async fn control_the_ram_only_state_loses_every_write_on_restart() {
-        write_then_crash(new_state()).await;
-        let got = read_back(new_state()).await;
+        write_then_crash(new_ephemeral_state()).await;
+        let got = read_back(new_ephemeral_state()).await;
         assert!(got.iter().all(|(_, v)| v == b"$-1\r\n"), "{got:?}");
     }
 
