@@ -1,5 +1,0 @@
-S	t:revoked#actor	user:alice
-S	t:user:alice#suspended	user:alice
-S	t:group:x#revoked	user:alice
-S	t:suspended:acct#member	user:alice
-D	t:revoked#actor

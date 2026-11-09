@@ -1,4 +1,0 @@
-S	acme:deployment:dep-1#write	user:alice
-S	acme:deployment:dep-2#write	tenant:acme#write
-S	acme:tenant:acme#write	user:carol
-D	acme:deployment:dep-1#write

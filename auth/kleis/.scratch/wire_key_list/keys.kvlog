@@ -1,4 +1,0 @@
-S	id:acme:47ec0038e96678b4e532612e	8cd4921fa8530fc9811ade2a387723ff76d6d9b564aeacfc58533792dbcfdf79
-S	h:8cd4921fa8530fc9811ade2a387723ff76d6d9b564aeacfc58533792dbcfdf79	47ec0038e96678b4e532612e|acme|tenant-acme|user-1|ci|100|160|0|hosting.deployments:read|100|10|60|
-S	id:acme:6948ca6d6ad7a75ebad6a25e	36e135ac09ea368eaaec0c6fca6782abcca29fc7ce477e284174ce6e1eb0985b
-S	h:36e135ac09ea368eaaec0c6fca6782abcca29fc7ce477e284174ce6e1eb0985b	6948ca6d6ad7a75ebad6a25e|acme|tenant-other|tenant-other|ci|101||0|||||

@@ -1,5 +1,0 @@
-S	sess:e88f047c4d89c54266a1be6e9a399e3564cc7dbf0c883e5040fafbe14a3d09ff:tenant	t
-S	sess:e88f047c4d89c54266a1be6e9a399e3564cc7dbf0c883e5040fafbe14a3d09ff:exp	1000
-S	sess:e88f047c4d89c54266a1be6e9a399e3564cc7dbf0c883e5040fafbe14a3d09ff:user	alice
-S	code:c	t|alice|||||1000
-D	code:c

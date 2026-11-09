@@ -1,9 +1,0 @@
-S	id	ba6d0f417f5da030b0857a98776f5adf
-S	intent	1	rel+	743a7265766f6b6564236163746f72	6130
-S	ev:00000000000000000001	e827e080dfe4a757a5afc6ee4f1de80d4fc367c08cbc473fa99bb6b407bbe5a9	keys:217,rel:0,rl:0,sec:0,lease:0,accounts:181,sessions:245	0	monotone_tuple_written	tenant=t revoked#actor @ a0
-S	applied	1	keys:217,rel:21,rl:0,sec:0,lease:0,accounts:181,sessions:245
-D	intent
-S	pending_invalidate	1
-S	rolled_back_from:00000000000000000004	3|1|8f3f39b7bc3983c100f34a234ce17caeef1184a99fedf21ef7b1c51793f1ecd7
-S	ev:00000000000000000004	a83be383c2dbdd6a1559e5c96c4f71352679e665057d4ac5d5db601eb02f485f	keys:217,rel:21,rl:0,sec:0,lease:0,accounts:181,sessions:245	1	rolled_back_from	anchor_epoch=3 store_epoch=1 anchor_digest=8f3f39b7bc3983c100f34a234ce17caeef1184a99fedf21ef7b1c51793f1ecd7
-S	pending_invalidate	0

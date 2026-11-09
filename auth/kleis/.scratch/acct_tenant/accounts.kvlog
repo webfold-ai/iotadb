@@ -1,8 +1,0 @@
-S	acct:tenant_a:alice:salt	548287635dd8508514824f9a7d4de2dc
-S	acct:tenant_a:alice:email	a@x.io
-S	acct:tenant_a:alice:name	Alice A
-S	acct:tenant_a:alice:hash	b8dff956a620220a9592c03d0f202631f16bf9f543d4f9e87a511a6cde56dcda
-S	acct:tenant_b:alice:salt	bd8394cae4ec0a7d76302d08a1b91f9a
-S	acct:tenant_b:alice:email	b@x.io
-S	acct:tenant_b:alice:name	Alice B
-S	acct:tenant_b:alice:hash	31c4da2537c73f2a72590977015bb18abf6996d100097b8ebb377d5f45f5f488

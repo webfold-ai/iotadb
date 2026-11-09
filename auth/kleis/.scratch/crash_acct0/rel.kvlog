@@ -1,8 +1,0 @@
-S	t:key:7cf21a3abfbe4a938dd19cf1#perm	deploy
-S	t:key:facaf56dd476753ea5916ea7#perm	deploy
-S	t:key:7861f0dccca47f62f045cf7b#perm	deploy
-S	t:group:admins#member	user:alice
-S	t:group:admins#member	user:alice user:bob
-D	t:key:7cf21a3abfbe4a938dd19cf1#perm
-D	t:key:facaf56dd476753ea5916ea7#perm
-S	t:group:admins#member	user:bob

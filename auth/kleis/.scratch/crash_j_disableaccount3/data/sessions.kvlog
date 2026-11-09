@@ -1,8 +1,0 @@
-S	sess:0ee29459fb5b0c1cd6a5eb17c33dedbb0134f9f2ba2613b7ef35ad552a2aff43:tenant	t
-S	sess:0ee29459fb5b0c1cd6a5eb17c33dedbb0134f9f2ba2613b7ef35ad552a2aff43:exp	1000
-S	sess:0ee29459fb5b0c1cd6a5eb17c33dedbb0134f9f2ba2613b7ef35ad552a2aff43:user	alice
-S	code:c	t|alice|||||1000
-D	code:c
-D	sess:0ee29459fb5b0c1cd6a5eb17c33dedbb0134f9f2ba2613b7ef35ad552a2aff43:tenant
-D	sess:0ee29459fb5b0c1cd6a5eb17c33dedbb0134f9f2ba2613b7ef35ad552a2aff43:user
-D	sess:0ee29459fb5b0c1cd6a5eb17c33dedbb0134f9f2ba2613b7ef35ad552a2aff43:exp
