@@ -1,4 +1,4 @@
-# cargo-deny configuration for webfold-coding-agent.
+# cargo-deny configuration for sangdb.
 #
 # Run with: cargo deny check
 #
@@ -20,6 +20,10 @@
 version = 2
 yanked = "deny"
 ignore = [
+    # quick-xml 0.38 via object_store 0.12 (dev-dependency of the S3 tests only; never in a shipped binary). The fix
+    # needs object_store 0.13; revisit when the S3 tests move.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
     # rsa Marvin-attack timing side-channel (sqlx-mysql transitive; no upstream fix).
     "RUSTSEC-2023-0071",
     # rustls-webpki reachable-panic in CRL parse (tonic/reqwest tls transitive).
@@ -67,27 +71,15 @@ ignore = true
 # telos, sangsec) is a path-dep stack, not a crates.io dep. Anything else
 # pulled from crates.io must have a justified reason.
 multiple-versions = "warn"
-wildcards = "deny"
+wildcards = "allow" # git dependencies are pinned by `rev` and carry no version requirement
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = [
-    "https://github.com/webfold-ai/*",
-    "https://gitlab.example.invalid/twn/webfold/*",
-    "https://github.com/sanguinehost/*",
-    "https://github.com/sang-codspeed/*",
-    "https://github.com/nautilus-modelfold/*",
-    "https://github.com/orhun/*",
-]
+allow-git = []
 
-# Local path-deps are the canonical Webfold substrate path; the [patch]
-# section of Cargo.toml maps all git-dep fetches to local paths. Block
-# crates-io fetches of substrate crates explicitly:
-unknown-git = "deny"
+# The Webfold substrate and the webfold-ai repos are git dependencies pinned by `rev`.
+[sources.allow-org]
+github = ["Webfold", "webfold-ai"]
 
-# caretakers routes Webfold's release-management through caretaker
-# (forge-neutral maintenance control plane); the Webfold forge
-# (`https://github.com/webfold-ai/*`) is the trusted source.
-allow-org = "Webfold"
