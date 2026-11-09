@@ -1152,9 +1152,9 @@ mod tests {
             .map(|(_, s)| *s)
             .unwrap();
         // d0 has |d|=4 (avgdl), so sat=1.0; idf(2)=ln(2); score ≈ 0.6931472
-        assert!(approx_eq(score_d0, 0.6931472), "d0 fox: got {score_d0}");
+        assert!(approx_eq(score_d0, std::f32::consts::LN_2), "d0 fox: got {score_d0}");
         // d3 has |d|=5, so sat = 2.2 / 2.425 = 0.9072; score ≈ 0.6289
-        let expected_d3 = 0.6931472_f32 * (2.2_f32 / 2.425_f32);
+        let expected_d3 = std::f32::consts::LN_2 * (2.2_f32 / 2.425_f32);
         assert!(
             approx_eq(score_d3, expected_d3),
             "d3 fox: got {score_d3}, want {expected_d3}"
