@@ -171,7 +171,7 @@ impl WorkflowExecution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::replay::WfStatus;
+    use crate::workflow::replay::WfStatus;
 
     /// Assert the engine invariant: the live state is exactly the replay of the produced history.
     fn check_invariant(e: &WorkflowExecution) {

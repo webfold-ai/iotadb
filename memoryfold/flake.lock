@@ -1,0 +1,456 @@
+{
+  "nodes": {
+    "advisory-db": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792563638,
+        "narHash": "sha256-yA69+sE0Y1VA2K4NPqSzCr88nQs3BYDHkrv+YMA8KgM=",
+        "ref": "refs/heads/main",
+        "rev": "4b587f00996ebe5c05a73eaef105ef241e876414",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/rustsec/advisory-db"
+      },
+      "original": {
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/rustsec/advisory-db"
+      }
+    },
+    "aim": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791610603,
+        "narHash": "sha256-eqAIJ+pEIqE4aOAl/bPQWUPbrfFAvw7vL6mn4m6FQic=",
+        "rev": "1ab27ad9bfe8b25d95beec8a11da32813e6a709f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/aim"
+      },
+      "original": {
+        "rev": "1ab27ad9bfe8b25d95beec8a11da32813e6a709f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/aim"
+      }
+    },
+    "apeiron": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792631491,
+        "narHash": "sha256-ABYuC2cGsd/4lrogqKsRc2u2RUyJps5toPVj4HfoKRk=",
+        "ref": "refs/heads/apeiron",
+        "rev": "255ca3018a0f06300153d905cb19b37ea548bb56",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/apeiron"
+      },
+      "original": {
+        "rev": "255ca3018a0f06300153d905cb19b37ea548bb56",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/apeiron"
+      }
+    },
+    "apeiron_2": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790522142,
+        "narHash": "sha256-G+JFSyUH51XTRxG7+U20AVOz/X+FAgEJDx975RgiRck=",
+        "ref": "master",
+        "rev": "a2b50938679888cba22e5174e8dce92dfb6414cc",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/apeiron.git"
+      },
+      "original": {
+        "rev": "a2b50938679888cba22e5174e8dce92dfb6414cc",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/apeiron.git"
+      }
+    },
+    "crane": {
+      "locked": {
+        "lastModified": 1787326676,
+        "narHash": "sha256-lWhBbBvC05/xwivKBBiM2YNizpmgqCgyOIzomvRuwxs=",
+        "ref": "refs/tags/v0.24.0",
+        "rev": "692f7e9ef2ece8125b466f66f2af532b3edaed0d",
+        "revCount": 891,
+        "type": "git",
+        "url": "https://github.com/ipetkov/crane"
+      },
+      "original": {
+        "ref": "refs/tags/v0.24.0",
+        "type": "git",
+        "url": "https://github.com/ipetkov/crane"
+      }
+    },
+    "guardfold": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790733074,
+        "narHash": "sha256-OZLQ+CUbQBOruqKSDnXyrxM8v9I47bG6a1nMyHyk4OM=",
+        "rev": "d9ef868bcc571c8518e918541c2edae41f48c71f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/guardfold"
+      },
+      "original": {
+        "rev": "d9ef868bcc571c8518e918541c2edae41f48c71f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/guardfold"
+      }
+    },
+    "hashtrinity": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792734336,
+        "narHash": "sha256-9BzTgVHQ5qEO4c3qYOkZD2RnmbWgfnp4aDApjBEUg28=",
+        "ref": "refs/heads/main",
+        "rev": "92a88636ab0e59ffe366ace07c019cd1f35a0bfa",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/hashtrinity"
+      },
+      "original": {
+        "rev": "92a88636ab0e59ffe366ace07c019cd1f35a0bfa",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/hashtrinity"
+      }
+    },
+    "hashtrinity_2": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792630065,
+        "narHash": "sha256-/eZoN+knpUp3UlBDSH821xuQweZJCGGft/yLcf9sWh4=",
+        "ref": "refs/heads/main",
+        "rev": "8de00eff38d3ffa5393190c2358a9e54dac5bc2f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/hashtrinity"
+      },
+      "original": {
+        "rev": "8de00eff38d3ffa5393190c2358a9e54dac5bc2f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/hashtrinity"
+      }
+    },
+    "kleis": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790739721,
+        "narHash": "sha256-3I760I6ogLzikHslcXcqA36cdu4NpoEttoI4KD9t/EI=",
+        "rev": "a696e1df11c1a600eb5c6d291a21ddfc0995585f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/kleis"
+      },
+      "original": {
+        "rev": "a696e1df11c1a600eb5c6d291a21ddfc0995585f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/kleis"
+      }
+    },
+    "modelfold": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790733071,
+        "narHash": "sha256-c6Rw/jcDvnOSJgYq3F5FNoHNI0E56U8YoR4bAW6YdnQ=",
+        "rev": "a546c524e0bd148d52cc50e319a33c974d756d90",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/modelfold"
+      },
+      "original": {
+        "rev": "a546c524e0bd148d52cc50e319a33c974d756d90",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/modelfold"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1792503283,
+        "narHash": "sha256-OtQ9jaQ9aXZDm61TqykPLZdXJa2NMykYG3d0tbT683U=",
+        "rev": "cd4ea8d57de16f4810bc5f14207bac45fbf19f67",
+        "type": "tarball",
+        "url": "https://releases.nixos.org/nixos/26.05/nixos-26.05.12297.cd4ea8d57de1/nixexprs.tar.xz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://channels.nixos.org/nixos-26.05/nixexprs.tar.xz"
+      }
+    },
+    "pii-svc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790733290,
+        "narHash": "sha256-BUa4SPPQqcCuMeClqovWPaOAGUwS+lrTg36oX9fh+xw=",
+        "rev": "834a647fbd5d7ebac9561b65872562a011ae8a9b",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/pii-svc"
+      },
+      "original": {
+        "rev": "834a647fbd5d7ebac9561b65872562a011ae8a9b",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/pii-svc"
+      }
+    },
+    "relayfold": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792734529,
+        "narHash": "sha256-F7UTI2X8Xdlt4k0e3sG3dd1AlSyWVaFFVnl2xWEMKhE=",
+        "ref": "refs/heads/main",
+        "rev": "84169b1a5720828eb0d4925fb840c1afd88f9df8",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/relayfold"
+      },
+      "original": {
+        "rev": "84169b1a5720828eb0d4925fb840c1afd88f9df8",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/relayfold"
+      }
+    },
+    "relayfold_2": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792630265,
+        "narHash": "sha256-P+G0eI7JCVu4m6ZfR6m2y5Eue6p5hMx+OXIGgCb8yOM=",
+        "ref": "refs/heads/main",
+        "rev": "2a79c5aa9f9988d6376ec2f135ccd143ae8473b1",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/relayfold"
+      },
+      "original": {
+        "rev": "2a79c5aa9f9988d6376ec2f135ccd143ae8473b1",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/relayfold"
+      }
+    },
+    "root": {
+      "inputs": {
+        "aim": "aim",
+        "apeiron": "apeiron",
+        "guardfold": "guardfold",
+        "hashtrinity": "hashtrinity",
+        "kleis": "kleis",
+        "modelfold": "modelfold",
+        "pii-svc": "pii-svc",
+        "relayfold": "relayfold",
+        "sangdb": "sangdb",
+        "sangsec": "sangsec",
+        "tas-nix": "tas-nix",
+        "transcode": "transcode",
+        "transport": "transport_2",
+        "verdict": "verdict"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "tas-nix",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1792567368,
+        "narHash": "sha256-mrM+zFDRO1pI85t2SEq5R739BIq7Nv5XkFtVZK9nkZM=",
+        "ref": "refs/heads/master",
+        "rev": "83dd732f2428827f35d997deae108a2ced5125f4",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/oxalica/rust-overlay"
+      },
+      "original": {
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/oxalica/rust-overlay"
+      }
+    },
+    "saga": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791986476,
+        "narHash": "sha256-5avCn42qy6V/ZxzppSd29O3/rDaQzZgMqeYa3vYZouQ=",
+        "ref": "refs/heads/main",
+        "rev": "42890a089030e47e0bee4ea497fec6740ce15173",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Tasmanian-Cloud/saga"
+      },
+      "original": {
+        "rev": "42890a089030e47e0bee4ea497fec6740ce15173",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Tasmanian-Cloud/saga"
+      }
+    },
+    "sangdb": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792735246,
+        "narHash": "sha256-GnTqeff3978wRiEhw5cqffxcofhxX/50jIorXDpQqSE=",
+        "ref": "refs/heads/main",
+        "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/sangdb"
+      },
+      "original": {
+        "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/sangdb"
+      }
+    },
+    "sangsec": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791333136,
+        "narHash": "sha256-oHxzPzNkuRepjAsTPZqNEOVSVMxkfbrUwavimzKQ9Rc=",
+        "rev": "d2bdcb87da36a8ae296d58b37e92303a320316d4",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/sangsec"
+      },
+      "original": {
+        "rev": "d2bdcb87da36a8ae296d58b37e92303a320316d4",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/sangsec"
+      }
+    },
+    "servelet": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792630251,
+        "narHash": "sha256-jE92eSZ05FE5N+9wWdoGGmgLOrfGyUEWVF0d8rGY02k=",
+        "ref": "refs/heads/main",
+        "rev": "cba6f1649736f653d12cfe7d9281578c3cf4e4b0",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/servelet"
+      },
+      "original": {
+        "rev": "cba6f1649736f653d12cfe7d9281578c3cf4e4b0",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/servelet"
+      }
+    },
+    "tas-nix": {
+      "inputs": {
+        "advisory-db": "advisory-db",
+        "apeiron": "apeiron_2",
+        "crane": "crane",
+        "hashtrinity": "hashtrinity_2",
+        "nixpkgs": "nixpkgs",
+        "relayfold": "relayfold_2",
+        "rust-overlay": "rust-overlay",
+        "saga": "saga",
+        "servelet": "servelet",
+        "transport": "transport"
+      },
+      "locked": {
+        "dir": "nix",
+        "lastModified": 1792714437,
+        "narHash": "sha256-nCe+C83bAuOD3KAes0hLXsgQBYhpu8u+y87k8cLzIqs=",
+        "rev": "b42be0f2381f77a09e6cc86bb42f6d398b2e7b7a",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Tasmanian-Cloud/hosting-runtime"
+      },
+      "original": {
+        "dir": "nix",
+        "rev": "b42be0f2381f77a09e6cc86bb42f6d398b2e7b7a",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Tasmanian-Cloud/hosting-runtime"
+      }
+    },
+    "transcode": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1789829410,
+        "narHash": "sha256-tozzY6Z+qnq4EhiKhqBBTw9JR3VjBrQ4+RYcGp5DWsQ=",
+        "rev": "f855e4217105863354f58c1d1c840685fff6e44b",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/transcode"
+      },
+      "original": {
+        "rev": "f855e4217105863354f58c1d1c840685fff6e44b",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/transcode"
+      }
+    },
+    "transport": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792672063,
+        "narHash": "sha256-2d7ZnNe6FqBzyOLTl4d+fKEVwuA1RhpUQoOTTfJ8LXk=",
+        "ref": "refs/heads/main",
+        "rev": "e88d3f468cfc798109cf2b2728d9a00940e5a6d0",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/transport"
+      },
+      "original": {
+        "rev": "e88d3f468cfc798109cf2b2728d9a00940e5a6d0",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/transport"
+      }
+    },
+    "transport_2": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792734688,
+        "narHash": "sha256-m6dSXcYJBYZ4pi5yQSHjQB/QzAi6uky6krtHSYDTJV0=",
+        "ref": "refs/heads/main",
+        "rev": "829b91fe7295559649842dcacd6a224b69ac6999",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/transport"
+      },
+      "original": {
+        "rev": "829b91fe7295559649842dcacd6a224b69ac6999",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/transport"
+      }
+    },
+    "verdict": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790403749,
+        "narHash": "sha256-MWQd/K0dkzIPSY5MdEXLf7DvjxrW6eJSWAPuqbaSGaA=",
+        "rev": "0317f35e171a791db3524d0d878ee484b280b9da",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/verdict"
+      },
+      "original": {
+        "rev": "0317f35e171a791db3524d0d878ee484b280b9da",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/verdict"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

@@ -34,7 +34,7 @@ pub enum CheckResult {
 pub type QueryResult = Vec<Vec<String>>;
 
 /// Dual-mode sangDB client: embedded (CLI) or remote (pg wire/REST)
-#[crate::async_trait]
+#[async_trait::async_trait]
 pub trait SangDbClient: Send + Sync {
     /// Check if subject has a relation on an object (SpiceDB/Zanzibar compatible).
     /// Uses sangDB's `rel check` which does transitive closure.
@@ -310,7 +310,7 @@ mod group_tests {
         format!("{ns}\u{1}{node}")
     }
 
-    #[crate::async_trait]
+    #[async_trait::async_trait]
     impl SangDbClient for TransitiveMockDb {
         async fn write(
             &self,
@@ -554,7 +554,7 @@ impl EmbeddedSangDb {
     }
 }
 
-#[crate::async_trait]
+#[async_trait::async_trait]
 impl SangDbClient for EmbeddedSangDb {
     async fn check(
         &self,
@@ -687,7 +687,7 @@ impl RemoteSangDb {
     }
 }
 
-#[crate::async_trait]
+#[async_trait::async_trait]
 impl SangDbClient for RemoteSangDb {
     async fn check(
         &self,
@@ -815,7 +815,7 @@ pub enum SangDbMode {
 
 struct NoopSangDb;
 
-#[crate::async_trait]
+#[async_trait::async_trait]
 impl SangDbClient for NoopSangDb {
     async fn check(&self, _: &str, _: &str, _: &str, _: &str) -> Result<CheckResult, SangDbError> {
         Ok(CheckResult::Denied)
@@ -862,14 +862,14 @@ pub struct WebResponse {
 /// Web protocol client — connects to sangDB over plain HTTP JSON.
 pub struct WebSangDb {
     base_url: String,
-    client: transport::http_client::Client,
+    client: crate::http_stack::Client,
 }
 
 impl WebSangDb {
     pub fn new(base_url: &str) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
-            client: transport::http_client::Client::new(),
+            client: crate::http_stack::Client::new(),
         }
     }
 
@@ -923,7 +923,7 @@ impl WebSangDb {
 // ── Manual JSON encoder/decoder (no serde) ─────────────────────────────
 
 fn encode_web_packet(p: &WebPacket) -> String {
-    use crate::json_escape;
+    use crate::http::json_escape;
     let mut out = String::from("{\"nodes\":{");
     let mut first = true;
     for (k, v) in p.nodes.iter() {

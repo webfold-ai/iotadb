@@ -142,16 +142,20 @@ pub mod shuffle;
 pub mod lsh;
 pub mod vector;
 pub mod matryoshka; // Matryoshka Representation Learning — variable-dim embeddings on the vector face
+pub mod mrl; // MRL truncation + quantised coarse store; `examples/mrl_bench.rs` already imports `sangdb::mrl`, but nothing declared it
 pub mod partition;
 pub mod resp;
 pub mod raw_sync;
 
-// `meili`/`s3` (and `crud`/`http` below) are NOT enabled here — see the Cargo.toml header for
-// why (they'd need bedrock's Router/Request/Response, and bedrock needs this crate's Lorelake/
-// Db/Model, so both directions together is a real cycle). They stay bedrock-local instead:
-// bedrock/src/sangdb/{meili,s3,crud,http}.rs, re-exporting the rest of this crate alongside them.
-// pub mod meili;
-// pub mod s3;
+// The wire/server modules below came from sangdb-core (one repo, one copy of each file): `http_stack` is the single
+// HTTP/ring-hash import surface (servelet + transport), `masq` the tracing/bytes shim, `meili`/`s3`/`crud`/`http` the
+// HTTP faces over the engine, `geo_embed` the geo index, `resp`/`resp_durable` the RESP2 row server + its journal.
+pub mod masq;
+pub mod http_stack;
+pub mod meili;
+pub mod s3;
+pub mod geo_embed;
+pub mod resp_durable;
 
 /// Landing a Prisma/Neon/Upstash/Vercel SaaS app on sangdb: the shared 95% of that migration
 /// (field-name reconciliation, scalar coercion, per-table parity accounting), so a new app
@@ -172,8 +176,9 @@ pub mod otlp;
 /// used by the ThingsBoard/SCADA edge for gateway publish + edge-broker subscribe.
 pub mod mqtt;
 
-// `crud` stays bedrock-local too — see the note above `meili`/`s3`.
-// pub mod crud;
+/// `crud` — `sangdb_crud_for_collection!` macro + the per-collection HTTP handler generator
+/// over a `SharedSqlDb`.
+pub mod crud;
 
 /// Durable workflow matching and replay, owned by the SangDB workflow
 /// workflow feature. The event log is persisted through this module's KV face.
@@ -1271,29 +1276,9 @@ mod versioned_tests {
 // Consolidated in-crate per Lucas's directive -- "sangdb keeps the faces, bedrock keeps the wire"
 // is now literally one crate, not a path dependency between two.)
 
-// The real wire: bedrock's `Router` over the column/fold face — stays bedrock-local, see the
-// note above `meili`/`s3`. Literally retracing history twice over now: the doc comment above
-// this one says sangdb and its "wire" were two crates with a path dependency before the
-// 2026-07-10 merge collapsed them; this module staying in bedrock is that boundary holding.
-// pub mod http;
-// json_escape vendored locally (matches sangdb-fix's own resolution of this same gap) since
-// bedrock's http module is gone now too (deleted 2026-09-21) -- nowhere left to reach it from.
-pub(crate) fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
+/// The real wire: `crate::http_stack::Router` over the column/fold, posting, vector and stream faces (merged in from
+/// sangdb-core, where it lived with the servelet HTTP stack). Owns `json_escape`, the one copy in the crate.
+pub mod http;
 /// The dual-mode client (`SangDbClient` trait + `EmbeddedSangDb`) — lifted from
 /// syndesi's `src/sangdb.rs` (2026-08-05) so every fold consumer shares one
 /// client: check/write/delete rel tuples (Zanzibar-compatible), KV, session

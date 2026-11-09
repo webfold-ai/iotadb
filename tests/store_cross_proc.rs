@@ -31,11 +31,18 @@ fn test_bin_path() -> PathBuf {
     if let Some(p) = env::var_os("CARGO_BIN_EXE_store_cross_proc_child") {
         return PathBuf::from(p);
     }
-    panic!(
-        "CARGO_BIN_EXE_store_cross_proc_child not set; cargo did not build the \
-         example binary. Run with `cargo test --test store_cross_proc` so the \
-         test runner has access to the example binary's compiled path."
+    // Cargo sets CARGO_BIN_EXE_* only for `[[bin]]` targets, never for examples, so for this example the variable is
+    // never set (all four tests in this file panicked here at 6862b56). `cargo test` builds the examples into
+    // `<target>/<profile>/examples/`, next to the `deps/` directory this test binary lives in: look there.
+    let exe = env::current_exe().expect("current_exe");
+    let profile_dir = exe.parent().and_then(|deps| deps.parent()).expect("target profile dir");
+    let child = profile_dir.join("examples").join(format!("store_cross_proc_child{}", env::consts::EXE_SUFFIX));
+    assert!(
+        child.exists(),
+        "example binary {} not built; run `cargo test` (it builds examples) or `cargo build --example store_cross_proc_child`",
+        child.display()
     );
+    child
 }
 
 fn scratch(name: &str) -> PathBuf {

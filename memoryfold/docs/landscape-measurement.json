@@ -1,0 +1,329 @@
+{
+  "index_build_ms": 59845.448078995105,
+  "repeats": 10,
+  "k": 3,
+  "corpus_files": 10053,
+  "rows": [
+    {
+      "query": "verify a worker completion claim with signed evidence",
+      "expected": [
+        "caretaker"
+      ],
+      "top3": [
+        "webfold-evals",
+        "auto",
+        "guardfold"
+      ],
+      "hit": false,
+      "latency_ms": [
+        644.3057489959756,
+        619.7372090100544,
+        605.2367070078617,
+        554.5962369942572,
+        608.2117750047473,
+        928.4467510005925,
+        713.8829499890562,
+        758.54230200639,
+        561.650807998376,
+        598.7714810034959
+      ],
+      "baseline_top3": [
+        "_subsume",
+        "temporal-workers",
+        ".agent-work"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 5501.480054997955,
+      "top_snippet": "/home/user/projects/webfold-evals/layers/telos/README.md"
+    },
+    {
+      "query": "run clippy and fmt as evidence on a commit",
+      "expected": [
+        "caretaker"
+      ],
+      "top3": [
+        "tasmanian-cloud",
+        "worktrees"
+      ],
+      "hit": false,
+      "latency_ms": [
+        676.0777329909615,
+        776.7693519999739,
+        740.5587079992983,
+        798.4432450029999,
+        874.688095995225,
+        736.7865970009007,
+        846.896317001665,
+        751.1027359869331,
+        906.5574470005231,
+        1131.9872880121693
+      ],
+      "baseline_top3": [
+        ".agent-work",
+        "formance-ledger",
+        "formance-goose-verify"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 3474.4111740001244,
+      "top_snippet": "/home/user/projects/tasmanian-cloud/integrations/creaturegrc/AGENTS.md"
+    },
+    {
+      "query": "sandboxed CI pipeline",
+      "expected": [
+        "lore-pipeline"
+      ],
+      "top3": [
+        "twn-ansible",
+        "caretaker",
+        "security"
+      ],
+      "hit": false,
+      "latency_ms": [
+        131.23797200387344,
+        87.67179600545205,
+        85.4561850137543,
+        78.20501700916793,
+        63.299292989540845,
+        52.345165007864125,
+        50.754565992974676,
+        48.70657800347544,
+        46.350844000699,
+        44.3476430082228
+      ],
+      "baseline_top3": [
+        "_ebpf_subsume",
+        "codespeed_subsume",
+        ".agent-work"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 830.9339199913666,
+      "top_snippet": "/home/user/projects/twn-ansible/vyos/vyos-ansible/README.md"
+    },
+    {
+      "query": "policy decision engine cedar",
+      "expected": [
+        "telos",
+        "intent-telos"
+      ],
+      "top3": [
+        "sondera-coding-agent-hooks",
+        "attic",
+        "twn-group"
+      ],
+      "hit": false,
+      "latency_ms": [
+        84.27344899973832,
+        83.39909800270107,
+        58.24280600063503,
+        57.115461997454986,
+        60.96086400793865,
+        86.2586459988961,
+        84.0255709917983,
+        93.15449499990791,
+        93.65190099924803,
+        102.88191899599042
+      ],
+      "baseline_top3": [
+        "ai-eng-scratch",
+        "rivet-chaos-wt",
+        "rivet-objlog-wt"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 1586.2736900016898,
+      "top_snippet": "/home/user/projects/sondera-coding-agent-hooks/crates/policy/cedar/Cargo.toml"
+    },
+    {
+      "query": "billing subscriptions usage metering",
+      "expected": [
+        "meteroid"
+      ],
+      "top3": [
+        "experiment",
+        "meteroid",
+        "tasmanian-cloud"
+      ],
+      "hit": true,
+      "latency_ms": [
+        48.156010001548566,
+        53.1257320108125,
+        69.96693600376602,
+        72.24480599688832,
+        69.99287099461071,
+        68.93121899338439,
+        62.919283998780884,
+        58.34648299787659,
+        64.22534699959215,
+        56.57415300083812
+      ],
+      "baseline_top3": [
+        "formance-ledger",
+        "tasmanian-cloud",
+        "webfold"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 1309.1197900066618,
+      "top_snippet": "/home/user/projects/experiment/tascloud-infra-experiment/tas-cloud-projects/paymenter-proxmox/README.md"
+    },
+    {
+      "query": "redis and postgres wire compatible store",
+      "expected": [
+        "sangdb"
+      ],
+      "top3": [
+        "tasmanian-cloud",
+        "experiment",
+        "hosting-runtime"
+      ],
+      "hit": false,
+      "latency_ms": [
+        721.9426460069371,
+        881.9569209881593,
+        824.5818150026025,
+        755.4394869948737,
+        452.2460769949248,
+        567.4040990124922,
+        815.4451290029101,
+        693.4578219952527,
+        716.4639069960685,
+        701.3315639924258
+      ],
+      "baseline_top3": [
+        ".agent-work",
+        "rivet",
+        "decision-engine"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 1523.6947069934104,
+      "top_snippet": "/home/user/projects/tasmanian-cloud/apps/portal/CLAUDE.md"
+    },
+    {
+      "query": "json parser codec",
+      "expected": [
+        "hashtrinity"
+      ],
+      "top3": [
+        "vocalize-rs",
+        "tasmanian-cloud"
+      ],
+      "hit": false,
+      "latency_ms": [
+        177.4408310011495,
+        174.4478100008564,
+        284.7212490014499,
+        152.28221101278905,
+        159.14060499926563,
+        202.55411899415776,
+        155.4361210000934,
+        224.1765549988486,
+        146.73199399840087,
+        136.37016199936625
+      ],
+      "baseline_top3": [
+        "vocalize-rs",
+        "formance-ledger",
+        "formance-goose-verify"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 1515.6906350021018,
+      "top_snippet": "/home/user/projects/vocalize-rs/benches/tools/parakeet.cpp/third_party/axiom/third_party/flatbuffers/tests/fuzzer/readme.md"
+    },
+    {
+      "query": "http transport server client",
+      "expected": [
+        "transport"
+      ],
+      "top3": [
+        "ai-projects",
+        "lore",
+        "faultbox"
+      ],
+      "hit": false,
+      "latency_ms": [
+        317.54986199666746,
+        309.3843999959063,
+        309.2596240021521,
+        275.83799199783243,
+        342.37362699059304,
+        280.07193699886557,
+        241.71875600586645,
+        243.245535006281,
+        254.15836200409103,
+        298.0518379918067
+      ],
+      "baseline_top3": [
+        "vocalize-rs",
+        ".agent-work",
+        "formance-goose-verify"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 1559.1799870016985,
+      "top_snippet": "/home/user/projects/ai-projects/youtube-transcript-mcp/README.md"
+    },
+    {
+      "query": "fetch and crawl web pages natively",
+      "expected": [
+        "webfold"
+      ],
+      "top3": [
+        "webfold-bench",
+        "upstream-benchmarks",
+        "worktrees"
+      ],
+      "hit": false,
+      "latency_ms": [
+        818.0363380088238,
+        769.8886720027076,
+        766.267904007691,
+        966.3039150036639,
+        955.2721410000231,
+        893.3419969980605,
+        785.7496820070082,
+        804.7725680080475,
+        766.463014006149,
+        933.1926909944741
+      ],
+      "baseline_top3": [
+        "_subsume",
+        ".agent-work",
+        "upstream-benchmarks"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 2120.68528799864,
+      "top_snippet": "/home/user/projects/webfold-bench/bench/competitive/devdex_voidaccess/README.md"
+    },
+    {
+      "query": "wings rooms drawers memory store",
+      "expected": [
+        "memoryfold"
+      ],
+      "top3": [
+        "webfold",
+        "ontology-store",
+        "memoryfold-kleis-store"
+      ],
+      "hit": false,
+      "latency_ms": [
+        136.79178401071113,
+        140.82283299649134,
+        137.16292098979466,
+        135.72390600165818,
+        137.26132600277197,
+        138.7410770112183,
+        143.83136499964166,
+        174.42370200296864,
+        165.74035299709067,
+        199.45079600438476
+      ],
+      "baseline_top3": [
+        "_ebpf_subsume",
+        "rivet",
+        "webfold"
+      ],
+      "baseline_hit": false,
+      "baseline_ms": 2024.1498070099624,
+      "top_snippet": "/home/user/projects/webfold/drafts/agent-observability-stack/README.md"
+    }
+  ],
+  "landscape_hits": 1,
+  "baseline_hits": 0
+}

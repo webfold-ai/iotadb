@@ -15,7 +15,7 @@ pub use transport::gossip::GossipError;
 pub use transport::gossip::{bind_with_bootstrap as bind, topic_id_for as topic_id};
 pub use transport::{PeerId, PeerAddr};
 use transport::native::NativeEndpoint;
-use bytes::Bytes;
+use crate::masq::Bytes;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 

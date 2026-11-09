@@ -18,3 +18,9 @@ Cargo.lock
 # sangdb-log scratch (test artifacts)
 /sangdb-log/.scratch
 /sangdb-log/target
+
+# Durable-RESP test data written relative to the crate root
+/.test-data
+
+# kleis tests write their stores here; they were committed by mistake and rewritten by every test run
+/auth/kleis/.scratch/

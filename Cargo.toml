@@ -3,33 +3,31 @@ name = "sangdb"
 version = "0.1.0"
 edition = "2021"
 
-# Extracted out of bedrock (bedrock::sangdb) back into its own crate — sangdb lived standalone
-# before a 2026-07-10 consolidation directive merged it into bedrock; this repo is that boundary
-# reappearing, not a new invention. `kleis`, `bedrock`, `biota`, and `syndesi` are meant to depend
-# on this crate directly rather than reaching through bedrock for it.
-#
-# `meili`, `s3`, `crud`, `http` are NOT here — they build on bedrock's hand-rolled HTTP wire types
-# (`Router`/`Request`/`Response`/`Method`/`StatusCode`/`PathParams`, spliced into bedrock's crate
-# root via `include!("native_lib.rs")` — also backs bedrock's own S3 gateway/Proxy). A prior pass
-# had this crate depend on bedrock for just those types (sangdb -> bedrock, one-directional) — but
-# bedrock's OWN internals (17 files: ontology/store/mod.rs where OntologyStore = Lorelake lives,
-# native_lib.rs, appfold.rs, domain.rs, platform.rs, ...) depend on crate::sangdb:: too, so making
-# bedrock re-export this crate instead of keeping a local copy needs bedrock -> sangdb, which
-# together with sangdb -> bedrock is a real cycle, not an artifact of how the extraction was cut.
-# Reverted: this crate has zero bedrock dependency; `meili`/`s3`/`crud`/`http` stay bedrock-local
-# (bedrock/src/sangdb/{meili,s3,crud,http}.rs, unchanged, still using crate::Router etc because
-# they still live inside bedrock) alongside a `pub use sangdb::*;` re-export of everything here.
-#
-# Dependency versions below were matched against bedrock's own Cargo.toml for consistency, but
-# this crate's dependency list has NOT been compiler-verified — it was built from a `use`-
-# statement scan, not `cargo check` iteration (no machine with headroom to run it was available
-# during extraction). Treat it as a first pass.
+# ONE repo, ONE workspace (owner decision 2026-10-06; first merge increment 2026-11-09):
+#   - this package   = the engine (five faces) AND the wire modules that used to live in sangdb-core
+#                      (http, http_stack, s3, meili, crud, masq, geo_embed, resp + resp_durable);
+#   - sangdb-log/    = the CRC-framed, fsync'd append-only log the durable RESP journal is built on;
+#   - sangdb-server/ = the application binary (HTTP + RESP2 + Postgres wire), depending on this package by path.
+# Each file exists once. sangdb-core and sangdb-server as separate repos are superseded by this workspace.
+
+[features]
+# `native` and `wasm` were declared by sangdb-core and used by lib.rs `#[cfg]` sites; sangdb never declared them, so
+# those sites (Db::peer_fetch, the wasm_bindgen surface) were never compiled here. Carried over with sangdb-core's
+# default (`native` on) so the engine the server runs is the engine it ran before.
+default = ["native"]
+native = []
+wasm = []
 
 [dependencies]
-hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "92a88636ab0e59ffe366ace07c019cd1f35a0bfa", default-features = false, features = ["codec", "derive", "validate", "base32", "hex", "base64", "rustls-provider", "syncfold"] }
+hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "b6aa208afa682ba0951f1b74941d140fbfa9fc50", default-features = false, features = ["codec", "derive", "validate", "base32", "hex", "base64", "rustls-provider", "syncfold"] }
 # Pinned by rev, not left on transport's default branch: the default branch is whatever it names
 # for hashtrinity and relayfold, and every consumer must hold exactly one hashtrinity.
-transport = { git = "https://github.com/webfold-ai/transport", rev = "829b91fe7295559649842dcacd6a224b69ac6999" }
+transport = { git = "https://github.com/webfold-ai/transport", rev = "0e69096a7b39e21a170b0969457f7e83b7d711e9" }
+# The HTTP stack the wire modules (http/s3/meili/crud/client) serve and fetch with; re-exported through `http_stack`.
+servelet-core = { git = "https://github.com/webfold-ai/servelet", rev = "9c3dbaa5091b3565ef056c702d560d04da19a978" }
+servelet-router = { git = "https://github.com/webfold-ai/servelet", rev = "9c3dbaa5091b3565ef056c702d560d04da19a978" }
+servelet-h1 = { git = "https://github.com/webfold-ai/servelet", rev = "9c3dbaa5091b3565ef056c702d560d04da19a978" }
+servelet-client = { git = "https://github.com/webfold-ai/servelet", rev = "9c3dbaa5091b3565ef056c702d560d04da19a978" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"
@@ -52,5 +50,9 @@ sangdb-log = { path = "sangdb-log" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# The s3.rs gateway tests drive a real S3 client against the gateway (from sangdb-core).
+object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
 [workspace]
+members = [".", "sangdb-log", "sangdb-server", "auth/kleis", "memoryfold"]
+resolver = "2"

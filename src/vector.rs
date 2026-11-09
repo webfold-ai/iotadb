@@ -2588,6 +2588,10 @@ mod tests {
     }
 
     #[test]
+    // `0.7071` is a normalised 2D unit-vector fixture that falls within clippy's tolerance of
+    // `FRAC_1_SQRT_2` (`approx_constant`, deny-by-default). It is test data, not an attempt to spell the
+    // constant (carried over from sangdb-core's copy of this file, per B.2).
+    #[allow(clippy::approx_constant)]
     fn cosine_and_l2_are_one_law_on_normalized_vectors() {
         // CosineRecall's bridge: ranking under cosine == ranking under ‖x−y‖² once the
         // vectors are unit-length.
