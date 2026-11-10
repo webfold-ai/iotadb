@@ -2,6 +2,7 @@
 name = "sangdb"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 
 # ONE repo, ONE workspace (owner decision 2026-10-06; first merge increment 2026-11-09):
 #   - this package   = the engine (five faces) AND the wire modules that used to live in sangdb-core
