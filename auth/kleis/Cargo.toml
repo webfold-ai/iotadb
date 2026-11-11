@@ -2,6 +2,7 @@
 name = "kleis"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 rust-version = "1.89" # File::try_lock (the single-writer LOCK)
 description = "The credential plane on sangdb — API keys (Unkey) + secrets (OpenBao) as one engine: kv (keyed record) + rel (policy graph) + fold (ratelimit/lease) over the .kvlog AOF. Zero-dep."
 
