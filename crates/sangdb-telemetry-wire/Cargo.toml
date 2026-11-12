@@ -2,6 +2,7 @@
 name = "sangdb-telemetry-wire"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 description = "Wire adapters speaking the Quickwit search API + VictoriaMetrics import/query API over sangdb's posting/column/Log faces — the VALIDATION-BACKLOG item-2 deliverable. Bench-harness home until promoted into sangdb proper."
 
 [[bin]]

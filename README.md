@@ -121,3 +121,7 @@ docker run --rm -v $(pwd)/results:/bench/results sangdb-bench:alpine
 
 This repo is **read-only benchmark artefact**: results/ are write-once
 files per run, benches/eval/tests are the only mutable surface.
+
+## License
+
+SPDX: `Apache-2.0`. See [LICENSE](LICENSE).
