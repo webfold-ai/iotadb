@@ -12,7 +12,7 @@ Three network faces, all backed by genuinely-implemented code in `sangdb`:
 
 | Port | Protocol | Face | Backing code |
 |---|---|---|---|
-| `:8080` | HTTP | column/fold, posting, vector faces | `sangdb::http` |
+| `:8080` | HTTP | column/fold, vector faces (RAM) and the posting face (durable) | `sangdb::http` |
 | `:8080` | HTTP | `/rel/write`, `/rel/delete`, `/rel/check` — authzed-shaped rel-graph | `sangdb::RelGraph::{relate,unrelate,check}` |
 | `:6379` | RESP2 | row face — real `redis-cli`/`ioredis` compatible | `sangdb::resp::serve` |
 | `:5432` | Postgres wire | SQL face | `sangdb::resp::pg_serve` |
@@ -80,5 +80,25 @@ The whole **row face (RESP2)** is durable: every write to a string, list, sorted
 `DEL`, `EXPIRE`/`PEXPIRE`, `FLUSHALL`) is journaled to `$SANGDB_DATA_DIR/rows.log` (fsynced before the reply) and replayed on start; TTLs are kept as
 absolute deadlines, so a key that expired while the server was down stays gone. Checked with `kill -9` and a
 restart (strings), and by restart tests with a RAM-only control for every face. The record is the key's whole state, so
-a write to a very large list, sorted set or hash rewrites all of it. **Not durable yet:** the column/posting/vector
-faces, the rel-graph and the SQL face. Without `SANGDB_DATA_DIR` the server exits; `SANGDB_EPHEMERAL=1` opts in to a RAM-only run.
+a write to a very large list, sorted set or hash rewrites all of it.
+
+The **posting face (HTTP)** is durable too, in `$SANGDB_DATA_DIR/posting.log` (same `sangdb-log` framing: fsync before the
+reply, torn tail dropped, damaged record = startup error, compaction at open). A record is a whole-document operation
+(`PUT_DOCS`, `DEL_DOCS`, `DROP`), so a write costs O(documents written), and one HTTP request is one record: all or
+nothing. The BM25 segment is rebuilt by the first search after a write and cached until the next, so a search after a
+write costs O(that table's corpus). Wire surface (NDJSON; `<t>` is the table):
+
+| Request | Body / query | Response |
+|---|---|---|
+| `POST /<t>/posting/ingest` | lines `{"id":N,"text":"..","payload":".."}` (`payload` optional string), upsert by id | `{"table":..,"docs":total,"upserted":n}` |
+| `POST /<t>/posting/delete` | lines `{"id":N}`; unknown ids ignored | `{"table":..,"deleted":n,"docs":total}` (404 for an unknown table) |
+| `DELETE /<t>/posting` | | `{"table":..,"dropped":true}` |
+| `GET /<t>/bm25?q=..&k=10&mode=or` (or `and`) | `k` 1..1000, `mode=and` needs every term | one line per hit, best first: `{"id":N,"score":S,"payload":".."}` |
+| `GET /<t>/search?q=tok`, `/<t>/search_prefix?q=pre` | | `{"id":N}` lines (membership, no score) |
+
+Limits: 1 MiB per text and per payload, 10 000 documents per request; ids are non-negative integers. A line that is not
+valid, or a journal write that fails, rejects the whole request (400 / 500) and applies none of it.
+
+**Not durable yet:** the column/fold, vector, stream, S3 (`/s3`) and Meilisearch (`/meili`) faces behind the HTTP port, the
+rel-graph and the SQL face; they are RAM-only and are lost on restart. Without `SANGDB_DATA_DIR` the server exits;
+`SANGDB_EPHEMERAL=1` opts in to a RAM-only run (and seeds the demo corpus).
