@@ -123,9 +123,23 @@ async fn main() {
     let resp_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(6379);
     let pg_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(5432);
 
-    // Column/fold, posting, and vector faces — the monolith's own demo_state so the same `curl`
-    // examples sangdb_server.rs documents still work unmodified.
-    let http_state = sangdb::http::demo_state();
+    // Column/fold and vector faces — the monolith's own demo_state so the same `curl` examples sangdb_server.rs documents
+    // still work unmodified. The posting face is durable: it replays `posting.log` from SANGDB_DATA_DIR, and its demo
+    // corpus exists only in a RAM-only run (SANGDB_EPHEMERAL=1), never mixed into a real data directory.
+    let mut http_state = sangdb::http::demo_state();
+    match std::env::var("SANGDB_DATA_DIR").ok().filter(|d| !d.trim().is_empty()) {
+        Some(dir) => {
+            let store = sangdb::posting_durable::PostingStore::open(std::path::Path::new(&dir)).unwrap_or_else(|e| {
+                eprintln!("sangdb-server: cannot open the posting journal in {dir}: {e}");
+                std::process::exit(2);
+            });
+            http_state.posting = Arc::new(std::sync::Mutex::new(store));
+        }
+        None if std::env::var("SANGDB_EPHEMERAL").as_deref() == Ok("1") => {
+            eprintln!("sangdb-server: SANGDB_EPHEMERAL=1, the posting face is RAM-only and is lost on exit");
+        }
+        None => {} // the RESP block below refuses to start without a directory
+    }
     // Row face (RESP2).
     // Durable by default: the RESP face (strings, lists, sorted sets, hashes) is journaled in SANGDB_DATA_DIR and replayed on start. A store that
     // quietly starts empty is the failure this guards against, so with no directory the server refuses to start
@@ -153,7 +167,7 @@ async fn main() {
 
     println!("sangdb-server");
     println!(
-        "  HTTP  :{http_port}  (column/fold, posting, vector faces + /rel/* + /geo/*)"
+        "  HTTP  :{http_port}  (column/fold, vector, posting (durable) faces + /rel/* + /geo/*)"
     );
     println!("  RESP2 :{resp_port}  (row face — real redis-cli/ioredis compatible)");
     println!("  PG    :{pg_port}  (SQL face — real psql-compatible wire protocol)");

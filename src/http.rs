@@ -12,9 +12,12 @@
 //! a live fold, not a static snapshot — a late shard merges via the same order-free, incremental
 //! `fold_group` `lib.rs` already proves (`streaming_law`), just reached over the wire now.
 //!
-//! **Posting/vector are corpus routes, not live accumulators** — `PostingIndex`/`KdTree` only
-//! support a batch `build` (there's no incremental insert), so `POST /<table>/posting/ingest` and
-//! `POST /<table>/vector/ingest` just append to that table's raw `(id, text)`/`(id, vector)` corpus,
+//! **Posting is a durable document store** (`posting_durable.rs`: upsert/delete/drop by id, journaled when the server has a
+//! data directory, BM25 at `/<table>/bm25`); the `search`/`search_prefix` membership routes below still rebuild a
+//! `PostingIndex` per request from the table's documents.
+//!
+//! **Vector is a corpus route, not a live accumulator** — `PostingIndex`/`KdTree` only
+//! support a batch `build` (there's no incremental insert), so `POST /<table>/vector/ingest` just appends to that table's raw `(id, vector)` corpus,
 //! and `GET /<table>/search`/`search_prefix` and `POST /<table>/nearest`/`k_nearest` rebuild the
 //! real index fresh from the accumulated corpus on every request. That's an honest, deliberate
 //! choice for this wire surface specifically: `sangorm::Db::search`/`nearest` already demonstrate
@@ -47,8 +50,9 @@
 //! caller would enqueue) — malformed JSON is friction, returned separately, never silently dropped.
 
 use super::{fold_group, group_sum, meili, s3, ConsumerGroup, KdTree, Law, Log, Polled, PostingIndex, Versioned};
+use crate::posting_durable::{PostingDoc, PostingStore, MAX_DOCS_PER_WRITE, MAX_FIELD_BYTES};
 use crate::Lorelake;
-use crate::http_stack::{PathParams, Request, Response, Router, StatusCode};
+use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
 use wirefold::Table;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -57,10 +61,10 @@ use tokio::sync::Mutex;
 /// The column/fold face's tables, keyed by name, shared across concurrent request handlers.
 /// `Versioned`, not a bare `Mutex` — see the module doc's snapshot-isolation section.
 pub type SharedFold = Versioned<HashMap<String, Table<String, i64>>>;
-/// The posting face's raw corpora, keyed by table name: each table is the accumulated
-/// `(id, text)` pairs `POST /<table>/posting/ingest` has appended — see the module doc on why
-/// this is a raw batch, not a live index.
-pub type SharedPosting = Versioned<HashMap<String, Vec<(u64, String)>>>;
+/// The posting face: its tables of `(id, text, payload)` documents, durable when the store was opened over a data
+/// directory (`PostingStore::open`; see `posting_durable.rs`). A `std` mutex held only for the O(document) apply
+/// plus its journal append, or for one search; never across an `.await`.
+pub type SharedPosting = Arc<std::sync::Mutex<PostingStore>>;
 /// The vector face's raw corpora, keyed by table name: each table is the accumulated
 /// `(id, embedding)` pairs `POST /<table>/vector/ingest` has appended.
 pub type SharedVector = Versioned<HashMap<String, Vec<(u64, Vec<f32>)>>>;
@@ -303,41 +307,169 @@ async fn ingest_table(state: SharedFold, req: Request) -> Response {
     ndjson(StatusCode::OK, format!("{{\"table\":{},\"rows\":{}}}\n", json_escape(&name), rows_len))
 }
 
-// ── posting face — POST /<table>/posting/ingest, GET /<table>/search, GET .../search_prefix ──
+// ── posting face — ingest / delete / drop, GET /<table>/search, .../search_prefix, .../bm25 ─────────────────────
 
-/// `POST /<table>/posting/ingest` — NDJSON `{"id":N,"text":"..."}` lines appended to that table's
-/// raw corpus (creating it if new). See the module doc for why this appends the raw batch rather
-/// than maintaining a live index.
-async fn ingest_posting(state: SharedPosting, req: Request) -> Response {
-    let Some(name) = table_param(&req) else { return missing_table_name() };
-    let body = String::from_utf8_lossy(req.body()).into_owned();
-    let rows: Vec<(u64, String)> = body
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| Some((parse_u64_field(l, "\"id\":")?, parse_str_field(l, "\"text\":\"")?)))
-        .collect();
-    if rows.is_empty() && !body.trim().is_empty() {
-        return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"no parseable {\\\"id\\\":..,\\\"text\\\":..} lines\"}\n".to_string());
-    }
-    let docs_len = state
-        .write(|tables| {
-            let table = tables.entry(name.clone()).or_default();
-            table.extend(rows);
-            table.len()
-        })
-        .await;
-    ndjson(StatusCode::OK, format!("{{\"table\":{},\"docs\":{}}}\n", json_escape(&name), docs_len))
+/// A JSON string literal for `s`, escaping every control character (the module's older `json_escape` leaves most of
+/// them raw, which is not valid JSON and is not good enough for payloads that came from arbitrary pages).
+fn json_str(s: &str) -> String {
+    use wirefold::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
+    render_surface(&SyntaxTerm::B(Atom::Str(s.to_string())), Surface::Json)
 }
 
-/// `GET /<table>/search?q=<token>` — the ids whose ingested text contains `q` as a whole
-/// (case-folded) token, via a fresh [`PostingIndex`] built from the table's accumulated corpus.
+fn lock_posting(state: &SharedPosting) -> Result<std::sync::MutexGuard<'_, PostingStore>, Response> {
+    state.lock().map_err(|_| {
+        ndjson(StatusCode::INTERNAL_SERVER_ERROR, "{\"error\":\"the posting store is poisoned by an earlier panic\"}\n".to_string())
+    })
+}
+
+fn bad_request(msg: &str) -> Response {
+    ndjson(StatusCode::BAD_REQUEST, format!("{{\"error\":{}}}\n", json_str(msg)))
+}
+
+fn journal_failed(e: &std::io::Error) -> Response {
+    ndjson(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("{{\"error\":{}}}\n", json_str(&format!("the write was not journaled and was not applied: {e}"))),
+    )
+}
+
+/// One NDJSON line as a JSON object's fields. Strict: it must be one object, with no repeated key.
+fn object_fields(line: &str) -> Result<Vec<(String, wirefold::codec::syntax::SyntaxTerm)>, String> {
+    use wirefold::codec::syntax::{parse_surface, Surface, SyntaxTerm};
+    match parse_surface(Surface::Json, line) {
+        Ok(SyntaxTerm::Bu(fields)) => {
+            let mut seen = std::collections::BTreeSet::new();
+            for (k, _) in &fields {
+                if !seen.insert(k.as_str()) {
+                    return Err(format!("repeated key {k:?}"));
+                }
+            }
+            Ok(fields)
+        }
+        Ok(_) => Err("not a JSON object".to_string()),
+        Err(e) => Err(format!("not valid JSON: {e:?}")),
+    }
+}
+
+fn field_id(fields: &[(String, wirefold::codec::syntax::SyntaxTerm)]) -> Result<u64, String> {
+    use wirefold::codec::syntax::{Atom, SyntaxTerm};
+    match fields.iter().find(|(k, _)| k == "id") {
+        Some((_, SyntaxTerm::B(Atom::Num(n)))) if n.bytes().all(|b| b.is_ascii_digit()) => n.parse().map_err(|_| "id is too large".to_string()),
+        Some(_) => Err("id must be a non-negative integer".to_string()),
+        None => Err("missing id".to_string()),
+    }
+}
+
+fn field_string(fields: &[(String, wirefold::codec::syntax::SyntaxTerm)], name: &str) -> Result<Option<String>, String> {
+    use wirefold::codec::syntax::{Atom, SyntaxTerm};
+    match fields.iter().find(|(k, _)| k == name) {
+        Some((_, SyntaxTerm::B(Atom::Str(s)))) => Ok(Some(s.clone())),
+        Some(_) => Err(format!("{name} must be a string")),
+        None => Ok(None),
+    }
+}
+
+fn parse_posting_doc(line: &str) -> Result<PostingDoc, String> {
+    let fields = object_fields(line)?;
+    for (k, _) in &fields {
+        if !matches!(k.as_str(), "id" | "text" | "payload") {
+            return Err(format!("unknown field {k:?} (expected id, text, payload)"));
+        }
+    }
+    let id = field_id(&fields)?;
+    let text = field_string(&fields, "text")?.ok_or("missing text")?;
+    let payload = field_string(&fields, "payload")?.unwrap_or_default();
+    if text.len() > MAX_FIELD_BYTES || payload.len() > MAX_FIELD_BYTES {
+        return Err(format!("text and payload are limited to {MAX_FIELD_BYTES} bytes each"));
+    }
+    Ok(PostingDoc { id, text, payload })
+}
+
+/// `POST /<table>/posting/ingest` — NDJSON `{"id":N,"text":"...","payload":"..."}` lines (`payload` optional, an opaque
+/// string returned with a hit), upserted by id into that table (created if new). The request is all or nothing: a line
+/// that is not valid, or a journal write that fails, rejects the whole request and applies none of it. When the store is
+/// durable the documents are on disk before the `200`.
+async fn ingest_posting(state: SharedPosting, req: Request) -> Response {
+    let Some(name) = table_param(&req) else { return missing_table_name() };
+    let Ok(body) = std::str::from_utf8(req.body()) else { return bad_request("the body is not valid UTF-8") };
+    let mut docs = Vec::new();
+    for (n, line) in body.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        match parse_posting_doc(line) {
+            Ok(d) => docs.push(d),
+            Err(e) => return bad_request(&format!("line {}: {e}", n + 1)),
+        }
+    }
+    if docs.len() > MAX_DOCS_PER_WRITE {
+        return bad_request(&format!("at most {MAX_DOCS_PER_WRITE} documents per request"));
+    }
+    let written = docs.len();
+    let mut store = match lock_posting(&state) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match store.upsert(&name, docs) {
+        Ok(total) => ndjson(StatusCode::OK, format!("{{\"table\":{},\"docs\":{total},\"upserted\":{written}}}\n", json_str(&name))),
+        Err(e) => journal_failed(&e),
+    }
+}
+
+/// `POST /<table>/posting/delete` — NDJSON `{"id":N}` lines; ids that are not in the table are ignored.
+async fn delete_posting(state: SharedPosting, req: Request) -> Response {
+    let Some(name) = table_param(&req) else { return missing_table_name() };
+    let Ok(body) = std::str::from_utf8(req.body()) else { return bad_request("the body is not valid UTF-8") };
+    let mut ids = Vec::new();
+    for (n, line) in body.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        let parsed = object_fields(line).and_then(|f| {
+            if let Some((k, _)) = f.iter().find(|(k, _)| k != "id") {
+                return Err(format!("unknown field {k:?} (expected id)"));
+            }
+            field_id(&f)
+        });
+        match parsed {
+            Ok(id) => ids.push(id),
+            Err(e) => return bad_request(&format!("line {}: {e}", n + 1)),
+        }
+    }
+    if ids.len() > MAX_DOCS_PER_WRITE {
+        return bad_request(&format!("at most {MAX_DOCS_PER_WRITE} ids per request"));
+    }
+    let mut store = match lock_posting(&state) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match store.delete(&name, &ids) {
+        Ok(Some((deleted, docs))) => ndjson(StatusCode::OK, format!("{{\"table\":{},\"deleted\":{deleted},\"docs\":{docs}}}\n", json_str(&name))),
+        Ok(None) => no_such_table(&name),
+        Err(e) => journal_failed(&e),
+    }
+}
+
+/// `DELETE /<table>/posting` — drop the whole table.
+async fn drop_posting(state: SharedPosting, req: Request) -> Response {
+    let Some(name) = table_param(&req) else { return missing_table_name() };
+    let mut store = match lock_posting(&state) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match store.drop_table(&name) {
+        Ok(true) => ndjson(StatusCode::OK, format!("{{\"table\":{},\"dropped\":true}}\n", json_str(&name))),
+        Ok(false) => no_such_table(&name),
+        Err(e) => journal_failed(&e),
+    }
+}
+
+/// `GET /<table>/search?q=<token>` — the ids whose text contains `q` as a whole (case-folded) token, via a fresh
+/// [`PostingIndex`] built from the table's corpus. Membership only: no score. See `bm25` for ranked search.
 async fn search_posting(state: SharedPosting, req: Request) -> Response {
     let Some(name) = table_param(&req) else { return missing_table_name() };
     let Some(q) = query_param(&req, "q") else {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing ?q=\"}\n".to_string());
     };
-    let tables = state.pin().await;
-    let Some(docs) = tables.get(&name) else { return no_such_table(&name) };
+    let docs = match lock_posting(&state) {
+        Ok(s) => s.corpus(&name),
+        Err(r) => return r,
+    };
+    let Some(docs) = docs else { return no_such_table(&name) };
     let idx = PostingIndex::build(docs.iter().map(|(id, t)| (*id, t.as_str())));
     let mut body = String::new();
     for id in idx.search(&q) {
@@ -346,21 +478,60 @@ async fn search_posting(state: SharedPosting, req: Request) -> Response {
     ndjson(StatusCode::OK, body)
 }
 
-/// `GET /<table>/search_prefix?q=<prefix>` — [`search_posting`]'s prefix form, via the same
-/// index's trie.
+/// `GET /<table>/search_prefix?q=<prefix>` — [`search_posting`]'s prefix form, via the same index's trie.
 async fn search_prefix_posting(state: SharedPosting, req: Request) -> Response {
     let Some(name) = table_param(&req) else { return missing_table_name() };
     let Some(q) = query_param(&req, "q") else {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing ?q=\"}\n".to_string());
     };
-    let tables = state.pin().await;
-    let Some(docs) = tables.get(&name) else { return no_such_table(&name) };
+    let docs = match lock_posting(&state) {
+        Ok(s) => s.corpus(&name),
+        Err(r) => return r,
+    };
+    let Some(docs) = docs else { return no_such_table(&name) };
     let idx = PostingIndex::build(docs.iter().map(|(id, t)| (*id, t.as_str())));
     let mut body = String::new();
     for id in idx.search_prefix(&q) {
         body.push_str(&format!("{{\"id\":{id}}}\n"));
     }
     ndjson(StatusCode::OK, body)
+}
+
+/// `GET /<table>/bm25?q=<text>&k=<n>&mode=or|and` — BM25-ranked hits, one NDJSON line each, best first:
+/// `{"id":N,"score":S,"payload":"..."}`. `k` defaults to 10 and is capped at 1000; `mode=and` requires every query term
+/// (default `or`: any term, scores add). A query with no indexable term returns an empty body.
+async fn bm25_posting(state: SharedPosting, req: Request) -> Response {
+    let Some(name) = table_param(&req) else { return missing_table_name() };
+    let Some(q) = query_param(&req, "q") else {
+        return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing ?q=\"}\n".to_string());
+    };
+    let k = match query_param(&req, "k") {
+        None => 10,
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if (1..=1000).contains(&n) => n,
+            _ => return bad_request("k must be an integer from 1 to 1000"),
+        },
+    };
+    let all_terms = match query_param(&req, "mode").as_deref() {
+        None | Some("or") => false,
+        Some("and") => true,
+        Some(_) => return bad_request("mode must be or or and"),
+    };
+    let result = match lock_posting(&state) {
+        Ok(mut s) => s.bm25(&name, &q, k, all_terms),
+        Err(r) => return r,
+    };
+    match result {
+        None => no_such_table(&name),
+        Some(Err(e)) => bad_request(&e.to_string()),
+        Some(Ok(hits)) => {
+            let mut body = String::new();
+            for h in hits {
+                body.push_str(&format!("{{\"id\":{},\"score\":{},\"payload\":{}}}\n", h.id, h.score, json_str(&h.payload)));
+            }
+            ndjson(StatusCode::OK, body)
+        }
+    }
 }
 
 // ── vector face — POST /<table>/vector/ingest, POST /<table>/nearest, POST .../k_nearest ──────
@@ -554,6 +725,9 @@ pub fn router(state: AppState) -> Router {
         .get("/:table", bind!(fold, read_table))
         .post("/:table/ingest", bind!(fold, ingest_table))
         .post("/:table/posting/ingest", bind!(posting, ingest_posting))
+        .post("/:table/posting/delete", bind!(posting, delete_posting))
+        .route(Method::DELETE, "/:table/posting", bind!(posting, drop_posting))
+        .get("/:table/bm25", bind!(posting, bm25_posting))
         .get("/:table/search", bind!(posting, search_posting))
         .get("/:table/search_prefix", bind!(posting, search_prefix_posting))
         .post("/:table/vector/ingest", bind!(vector, ingest_vector))
@@ -587,15 +761,18 @@ pub fn demo_state() -> AppState {
     fold.insert("page_views".to_string(), group_sum([("/".to_string(), 42), ("/pricing".into(), 7), ("/".into(), 3)]));
     fold.insert("orders".to_string(), group_sum([("2026-07-01".to_string(), 5), ("2026-07-02".into(), 9)]));
 
-    let mut posting = HashMap::new();
-    posting.insert(
-        "docs".to_string(),
-        vec![
-            (1u64, "the quick brown fox".to_string()),
-            (2u64, "the lazy dog sleeps".to_string()),
-            (3u64, "quick foxes are quick".to_string()),
-        ],
-    );
+    // RAM-only demo corpus. A server with a data directory replaces this with its durable store.
+    let mut posting = PostingStore::ephemeral();
+    posting
+        .upsert(
+            "docs",
+            vec![
+                PostingDoc { id: 1, text: "the quick brown fox".into(), payload: String::new() },
+                PostingDoc { id: 2, text: "the lazy dog sleeps".into(), payload: String::new() },
+                PostingDoc { id: 3, text: "quick foxes are quick".into(), payload: String::new() },
+            ],
+        )
+        .expect("an ephemeral store cannot fail to write");
 
     let mut vector = HashMap::new();
     vector.insert("docs".to_string(), vec![(1u64, vec![0.0, 0.0]), (2u64, vec![1.0, 1.0]), (3u64, vec![0.1, 0.1])]);
@@ -608,7 +785,7 @@ pub fn demo_state() -> AppState {
 
     AppState {
         fold: Versioned::new(fold),
-        posting: Versioned::new(posting),
+        posting: Arc::new(std::sync::Mutex::new(posting)),
         vector: Versioned::new(vector),
         stream: Arc::new(Mutex::new(stream)),
         stream_groups: Arc::new(Mutex::new(HashMap::new())),
@@ -625,7 +802,7 @@ mod tests {
     fn empty_state() -> AppState {
         AppState {
             fold: Versioned::new(HashMap::new()),
-            posting: Versioned::new(HashMap::new()),
+            posting: Arc::new(std::sync::Mutex::new(PostingStore::ephemeral())),
             vector: Versioned::new(HashMap::new()),
             stream: Arc::new(Mutex::new(HashMap::new())),
             stream_groups: Arc::new(Mutex::new(HashMap::new())),
@@ -787,6 +964,77 @@ mod tests {
 
         let none = client.get(format!("{base}/articles/search?q=nonexistent")).send().await.unwrap();
         assert_eq!(none.text().await.unwrap(), "", "a query with no hits returns an empty (still 200) NDJSON body");
+    }
+
+    #[tokio::test]
+    async fn bm25_upsert_delete_and_drop_over_real_http() {
+        let state = empty_state();
+        let addr = "127.0.0.1:18931";
+        let server_state = state.clone();
+        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let base = format!("http://{addr}");
+        let client = Client::new();
+
+        let ingest = client
+            .post(format!("{base}/pages/posting/ingest"))
+            .body("{\"id\":1,\"text\":\"the quick brown fox\",\"payload\":\"{\\\"url\\\":\\\"a\\\"}\"}\n{\"id\":2,\"text\":\"the lazy dog\"}\n{\"id\":3,\"text\":\"quick quick quick\",\"payload\":\"tab\\there\\nnew \\u00e9\"}\n")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ingest.status(), StatusCode::OK);
+        let ingest_body = ingest.text().await.unwrap();
+        assert!(ingest_body.contains("\"docs\":3") && ingest_body.contains("\"upserted\":3"), "{ingest_body}");
+
+        let ranked = client.get(format!("{base}/pages/bm25?q=quick&k=5")).send().await.unwrap();
+        assert_eq!(ranked.status(), StatusCode::OK);
+        let ranked_body = ranked.text().await.unwrap();
+        let lines: Vec<&str> = ranked_body.lines().collect();
+        assert_eq!(lines.len(), 2, "{ranked_body}");
+        assert!(lines[0].starts_with("{\"id\":3,"), "doc 3 has quick three times: {ranked_body}");
+        assert!(lines[0].contains("\"payload\":\"tab\\there\\nnew é\""), "payload survives JSON escaping: {}", lines[0]);
+        assert!(lines[1].starts_with("{\"id\":1,") && lines[1].contains("\"payload\":\"{\\\"url\\\":\\\"a\\\"}\""), "{}", lines[1]);
+
+        let and = client.get(format!("{base}/pages/bm25?q=quick+fox&mode=and")).send().await.unwrap().text().await.unwrap();
+        assert_eq!(and.lines().count(), 1, "{and}");
+        assert!(and.starts_with("{\"id\":1,"));
+
+        // Upsert by id replaces the text.
+        let up = client.post(format!("{base}/pages/posting/ingest")).body("{\"id\":2,\"text\":\"a quick change\"}\n").send().await.unwrap();
+        assert!(up.text().await.unwrap().contains("\"docs\":3"), "same id does not add a document");
+        let after = client.get(format!("{base}/pages/bm25?q=lazy")).send().await.unwrap().text().await.unwrap();
+        assert_eq!(after, "", "the replaced text is gone");
+
+        // Delete.
+        let del = client.post(format!("{base}/pages/posting/delete")).body("{\"id\":3}\n{\"id\":99}\n").send().await.unwrap();
+        let del_body = del.text().await.unwrap();
+        assert!(del_body.contains("\"deleted\":1") && del_body.contains("\"docs\":2"), "{del_body}");
+        let no_table = client.post(format!("{base}/nope/posting/delete")).body("{\"id\":1}\n").send().await.unwrap();
+        assert_eq!(no_table.status(), StatusCode::NOT_FOUND);
+
+        // Bad parameters and bad lines are refused, and a bad line applies nothing from its request.
+        for bad in ["bm25?q=x&k=0", "bm25?q=x&k=abc", "bm25?q=x&mode=xor"] {
+            assert_eq!(client.get(format!("{base}/pages/{bad}")).send().await.unwrap().status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(client.get(format!("{base}/pages/bm25")).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let mixed = client
+            .post(format!("{base}/pages/posting/ingest"))
+            .body("{\"id\":50,\"text\":\"fresh\"}\nnot json\n")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mixed.status(), StatusCode::BAD_REQUEST);
+        assert!(mixed.text().await.unwrap().contains("line 2"));
+        assert_eq!(client.get(format!("{base}/pages/bm25?q=fresh")).send().await.unwrap().text().await.unwrap(), "", "line 1 was not applied");
+        for bad_doc in ["{\"id\":-1,\"text\":\"x\"}", "{\"id\":1.5,\"text\":\"x\"}", "{\"id\":1}", "{\"id\":1,\"text\":3}", "{\"id\":1,\"id\":2,\"text\":\"x\"}", "{\"id\":1,\"text\":\"x\",\"extra\":1}"] {
+            let r = client.post(format!("{base}/pages/posting/ingest")).body(format!("{bad_doc}\n")).send().await.unwrap();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad_doc}");
+        }
+
+        // Drop.
+        let drop = client.delete(format!("{base}/pages/posting")).send().await.unwrap();
+        assert_eq!(drop.status(), StatusCode::OK);
+        assert_eq!(client.get(format!("{base}/pages/bm25?q=quick")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
