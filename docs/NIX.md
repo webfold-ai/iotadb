@@ -33,8 +33,8 @@ Only git-tracked files are visible to Nix: `git add` new files first. Required N
 
 ## What was changed to make it build, and why
 
-- `flake.nix`, `flake.lock`: inputs pinned by rev in the URL and by narHash in the lock (`tas-nix`, and the four
-  git sources of `Cargo.lock`: apeiron, hashtrinity, relayfold, transport). Toolchain: `rustChannel = "1.99.0"`
+- `flake.nix`, `flake.lock`: inputs pinned by rev in the URL and by narHash in the lock (`tas-nix`, and the six
+  git sources of `Cargo.lock`: apeiron, wirefold, aim, relayfold, servelet, transport). Toolchain: `rustChannel = "1.99.0"`
   (the repository has no `rust-toolchain.toml`; CI uses `stable`).
 - `nix/deny.toml`: `deny.toml` is not valid TOML (`unknown-git` is defined twice under `[sources]`; `allow-org`
   is a string where cargo-deny wants a table), so neither `cargo deny` nor Nix can read it. `nix/deny.toml` is
@@ -50,7 +50,8 @@ Only git-tracked files are visible to Nix: `git add` new files first. Required N
 - `testSkip`: `lorelake_persist_tests::*` and `vector::tests::save_and_load_round_trips_via_file` hard-code
   `/var/tmp`, which does not exist in the Nix sandbox. They stay in cargo CI. 22 tests are skipped, 476 lib
   tests and 74 `sangdb-log` tests run.
-- The `hashtrinity-vendorable` block in `flake.nix` is a **temporary** workaround for tas-nix defect 02 (below).
+- The `hashtrinity-vendorable` block that used to be in `flake.nix` (a workaround for tas-nix defect 02, below) is gone: no
+  crate in the graph depends on hashtrinity any more. wirefold's derive crate keeps `proc_masq.rs` inside its own package.
 
 ## Results (2026-10-23, x86_64-linux, Nix 2.34.6, `sandbox-fallback = false`, cold start)
 
@@ -82,8 +83,7 @@ merge the rev may become unreachable, and every consumer must move to the merge 
    at the new rev: `FLAKE_DIR=. <hosting-runtime>/nix/scripts/pin-input.sh tas-nix <checkout>` (it refuses a
    checkout at another rev or with local changes, locks, and restores the real URL).
 3. Review the `flake.lock` diff like a `Cargo.lock` diff; `nix flake check`.
-4. If the new tas-nix carries the fix for defect 02, delete the `hashtrinity-vendorable` block and use
-   `inputs.hashtrinity` directly.
+4. (Defect 02 no longer applies to this repository: hashtrinity is not a dependency.)
 
 Git dependencies are pinned the same way: change the rev in `Cargo.toml`/`Cargo.lock` and in `flake.nix` together
 (the library refuses a flake input at another rev than the lock), then re-lock the input. Private repositories

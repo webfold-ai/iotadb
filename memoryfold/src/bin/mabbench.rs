@@ -21,7 +21,7 @@
 //! Usage:
 //!   cargo run -p memoryfold --bin mabbench -- --dataset /tmp/mab/mab.jsonl [--subset NAME] [--limit N] [--k K]
 
-use hashtrinity::Table;
+use wirefold::Table;
 use memoryfold::{qa, FusionModel, MemoryRecord, MemoryStore};
 use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;

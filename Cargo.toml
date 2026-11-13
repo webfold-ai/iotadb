@@ -20,15 +20,15 @@ native = []
 wasm = []
 
 [dependencies]
-hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "b6aa208afa682ba0951f1b74941d140fbfa9fc50", default-features = false, features = ["codec", "derive", "validate", "base32", "hex", "base64", "rustls-provider", "syncfold"] }
+wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "98df8bfb8051fb24ca43ce3ddc446641684ef8f9", default-features = false, features = ["codec", "derive", "validate", "syntax"] }
 # Pinned by rev, not left on transport's default branch: the default branch is whatever it names
 # for hashtrinity and relayfold, and every consumer must hold exactly one hashtrinity.
-transport = { git = "https://github.com/webfold-ai/transport", rev = "0e69096a7b39e21a170b0969457f7e83b7d711e9" }
+transport = { version = "0.4.0", git = "https://github.com/webfold-ai/transport", rev = "c8a6e7822ded9a24e30ffc9deac2427eac084076", features = ["syncfold"] }
 # The HTTP stack the wire modules (http/s3/meili/crud/client) serve and fetch with; re-exported through `http_stack`.
-servelet-core = { git = "https://github.com/webfold-ai/servelet", rev = "9c3dbaa5091b3565ef056c702d560d04da19a978" }
-servelet-router = { git = "https://github.com/webfold-ai/servelet", rev = "9c3dbaa5091b3565ef056c702d560d04da19a978" }
-servelet-h1 = { git = "https://github.com/webfold-ai/servelet", rev = "9c3dbaa5091b3565ef056c702d560d04da19a978" }
-servelet-client = { git = "https://github.com/webfold-ai/servelet", rev = "9c3dbaa5091b3565ef056c702d560d04da19a978" }
+servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb" }
+servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb" }
+servelet-h1 = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb" }
+servelet-client = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"
@@ -47,7 +47,7 @@ serde_json = "1"
 # Path dependency is intentional: it's the same crate the parent already ships
 # in-tree, and the integration is the whole point of this branch. Promoting it
 # to crates.io/git happens once the integration is merged.
-sangdb-log = { path = "sangdb-log" }
+sangdb-log = { version = "0.1.0", path = "sangdb-log" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
@@ -55,5 +55,9 @@ tokio = { version = "1", features = ["test-util"] }
 object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
 [workspace]
-members = [".", "sangdb-log", "sangdb-server", "auth/kleis", "memoryfold"]
+members = [".", "sangdb-log", "sangdb-server", "auth/kleis"]
+# memoryfold is not built here yet: it depends on `sangsec` (Webfold/sangsec), which still depends on the retired
+# `hashtrinity` (and through it on a removed apeiron revision), so no workspace that contains it can resolve. Its sources already
+# use wirefold, unverified. Re-add it as a member once sangsec (and the repos under it) are on wirefold/apeiron.
+exclude = ["memoryfold"]
 resolver = "2"

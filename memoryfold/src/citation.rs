@@ -20,11 +20,11 @@
 //! with a page range and a heading path already attached), so the retrieval path and the
 //! citation path share one notion of "where in the document this text came from".
 //!
-//! JSON in and out goes through `hashtrinity::codec::syntax` — never `serde_json`.
+//! JSON in and out goes through `wirefold::codec::syntax` — never `serde_json`.
 
 use crate::doctree::{DocTree, PageIndex, TreeHit};
 use crate::json_compat::{jnum, jstr, TermExt};
-use hashtrinity::codec::syntax::SyntaxTerm;
+use wirefold::codec::syntax::SyntaxTerm;
 
 /// A capture-side pointer back to the archived original of a web document — exactly the fields
 /// `webfold_capture` returns. Present on web-sourced citations; `None` for documents with no
@@ -178,8 +178,8 @@ impl std::error::Error for CitationError {}
 /// the algorithm is hashtrinity's because hashtrinity is this workspace's standard library.
 #[must_use]
 pub fn quote_digest(quote: &str) -> String {
-    let bytes = hashtrinity::crypto::blake2::blake2b(quote.as_bytes(), 16);
-    hashtrinity::hex::encode(&bytes)
+    let bytes = wirefold::crypto::blake2::blake2b(quote.as_bytes(), 16);
+    wirefold::hex::encode(&bytes)
 }
 
 /// Build a citation for one section of a [`DocTree`].
@@ -487,9 +487,9 @@ impl Citation {
     /// The citation as JSON text.
     #[must_use]
     pub fn to_json_string(&self) -> String {
-        hashtrinity::codec::syntax::render_surface(
+        wirefold::codec::syntax::render_surface(
             &self.to_json(),
-            hashtrinity::codec::syntax::Surface::Json,
+            wirefold::codec::syntax::Surface::Json,
         )
     }
 }

@@ -21,7 +21,7 @@
 //! `as_str` mapping is the single source of truth — every JSONL record,
 //! every prompt payload, every prompt-derived recovery uses it.
 
-use hashtrinity::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
+use wirefold::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
 
 /// The fixed vocabulary `K` of editable harness components
 /// (RRSI §3.1, `rrsi/components.py:K`).

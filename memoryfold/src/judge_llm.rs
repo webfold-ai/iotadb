@@ -23,7 +23,7 @@
 //!
 //! ## Transport
 //!
-//! All HTTP goes through `hashtrinity::sync::http::request` -- the in-house pure-Rust TLS+HTTP
+//! All HTTP goes through `transport::sync::http::request` -- the in-house pure-Rust TLS+HTTP
 //! client at `fold/hashtrinity/src/sync.rs:2719`. Zero new third-party crates added at the
 //! memoryfold level; the feature flag pulls in `hashtrinity/syncfold` which gates the `pub mod
 //! sync` block. The fold anti-loop rule for new primitives says reach for the in-house client
@@ -75,7 +75,7 @@ punctuation.";
             ("Authorization".to_string(), format!("Bearer {api_key}")),
             ("Content-Type".to_string(), "application/json".to_string()),
         ];
-        let response = hashtrinity::sync::http::request(
+        let response = transport::sync::http::request(
             &host,
             port,
             "POST",

@@ -39,8 +39,8 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
-use hashtrinity::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
-use hashtrinity::Term;
+use wirefold::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
+use wirefold::Term;
 
 use crate::auto::rrsi::components::Component;
 use crate::json_compat::{parse_json, to_json, Value};

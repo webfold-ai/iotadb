@@ -1,6 +1,6 @@
 //! SangDB-backed ontology store.
 //!
-//! The Palantir Foundry spec collapses to five faces of one `hashtrinity::Table`:
+//! The Palantir Foundry spec collapses to five faces of one `wirefold::Table`:
 //!   * row     — typed records (ObjectType, Object, LinkType, ActionType, Function, ...)
 //!   * column  — foldKey groupings (objects by space, properties by object type)
 //!   * posting — name/token membership index
@@ -8,11 +8,11 @@
 //!   * edge    — link predicates between object instances
 //!   * stream  — `Log` + `ConsumerGroup` for action events and workflow triggers
 //!
-//! Values are stored as `hashtrinity::codec::syntax::SyntaxTerm` — the universal term, the
+//! Values are stored as `wirefold::codec::syntax::SyntaxTerm` — the universal term, the
 //! `NB | B | B/U | 4th` applicative every surface (JSON/BAML/CSV/TOON/POML/YAML/Turtle) is a
 //! rendering of. So every face reads the same canonical form without a second serialization
 //! path, and **zero-serde**, matching this crate's own convention: a wire type implements
-//! `AsTerm` (via `#[derive(hashtrinity::Term)]`, the serde-derive analog) and nothing here
+//! `AsTerm` (via `#[derive(wirefold::Term)]`, the serde-derive analog) and nothing here
 //! reaches for `serde_json`.
 //!
 //! The stored form is the TERM, not text. The previous form stored each row as a JSON *string*,
@@ -22,11 +22,11 @@
 //! contact at its coordinate) rather than re-deriving the document on every contact.
 
 use crate::{fold_group, ChunkStore, ConsumerGroup, Law, Log, Lorelake, Store};
-use hashtrinity::codec::syntax::{
+use wirefold::codec::syntax::{
     field, field_num, field_str, parse_surface, render_surface, term_str, AsTerm, Atom, Surface,
     SyntaxError, SyntaxTerm,
 };
-use hashtrinity::{Monoid, Table};
+use wirefold::{Monoid, Table};
 
 // `ObjectType` is no longer named here: `object_types_by_space` used to rebuild the whole struct
 // to read one field off it, and now reads `space_id` at its coordinate instead.
@@ -37,7 +37,7 @@ use crate::ontology::{Entity, Ontology as OntologyModel, Relationship, Schema};
 /// row IS a `crate::platform::json::JsonValue` now, and every other caller that holds a row (opsfold's
 /// entity and graph surfaces) needs the same two reads.
 // The substrate reads its own rows. `platform::json::JsonValue` is an alias for
-// `hashtrinity::codec::syntax::SyntaxTerm` (platform.rs:2014), so depending on `platform` for
+// `wirefold::codec::syntax::SyntaxTerm` (platform.rs:2014), so depending on `platform` for
 // these two leaves was an alias masquerading as an edge. `SyntaxTerm`, `field` and `term_str`
 // are already imported above; this adds nothing but the two accessors themselves.
 fn term_field_str<'a>(value: &'a SyntaxTerm, key: &str) -> Option<&'a str> {
@@ -51,7 +51,7 @@ fn term_field_f64(value: &SyntaxTerm, key: &str) -> Option<f64> {
     match value {
         // `term_num` yields the numeric ATOM as text; the parse is the caller's, exactly as
         // `platform::json::field_f64` did it.
-        SyntaxTerm::Bu(fields) => hashtrinity::codec::syntax::term_num(field(fields, key)?)
+        SyntaxTerm::Bu(fields) => wirefold::codec::syntax::term_num(field(fields, key)?)
             .ok()?
             .parse()
             .ok(),
@@ -153,7 +153,7 @@ pub type RowKey = (String, String);
 
 /// Events written to the ontology log. Consumer groups isolate workflow triggers from the log.
 ///
-/// `AsTerm` is hand-written below rather than `#[derive(hashtrinity::Term)]`d, for a shape
+/// `AsTerm` is hand-written below rather than `#[derive(wirefold::Term)]`d, for a shape
 /// reason and not a capability one — the derive *would* compile here: it classifies
 /// `ActionInvoked`'s `parameters: Vec<(String, String)>` as a list of nested `AsTerm`s, and
 /// `impl<A: AsTerm, B: AsTerm> AsTerm for (A, B)` exists (`codec/syntax.rs:336`). But that impl
@@ -201,7 +201,7 @@ pub enum OntologyEvent {
     },
 }
 
-/// Externally tagged, exactly as `#[derive(hashtrinity::Term)]` encodes an enum
+/// Externally tagged, exactly as `#[derive(wirefold::Term)]` encodes an enum
 /// (`Bu([(variant_name, payload)])`) — hand-written only because of the `Vec<(String, String)>`
 /// the derive cannot classify. See the type's doc comment.
 impl AsTerm for OntologyEvent {
@@ -398,7 +398,7 @@ impl CountStat {
 ///
 /// The row face uses one `Table` keyed by `(kind, id)` with `SyntaxTerm` values — the parsed
 /// universal term, not text. Render it to any surface with
-/// `hashtrinity::codec::syntax::render_surface` when a caller genuinely needs JSON/YAML/TOON.
+/// `wirefold::codec::syntax::render_surface` when a caller genuinely needs JSON/YAML/TOON.
 /// The edge face uses a `Table` keyed by `(from_entity_id, to_entity_id)` storing `Relationship`.
 /// The column face is computed on demand via `fold_group` over the row iterator.
 /// The stream face is the `Log` of `OntologyEvent`s with isolated `ConsumerGroup`s.
@@ -563,7 +563,7 @@ impl Lorelake {
             relationship.to_entity_id.clone(),
         );
         let previous = self.edges.get(&key).map(relationship_to_term);
-        // `insert_with(k, new, f)` calls `f(new, old)` (confirmed in `hashtrinity::Table::insert_with`)
+        // `insert_with(k, new, f)` calls `f(new, old)` (confirmed in `wirefold::Table::insert_with`)
         // — the prior `|_old, new| new` had the params backwards and returned the *old* value,
         // silently discarding every update to an existing edge. Same bug class as `put_row`'s fix above.
         self.edges
@@ -988,14 +988,14 @@ impl Default for Lorelake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // `Surface` came from this module's own `use hashtrinity::codec::syntax::{…}`, which moved
+    // `Surface` came from this module's own `use wirefold::codec::syntax::{…}`, which moved
     // to `import` with the code that needs it. Naming it here rather than keeping the import at
     // the root is what avoids three `unused import` warnings on every non-test build.
     use crate::{
         ActionEffect, ActionType, Cardinality, LinkType, ObjectType, Ontology as OntologyCatalog,
         PropertyType, Space, ValueType,
     };
-    use hashtrinity::codec::syntax::{render_surface, Surface};
+    use wirefold::codec::syntax::{render_surface, Surface};
 
     /// An untyped numeric row, as the term — the `serde_json::json!({..})` fixture's replacement.
     /// `SyntaxTerm` is its own `AsTerm` (the identity conversion), so this goes through `put_row`
@@ -1254,7 +1254,7 @@ mod tests {
         );
     }
 
-    /// The event log's payload is the one shape `#[derive(hashtrinity::Term)]` does NOT cover —
+    /// The event log's payload is the one shape `#[derive(wirefold::Term)]` does NOT cover —
     /// `Vec<(String, String)>` — so its `AsTerm` is hand-written. Prove the hand-written pair
     /// really is the inverse it claims to be, including the empty-parameter edge.
     #[test]

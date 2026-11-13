@@ -8,7 +8,7 @@
 //! ## The merged spec — every feature from the 7 platforms, one fold
 //!
 //! A **run** is a keyed append-only fold (the `(B,U)` ledger — each metric event is an accumulate).
-//! Every feature the 7 platforms carry maps to a face of the same `hashtrinity::Table`:
+//! Every feature the 7 platforms carry maps to a face of the same `wirefold::Table`:
 //!
 //! | Platform feature | Fold face | This module |
 //! |---|---|---|
@@ -31,7 +31,7 @@
 //! ## What this module IS and IS NOT
 //!
 //! **IS**: the run/metric/artifact/lineage store — the genuinely-missing wandb/MLflow core identified
-//! in the audit. One `hashtrinity::Table`-backed struct, sync, testable in isolation, that the
+//! in the audit. One `wirefold::Table`-backed struct, sync, testable in isolation, that the
 //! existing dashboard renders natively via [`to_query_result`].
 //!
 //! **IS NOT**: the dashboard itself (that's `ui::dashboard`), the metrics exporter (`bedrock::runtime::metrics`),
@@ -40,7 +40,7 @@
 
 #![allow(missing_docs)]
 
-use hashtrinity::Table;
+use wirefold::Table;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -109,7 +109,7 @@ pub struct ArtifactRef {
 
 // ─── The store ───────────────────────────────────────────────────────────────
 
-/// The experiment-run store: one `hashtrinity::Table`-backed struct per face (runs, metrics,
+/// The experiment-run store: one `wirefold::Table`-backed struct per face (runs, metrics,
 /// artifacts, lineage). Wrap in `sangdb::Versioned<Self>` for snapshot-isolated concurrent access;
 /// persist the metric series through `lorelake::persist`'s layout.
 #[derive(Clone, Debug, Default)]

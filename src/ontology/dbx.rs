@@ -943,7 +943,7 @@ pub fn graph_snapshot_to_ontology(snapshot: &GraphSnapshot) -> Ontology {
 /// `Vec<SearchField>` it already expects, the same way live SQL introspection produces one for
 /// a fixed-column source.
 ///
-/// Parses with `hashtrinity::codec::syntax` — the grammar this whole crate already stands on
+/// Parses with `wirefold::codec::syntax` — the grammar this whole crate already stands on
 /// (`bedrock::platform::json`'s own module doc: "An earlier version of this file hand-rolled a duplicate
 /// parser and value type instead of using this — the framework's dependencies weren't checked
 /// first"), not `serde_json`, which isn't a second JSON parser bedrock needs.
@@ -954,18 +954,18 @@ pub fn graph_snapshot_to_ontology(snapshot: &GraphSnapshot) -> Ontology {
 /// it) and losing the key entirely would be worse than a permissive type. Keys are returned in
 /// alphabetical order (`BTreeMap`) for stable, dependency-free output.
 pub fn infer_properties_from_json_samples(samples: &[&str]) -> Vec<SearchField> {
-    use hashtrinity::codec::syntax::{parse_surface, Surface};
+    use wirefold::codec::syntax::{parse_surface, Surface};
 
     let mut kinds: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
 
     for sample in samples {
-        let Ok(hashtrinity::codec::syntax::SyntaxTerm::Bu(fields)) =
+        let Ok(wirefold::codec::syntax::SyntaxTerm::Bu(fields)) =
             parse_surface(Surface::Json, sample)
         else {
             continue;
         };
         for (key, value) in fields {
-            if matches!(value, hashtrinity::codec::syntax::SyntaxTerm::Nb) {
+            if matches!(value, wirefold::codec::syntax::SyntaxTerm::Nb) {
                 continue;
             }
             let kind = json_value_kind(&value);
@@ -986,8 +986,8 @@ pub fn infer_properties_from_json_samples(samples: &[&str]) -> Vec<SearchField> 
         .collect()
 }
 
-fn json_value_kind(value: &hashtrinity::codec::syntax::SyntaxTerm) -> String {
-    use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+fn json_value_kind(value: &wirefold::codec::syntax::SyntaxTerm) -> String {
+    use wirefold::codec::syntax::{Atom, SyntaxTerm};
     match value {
         SyntaxTerm::B(Atom::Str(_)) => "string",
         SyntaxTerm::B(Atom::Num(_)) => "number",

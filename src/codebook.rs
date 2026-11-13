@@ -12,7 +12,7 @@
 //! (see that module's own doc comment). Those four are unused here (`sangdb` calls only `fit` and
 //! `assign`, and reads only `Codebook.levels` — never `.codes`/`.scale`, never the boosting
 //! histogram at all) and were left behind in `modelfold`: porting them would mean also porting
-//! `hashtrinity::{Monoid, Regen, Table}` accumulation code and `crate::boost::LeafStat` for zero
+//! `wirefold::{Monoid, Regen, Table}` accumulation code and `crate::boost::LeafStat` for zero
 //! callers on this side. If `sangdb` ever needs the histogram path too, port it then, not now.
 //!
 //! Not part of `sangdb`'s persisted format: `compress_tensor` (in `sangdb/mod.rs`) reads

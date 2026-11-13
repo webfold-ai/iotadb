@@ -15,14 +15,14 @@
 //!   3. `merged_ontology(core)` / `emit_merged(...)` — the update path: static core +
 //!      reflected types → a JSON file `lift_ontology` accepts.
 //!
-//! No new std::collections: the store's rows are a `hashtrinity::Table` and the
+//! No new std::collections: the store's rows are a `wirefold::Table` and the
 //! registry is walked as a `Vec`.
 
 use crate::ontology::{lift_ontology, OntologyStore};
 use crate::ontology::{FieldType, ObjectType, Ontology as OntologyModel, PropertyType, ValueType};
 use crate::sangorm_onto::{self, ColumnSchema};
-use hashtrinity::codec::syntax::{parse_surface, Surface};
-use hashtrinity::{FoldExt, Table};
+use wirefold::codec::syntax::{parse_surface, Surface};
+use wirefold::{FoldExt, Table};
 
 /// Map a registered column's `data_type` string to a `FieldType`.
 ///

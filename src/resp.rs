@@ -9,7 +9,7 @@
 //! ZREMRANGEBYSCORE/ZCARD) + hash (HSET/HGET/HDEL/HGETALL/HLEN/HEXISTS/HKEYS/HINCRBY) +
 //! transactions (MULTI/EXEC/DISCARD) + INCR/INCRBY/DECR/DECRBY. Enough for BullMQ queues.
 
-use hashtrinity::Table;
+use wirefold::Table;
 
 use std::io;
 use std::sync::Arc;

@@ -14,7 +14,7 @@
 //! A claim is stored as an ordinary [`crate::MemoryRecord`] whose metadata carries the keys in [`keys`]; [`triple_from_metadata`]
 //! reads them back. The module depends only on hashtrinity and std, so it can be tested without the rest of the crate.
 
-use hashtrinity::Table;
+use wirefold::Table;
 
 /// Metadata keys that make a memory record a claim.
 pub mod keys {

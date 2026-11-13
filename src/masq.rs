@@ -4,7 +4,7 @@
 //! site working verbatim. Same idea for `bytes`. The
 //! `serde_json::Error::to_string` / `serde::de::Error` / etc. patterns
 //! from a true `thiserror` / `anyhow` masquerade aren't needed here —
-//! hashtrinity already ships that surface as `hashtrinity::error::{Error,
+//! hashtrinity already ships that surface as `wirefold::error::{Error,
 //! Result, Context}` (see `hashtrinity/MASQUERADE.md` §`thiserror`+`anyhow`).
 
 // ── `tracing` shim ── drop-in for `use tracing as ...;` ──────────────────

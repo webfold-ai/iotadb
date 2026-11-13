@@ -1559,7 +1559,7 @@ mod tests {
 
 // ── langfuse_sangdb wiring API (repair: the bin referenced these before they existed) ──
 
-/// Credentials for the dev-grade S3 gate. Real SigV4 lives in `hashtrinity::sync::sigv4`;
+/// Credentials for the dev-grade S3 gate. Real SigV4 lives in `transport::sync::sigv4`;
 /// this is a presence-check for accidental exposure, not a signing implementation —
 /// same class as the bin's own "credentials are per-boot and never logged" contract.
 #[derive(Clone, Debug)]

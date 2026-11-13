@@ -16,7 +16,7 @@
 //! cargo run --release --example link_eval_git -- authors REPO... (same flags)
 //! ```
 
-use hashtrinity::Table;
+use wirefold::Table;
 use memoryfold::claims::{evaluate, evaluate_protocol, evaluate_windows, Arm, ProtoEval, Triple};
 use std::process::Command;
 

@@ -31,7 +31,7 @@
 //!
 //! **The `columnar` feature: sangdb's third face.** kv + rel are two of sangdb's three sections
 //! (`SangDb.lean §3`/`§5`); the third — columnar STORE/SELECT/FOLD — is now reachable too, via
-//! `sangorm`'s typed `Db` over `hashtrinity::Table` ([`CredentialStore::accounts_by_tenant`],
+//! `sangorm`'s typed `Db` over `wirefold::Table` ([`CredentialStore::accounts_by_tenant`],
 //! [`CredentialStore::account_counts_by_tenant`]). The `.kvlog` stays the durable store; the
 //! columnar `Db` is an in-memory index mirroring it, rebuilt at `open()` and kept in sync on
 //! write — real typed `filter`/`group_sum` where kv alone could only do ad-hoc key-prefix scans.
@@ -352,7 +352,7 @@ pub struct CredentialStore {
 
 /// A resolved account (the value behind the identity GET).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "columnar", derive(hashtrinity::Collapse))]
+#[cfg_attr(feature = "columnar", derive(wirefold::Collapse))]
 pub struct Account {
     pub tenant: String,
     pub username: String,

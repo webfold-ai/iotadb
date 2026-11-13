@@ -113,7 +113,7 @@ fn rel_router(state: RelState) -> Router {
 }
 
 fn empty_sql_db() -> SharedSqlDb {
-    Arc::new(Mutex::new(hashtrinity::Table::new()))
+    Arc::new(Mutex::new(wirefold::Table::new()))
 }
 
 #[tokio::main]

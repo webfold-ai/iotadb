@@ -40,7 +40,7 @@
 //! prior art for the shape, not a proof that the shape is the right one.
 
 use super::{LinkType, Ontology};
-use hashtrinity::Table;
+use wirefold::Table;
 use std::collections::VecDeque;
 
 /// Every object-type id reachable from `start` by following the ontology's declared
@@ -287,7 +287,7 @@ mod schema_tests {
     /// trips through `LinkType` and this module walks it correctly on real, on-disk data.
     #[test]
     fn specializes_round_trips_from_the_real_universal_ontology_json() {
-        use hashtrinity::codec::syntax::{parse_surface, Surface};
+        use wirefold::codec::syntax::{parse_surface, Surface};
         let raw = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/assets/ontologies/UNIVERSAL_ONTOLOGY.json"

@@ -1,11 +1,11 @@
-//! serde_json compatibility shim over `hashtrinity::codec::syntax`.
+//! serde_json compatibility shim over `wirefold::codec::syntax`.
 //!
 //! This crate never uses serde/serde_json — hashtrinity's codec is the house JSON layer
 //! (`parse_surface`/`render_surface` over `SyntaxTerm`). This module gives call sites that used
 //! to read like `serde_json::Value` (`row.get("k").and_then(Value::as_str)`) an equivalent surface
 //! over `SyntaxTerm` so the conversion is mechanical rather than a full rewrite per call site.
 
-use hashtrinity::codec::syntax::{
+use wirefold::codec::syntax::{
     parse_surface, render_surface, AsTerm, Atom, Surface, SyntaxError, SyntaxTerm,
 };
 use std::collections::HashMap;

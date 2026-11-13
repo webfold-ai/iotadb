@@ -4,7 +4,7 @@
 //! sessions, roles, timestamps, reference memory-point ids, update links, and questions remain
 //! nested in the source record while the MemCube receives sessions incrementally.
 
-use hashtrinity::Table;
+use wirefold::Table;
 use memoryfold::memos::{MemCube, MemCubeConfig, MemoryKind, SessionTurn};
 use memoryfold::{qa::judge, FusionModel, MemOpsPolicy, MemoryOp, MemoryRecord};
 use memoryfold::json_compat::{parse_json, TermExt, Value};

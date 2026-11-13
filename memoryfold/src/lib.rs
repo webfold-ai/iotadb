@@ -1,12 +1,12 @@
 //! Fold-native episodic memory retrieval.
 //!
 //! The primary lift is fixed hashed text features. Ingest is ADD-only: records are kept in a
-//! vector and token/entity postings are appended through `hashtrinity::Table`. Retrieval reads
+//! vector and token/entity postings are appended through `wirefold::Table`. Retrieval reads
 //! only the postings touched by the query, then fuses lexical, hashed-semantic, entity, and
 //! temporal signals. A caller may replace the fixed weights with a closed-form ridge head trained
 //! on held-out relevance pairs.
 
-use hashtrinity::Table;
+use wirefold::Table;
 use json_compat::{parse_json, TermExt, Value};
 use pyramid::PyramidStore;
 

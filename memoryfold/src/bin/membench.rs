@@ -66,7 +66,7 @@ fn main() {
 
     println!("dataset={dataset}");
     println!("op_filter={}", op);
-    println!("implementation=memoryfold streaming binary; core CRUD ops via hashtrinity::Table");
+    println!("implementation=memoryfold streaming binary; core CRUD ops via wirefold::Table");
     println!("mode={}", if dry_run { "dry-run" } else { "live" });
     println!("ops={} matched={}", m.ops, m.matched);
     println!("acc={:.6}", acc);

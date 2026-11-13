@@ -155,8 +155,8 @@ fn render_login(issuer: &str, action: &str, p: &AuthParams, error: &str) -> Stri
 /// PKCE S256 (RFC 7636 §4.2): `BASE64URL-NoPad(SHA256(code_verifier))` — the value the registered
 /// `code_challenge` must equal.
 fn pkce_s256(verifier: &str) -> String {
-    use hashtrinity::base64::Engine;
-    hashtrinity::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::sha256::sha256(verifier.as_bytes()))
+    use wirefold::base64::Engine;
+    wirefold::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::sha256::sha256(verifier.as_bytes()))
 }
 
 const CODE_TTL: u64 = 600;

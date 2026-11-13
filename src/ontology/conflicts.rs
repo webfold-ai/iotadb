@@ -35,7 +35,7 @@
 //!   `resolve_by_max` takes the ordering as a caller-supplied function rather than assuming
 //!   "newest wins," matching the proof's generality over `LinearOrder`, not one hardcoded field.
 
-use hashtrinity::{FoldExt, Table};
+use wirefold::{FoldExt, Table};
 
 use super::*;
 
@@ -99,7 +99,7 @@ fn diverges(values: &[(String, PropertyValue)]) -> bool {
 /// episode produced which `Entity`. Multiple entries sharing an `entity_id` is the normal case
 /// this function exists to check, not an error.
 ///
-/// Grouping is `hashtrinity::Table`/`FoldExt::group_by` (fold/AGENTS.md: no raw
+/// Grouping is `wirefold::Table`/`FoldExt::group_by` (fold/AGENTS.md: no raw
 /// `HashMap::entry().or_insert()` in this crate) keyed on `(entity_id, property_name)` — a
 /// `(String, String)` tuple, `Coord` because `String: Coord` and tuples of `Coord` are `Coord`.
 pub fn detect_conflicts(assertions: &[(String, Entity)]) -> Vec<Conflict> {

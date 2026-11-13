@@ -11,7 +11,7 @@
 //!   * count (B/U) — confidence scores, citation counts, usage, salience
 //!   * link  (loop/4th) — source→entity, entity→entity, workflow steps
 //!
-//! Every struct derives `hashtrinity::Term` so the schema can be rendered and parsed
+//! Every struct derives `wirefold::Term` so the schema can be rendered and parsed
 //! across JSON/BAML/CSV/TOON/POML/YAML without per-format code (`state_congr`).
 //!
 //! This module holds the schema/instance layer and its provenance: §1 schemas, §2 entities
@@ -119,7 +119,7 @@ pub use trust_safety::*;
 // §1. SCHEMAS — the type layer
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldType {
     String,
@@ -137,7 +137,7 @@ pub enum FieldType {
     Array(Vec<FieldType>),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldFormat {
     Plain,
@@ -150,7 +150,7 @@ pub enum FieldFormat {
     Regex(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldConstraint {
     Required,
@@ -161,7 +161,7 @@ pub enum FieldConstraint {
     Pattern(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct SchemaField {
     pub name: String,
     pub description: String,
@@ -198,7 +198,7 @@ impl SchemaField {
 
 /// A schema is the type contract. It is the Foundry-style persistent ontology face
 /// of the same extraction that Firecrawl treats as ephemeral per-request JSON Schema.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Schema {
     pub schema_id: String,
     pub name: String,
@@ -224,7 +224,7 @@ impl Schema {
 // §2. INSTANCES — entities and property values
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 #[serde(rename_all = "snake_case")]
 pub enum PropertyValue {
     String(String),
@@ -268,7 +268,7 @@ impl PropertyValue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Property {
     pub name: String,
     pub value: PropertyValue,
@@ -285,7 +285,7 @@ impl Property {
 
 /// An entity is a typed instance of a schema. It is the `set` face of the ontology:
 /// properties replace, identity is stable, and provenance is explicit.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Entity {
     pub entity_id: String,
     pub schema_id: String,
@@ -439,7 +439,7 @@ pub mod twin_edge {
 /// an entity is *supported by* many episodes via the store's edge face. Each episode
 /// carries its own `verified` flag; the policy gate blocks any entity whose supporting
 /// episodes are not all verified.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Episode {
     pub episode_id: String,
     /// The origin of the raw data (path, thread, transcript, doc).

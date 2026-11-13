@@ -49,7 +49,7 @@
 use super::{fold_group, group_sum, meili, s3, ConsumerGroup, KdTree, Law, Log, Polled, PostingIndex, Versioned};
 use crate::Lorelake;
 use crate::http_stack::{PathParams, Request, Response, Router, StatusCode};
-use hashtrinity::Table;
+use wirefold::Table;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;

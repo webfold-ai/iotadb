@@ -9,36 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "aho-corasick"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
-dependencies = [
- "memchr",
-]
-
-[[package]]
-name = "aim-core"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/aim?rev=1ab27ad9bfe8b25d95beec8a11da32813e6a709f#1ab27ad9bfe8b25d95beec8a11da32813e6a709f"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "jsonwebtoken",
- "p256",
- "rand 0.9.5",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
- "zeroize",
-]
-
-[[package]]
 name = "aim-core"
 version = "0.1.0"
 source = "git+https://github.com/webfold-ai/aim#d84f376525fc338755eec8ea0beb4fb0c226bb42"
@@ -69,15 +39,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
 name = "apeiron"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/apeiron.git?rev=a2b50938679888cba22e5174e8dce92dfb6414cc#a2b50938679888cba22e5174e8dce92dfb6414cc"
+source = "git+https://github.com/webfold-ai/apeiron?rev=1c3d4a1da565cde409f6f3cb343086aa6853eb9c#1c3d4a1da565cde409f6f3cb343086aa6853eb9c"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "async-trait"
@@ -176,16 +143,6 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
-
-[[package]]
-name = "cast-cli-macro"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/modelfold#318a7d8fbb1b24de1be8d7ef9cda2d651e300d4b"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "cc"
@@ -293,31 +250,6 @@ checksum = "01a7799fd6b852db0e61728dde9a204c423b44d689dbd432522543614b490e78"
 dependencies = [
  "cfg-if",
 ]
-
-[[package]]
-name = "crossbeam-deque"
-version = "0.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
-dependencies = [
- "crossbeam-epoch",
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-epoch"
-version = "0.9.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-utils"
-version = "0.8.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crypto-bigint"
@@ -445,12 +377,6 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "fastrand"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ff"
@@ -650,11 +576,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "guardfold"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/guardfold#d9ef868bcc571c8518e918541c2edae41f48c71f"
-
-[[package]]
 name = "h2"
 version = "0.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -678,55 +599,6 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
-
-[[package]]
-name = "hashtrinity"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0#2c36b995c82c073c71df7c28b14c62665d62cbf0"
-dependencies = [
- "apeiron",
- "rustls",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hashtrinity"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/hashtrinity?rev=4dbdf4045791097f3c76c8e30e024a8361cb7b20#4dbdf4045791097f3c76c8e30e024a8361cb7b20"
-dependencies = [
- "hashtrinity_derive 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=4dbdf4045791097f3c76c8e30e024a8361cb7b20)",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hashtrinity"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50#b6aa208afa682ba0951f1b74941d140fbfa9fc50"
-dependencies = [
- "hashtrinity_derive 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
- "rustls",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "hashtrinity_derive"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/hashtrinity?rev=4dbdf4045791097f3c76c8e30e024a8361cb7b20#4dbdf4045791097f3c76c8e30e024a8361cb7b20"
-
-[[package]]
-name = "hashtrinity_derive"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50#b6aa208afa682ba0951f1b74941d140fbfa9fc50"
-
-[[package]]
-name = "hex"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hmac"
@@ -817,7 +689,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
 ]
 
 [[package]]
@@ -1043,32 +914,20 @@ dependencies = [
 name = "kleis"
 version = "0.1.0"
 dependencies = [
- "aim-core 0.1.0 (git+https://github.com/webfold-ai/aim)",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
+ "aim-core",
  "jsonwebtoken",
  "p256",
  "sangdb",
  "serde",
  "serde_json",
+ "wirefold",
 ]
-
-[[package]]
-name = "lazy_static"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
 version = "0.2.190"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78"
-
-[[package]]
-name = "linux-raw-sys"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "litemap"
@@ -1098,15 +957,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
-name = "matchers"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
-dependencies = [
- "regex-automata",
-]
-
-[[package]]
 name = "md-5"
 version = "0.10.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1121,29 +971,6 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "memoryfold"
-version = "0.1.0"
-dependencies = [
- "aim-core 0.1.0 (git+https://github.com/webfold-ai/aim?rev=1ab27ad9bfe8b25d95beec8a11da32813e6a709f)",
- "chrono",
- "guardfold",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
- "kleis",
- "modelfold",
- "pii-core",
- "regex",
- "reqwest",
- "sangdb",
- "sangsec",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tracing",
-]
 
 [[package]]
 name = "miniz_oxide"
@@ -1163,30 +990,6 @@ checksum = "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
 dependencies = [
  "libc",
  "wasi",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "modelfold"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/modelfold#318a7d8fbb1b24de1be8d7ef9cda2d651e300d4b"
-dependencies = [
- "cast-cli-macro",
- "guardfold",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=4dbdf4045791097f3c76c8e30e024a8361cb7b20)",
- "libc",
- "rayon",
- "serde",
- "serde_json",
- "transcode",
-]
-
-[[package]]
-name = "nu-ansi-term"
-version = "0.50.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
-dependencies = [
  "windows-sys 0.61.2",
 ]
 
@@ -1330,17 +1133,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "pii-core"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/pii-svc#0395a92ce98128e943e52fef2e47653a2a7b058a"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
- "tracing",
-]
 
 [[package]]
 name = "pin-project-lite"
@@ -1558,26 +1350,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rayon"
-version = "1.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
-dependencies = [
- "either",
- "rayon-core",
-]
-
-[[package]]
-name = "rayon-core"
-version = "1.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
-dependencies = [
- "crossbeam-deque",
- "crossbeam-utils",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1587,40 +1359,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "regex"
-version = "1.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
-name = "regex-automata"
-version = "0.4.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-syntax",
-]
-
-[[package]]
-name = "regex-syntax"
-version = "0.8.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
-
-[[package]]
 name = "relayfold"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/relayfold?rev=29f7b78370425cf6f0fc9909a1ea1201edcb5f6e#29f7b78370425cf6f0fc9909a1ea1201edcb5f6e"
+source = "git+https://github.com/webfold-ai/relayfold?rev=afed0355a5b51777b085473a29720d35ecdf671d#afed0355a5b51777b085473a29720d35ecdf671d"
 dependencies = [
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
+ "wirefold",
 ]
 
 [[package]]
@@ -1663,7 +1406,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
- "webpki-roots",
 ]
 
 [[package]]
@@ -1695,19 +1437,6 @@ name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
-
-[[package]]
-name = "rustix"
-version = "1.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
-dependencies = [
- "bitflags",
- "errno",
- "libc",
- "linux-raw-sys",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "rustls"
@@ -1777,7 +1506,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
  "object_store",
  "rustls",
  "rustls-native-certs",
@@ -1791,6 +1519,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "transport",
+ "wirefold",
 ]
 
 [[package]]
@@ -1801,29 +1530,11 @@ version = "0.1.0"
 name = "sangdb-server"
 version = "0.1.0"
 dependencies = [
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
  "sangdb",
  "serde",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "sangsec"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/sangsec?rev=d2bdcb87da36a8ae296d58b37e92303a320316d4#d2bdcb87da36a8ae296d58b37e92303a320316d4"
-dependencies = [
- "anyhow",
- "bytes",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=2c36b995c82c073c71df7c28b14c62665d62cbf0)",
- "hex",
- "modelfold",
- "regex",
- "serde",
- "serde_json",
- "tracing",
- "tracing-subscriber",
- "verdict",
+ "wirefold",
 ]
 
 [[package]]
@@ -1947,25 +1658,25 @@ dependencies = [
 [[package]]
 name = "servelet-client"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/servelet?rev=9c3dbaa5091b3565ef056c702d560d04da19a978#9c3dbaa5091b3565ef056c702d560d04da19a978"
+source = "git+https://github.com/webfold-ai/servelet?rev=fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb#fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb"
 dependencies = [
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
  "servelet-core",
  "tokio",
+ "wirefold",
 ]
 
 [[package]]
 name = "servelet-core"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/servelet?rev=9c3dbaa5091b3565ef056c702d560d04da19a978#9c3dbaa5091b3565ef056c702d560d04da19a978"
+source = "git+https://github.com/webfold-ai/servelet?rev=fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb#fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb"
 dependencies = [
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
+ "wirefold",
 ]
 
 [[package]]
 name = "servelet-h1"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/servelet?rev=9c3dbaa5091b3565ef056c702d560d04da19a978#9c3dbaa5091b3565ef056c702d560d04da19a978"
+source = "git+https://github.com/webfold-ai/servelet?rev=fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb#fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb"
 dependencies = [
  "servelet-core",
  "servelet-router",
@@ -1976,12 +1687,12 @@ dependencies = [
 [[package]]
 name = "servelet-router"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/servelet?rev=9c3dbaa5091b3565ef056c702d560d04da19a978#9c3dbaa5091b3565ef056c702d560d04da19a978"
+source = "git+https://github.com/webfold-ai/servelet?rev=fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb#fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb"
 dependencies = [
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
  "servelet-core",
  "tokio",
  "tracing",
+ "wirefold",
 ]
 
 [[package]]
@@ -1993,15 +1704,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest",
-]
-
-[[package]]
-name = "sharded-slab"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
-dependencies = [
- "lazy_static",
 ]
 
 [[package]]
@@ -2135,19 +1837,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tempfile"
-version = "3.27.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
-dependencies = [
- "fastrand",
- "getrandom 0.4.3",
- "once_cell",
- "rustix",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2165,15 +1854,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
-]
-
-[[package]]
-name = "thread_local"
-version = "1.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
-dependencies = [
- "cfg-if",
 ]
 
 [[package]]
@@ -2348,52 +2028,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
- "valuable",
 ]
-
-[[package]]
-name = "tracing-log"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3"
-dependencies = [
- "log",
- "once_cell",
- "tracing-core",
-]
-
-[[package]]
-name = "tracing-subscriber"
-version = "0.3.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
-dependencies = [
- "matchers",
- "nu-ansi-term",
- "once_cell",
- "regex-automata",
- "sharded-slab",
- "smallvec",
- "thread_local",
- "tracing",
- "tracing-core",
- "tracing-log",
-]
-
-[[package]]
-name = "transcode"
-version = "0.2.0"
-source = "git+https://github.com/webfold-ai/transcode?rev=f855e4217105863354f58c1d1c840685fff6e44b#f855e4217105863354f58c1d1c840685fff6e44b"
 
 [[package]]
 name = "transport"
 version = "0.4.0"
-source = "git+https://github.com/webfold-ai/transport?rev=0e69096a7b39e21a170b0969457f7e83b7d711e9#0e69096a7b39e21a170b0969457f7e83b7d711e9"
+source = "git+https://github.com/webfold-ai/transport?rev=c8a6e7822ded9a24e30ffc9deac2427eac084076#c8a6e7822ded9a24e30ffc9deac2427eac084076"
 dependencies = [
+ "apeiron",
  "aws-lc-rs",
  "bytes",
  "flate2",
- "hashtrinity 0.1.0 (git+https://github.com/webfold-ai/hashtrinity?rev=b6aa208afa682ba0951f1b74941d140fbfa9fc50)",
  "relayfold",
  "rustls",
  "rustls-native-certs",
@@ -2472,31 +2117,6 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "valuable"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "verdict"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/verdict#29fe1ccfeb98338a97ab04f7706d0c7a577751e2"
-dependencies = [
- "modelfold",
- "verdict-derive",
-]
-
-[[package]]
-name = "verdict-derive"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/verdict#29fe1ccfeb98338a97ab04f7706d0c7a577751e2"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -2615,15 +2235,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "1.0.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
-dependencies = [
- "rustls-pki-types",
 ]
 
 [[package]]
@@ -2768,6 +2379,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
+name = "wirefold"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/wirefold?rev=98df8bfb8051fb24ca43ce3ddc446641684ef8f9#98df8bfb8051fb24ca43ce3ddc446641684ef8f9"
+dependencies = [
+ "apeiron",
+ "wirefold_derive",
+]
+
+[[package]]
+name = "wirefold_derive"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/wirefold?rev=98df8bfb8051fb24ca43ce3ddc446641684ef8f9#98df8bfb8051fb24ca43ce3ddc446641684ef8f9"
+
+[[package]]
 name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2907,11 +2532,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "guardfold"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "modelfold"
-version = "0.1.0"

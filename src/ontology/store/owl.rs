@@ -4,7 +4,7 @@
 //! else this walk needs it defines itself.
 
 use super::*;
-use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+use wirefold::codec::syntax::{Atom, SyntaxTerm};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // §H. OWL / RDF WALK — SEPA, SAREF, OEO, Brick, OWL ontologies ingest directly
@@ -615,7 +615,7 @@ struct PropertyMeta {
 //     `from_object_type_id`/`to_object_type_id` directly (both are already `ObjectType`
 //     ids, so they mint the same IRIs the classes above do).
 //
-// Deliberately does NOT build a `SyntaxTerm` and call `hashtrinity::codec::syntax::
+// Deliberately does NOT build a `SyntaxTerm` and call `wirefold::codec::syntax::
 // render_turtle`: that renderer's `turtle_format_object` decides IRI-vs-literal by
 // string-sniffing (`s.contains(':')`), which misclassifies an ordinary literal that
 // happens to contain a colon — and real data does: `civic_ontology()`'s own
@@ -650,7 +650,7 @@ struct PropertyMeta {
 /// Serialize a bedrock `Ontology` to Turtle OWL. See the module section above for the
 /// full mapping and what's deliberately out of scope.
 pub fn ontology_to_owl(ontology: &crate::Ontology) -> String {
-    use hashtrinity::{FoldExt, Table};
+    use wirefold::{FoldExt, Table};
 
     let base = owl_base_ns(ontology);
 
@@ -990,7 +990,7 @@ fn owl_emit_one_of(
 mod owl_write_tests {
     use super::*;
     use civic_fixture::civic_ontology;
-    use hashtrinity::codec::syntax::{parse_turtle, Atom, SyntaxTerm};
+    use wirefold::codec::syntax::{parse_turtle, Atom, SyntaxTerm};
 
     /// A private, test-only copy of the civic ontology this test module used to reach as
     /// `crate::civic_ontology` before civic.rs moved to the `domain-ontologies` crate
