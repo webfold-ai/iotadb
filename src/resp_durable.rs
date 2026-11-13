@@ -82,8 +82,58 @@ impl Rows {
     }
 }
 
-fn err(e: impl std::fmt::Debug) -> io::Error {
+pub(crate) fn err(e: impl std::fmt::Debug) -> io::Error {
     io::Error::other(format!("{e:?}"))
+}
+
+/// Refuse a journal whose damage is not a torn tail, before `Log::open` gets to it.
+///
+/// `sangdb_log::Log::open` reads the first invalid frame as the torn end of the last write and TRUNCATES the file there.
+/// That is right when a crash cut the final write short, and it silently and permanently destroys every later record when
+/// the damage is in the middle (one flipped byte early in the file and the store opens with only what preceded it). A torn
+/// write can only be at the very end, so a frame that fails its CRC, or has an impossible length, with more bytes after it
+/// than that frame accounts for is damage: this returns `InvalidData` and leaves the file untouched.
+pub(crate) fn refuse_midfile_damage(path: &Path) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let total = f.metadata()?.len();
+    let mut pos = 0u64;
+    let mut header = [0u8; sangdb_log::HEADER_LEN];
+    while pos < total {
+        let remaining = total - pos;
+        if remaining < sangdb_log::HEADER_LEN as u64 {
+            return Ok(()); // a header cut short: torn tail
+        }
+        f.seek(SeekFrom::Start(pos))?;
+        f.read_exact(&mut header)?;
+        let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let crc = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+        let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("journal {} is damaged at byte {pos} ({what}) with more data after it: refusing to open, because opening would truncate everything from there", path.display()));
+        if len == 0 {
+            // `Log` reads a zero length as torn: that is only honest if nothing but zeros follows.
+            let mut rest = vec![0u8; remaining.min(1 << 20) as usize];
+            f.read_exact(&mut rest)?;
+            return if remaining <= (1 << 20) && rest.iter().all(|b| *b == 0) { Ok(()) } else { Err(bad("zero length")) };
+        }
+        if len > sangdb_log::MAX_LEN {
+            return Err(bad("impossible length"));
+        }
+        let need = sangdb_log::HEADER_LEN as u64 + u64::from(len);
+        if need > remaining {
+            return Ok(()); // the final frame is cut short: torn tail
+        }
+        let mut payload = vec![0u8; len as usize];
+        f.read_exact(&mut payload)?;
+        if sangdb_log::crc32::crc32(&payload) != crc {
+            return if need == remaining { Ok(()) } else { Err(bad("crc mismatch")) };
+        }
+        pos += need;
+    }
+    Ok(())
 }
 
 fn corrupt(msg: &str) -> io::Error {
@@ -110,7 +160,7 @@ pub fn to_instant(abs_ms: u64) -> Option<Instant> {
     (abs_ms > now).then(|| Instant::now() + Duration::from_millis(abs_ms - now))
 }
 
-fn push_bytes(b: &mut Vec<u8>, v: &[u8]) {
+pub(crate) fn push_bytes(b: &mut Vec<u8>, v: &[u8]) {
     b.extend_from_slice(&(v.len() as u32).to_le_bytes());
     b.extend_from_slice(v);
 }
@@ -177,7 +227,7 @@ fn encode_del(key: &str) -> Vec<u8> {
     b
 }
 
-fn take<'a>(b: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
+pub(crate) fn take<'a>(b: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     if b.len() < n {
         return Err(corrupt("a record is shorter than its own lengths say"));
     }
@@ -186,11 +236,11 @@ fn take<'a>(b: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
     Ok(head)
 }
 
-fn take_u32(b: &mut &[u8]) -> io::Result<usize> {
+pub(crate) fn take_u32(b: &mut &[u8]) -> io::Result<usize> {
     Ok(u32::from_le_bytes(take(b, 4)?.try_into().map_err(|_| corrupt("length"))?) as usize)
 }
 
-fn take_bytes(b: &mut &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn take_bytes(b: &mut &[u8]) -> io::Result<Vec<u8>> {
     let n = take_u32(b)?;
     Ok(take(b, n)?.to_vec())
 }
@@ -284,6 +334,7 @@ impl RowJournal {
     }
 
     fn replay(path: &Path) -> io::Result<(Log<FileWriter>, Rows, usize)> {
+        refuse_midfile_damage(path)?;
         let writer = FileWriter::open_append(path)?;
         let (log, _report) = Log::open(writer, path.to_path_buf(), FsyncPolicy::EveryRecord)?;
         let mut rows = Rows::default();
@@ -484,6 +535,24 @@ mod tests {
             j.log.append(&[77, 1, 2, 3]).unwrap();
         }
         assert!(RowJournal::open(&dir).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn row_journal_refuses_damage_in_the_middle_and_leaves_the_file_alone() {
+        let dir = scratch("midfile");
+        {
+            let (mut j, _) = RowJournal::open(&dir).unwrap();
+            for i in 0..4 {
+                j.put(&format!("k{i}"), b"value", None).unwrap();
+            }
+        }
+        let path = dir.join("rows.log");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[12] ^= 0xFF;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(RowJournal::open(&dir).is_err(), "a flipped byte in the first record must not open as a store missing the rest");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "and must not truncate the file");
         let _ = std::fs::remove_dir_all(dir);
     }
 
