@@ -10,8 +10,8 @@
 //! `object#relation @ subject` tuples — same semantics as SpiceDB's
 //! CheckPermission. No separate SpiceDB needed.
 
-use hashtrinity::Error;
-use hashtrinity::Table;
+use wirefold::Error;
+use wirefold::Table;
 
 #[derive(Error, Debug)]
 pub enum SangDbError {

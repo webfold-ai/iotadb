@@ -87,7 +87,7 @@ const BRUTE_FORCE_BELOW: usize = 256;
 pub struct LshIndex<Id> {
     points: Vec<(Vec<f32>, Id)>,
     /// `buckets[table]` maps an LSH code to the point indices that hashed there.
-    buckets: Vec<hashtrinity::CoordMap<u64, Vec<usize>>>,
+    buckets: Vec<wirefold::CoordMap<u64, Vec<usize>>>,
     tables: u32,
     bits: u32,
     dims: usize,
@@ -109,7 +109,7 @@ impl<Id: Clone> LshIndex<Id> {
         let dims = pts.first().map_or(0, |(v, _)| v.len());
         let mut idx = LshIndex {
             points: Vec::with_capacity(pts.len()),
-            buckets: (0..tables).map(|_| hashtrinity::CoordMap::coordinate()).collect(),
+            buckets: (0..tables).map(|_| wirefold::CoordMap::coordinate()).collect(),
             tables,
             bits,
             dims,
@@ -149,7 +149,7 @@ impl<Id: Clone> LshIndex<Id> {
     /// `LSHRecall.clean_recall` candidate set (`agree >= 1`). Deduplicated.
     fn candidates(&self, query: &[f32]) -> Vec<usize> {
         let qf64 = as_f64(query);
-        let mut seen: hashtrinity::CoordMap<usize, ()> = hashtrinity::CoordMap::coordinate();
+        let mut seen: wirefold::CoordMap<usize, ()> = wirefold::CoordMap::coordinate();
         for (t, bucket) in self.buckets.iter().enumerate() {
             let code = band_code(&qf64, self.bits, t as u64);
             if let Some(idxs) = bucket.get(&code) {

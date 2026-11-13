@@ -3,7 +3,7 @@
 //! never actually been extracted anywhere; that's why those modules referenced `Relationships`
 //! without it existing in this crate.
 
-use hashtrinity::{Coord, CoordMap, PHI};
+use wirefold::{Coord, CoordMap, PHI};
 
 // -- Sangdb/Authzed face: relationships over hashtrinity ----------------
 

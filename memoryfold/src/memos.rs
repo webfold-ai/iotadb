@@ -2,11 +2,11 @@
 //!
 //! MemOS names four runtime concerns: MemCube (scoped memory), MemOperator (write/read
 //! operations), MemLifecycle (state transitions), and MemScheduler (next-scene activation).
-//! This module keeps those concerns as projections over `MemoryStore` and `hashtrinity::Table`.
+//! This module keeps those concerns as projections over `MemoryStore` and `wirefold::Table`.
 //! It does not add SQLite, Neo4j, an embedding service, or a second memory truth.
 
 use crate::{FusionModel, Hit, MemOpsPolicy, MemoryOp, MemoryRecord, MemoryStore};
-use hashtrinity::Table;
+use wirefold::Table;
 
 /// MemOS's typed plaintext-memory categories.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -7,7 +7,7 @@
 //! CREATE TABLE, migration-style ALTER ADD COLUMN. SYNTHETIC until wired to Prisma live.
 
 use crate::{sql_lex, sql_plan_of_tokens, sql_query_rows, SqlTable, SqlValue};
-use hashtrinity::Table;
+use wirefold::Table;
 
 /// Execute one batch of statements (whitespace-separated, `;`-delimited, no trailing
 /// semicolon needed) against the table store. Returns one ExecOut per statement.

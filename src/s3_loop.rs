@@ -179,7 +179,7 @@ impl Default for Config {
 /// extensions and parallel keep-alive pool this module needs. Cheap to clone (the
 /// underlying `S3` is `Copy`-shaped; the pool is per-handle).
 pub struct Client {
-    s3: hashtrinity::sync::s3::S3,
+    s3: transport::sync::s3::S3,
     bucket: String,
     cfg: Config,
     caps: StoreCapabilities,
@@ -198,7 +198,7 @@ impl Client {
         bucket: impl Into<String>,
         cfg: Config,
     ) -> io::Result<Self> {
-        let s3 = hashtrinity::sync::s3::S3 {
+        let s3 = transport::sync::s3::S3 {
             host: host.to_string(),
             port,
             region: cfg.region.to_string(),
@@ -230,7 +230,7 @@ impl Client {
 
     /// The underlying connection config (host, port, plain/TLS). Used by the
     /// per-thread pool to dial its own keep-alive connection.
-    pub fn s3(&self) -> &hashtrinity::sync::s3::S3 {
+    pub fn s3(&self) -> &transport::sync::s3::S3 {
         &self.s3
     }
 
@@ -242,7 +242,7 @@ impl Client {
     /// Encode the SigV4-signed canonical request once, for diagnostics in the
     /// report. Returns the canonical request string.
     pub fn sign_preview(&self, method: &str, key: &str) -> String {
-        let cred = hashtrinity::sync::sigv4::Cred {
+        let cred = transport::sync::sigv4::Cred {
             access_key: &self.s3.access_key,
             secret: &self.s3.secret,
             region: &self.s3.region,
@@ -258,7 +258,7 @@ impl Client {
         };
         let enc_key: String = key
             .split('/')
-            .map(|s| hashtrinity::sync::sigv4::uri_encode(s, false))
+            .map(|s| transport::sync::sigv4::uri_encode(s, false))
             .collect::<Vec<_>>()
             .join("/");
         let canonical_uri = format!("/{}/{}", self.bucket, enc_key);
@@ -268,7 +268,7 @@ impl Client {
             ("x-amz-content-sha256".to_string(), payload_hash.to_string()),
             ("x-amz-date".to_string(), "19700101T000000Z".to_string()),
         ];
-        let s = hashtrinity::sync::sigv4::sign(
+        let s = transport::sync::sigv4::sign(
             method,
             &canonical_uri,
             "",
@@ -404,7 +404,7 @@ fn decode_toc_field(field: &str) -> Vec<IndexSegment> {
 /// every call site must provide (and matches the call site for the matched
 /// `write_request_on`).
 pub fn signed_request_with_headers(
-    s3: &hashtrinity::sync::s3::S3,
+    s3: &transport::sync::s3::S3,
     bucket: &str,
     method: &str,
     key: &str,
@@ -433,7 +433,7 @@ pub fn signed_request_with_headers(
     let payload_hash = "UNSIGNED-PAYLOAD";
     let enc_key: String = key
         .split('/')
-        .map(|s| hashtrinity::sync::sigv4::uri_encode(s, false))
+        .map(|s| transport::sync::sigv4::uri_encode(s, false))
         .collect::<Vec<_>>()
         .join("/");
     let canonical_uri = if s3.path_style {
@@ -451,13 +451,13 @@ pub fn signed_request_with_headers(
         sign_headers.push((k.to_ascii_lowercase(), v.to_string()));
     }
 
-    let cred = hashtrinity::sync::sigv4::Cred {
+    let cred = transport::sync::sigv4::Cred {
         access_key: &s3.access_key,
         secret: &s3.secret,
         region: &s3.region,
         service: "s3",
     };
-    let s = hashtrinity::sync::sigv4::sign(
+    let s = transport::sync::sigv4::sign(
         method,
         &canonical_uri,
         query,
@@ -484,7 +484,7 @@ pub fn signed_request_with_headers(
 }
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    // Howard Hinnant's days→civil, copied from `hashtrinity::sync::s3::civil_from_days`
+    // Howard Hinnant's days→civil, copied from `transport::sync::s3::civil_from_days`
     // so we don't depend on a private helper.
     let z = z + 719468;
     let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
@@ -548,7 +548,7 @@ fn write_request_on(
 }
 
 /// Read exactly one HTTP response (head + Content-Length body) from a kept-alive
-/// connection. Mirrors `hashtrinity::sync::http::request_plain_on` for our pool.
+/// connection. Mirrors `transport::sync::http::request_plain_on` for our pool.
 fn read_response_on(conn: &mut TcpStream) -> io::Result<RawResponse> {
     let mut buf = Vec::with_capacity(8192);
     let head_end = loop {
@@ -609,7 +609,7 @@ fn read_response_on(conn: &mut TcpStream) -> io::Result<RawResponse> {
     })
 }
 
-fn dial(s3: &hashtrinity::sync::s3::S3) -> io::Result<TcpStream> {
+fn dial(s3: &transport::sync::s3::S3) -> io::Result<TcpStream> {
     TcpStream::connect((s3.host.as_str(), s3.port))
 }
 
@@ -759,7 +759,7 @@ fn now_nanos() -> u64 {
 
 fn delete_key_plain(
     conn: &mut TcpStream,
-    s3: &hashtrinity::sync::s3::S3,
+    s3: &transport::sync::s3::S3,
     bucket: &str,
     key: &str,
 ) -> io::Result<u16> {
@@ -776,7 +776,7 @@ fn delete_key_plain(
 /// re-dials on a broken connection (a 0-byte read or a non-2xx/404 from
 /// the store means "reconnect and retry").
 struct ConnPool {
-    s3: hashtrinity::sync::s3::S3,
+    s3: transport::sync::s3::S3,
     bucket: String,
     conns: Mutex<Vec<Option<TcpStream>>>,
     bytes_up: AtomicU64,
@@ -787,7 +787,7 @@ struct ConnPool {
 }
 
 impl ConnPool {
-    fn new(s3: hashtrinity::sync::s3::S3, bucket: String, concurrency: usize) -> Self {
+    fn new(s3: transport::sync::s3::S3, bucket: String, concurrency: usize) -> Self {
         let conns = (0..concurrency).map(|_| None).collect();
         ConnPool {
             s3,
@@ -1075,11 +1075,11 @@ pub fn publish(
 // hashtrinity's S3 struct fields are pub; a cheap clone by re-building. We need
 // it for `ConnPool` ownership (each pool owns its `S3`).
 trait CloneHandle {
-    fn clone_handle(&self) -> hashtrinity::sync::s3::S3;
+    fn clone_handle(&self) -> transport::sync::s3::S3;
 }
-impl CloneHandle for hashtrinity::sync::s3::S3 {
-    fn clone_handle(&self) -> hashtrinity::sync::s3::S3 {
-        hashtrinity::sync::s3::S3 {
+impl CloneHandle for transport::sync::s3::S3 {
+    fn clone_handle(&self) -> transport::sync::s3::S3 {
+        transport::sync::s3::S3 {
             host: self.host.clone(),
             port: self.port,
             region: self.region.clone(),
@@ -1569,7 +1569,7 @@ pub fn replicate(
 
 fn fetch_and_verify(
     pool: &ConnPool,
-    s3: &hashtrinity::sync::s3::S3,
+    s3: &transport::sync::s3::S3,
     bucket: &str,
     hash: &str,
 ) -> io::Result<Vec<u8>> {
@@ -1595,7 +1595,7 @@ fn fetch_and_verify(
 /// refusal) on a mismatch. Exposed as `pub` so the negative-control test
 /// below can call it without a real S3.
 pub fn verify_chunk(body: &[u8], claimed_hash: &str) -> io::Result<Vec<u8>> {
-    use hashtrinity::crypto::{blake3, to_hex};
+    use wirefold::crypto::{blake3, to_hex};
     let actual = to_hex(&blake3(body));
     if actual != claimed_hash {
         return Err(io::Error::other(format!(
@@ -1614,13 +1614,13 @@ fn list_prefix(pool: &ConnPool, prefix: &str) -> io::Result<(Vec<(String, u64)>,
         if !prefix.is_empty() {
             params.push((
                 "prefix".into(),
-                hashtrinity::sync::sigv4::uri_encode(prefix, true),
+                transport::sync::sigv4::uri_encode(prefix, true),
             ));
         }
         if let Some(t) = &token {
             params.push((
                 "continuation-token".into(),
-                hashtrinity::sync::sigv4::uri_encode(t, true),
+                transport::sync::sigv4::uri_encode(t, true),
             ));
         }
         params.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1829,7 +1829,7 @@ pub fn query_serve(
                 "GET {key} status {_status}"
             )));
         }
-        use hashtrinity::crypto::{blake3, to_hex};
+        use wirefold::crypto::{blake3, to_hex};
         let actual = to_hex(&blake3(&body));
         if actual != seg.hash {
             return Err(io::Error::other(format!(
@@ -2144,7 +2144,7 @@ mod tests {
     /// silently even though its bytes don't match the claimed hash.
     #[test]
     fn verify_chunk_refuses_a_corrupt_chunk_negative_control() {
-        use hashtrinity::crypto::{blake3, to_hex};
+        use wirefold::crypto::{blake3, to_hex};
         let real_bytes = b"the genuine chunk content that the store SHOULD hold";
         let real_hash = to_hex(&blake3(real_bytes));
         // The wrong bytes: a different payload, but advertised under the real hash.

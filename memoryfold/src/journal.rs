@@ -20,8 +20,8 @@
 //! 5. **A torn tail is isolated.** A crash mid-line leaves a partial last record. The kleis
 //!    kvlog AOF replay drops it; the next writer terminates the line if any partial line
 //!    appears after `read_off`.
-//! 6. **JSON is rendered with the hashtrinity codec** ([`hashtrinity::codec::render_surface`],
-//!    [`hashtrinity::codec::parse_surface`]). `serde_json` is permitted as a developer
+//! 6. **JSON is rendered with the hashtrinity codec** ([`wirefold::codec::render_surface`],
+//!    [`wirefold::codec::parse_surface`]). `serde_json` is permitted as a developer
 //!    convenience for fixture writers; the live path never goes through it.
 //!
 //! # Storage
@@ -606,8 +606,8 @@ impl LegacyKvlogJournal {
     /// that is not `S\t<key>\t<hex msgpack>`, whose hex/msgpack does not decode, or whose
     /// map lacks `text` is counted in `skipped_lines` (the caller reports it).
     pub fn open(path: &Path) -> Result<Self, String> {
-        use hashtrinity::codec::msgpack;
-        use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+        use wirefold::codec::msgpack;
+        use wirefold::codec::syntax::{Atom, SyntaxTerm};
         let file = File::open(path)
             .map_err(|e| format!("cannot open legacy kvlog {}: {e}", path.display()))?;
         let mut events = Vec::new();
@@ -625,7 +625,7 @@ impl LegacyKvlogJournal {
                 skipped_lines += 1;
                 continue;
             };
-            let Ok(bytes) = hashtrinity::hex::decode(val.trim()) else {
+            let Ok(bytes) = wirefold::hex::decode(val.trim()) else {
                 skipped_lines += 1;
                 continue;
             };
@@ -818,21 +818,21 @@ pub(crate) fn fsync_dir(dir: &Path) -> std::io::Result<()> {
 // ───────────────────────────────────────────────────────────────────────────────
 // JSON codec: hashtrinity `codec::render_surface` / `parse_surface` (Surface::Json)
 //
-// We use the full path `hashtrinity::codec::syntax::Atom` (the re-export at
-// `hashtrinity::codec::*` does NOT include `Atom`; it only re-exports SyntaxTerm,
+// We use the full path `wirefold::codec::syntax::Atom` (the re-export at
+// `wirefold::codec::*` does NOT include `Atom`; it only re-exports SyntaxTerm,
 // Surface, SyntaxError, etc.).
 // ───────────────────────────────────────────────────────────────────────────────
 
-use hashtrinity::codec::syntax::Atom;
+use wirefold::codec::syntax::Atom;
 
 /// Render `value` as JSON via the hashtrinity codec. We store the value in the AOF; the
 /// mcp server's wire JSON (`tools/call` replies) still uses `serde_json` because that is
 /// what MCP itself speaks, and the house rule applies to journal durability, not to the
 /// wire. The conversion is one-way for values, two-way for the live event codec.
 pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
-    use hashtrinity::codec::render_surface;
-    use hashtrinity::codec::Surface;
-    use hashtrinity::codec::SyntaxTerm;
+    use wirefold::codec::render_surface;
+    use wirefold::codec::Surface;
+    use wirefold::codec::SyntaxTerm;
 
     fn atom_str(s: &str) -> SyntaxTerm {
         SyntaxTerm::B(Atom::Str(s.to_string()))
@@ -905,9 +905,9 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
 }
 
 fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
-    use hashtrinity::codec::parse_surface;
-    use hashtrinity::codec::Surface;
-    use hashtrinity::codec::SyntaxTerm;
+    use wirefold::codec::parse_surface;
+    use wirefold::codec::Surface;
+    use wirefold::codec::SyntaxTerm;
 
     fn err<T>(s: impl Into<String>) -> Result<T, String> {
         Err(s.into())
@@ -1459,8 +1459,8 @@ mod tests {
     /// A msgpack record through the REAL hashtrinity encoder: the `{gold: true}` bool
     /// path and an integral session the wire writes as an int.
     fn encoded_record(text: &str, session: usize, gold: bool, source: Option<&str>) -> String {
-        use hashtrinity::codec::msgpack;
-        use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+        use wirefold::codec::msgpack;
+        use wirefold::codec::syntax::{Atom, SyntaxTerm};
         let str_term = |s: &str| SyntaxTerm::B(Atom::Str(s.to_string()));
         let source_term = match source {
             Some(s) => str_term(s),
@@ -1474,7 +1474,7 @@ mod tests {
             ("text".into(), str_term(text)),
             ("turn".into(), SyntaxTerm::B(Atom::Num("0".into()))),
         ]);
-        hashtrinity::hex::encode(msgpack::encode(&term))
+        wirefold::hex::encode(msgpack::encode(&term))
     }
 
     // The real orphan import: parse pinned writer output, import losslessly, count

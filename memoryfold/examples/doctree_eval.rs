@@ -42,10 +42,10 @@
 //! cached when the first question for that document ran). One summary line goes to **stderr**:
 //! `doctree_eval docs=N questions=N index_ms_total=… retrieve_us_p50=… retrieve_us_p95=…`.
 //!
-//! JSON in and out goes through `memoryfold::json_compat` / `hashtrinity::codec::syntax`, never
+//! JSON in and out goes through `memoryfold::json_compat` / `wirefold::codec::syntax`, never
 //! `serde_json`. No network, no model, no vector store.
 
-use hashtrinity::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
+use wirefold::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
 use memoryfold::doctree::{
     DocTree, HeadingDetector, NumberedOutline, TitleCaseOutline, WalkParams,
 };

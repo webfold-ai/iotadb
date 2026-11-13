@@ -11,7 +11,7 @@
 //! coarsest view (cheap, low context displacement), then expand only the interesting records to
 //! full text for the final read.
 
-use hashtrinity::Table;
+use wirefold::Table;
 
 /// The zoom levels, ascending. Each level's term count.
 pub const LEVELS: [usize; 5] = [2, 4, 8, 16, 32];

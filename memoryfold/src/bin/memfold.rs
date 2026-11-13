@@ -27,8 +27,8 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use hashtrinity::codec::msgpack;
-use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+use wirefold::codec::msgpack;
+use wirefold::codec::syntax::{Atom, SyntaxTerm};
 use kleis::kvlog::Kvlog;
 use memoryfold::git_history;
 use memoryfold::room::core::RoomStore;
@@ -105,11 +105,11 @@ fn term_to_row(term: &SyntaxTerm) -> Option<Row> {
 }
 
 fn encode_value(session: usize, turn: usize, source_id: Option<&str>, text: &str) -> String {
-    hashtrinity::hex::encode(msgpack::encode(&row_to_term(session, turn, source_id, text)))
+    wirefold::hex::encode(msgpack::encode(&row_to_term(session, turn, source_id, text)))
 }
 
 fn decode_value(hex: &str) -> Option<Row> {
-    let bytes = hashtrinity::hex::decode(hex).ok()?;
+    let bytes = wirefold::hex::decode(hex).ok()?;
     term_to_row(&msgpack::decode(&bytes).ok()?)
 }
 

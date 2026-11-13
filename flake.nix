@@ -16,21 +16,30 @@
     # the tree from the signed cache by narHash.
     tas-nix.url = "git+https://github.com/Tasmanian-Cloud/hosting-runtime?dir=nix&rev=b42be0f2381f77a09e6cc86bb42f6d398b2e7b7a&shallow=1";
 
-    # Git dependencies named by Cargo.lock (flake = false, pinned by the same rev as the lock).
+    # Git dependencies named by Cargo.lock (flake = false, pinned by the same rev as the lock). One apeiron and one
+    # wirefold for the whole graph.
     apeiron = {
-      url = "git+https://github.com/webfold-ai/apeiron?rev=255ca3018a0f06300153d905cb19b37ea548bb56&shallow=1";
+      url = "git+https://github.com/webfold-ai/apeiron?rev=1c3d4a1da565cde409f6f3cb343086aa6853eb9c&shallow=1";
       flake = false;
     };
-    hashtrinity = {
-      url = "git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa&shallow=1";
+    wirefold = {
+      url = "git+https://github.com/webfold-ai/wirefold?rev=98df8bfb8051fb24ca43ce3ddc446641684ef8f9&shallow=1";
+      flake = false;
+    };
+    aim = {
+      url = "git+https://github.com/webfold-ai/aim?rev=d84f376525fc338755eec8ea0beb4fb0c226bb42&shallow=1";
       flake = false;
     };
     relayfold = {
-      url = "git+https://github.com/webfold-ai/relayfold?rev=84169b1a5720828eb0d4925fb840c1afd88f9df8&shallow=1";
+      url = "git+https://github.com/webfold-ai/relayfold?rev=afed0355a5b51777b085473a29720d35ecdf671d&shallow=1";
+      flake = false;
+    };
+    servelet = {
+      url = "git+https://github.com/webfold-ai/servelet?rev=fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb&shallow=1";
       flake = false;
     };
     transport = {
-      url = "git+https://github.com/webfold-ai/transport?rev=829b91fe7295559649842dcacd6a224b69ac6999&shallow=1";
+      url = "git+https://github.com/webfold-ai/transport?rev=c8a6e7822ded9a24e30ffc9deac2427eac084076&shallow=1";
       flake = false;
     };
   };
@@ -39,24 +48,6 @@
     { self, tas-nix, ... }@inputs:
     let
       pkgs = tas-nix.inputs.nixpkgs.legacyPackages.x86_64-linux;
-
-      # TEMPORARY workaround for tas-nix defect 02 (git dependency whose crate reaches outside its own
-      # directory): hashtrinity_derive does `#[path = "../../src/proc_masq.rs"]`, but Crane vendors each
-      # crate of a git checkout alone, so the file is missing in the sandbox. The same tree with that one
-      # file also present inside the crate and the path made local. Same rev (the lib checks it against
-      # Cargo.lock); the pinned narHash is still of the untouched input. Delete this when the tas-nix pin
-      # carries the fix (docs/NIX.md, "Known limits").
-      hashtrinity =
-        (pkgs.runCommand "hashtrinity-vendorable" { } ''
-          cp -r ${inputs.hashtrinity} $out
-          chmod -R u+w $out
-          cp $out/src/proc_masq.rs $out/hashtrinity_derive/src/proc_masq.rs
-          substituteInPlace $out/hashtrinity_derive/src/lib.rs \
-            --replace-fail '#[path = "../../src/proc_masq.rs"]' '#[path = "proc_masq.rs"]'
-        '')
-        // {
-          inherit (inputs.hashtrinity) rev;
-        };
     in
     let
       system = "x86_64-linux";
@@ -77,8 +68,10 @@
         extraSourceFilter = path: _type: builtins.match ".*/assets/.*" path != null;
         gitInputs = {
           "https://github.com/webfold-ai/apeiron" = inputs.apeiron;
-          "https://github.com/webfold-ai/hashtrinity" = hashtrinity;
+          "https://github.com/webfold-ai/wirefold" = inputs.wirefold;
+          "https://github.com/webfold-ai/aim" = inputs.aim;
           "https://github.com/webfold-ai/relayfold" = inputs.relayfold;
+          "https://github.com/webfold-ai/servelet" = inputs.servelet;
           "https://github.com/webfold-ai/transport" = inputs.transport;
         };
       };

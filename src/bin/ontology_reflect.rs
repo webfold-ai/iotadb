@@ -158,7 +158,7 @@ fn run(args: &[String], tmp: &mut TempCore) -> Result<(), String> {
         std::fs::read_to_string(&core).map_err(|e| format!("read {}: {e}", core.display()))?;
     let mut store = OntologyStore::with_ontology_defaults();
     let term =
-        hashtrinity::codec::syntax::parse_surface(hashtrinity::codec::syntax::Surface::Json, &body)
+        wirefold::codec::syntax::parse_surface(wirefold::codec::syntax::Surface::Json, &body)
             .map_err(|e| format!("parse {}: {e:?}", core.display()))?;
     let onto = sangdb::ontology::lift_ontology(&term)
         .map_err(|e| format!("lift {}: {e}", core.display()))?;

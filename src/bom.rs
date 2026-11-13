@@ -4,7 +4,7 @@
 //! `native`-only bedrock consumer (e.g. `hosting-runtime`) to compile the rest of `modelfold`.
 //!
 //! `modelfold::vision::corpus` itself has **zero intra-`modelfold` imports** — only
-//! `hashtrinity::{codec::syntax::*, crypto::{blake3, to_hex}, Table, Term}` and `std::fmt`, all of
+//! `wirefold::{codec::syntax::*, crypto::{blake3, to_hex}, Table, Term}` and `std::fmt`, all of
 //! which `bedrock` already depends on directly (`hashtrinity` is a mandatory dependency with the
 //! `codec`+`derive` features this needs already enabled — see `Cargo.toml`). That makes it a
 //! self-contained unit exactly like `modelfold::auto::{switchyard, guard}` were.
@@ -31,9 +31,9 @@
 //! on-disk compatibility `sangdb` promises — so porting this type carries no wire-format risk,
 //! same conclusion as the `Codebook` port in `sangdb/codebook.rs`.
 
-use hashtrinity::codec::syntax::{parse_surface, render_surface, AsTerm, Surface};
-use hashtrinity::crypto::{blake3, to_hex};
-use hashtrinity::Term;
+use wirefold::codec::syntax::{parse_surface, render_surface, AsTerm, Surface};
+use wirefold::crypto::{blake3, to_hex};
+use wirefold::Term;
 
 use std::fmt;
 

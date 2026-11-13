@@ -110,13 +110,13 @@ use super::lsh::LshIndex;
 use super::{IndexInput, IndexKind};
 use crate::partition::PartitionStats;
 // THE FACE. Serialization is one operation under three knobs — predictor (Being `B`), layout,
-// coder (Null `U`) — and `hashtrinity::codec` is the lift of bincode/bitcode/compactly/rkyv/prost/
+// coder (Null `U`) — and `wirefold::codec` is the lift of bincode/bitcode/compactly/rkyv/prost/
 // abomonation that holds all three. Everything persisted below routes through it. What used to be
 // here instead: a foreign JSON serializer for the store dump (3.62× on the packed codes alone) and two
 // hand-laid fixed-stride binary layouts for the segments — layout-only, predictor and coder at zero.
-use hashtrinity::codec;
-use hashtrinity::codec::syntax::{self, Atom, AsTerm, Surface, SyntaxTerm};
-use hashtrinity::Table;
+use wirefold::codec;
+use wirefold::codec::syntax::{self, Atom, AsTerm, Surface, SyntaxTerm};
+use wirefold::Table;
 use std::io;
 use std::path::Path;
 
@@ -1017,7 +1017,7 @@ pub const VEC_SEGMENT_MAGIC: &[u8; 4] = b"VQS2";
 ///
 /// **`2` is the codec revision.** Revision 1 hand-rolled three fixed-stride regions (ids at 8 bytes
 /// a row, scalars at 12, codes at `code_len`) and reached each by multiplication. Two of those three
-/// were a re-implementation of [`hashtrinity::codec`], which this crate already depends on: the id
+/// were a re-implementation of [`wirefold::codec`], which this crate already depends on: the id
 /// column is now [`codec::bitpack_i64`] (an ascending column is an exact degree-≤1 recurrence, so it
 /// stores its ≤3 seeds and NOTHING per row — 512 bytes → 5 at 64 rows, measured) and the scalars are
 /// now three columnar [`codec::bitpack_i64`] streams (768 → 539). The code column stays packed at a
@@ -1452,11 +1452,11 @@ pub const VEC_DUMP_VERSION: u32 = 2;
 /// The fixed dump header: magic, version, metric, row count, and the five region lengths.
 pub const VEC_DUMP_HEADER: usize = 64;
 
-/// **The payload face** — a stored point's payload as [`hashtrinity::codec::syntax`]'s universal
-/// term, which is this workspace's serde-derive analog (`#[derive(hashtrinity::Term)]` produces
+/// **The payload face** — a stored point's payload as [`wirefold::codec::syntax`]'s universal
+/// term, which is this workspace's serde-derive analog (`#[derive(wirefold::Term)]` produces
 /// [`AsTerm`], and `bedrock`'s own `Json<T>`/`Query<T>` extractors are already generic over it).
 ///
-/// **Why this is not a blanket `impl<T: AsTerm>`.** `hashtrinity::codec::syntax` ships no
+/// **Why this is not a blanket `impl<T: AsTerm>`.** `wirefold::codec::syntax` ships no
 /// `impl AsTerm for ()`, and `()` is this store's DEFAULT payload — a blanket impl plus
 /// `impl PayloadTerm for ()` is an `E0119` coherence overlap, so the forwarding is spelled per type
 /// instead. Everything hashtrinity gives an `AsTerm` is forwarded by the macro below; any other type
@@ -2192,7 +2192,8 @@ impl<P: Clone> VectorCollection<P> {
     /// store that saves on every commit, so that knob is set to `none` — on the measurement, not on
     /// a preference.
     ///
-    /// Against the row-major JSON text form this replaces, on the same store: **418 593 B, less
+    /// Against the row-major JSON text form this replaces, on the same store: **418 712 B (418 593 B under the adaptive
+    /// coder wirefold had before 2026-11-09), less
     /// than half the text form of the vectors ALONE** (`the_json_form_is_a_text_integer_array_and_the_codec_form_is_not`).
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8>
@@ -2223,7 +2224,7 @@ impl<P: Clone> VectorCollection<P> {
         // coder `encode_i64` uses, and it does not go through `tans` at all. A persistence path may
         // not carry a data-dependent panic.
         let payload = codec::compress_at(
-            hashtrinity::codec::DEFAULT_ORDER,
+            wirefold::codec::DEFAULT_ORDER,
             syntax::render_surface(
                 &SyntaxTerm::Fourth(
                     rows.iter().map(|id| self.points.get(id).unwrap().payload.to_payload_term()).collect(),
@@ -3233,7 +3234,7 @@ mod tests {
         assert_eq!(scores_only(c.nearest(&[0.0, 0.0], 1, exact())), vec![(1, -0.0)]);
 
         // A dump with no column loads with no column — and the unit payload persists, which is what
-        // `PayloadTerm for ()` exists for (`hashtrinity::codec::syntax` has no `impl AsTerm for ()`,
+        // `PayloadTerm for ()` exists for (`wirefold::codec::syntax` has no `impl AsTerm for ()`,
         // and `()` is this store's default payload).
         let mut bare: VectorCollection = VectorCollection::new(Metric::L2);
         bare.put(9, v(1.0, 0.0), ());
@@ -3371,7 +3372,7 @@ mod tests {
         let packed = &seg[codes_at..];
         assert_eq!(packed.len(), rows as usize * 384);
         assert!(
-            codec::compress_at(hashtrinity::codec::DEFAULT_ORDER, packed).len() * 100 > packed.len() * 95,
+            codec::compress_at(wirefold::codec::DEFAULT_ORDER, packed).len() * 100 > packed.len() * 95,
             "the code column is near-uniform; the coder has nothing to find"
         );
     }
@@ -3412,9 +3413,11 @@ mod tests {
         let gidx = gapped.quant().unwrap();
         let gids: Vec<i64> = (0..gidx.len()).map(|r| gidx.id_at(r).unwrap() as i64).collect();
         assert_eq!(codec::bitpack_i64(&gids).len(), 45, "gapped: 512 B → 45 B, still 11×");
-        // What the ENTROPY face would have given on the same column, for the record — 15 B, at the
-        // cm coder's price. The routing note on `segment_bytes` has that price as a number.
-        assert_eq!(codec::encode_i64(&gids).len(), 15);
+        // What the ENTROPY face gives on the same column, for the record — 71 B under wirefold's static
+        // coder (15 B under the adaptive coder wirefold had before 2026-11-09, whose measurements the
+        // routing note on `segment_bytes` quotes). Either way the bit-pack face's 45 B is the cheaper
+        // of the two to read, and now the smaller as well.
+        assert_eq!(codec::encode_i64(&gids).len(), 71);
         assert_eq!(QuantIndex::segment_id_at(&gseg, 3), None, "no closed form, no O(1) — said, not faked");
         assert_eq!(QuantIndex::from_segment(&gseg).unwrap().id_at(3), gidx.id_at(3));
     }
@@ -3570,7 +3573,7 @@ mod tests {
         // renderer, same term shape the old row-major dump had) against the codec dump.
         let big = quantized(64, 1536, CodeBits::Two, 1);
         let dump = big.to_bytes();
-        assert_eq!(dump.len(), 418_593);
+        assert_eq!(dump.len(), 418_712);
         let text = syntax::render_surface(
             &SyntaxTerm::Fourth(
                 big.ids()

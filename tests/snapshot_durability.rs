@@ -41,7 +41,7 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+use wirefold::codec::syntax::{Atom, SyntaxTerm};
 use sangdb::durable_fs::{Defect, FsOps, RealFs};
 use sangdb::s3_loop::seal_to_dir_local_with;
 use sangdb::vector::{Metric, VectorCollection};

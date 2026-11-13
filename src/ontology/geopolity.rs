@@ -1941,7 +1941,7 @@ pub fn geopolity_ontology() -> Ontology {
 #[cfg(test)]
 mod tests {
     use super::{geopolity_ontology, GEOPOLITY_SPACES};
-    use hashtrinity::FoldExt;
+    use wirefold::FoldExt;
 
     #[test]
     fn object_type_ids_are_unique_within_the_catalogue() {

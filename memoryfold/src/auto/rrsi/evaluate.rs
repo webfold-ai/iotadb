@@ -40,8 +40,8 @@ use crate::json_compat::{
     map_from_term, map_to_term, num_from_term, num_to_term, opt_from_term, opt_to_term, parse_json,
     to_json, TermExt, Value,
 };
-use hashtrinity::codec::syntax::{AsTerm, SyntaxError};
-use hashtrinity::Term;
+use wirefold::codec::syntax::{AsTerm, SyntaxError};
+use wirefold::Term;
 use modelfold::auto::contract::{differential_replay, Verdict};
 use modelfold::auto::Witness;
 
@@ -69,7 +69,7 @@ pub struct TaskResult {
 /// `AsTerm` (orphan rule; see `json_compat::map_to_term`/`map_from_term`), and a missing
 /// `extra` key decodes as empty rather than an error (the prior `#[serde(default)]` behavior).
 impl AsTerm for TaskResult {
-    fn to_term(&self) -> hashtrinity::codec::syntax::SyntaxTerm {
+    fn to_term(&self) -> wirefold::codec::syntax::SyntaxTerm {
         Value::Bu(vec![
             ("rewards".to_string(), self.rewards.to_term()),
             ("weights".to_string(), self.weights.to_term()),
@@ -87,7 +87,7 @@ impl AsTerm for TaskResult {
             return Err(SyntaxError::new("expected a B/U object"));
         };
         let get = |key: &str| {
-            hashtrinity::codec::syntax::field(fields, key)
+            wirefold::codec::syntax::field(fields, key)
                 .cloned()
                 .unwrap_or(Value::Nb)
         };
@@ -103,7 +103,7 @@ impl AsTerm for TaskResult {
             weights: Vec::from_term(&get("weights"))?,
             tokens,
             missing: num_from_term(&get("missing"))?,
-            extra: match hashtrinity::codec::syntax::field(fields, "extra") {
+            extra: match wirefold::codec::syntax::field(fields, "extra") {
                 Some(t) => map_from_term(t)?,
                 None => HashMap::new(),
             },
@@ -170,7 +170,7 @@ pub struct EvalResult {
 /// Hand-written for the same reason as `TaskResult`: raw `HashMap` fields (`per_task`, `extra`)
 /// have no blanket `AsTerm`.
 impl AsTerm for EvalResult {
-    fn to_term(&self) -> hashtrinity::codec::syntax::SyntaxTerm {
+    fn to_term(&self) -> wirefold::codec::syntax::SyntaxTerm {
         Value::Bu(vec![
             ("job".to_string(), self.job.to_term()),
             ("k".to_string(), num_to_term(self.k)),
@@ -188,14 +188,14 @@ impl AsTerm for EvalResult {
             return Err(SyntaxError::new("expected a B/U object"));
         };
         let get = |key: &str| {
-            hashtrinity::codec::syntax::field(fields, key)
+            wirefold::codec::syntax::field(fields, key)
                 .cloned()
                 .unwrap_or(Value::Nb)
         };
         Ok(EvalResult {
             job: String::from_term(&get("job"))?,
             k: num_from_term(&get("k"))?,
-            per_task: match hashtrinity::codec::syntax::field(fields, "per_task") {
+            per_task: match wirefold::codec::syntax::field(fields, "per_task") {
                 Some(t) => map_from_term(t)?,
                 None => HashMap::new(),
             },
@@ -203,7 +203,7 @@ impl AsTerm for EvalResult {
             C: opt_from_term(&get("C"))?,
             n_expected: num_from_term(&get("n_expected"))?,
             missing: num_from_term(&get("missing"))?,
-            extra: match hashtrinity::codec::syntax::field(fields, "extra") {
+            extra: match wirefold::codec::syntax::field(fields, "extra") {
                 Some(t) => map_from_term(t)?,
                 None => HashMap::new(),
             },

@@ -39,13 +39,13 @@
 //! Every column the writer emits is sorted (terms by token bytes, postings by doc id ascending,
 //! doc-lengths by doc id ascending) and deduplicated (a token appears once per document in a
 //! postings list — same rule `PostingIndex::build` uses), and the directory columns are bit-packed
-//! by the same [`hashtrinity::codec::bitpack_i64`] the LXS2 writer uses. Two peers that index the
+//! by the same [`wirefold::codec::bitpack_i64`] the LXS2 writer uses. Two peers that index the
 //! same documents in different orders write byte-identical segments, hash to the same object, and
 //! cost one copy between them — the dedup story Lorelake already has for `Lex` extends to `LexBm25`
 //! without a new mechanism.
 
 use crate::partition::PartitionStats;
-use hashtrinity::codec::{bitpack_i64, bitunpack_i64};
+use wirefold::codec::{bitpack_i64, bitunpack_i64};
 
 // ── public constants ────────────────────────────────────────────────────────────────────────────
 

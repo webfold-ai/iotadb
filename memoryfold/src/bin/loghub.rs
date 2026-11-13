@@ -1,7 +1,7 @@
 //! L7 — Loghub (arXiv 2008.06448): 14 system log datasets across Hadoop, Spark,
 //! Zookeeper, etc. Benchmark for log template mining (Drain algorithm and
 //! successors). Matches the fold's modelfold::countlm primitive — closed-form
-//! template extraction via hashtrinity::Table.
+//! template extraction via wirefold::Table.
 
 use memoryfold::qa::hashed_cosine;
 use memoryfold::json_compat::{parse_json, TermExt, Value};

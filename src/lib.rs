@@ -24,11 +24,11 @@
 //! Each face is a proven Lean primitive (Song `Table`/`Web`/`Tabular`, `proof/Runtime/SangDb`); this
 //! crate is the faithful runtime that composes them — never a sixth engine.
 
-use hashtrinity::codec;
-use hashtrinity::Table;
+use wirefold::codec;
+use wirefold::Table;
 // Re-exported: kleis's `use sangorm::{Coord, Db, Model}` (sangorm = this crate, package-renamed
 // in kleis's Cargo.toml) needs `Coord` reachable at the crate root, not just used internally.
-pub use hashtrinity::Coord;
+pub use wirefold::Coord;
 use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -354,9 +354,9 @@ impl Default for ConsumerGroup {
 
 // ── row · Seed · B : the STORE face (get/put/remove) — the bare `Table`, no wrapper ───────────────
 
-/// The row/KV/OLTP/object-store face IS `hashtrinity::Table` (`get` O(1), `put`, `remove`). Exposed
+/// The row/KV/OLTP/object-store face IS `wirefold::Table` (`get` O(1), `put`, `remove`). Exposed
 /// under the datastore name; there is no separate store engine.
-pub use hashtrinity::Table as Store;
+pub use wirefold::Table as Store;
 
 // ── posting · membership GET · NB : the SELECT / BM25 face (stateless match, no DFA) ──────────────
 
@@ -484,7 +484,7 @@ impl<Id: Clone + PartialEq> PostingIndex<Id> {
 // (8 bytes an id) so both were reached by multiplication.
 //
 // Revision 2 keeps the property and deletes the hand-rolled layout, because the layout was a
-// re-implementation of `hashtrinity::codec` — which this crate already depends on. What the fixed
+// re-implementation of `wirefold::codec` — which this crate already depends on. What the fixed
 // widths were hiding:
 //
 //   * `text_off` and `post_at` are the PREFIX SUMS of `text_len` and the per-term block length.
@@ -1698,7 +1698,7 @@ pub enum SqlExec {
 /// Errors from [`sql_exec`] — a real DDL/DML failure, not a silent no-op. `#[derive(Error)]` here
 /// is `hashtrinity`'s `thiserror` masquerade — this crate's own convention (`native_lib::Error`),
 /// never a second boilerplate-generation dependency for the same job.
-#[derive(hashtrinity::Error, Debug, Clone, PartialEq)]
+#[derive(wirefold::Error, Debug, Clone, PartialEq)]
 pub enum SqlExecError {
     #[error("could not parse SQL statement: {0}")]
     Parse(String),
@@ -2697,7 +2697,7 @@ mod column_fold_tests {
         //
         // `codec::syntax` is the JSON surface in this workspace; there is no foreign serializer in
         // this file, test code included. The baseline is the FORMAT, and the codec module owns it.
-        use hashtrinity::codec::syntax::{parse_surface, render_surface, Atom, Surface, SyntaxTerm};
+        use wirefold::codec::syntax::{parse_surface, render_surface, Atom, Surface, SyntaxTerm};
         let term = SyntaxTerm::Fourth(
             terms
                 .iter()
@@ -2782,7 +2782,8 @@ mod column_fold_tests {
 
         // ── the coder knob, weighed on this data ──────────────────────────────────────────────
         //
-        // Why the directory is bit-packed and not entropy-coded. Same two columns, both faces.
+        // Why the directory is bit-packed and not entropy-coded. Same two columns, both faces. (The
+        // entropy face's timing is no longer asserted: see the note below.)
         {
             let tl: Vec<i64> = terms.iter().map(|(t, _)| t.len() as i64).collect();
             let nl: Vec<i64> = terms.iter().map(|(_, i)| i.len() as i64).collect();
@@ -2798,12 +2799,13 @@ mod column_fold_tests {
                  \x20 bit-pack (bitpack_i64)   {bp:>6} B  {bp_ns:>11} ns",
                 raw = tl.len() * 12
             );
-            assert!(cm < bp, "the entropy face is denser — that is not in dispute");
+            // Re-measured on wirefold's static coder (2026-11-09 onward). The adaptive coder this section
+            // was written against was denser than bit-pack here but ~20x slower to decode, on a block read
+            // at every open; the static coder is fast but pays a table per stream, so on these short
+            // columns it is now larger than bit-pack too. Both measurements point at the same knob.
             assert!(
-                cm_ns > bp_ns * 20,
-                "and it costs {cm_ns} ns against {bp_ns} ns for {} extra bytes, on a block decoded \
-                 at every open — which is why the coder knob sits at bit-pack here",
-                bp - cm
+                bp < cm,
+                "bit-pack is the denser face on these columns: {bp} B against {cm} B for the entropy face"
             );
             assert!(bp * 8 < tl.len() * 12, "bit-pack still takes the raw column apart");
         }
@@ -3018,7 +3020,7 @@ mod column_fold_tests {
 // ══════════════ lorelake/mod.rs, merged in — one item, not two ══════════════
 
 // bedrock::lorelake — DVC/Oxen-style dataset & model versioning, backed by `crate::sangdb` (the
-// row/KV face of `hashtrinity::Table`) and `hashtrinity-crypto`'s real BLAKE3 for
+// row/KV face of `wirefold::Table`) and `hashtrinity-crypto`'s real BLAKE3 for
 // content-addressed, deduplicated chunk storage. (2026-07-10: merged in from the standalone
 // `lorelake` crate, per Lucas's directive to consolidate webtrainer/lorelake/sangdb/iroh/sangorm
 // into `bedrock` as one dependency.)
@@ -3048,7 +3050,7 @@ mod column_fold_tests {
 // does.
 
 use crate::partition::{Op, PartitionStats};
-use hashtrinity::crypto::{blake3, to_hex};
+use wirefold::crypto::{blake3, to_hex};
 use std::future::Future;
 use std::sync::OnceLock;
 
@@ -3119,7 +3121,7 @@ pub fn chunk(data: &[u8], min_size: usize, avg_size: usize, max_size: usize) -> 
 
 // ── content-addressed chunk store ───────────────────────────────────────────────────────────────
 
-/// A content-addressed, deduplicated chunk store — `sangdb::Store` (a `hashtrinity::Table`) keyed
+/// A content-addressed, deduplicated chunk store — `sangdb::Store` (a `wirefold::Table`) keyed
 /// by each chunk's hex BLAKE3 digest.
 ///
 /// `Clone` (like [`Lorelake`]'s own derive below) is what makes the wire layer's
@@ -3471,7 +3473,7 @@ pub struct MissingChunks {
     pub already_have: usize,
 }
 
-/// The chunk-hash → raw-bytes map backing lorelake — a `hashtrinity::Table` keyed
+/// The chunk-hash → raw-bytes map backing lorelake — a `wirefold::Table` keyed
 /// by hex BLAKE3 strings, so transport-layer code uses the same `to_hex(blake3(data))` naming
 /// without going through version/reference machinery.
 
@@ -5502,7 +5504,7 @@ mod lorelake_checkpoint_tests {
 // This is Snowflake's local-disk-cache idea, applied to lorelake/sangdb: a compute node caches
 // frequently-read chunks locally so a repeated read of the same content hits its own shard
 // instead of always falling through to the backing `ChunkStore`. `ChunkStore` itself (a single
-// `hashtrinity::Table`) has no node-affinity of its own — every read goes to the same map, no
+// `wirefold::Table`) has no node-affinity of its own — every read goes to the same map, no
 // caching tier — this module is that tier.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5529,7 +5531,7 @@ impl Shard {
 /// already uses (and already proves stable + spreading) to route requests onto backend servers.
 ///
 /// A shard's identity coordinate is just its own index: an integer is already its own address
-/// (`hashtrinity::Coord`'s own docs), so no separate identity string (`Upstream::identity()`'s
+/// (`wirefold::Coord`'s own docs), so no separate identity string (`Upstream::identity()`'s
 /// role for backends) is needed here.
 pub struct ChunkCache {
     shards: Vec<Shard>,
@@ -5762,16 +5764,16 @@ impl ChunkBackend for MemoryChunkBackend {
     }
 }
 
-/// S3-backed chunks (garage / rustfs / wasabi — anything `hashtrinity::sync::s3::S3` speaks).
+/// S3-backed chunks (garage / rustfs / wasabi — anything `transport::sync::s3::S3` speaks).
 /// One object per chunk under `prefix` (default `chunks/`).
 pub struct S3ChunkBackend {
-    s3: hashtrinity::sync::s3::S3,
+    s3: transport::sync::s3::S3,
     bucket: String,
     prefix: String,
 }
 
 impl S3ChunkBackend {
-    pub fn new(s3: hashtrinity::sync::s3::S3, bucket: impl Into<String>) -> Self {
+    pub fn new(s3: transport::sync::s3::S3, bucket: impl Into<String>) -> Self {
         S3ChunkBackend {
             s3,
             bucket: bucket.into(),
@@ -6057,7 +6059,7 @@ pub fn unarchive_shard(
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let mut f = std::fs::File::open(path)?;
     let mut buf = [0u8; 1 << 20];
-    let mut hasher = hashtrinity::crypto::Sha256::new();
+    let mut hasher = wirefold::crypto::Sha256::new();
     loop {
         let n = f.read(&mut buf)?;
         if n == 0 {
@@ -6070,7 +6072,7 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
 
 /// Convenience: the SHA-256 hex of a byte slice (chunk hashes are BLAKE3, not this).
 pub fn sha256_bytes(data: &[u8]) -> String {
-    to_hex(&hashtrinity::crypto::sha256(data))
+    to_hex(&wirefold::crypto::sha256(data))
 }
 
 /// `Result` alias matching the crate's error type for the public API surface.
@@ -6911,10 +6913,10 @@ fn read_refs(path: &Path) -> io::Result<BTreeMap<String, String>> {
 const NONFINITE: &str = "\0nonfinite:";
 
 fn map_atoms(
-    t: &hashtrinity::codec::syntax::SyntaxTerm,
-    f: &dyn Fn(&hashtrinity::codec::syntax::Atom) -> hashtrinity::codec::syntax::Atom,
-) -> hashtrinity::codec::syntax::SyntaxTerm {
-    use hashtrinity::codec::syntax::SyntaxTerm as T;
+    t: &wirefold::codec::syntax::SyntaxTerm,
+    f: &dyn Fn(&wirefold::codec::syntax::Atom) -> wirefold::codec::syntax::Atom,
+) -> wirefold::codec::syntax::SyntaxTerm {
+    use wirefold::codec::syntax::SyntaxTerm as T;
     match t {
         T::B(a) => T::B(f(a)),
         T::Bu(fields) => T::Bu(fields.iter().map(|(k, v)| (k.clone(), map_atoms(v, f))).collect()),
@@ -6924,8 +6926,8 @@ fn map_atoms(
 }
 
 /// A term as one line of JSON, via the codec every other face of the store uses.
-fn encode_term(term: &hashtrinity::codec::syntax::SyntaxTerm) -> String {
-    use hashtrinity::codec::syntax::Atom;
+fn encode_term(term: &wirefold::codec::syntax::SyntaxTerm) -> String {
+    use wirefold::codec::syntax::Atom;
     let safe = map_atoms(term, &|a| match a {
         Atom::Num(s) if matches!(s.as_str(), "NaN" | "inf" | "-inf") => {
             Atom::Str(format!("{NONFINITE}{s}"))
@@ -6933,13 +6935,13 @@ fn encode_term(term: &hashtrinity::codec::syntax::SyntaxTerm) -> String {
         Atom::Str(s) if s.starts_with('\0') => Atom::Str(format!("\0{s}")),
         other => other.clone(),
     });
-    hashtrinity::codec::syntax::render_surface(&safe, hashtrinity::codec::syntax::Surface::Json)
+    wirefold::codec::syntax::render_surface(&safe, wirefold::codec::syntax::Surface::Json)
 }
 
-fn decode_term(text: &str) -> Option<hashtrinity::codec::syntax::SyntaxTerm> {
-    use hashtrinity::codec::syntax::Atom;
+fn decode_term(text: &str) -> Option<wirefold::codec::syntax::SyntaxTerm> {
+    use wirefold::codec::syntax::Atom;
     let parsed =
-        hashtrinity::codec::syntax::parse_surface(hashtrinity::codec::syntax::Surface::Json, text)
+        wirefold::codec::syntax::parse_surface(wirefold::codec::syntax::Surface::Json, text)
             .ok()?;
     Some(map_atoms(&parsed, &|a| match a {
         Atom::Str(s) if s.starts_with("\0\0") => Atom::Str(s[1..].to_string()),
@@ -7025,7 +7027,7 @@ fn read_counts(path: &Path) -> io::Result<BTreeMap<RowKey, CountStat>> {
 }
 
 fn read_log(path: &Path) -> io::Result<Vec<OntologyEvent>> {
-    use hashtrinity::codec::syntax::AsTerm as _;
+    use wirefold::codec::syntax::AsTerm as _;
     let mut out = Vec::new();
     for (n, line) in read_lines(path)?.iter().enumerate() {
         out.push(
@@ -7178,7 +7180,7 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     dir: &Path,
     defect: durable_fs::Defect,
 ) -> io::Result<SealReport> {
-    use hashtrinity::codec::syntax::AsTerm as _;
+    use wirefold::codec::syntax::AsTerm as _;
     let mut dirty = std::collections::BTreeSet::new();
     durable_fs::create_dir_all_staged(fs, &dir.join("chunks"), &mut dirty)?;
     let mut report = SealReport::default();
@@ -8087,10 +8089,10 @@ mod lorelake_persist_tests {
 
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
-// The typed ORM face: `Model` trait + `Db<M>` async store over `hashtrinity::Table`.
+// The typed ORM face: `Model` trait + `Db<M>` async store over `wirefold::Table`.
 //
 // Migrated from the standalone `sangorm` crate on 2026-08-18 per Lucas's directive that
-// `sangorm`, `sangdb`, and `lorelake` are the same data plane over `hashtrinity::Table` (one
+// `sangorm`, `sangdb`, and `lorelake` are the same data plane over `wirefold::Table` (one
 // idea, one place). The canonical home is `bedrock::sangdb` — no `bedrock::sangdb::orm`
 // submodule, no standalone `sangorm` crate, no third name. The content below was the
 // standalone crate's `lib.rs` after the duplicate SQL types (which lived alongside this
@@ -8102,15 +8104,15 @@ mod lorelake_persist_tests {
 //   * **FOLD / group_sum** — `Db::group_sum` (B/U: keyed counter, order-free).
 //   * **posting / vector** — `Db::search`/`Db::nearest` (native-only, cached).
 //   * **tombstone** — `Db::delete` (`Table::remove`).
-// All five are one `hashtrinity::Table` read several ways; the four above are also exactly the
+// All five are one `wirefold::Table` read several ways; the four above are also exactly the
 // faces the analytical `sql_run`/`sql_exec` pair exposes, so the typed ORM and the untyped SQL
 // face agree on the same primitive.
 
 // Imports for the typed ORM section (sourced from the migrated standalone `sangorm`
-// crate; mod.rs already re-exports `hashtrinity::Table as Store` and
-// `pub use hashtrinity::Coord` at the top, so the ORM uses the absolute paths to
+// crate; mod.rs already re-exports `wirefold::Table as Store` and
+// `pub use wirefold::Coord` at the top, so the ORM uses the absolute paths to
 // avoid colliding with those re-exports).
-use hashtrinity::codec::web::CollapseElem;
+use wirefold::codec::web::CollapseElem;
 use std::any::{Any, TypeId};
 // The ONLY remaining std map in this crate is the `TypeId`-keyed type registry on [`Db`].
 
@@ -8383,7 +8385,7 @@ pub trait Model: CollapseElem + Clone + Send + Sync + 'static {
 ///
 /// ## Why these three maps stay on the std hash map (the trinity exemption)
 ///
-/// Every other map in this crate is a [`hashtrinity::Table`]. These three are keyed by
+/// Every other map in this crate is a [`wirefold::Table`]. These three are keyed by
 /// [`TypeId`], and a `Table` key must implement `Coord` — a total function `K → u64`. There is
 /// no safe way to get one for `TypeId`, checked against the toolchain rather than assumed
 /// (`rustc 1.97.0-nightly`, `library/core/src/any.rs`):
@@ -8755,7 +8757,7 @@ pub fn orm_open_seed(seed: &Path, dir: &Path) -> io::Result<()> {
 /// still writes `{ns}\u{1}{object}#{relation}`, a control-character separator rather than `:` since
 /// object/relation/subject strings themselves commonly contain `:` (e.g. `"document:firstdoc"`).
 /// The join only ever existed to make ONE map key out of two strings, and `hashtrinity`'s
-/// [`Locate`](hashtrinity::face::Locate) does that without materializing anything: `(A, B)`'s
+/// [`Locate`](wirefold::face::Locate) does that without materializing anything: `(A, B)`'s
 /// coordinate is `a.coord()·PHI ⊕ b.coord()`, and `get_at((ns, node))` computes exactly that from
 /// two `&str`s. So every probe in [`check`](Self::check) — the transitive walk, once per worklist
 /// node — went from `format!("{ns}\u{1}{node}")` plus a `SipHash13` pass over the joined bytes, to
@@ -9067,7 +9069,7 @@ fn execute_query<R>(
             // oversized drain is not amortized at all. Measured across shapes, grown vs std:
             // 1.96× (64→8), 1.44× (4 096→64), 1.54× (65 536→4 096), 1.33× (4 096→2 594), and
             // **8.09×** for numeric groups, where `CoordMap` stores no key at all.
-            let mut nums: hashtrinity::CoordMap<i64, i64> = hashtrinity::CoordMap::coordinate();
+            let mut nums: wirefold::CoordMap<i64, i64> = wirefold::CoordMap::coordinate();
             let mut strs: Table<String, i64> = Table::new();
             for r in &matched {
                 let Some(key) = column(r, g) else { return Err(SqlExecError::NoSuchColumn(g.clone())) };
@@ -9137,7 +9139,7 @@ pub struct WasmTable {
     /// One `Table` per row, column name → cell. The reason this is a `Table` and not a std map is
     /// the read side, not the build side: [`execute_query`] probes each row by column NAME — once
     /// per `WHERE` clause, plus the `GROUP BY` and value columns — and `Table::get_at(name)` takes
-    /// the `&str` straight through [`Locate`](hashtrinity::face::Locate), so a query over `k`
+    /// the `&str` straight through [`Locate`](wirefold::face::Locate), so a query over `k`
     /// columns costs `k` `fold_bytes` passes per row instead of `k` `SipHash13` passes.
     ///
     /// **The build side is the cost, and it is real** (`trinity_ab` arm 3): one
@@ -9224,7 +9226,7 @@ impl WasmTable {
 mod sangorm_tests {
     use super::*;
 
-    use hashtrinity::Collapse;
+    use wirefold::Collapse;
 
     #[derive(Clone, Debug, PartialEq, Collapse)]
     struct User {
@@ -9241,7 +9243,7 @@ mod sangorm_tests {
             self.id
         }
         fn decode(bytes: &[u8]) -> Vec<Self> {
-            Self::collapse_decode(bytes)
+            Self::collapse_decode(bytes).expect("bytes encoded by this row type decode")
         }
     }
 
@@ -9793,7 +9795,7 @@ mod sangorm_tests {
             oracle_text.lines().skip(1).map(|l| l.split('\t').map(str::to_string).collect()).collect();
         oracle_rows.sort();
 
-        #[derive(Clone, Debug, PartialEq, hashtrinity::Collapse)]
+        #[derive(Clone, Debug, PartialEq, wirefold::Collapse)]
         struct Sale {
             id: u64,
             city: String,
@@ -9806,7 +9808,7 @@ mod sangorm_tests {
                 self.id
             }
             fn decode(bytes: &[u8]) -> Vec<Self> {
-                Self::collapse_decode(bytes)
+                Self::collapse_decode(bytes).expect("bytes encoded by this row type decode")
             }
         }
         impl SqlColumns for Sale {
@@ -9852,7 +9854,7 @@ mod sangorm_tests {
                 self.id
             }
             fn decode(bytes: &[u8]) -> Vec<Self> {
-                Self::collapse_decode(bytes)
+                Self::collapse_decode(bytes).expect("bytes encoded by this row type decode")
             }
         }
 
@@ -10241,7 +10243,7 @@ pub mod catalogue {
     /// Lift a data-shaped catalogue from embedded JSON. An unparseable catalogue is empty, not a
     /// panic — one malformed file must not take the whole global ontology down with it.
     fn json_catalogue(id: &'static str, body: &str) -> Ontology {
-        use hashtrinity::codec::syntax::{parse_surface, Surface};
+        use wirefold::codec::syntax::{parse_surface, Surface};
         parse_surface(Surface::Json, body)
             .ok()
             .and_then(|t| crate::ontology::lift_ontology(&t).ok())

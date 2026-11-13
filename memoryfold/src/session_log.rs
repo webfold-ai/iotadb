@@ -5,7 +5,7 @@
 //! this pipeline on Bun's SQLite: parse JSONL → aggregate per
 //! `(timestamp, model, provider)` → insert into a `messages` table → query
 //! time-series rollups. This module replaces it with a substrate-native
-//! face: the same JSONL shape, parsed via `hashtrinity::codec::syntax`'s
+//! face: the same JSONL shape, parsed via `wirefold::codec::syntax`'s
 //! own `parse_surface` (no serde), rolled into `sangdb::Lorelake`'s count
 //! face (`fold_count`/`read_count`), one row per `(entry_id, session_file)`.
 //!
@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hashtrinity::codec::syntax::{parse_surface, Atom, Surface, SyntaxTerm};
+use wirefold::codec::syntax::{parse_surface, Atom, Surface, SyntaxTerm};
 
 use crate::json_compat::{jnum, jobj, jopt, jstr, parse_json, to_json, Value};
 

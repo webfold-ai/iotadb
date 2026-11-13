@@ -35,8 +35,8 @@
 
 use std::collections::HashSet;
 
-use hashtrinity::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
-use hashtrinity::Term;
+use wirefold::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
+use wirefold::Term;
 
 use crate::auto::rrsi::components::{Component, K};
 use crate::auto::rrsi::history::{EditTag, PruneEntry, RecordView};
@@ -218,12 +218,12 @@ impl AsTerm for DeclaredEdit {
             return Err(SyntaxError::new("expected a B/U object"));
         };
         let get = |key: &str| {
-            hashtrinity::codec::syntax::field(fields, key)
+            wirefold::codec::syntax::field(fields, key)
                 .cloned()
                 .unwrap_or(SyntaxTerm::Nb)
         };
         let predicted_affected =
-            match hashtrinity::codec::syntax::field(fields, "predicted_affected") {
+            match wirefold::codec::syntax::field(fields, "predicted_affected") {
                 Some(SyntaxTerm::Fourth(items)) => items
                     .iter()
                     .map(String::from_term)

@@ -17,19 +17,37 @@
         "url": "https://github.com/rustsec/advisory-db"
       }
     },
+    "aim": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1794039425,
+        "narHash": "sha256-JetCI3ASc1yfvanzPwMss1U6drifuLeTrVvUhTyiHPI=",
+        "ref": "refs/heads/main",
+        "rev": "d84f376525fc338755eec8ea0beb4fb0c226bb42",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/aim"
+      },
+      "original": {
+        "rev": "d84f376525fc338755eec8ea0beb4fb0c226bb42",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/aim"
+      }
+    },
     "apeiron": {
       "flake": false,
       "locked": {
-        "lastModified": 1792631491,
-        "narHash": "sha256-ABYuC2cGsd/4lrogqKsRc2u2RUyJps5toPVj4HfoKRk=",
-        "ref": "refs/heads/apeiron",
-        "rev": "255ca3018a0f06300153d905cb19b37ea548bb56",
+        "lastModified": 1794472249,
+        "narHash": "sha256-WRmj3EWhJ91yIIpd91Xr/x2ScsG+tbEh0H4nnsg6viE=",
+        "ref": "refs/heads/main",
+        "rev": "1c3d4a1da565cde409f6f3cb343086aa6853eb9c",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/webfold-ai/apeiron"
       },
       "original": {
-        "rev": "255ca3018a0f06300153d905cb19b37ea548bb56",
+        "rev": "1c3d4a1da565cde409f6f3cb343086aa6853eb9c",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/webfold-ai/apeiron"
@@ -72,24 +90,6 @@
     "hashtrinity": {
       "flake": false,
       "locked": {
-        "lastModified": 1792734336,
-        "narHash": "sha256-9BzTgVHQ5qEO4c3qYOkZD2RnmbWgfnp4aDApjBEUg28=",
-        "ref": "refs/heads/main",
-        "rev": "92a88636ab0e59ffe366ace07c019cd1f35a0bfa",
-        "shallow": true,
-        "type": "git",
-        "url": "https://github.com/webfold-ai/hashtrinity"
-      },
-      "original": {
-        "rev": "92a88636ab0e59ffe366ace07c019cd1f35a0bfa",
-        "shallow": true,
-        "type": "git",
-        "url": "https://github.com/webfold-ai/hashtrinity"
-      }
-    },
-    "hashtrinity_2": {
-      "flake": false,
-      "locked": {
         "lastModified": 1792630065,
         "narHash": "sha256-/eZoN+knpUp3UlBDSH821xuQweZJCGGft/yLcf9sWh4=",
         "ref": "refs/heads/main",
@@ -121,16 +121,16 @@
     "relayfold": {
       "flake": false,
       "locked": {
-        "lastModified": 1792734529,
-        "narHash": "sha256-F7UTI2X8Xdlt4k0e3sG3dd1AlSyWVaFFVnl2xWEMKhE=",
+        "lastModified": 1794546536,
+        "narHash": "sha256-Q2dnAoFJQcfBxsC9fwTQYJlYtQW+p2oFWmuDkSL988c=",
         "ref": "refs/heads/main",
-        "rev": "84169b1a5720828eb0d4925fb840c1afd88f9df8",
+        "rev": "afed0355a5b51777b085473a29720d35ecdf671d",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/webfold-ai/relayfold"
       },
       "original": {
-        "rev": "84169b1a5720828eb0d4925fb840c1afd88f9df8",
+        "rev": "afed0355a5b51777b085473a29720d35ecdf671d",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/webfold-ai/relayfold"
@@ -156,11 +156,13 @@
     },
     "root": {
       "inputs": {
+        "aim": "aim",
         "apeiron": "apeiron",
-        "hashtrinity": "hashtrinity",
         "relayfold": "relayfold",
+        "servelet": "servelet",
         "tas-nix": "tas-nix",
-        "transport": "transport_2"
+        "transport": "transport_2",
+        "wirefold": "wirefold"
       }
     },
     "rust-overlay": {
@@ -206,6 +208,24 @@
     "servelet": {
       "flake": false,
       "locked": {
+        "lastModified": 1794546427,
+        "narHash": "sha256-b6O7dEDUl7BLRHrzmWS53ibHanmITDC0k5APbokKaKc=",
+        "ref": "refs/heads/main",
+        "rev": "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/servelet"
+      },
+      "original": {
+        "rev": "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/servelet"
+      }
+    },
+    "servelet_2": {
+      "flake": false,
+      "locked": {
         "lastModified": 1792630251,
         "narHash": "sha256-jE92eSZ05FE5N+9wWdoGGmgLOrfGyUEWVF0d8rGY02k=",
         "ref": "refs/heads/main",
@@ -226,12 +246,12 @@
         "advisory-db": "advisory-db",
         "apeiron": "apeiron_2",
         "crane": "crane",
-        "hashtrinity": "hashtrinity_2",
+        "hashtrinity": "hashtrinity",
         "nixpkgs": "nixpkgs",
         "relayfold": "relayfold_2",
         "rust-overlay": "rust-overlay",
         "saga": "saga",
-        "servelet": "servelet",
+        "servelet": "servelet_2",
         "transport": "transport"
       },
       "locked": {
@@ -272,19 +292,37 @@
     "transport_2": {
       "flake": false,
       "locked": {
-        "lastModified": 1792734688,
-        "narHash": "sha256-m6dSXcYJBYZ4pi5yQSHjQB/QzAi6uky6krtHSYDTJV0=",
+        "lastModified": 1794546652,
+        "narHash": "sha256-TlFvb+x5Pi/otwPkGfw87XH/961d3UgoTpdpWkALCjI=",
         "ref": "refs/heads/main",
-        "rev": "829b91fe7295559649842dcacd6a224b69ac6999",
+        "rev": "c8a6e7822ded9a24e30ffc9deac2427eac084076",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/webfold-ai/transport"
       },
       "original": {
-        "rev": "829b91fe7295559649842dcacd6a224b69ac6999",
+        "rev": "c8a6e7822ded9a24e30ffc9deac2427eac084076",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/webfold-ai/transport"
+      }
+    },
+    "wirefold": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1794546295,
+        "narHash": "sha256-XPHJLlKGkFCh1jKiEZBu0fI8Z3HqVnYpf1BundwyKxU=",
+        "ref": "refs/heads/main",
+        "rev": "98df8bfb8051fb24ca43ce3ddc446641684ef8f9",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/wirefold"
+      },
+      "original": {
+        "rev": "98df8bfb8051fb24ca43ce3ddc446641684ef8f9",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/wirefold"
       }
     }
   },

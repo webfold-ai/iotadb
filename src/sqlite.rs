@@ -37,7 +37,7 @@
 //! for the same page supersedes an earlier one, which IS the merge). The scan is **STREAM**: a
 //! spine over the b-tree, yielding each row at its coordinate, never materialising the file.
 
-use hashtrinity::Table;
+use wirefold::Table;
 use std::io;
 use std::path::Path;
 

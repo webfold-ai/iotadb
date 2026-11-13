@@ -9,7 +9,7 @@
 //!    before it can be returned" (Webfold bench P0).
 //! 2. [`doctree::DocTree`] — the PageIndex-shaped document tree, with `search`, `walk`, and
 //!    `to_pageindex_json`. The trace lives as one tree per session; episodes are subtrees.
-//! 3. The underlying `hashtrinity::Table` (through the existing `json_compat` adapter) — the
+//! 3. The underlying `wirefold::Table` (through the existing `json_compat` adapter) — the
 //!    row/edge/posting faces that store the trace nodes and the causal links.
 //!
 //! ## Why this module exists
@@ -31,7 +31,7 @@
 
 use std::fmt::Write as _;
 
-use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
+use wirefold::codec::syntax::{Atom, SyntaxTerm};
 
 use crate::citation::{Citation, SourceInfo};
 use crate::doctree::DocTree;
@@ -544,7 +544,7 @@ pub fn citations_from(
 // ── surface ───────────────────────────────────────────────────────────────────────────────────
 
 /// Render a `TraceStore` to a PageIndex-shaped JSON tree for the Operately doc, using
-/// `hashtrinity::codec::syntax` (never `serde_json`, per the doctree rule).
+/// `wirefold::codec::syntax` (never `serde_json`, per the doctree rule).
 #[must_use]
 pub fn store_to_pageindex_json(store: &TraceStore, session_id: &str) -> SyntaxTerm {
     let mut nodes: Vec<SyntaxTerm> = Vec::new();
@@ -691,7 +691,7 @@ pub fn store_to_doctree(store: &TraceStore, session_id: &str) -> DocTree {
 /// A short, content-derived hash. Not a substitute for a full cryptographic digest — the
 /// real `provenance_hash` is computed by the intent side from the raw JSONL bytes. This
 /// helper exists so the in-memory transcription does not pull a hash function in from the
-/// full `hashtrinity::store::hash::sha256_hex` API when the writer is just building a node
+/// full `wirefold::store::hash::sha256_hex` API when the writer is just building a node
 /// for a test.
 #[must_use]
 pub fn short_sha256(bytes: &[u8]) -> String {
@@ -710,7 +710,7 @@ pub fn short_sha256(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use hashtrinity::codec::syntax::{render_surface, Surface};
+    use wirefold::codec::syntax::{render_surface, Surface};
     use super::*;
     use crate::citation::SourceInfo;
 

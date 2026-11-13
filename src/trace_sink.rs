@@ -59,8 +59,8 @@
 //! - Companion: `Webfold/memoryfold yokoszn/t19-trace-ontology`.
 //! - Companion: `Webfold/intent yokoszn/t19-trace-emit`.
 
-use hashtrinity::codec::syntax::{parse_surface, render_surface, Surface};
-use hashtrinity::Term;
+use wirefold::codec::syntax::{parse_surface, render_surface, Surface};
+use wirefold::Term;
 
 use crate::{tokenize, IndexInput, IndexKind, LexSegment, Lorelake, PostingIndex};
 

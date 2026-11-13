@@ -26,7 +26,7 @@
 //! is computed locally. Token F1 ≥ 0.5 against the gold answers is the apples-to-apples
 //! column against Mem0 / MemoryLake baselines.
 
-use hashtrinity::Table;
+use wirefold::Table;
 use memoryfold::qa::judge;
 use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;

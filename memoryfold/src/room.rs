@@ -118,8 +118,8 @@ pub mod core {
         out
     }
 
-    use hashtrinity::codec::syntax::{parse_surface, render_surface, AsTerm, Surface, SyntaxError};
-    use hashtrinity::{Table, Term};
+    use wirefold::codec::syntax::{parse_surface, render_surface, AsTerm, Surface, SyntaxError};
+    use wirefold::{Table, Term};
     use kleis::kvlog::Kvlog;
 
     // ── room kinds ────────────────────────────────────────────────────────
@@ -323,7 +323,7 @@ pub mod core {
     }
 
     fn term_bit(term: &str) -> u64 {
-        let h = hashtrinity::crypto::blake3(term.as_bytes());
+        let h = wirefold::crypto::blake3(term.as_bytes());
         1u64 << (u32::from(h[0]) % MASK_BITS)
     }
 
@@ -1195,7 +1195,7 @@ pub mod core {
     /// The content address of a body — BLAKE3, hex. The same bytes always
     /// name the same object, so a drawer filed twice is stored once.
     pub fn content_address(bytes: &[u8]) -> String {
-        hashtrinity::crypto::blake3(bytes)
+        wirefold::crypto::blake3(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()

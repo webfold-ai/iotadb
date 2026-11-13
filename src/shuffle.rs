@@ -18,7 +18,7 @@
 use super::gossip::GossipLog;
 use super::{fold_group, ConsumerGroup, Law};
 use crate::masq::Bytes;
-use hashtrinity::Table;
+use wirefold::Table;
 
 // ── wire format for partial fold tables ─────────────────────────────────────────────────────────
 //

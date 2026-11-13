@@ -5,7 +5,7 @@
 //! widened.
 
 use super::*;
-use hashtrinity::codec::syntax::{parse_surface, Atom, Surface, SyntaxTerm};
+use wirefold::codec::syntax::{parse_surface, Atom, Surface, SyntaxTerm};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // §6. CONFIGURABLE EXTENSIBILITY — JSON / YAML / CSV / OpenAPI / GraphQL imports
@@ -15,7 +15,7 @@ use hashtrinity::codec::syntax::{parse_surface, Atom, Surface, SyntaxTerm};
 // JSON/YAML config files, data is importable from CSV/JSON/YAML, and external
 // API specifications (OpenAPI, GraphQL introspection) ingest as ontology types.
 //
-// All input goes through `hashtrinity::codec::syntax::parse_surface` — the same
+// All input goes through `wirefold::codec::syntax::parse_surface` — the same
 // universal lift `openapi.rs` and `graphql.rs` already use — so there is no
 // per-format parser and no second serialization path. JSON, YAML, CSV (path/value),
 // BAML, TOON, and POML all become one `SyntaxTerm` and walk one tree.
@@ -559,7 +559,7 @@ impl OntologyStore {
 }
 
 /// Parse a single CSV row into cells — handles quoted fields with embedded commas and
-/// escaped double-quotes (`""` → `"`), the same shape `hashtrinity::codec::syntax::parse_csv`
+/// escaped double-quotes (`""` → `"`), the same shape `wirefold::codec::syntax::parse_csv`
 /// uses internally for its own row handling.
 fn parse_csv_row(row: &str) -> Result<Vec<String>, ImportError> {
     let mut fields = Vec::new();

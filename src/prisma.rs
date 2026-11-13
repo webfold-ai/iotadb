@@ -43,8 +43,8 @@
 //! tally, and the caller persists them however it persists anything. That keeps the migration
 //! surface testable without a database, and keeps `sangorm`'s dependency set at exactly one.
 
-use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
-use hashtrinity::codec::{parse_surface, Surface, SyntaxError};
+use wirefold::codec::syntax::{Atom, SyntaxTerm};
+use wirefold::codec::{parse_surface, Surface, SyntaxError};
 
 /// Per-table parity accounting: the receipt that a table migrated completely.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -203,7 +203,7 @@ pub fn coerce_str(row: &SyntaxTerm, key: &str) -> Option<String> {
             Atom::Bool(b) => b.to_string(),
         }),
         // A `Json` column: render it back to JSON text, which is what the column held.
-        Some(other) => Some(hashtrinity::codec::render_surface(other, Surface::Json)),
+        Some(other) => Some(wirefold::codec::render_surface(other, Surface::Json)),
     }
 }
 
@@ -378,7 +378,7 @@ pub fn is_object(term: &SyntaxTerm) -> bool {
 /// own to use [`from_prisma!`].
 #[doc(hidden)]
 pub mod __ht {
-    pub use hashtrinity::codec::syntax::SyntaxTerm;
+    pub use wirefold::codec::syntax::SyntaxTerm;
 }
 
 #[cfg(test)]

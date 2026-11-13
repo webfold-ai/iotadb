@@ -18,7 +18,7 @@
 //! ```
 
 use crate::{BenchmarkCase, FusionModel, Hit, MemoryStore};
-use hashtrinity::Table;
+use wirefold::Table;
 
 /// The ridge penalty [`evaluate`] uses when fitting the span read. Features are O(1)-sized and
 /// the train split contributes tens of thousands of rows, so this is light regularization only.

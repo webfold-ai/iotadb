@@ -6,8 +6,8 @@
 //! inventory and does not invent another agent transcript format.
 
 use crate::json_compat::{parse_json, to_json, Value};
-use hashtrinity::codec::syntax::{field, AsTerm, SyntaxError, SyntaxTerm};
-use hashtrinity::Term;
+use wirefold::codec::syntax::{field, AsTerm, SyntaxError, SyntaxTerm};
+use wirefold::Term;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;

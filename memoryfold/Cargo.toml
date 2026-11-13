@@ -9,7 +9,7 @@ description = "Fold-native episodic memory retrieval and held-out benchmark runn
 x-rust-standard-profile = "L2"
 
 [dependencies]
-hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "b6aa208afa682ba0951f1b74941d140fbfa9fc50", default-features = false, features = ["hex", "base64", "codec", "syntax", "derive"] }
+wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "98df8bfb8051fb24ca43ce3ddc446641684ef8f9", default-features = false, features = ["codec", "syntax", "derive"] }
 # Note: rev above is a placeholder for the actual Webfold/hashtrinity rev on main; verify
 # against current main before tagging a release.
 serde = { version = "1", features = ["derive"] }

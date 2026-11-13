@@ -46,7 +46,7 @@ use memoryfold::doctree::{render_tree, DocTree, WalkParams};
 use memoryfold::journal::{
     Journal, JournalEvent, JsonlJournal, KvlogJournal, RecordDecision, KVLOG_COLL,
 };
-use hashtrinity::Table;
+use wirefold::Table;
 use memoryfold::claims::{
     is_claim_key, keys as ckeys, parse_log, status_after, triple_from_metadata, Evidence,
     LinkIndex, Status, Triple,

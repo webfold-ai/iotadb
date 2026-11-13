@@ -24,7 +24,7 @@ use super::*;
 
 /// A space is the namespace/tenant boundary for ontology types. Equivalent to Palantir's
 /// "space" or "project" grouping primitive.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Space {
     pub space_id: String,
     pub name: String,
@@ -35,7 +35,7 @@ pub struct Space {
 /// A value type is a semantic wrapper around a base field type with constraints and metadata.
 /// Palantir's value types (email, URL, UUID, enumeration) are created per-space; here they are
 /// first-class ontology types.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct ValueType {
     pub value_type_id: String,
     pub name: String,
@@ -45,7 +45,7 @@ pub struct ValueType {
 }
 
 /// A property type defines a characteristic of an object type, analogous to a column in a dataset.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct PropertyType {
     pub property_type_id: String,
     pub name: String,
@@ -57,7 +57,7 @@ pub struct PropertyType {
 }
 
 /// A link type defines a relationship between two object types, with cardinality.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct LinkType {
     pub link_type_id: String,
     pub name: String,
@@ -73,7 +73,7 @@ pub struct LinkType {
     pub specializes: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 #[serde(rename_all = "snake_case")]
 pub enum Cardinality {
     OneToOne,
@@ -85,7 +85,7 @@ pub enum Cardinality {
 /// An action type defines a set of changes to objects, properties, and links that can be made
 /// all at once, with parameters, rules, and side effects. This is the operational face of the
 /// ontology.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct ActionType {
     pub action_type_id: String,
     pub name: String,
@@ -95,7 +95,7 @@ pub struct ActionType {
     pub rules: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionEffect {
     SetProperty {
@@ -447,7 +447,7 @@ pub enum BranchChange {
 
 /// A function is a computation over the ontology, backed by TypeScript or Python. Functions are
 /// the bridge between raw data/models and ontology objects.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Function {
     pub function_id: String,
     pub name: String,
@@ -460,7 +460,7 @@ pub struct Function {
 
 /// A dataset is the digital asset that backs objects, analogous to Palantir's "dataset" or
 /// "virtual table".
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Dataset {
     pub dataset_id: String,
     pub name: String,
@@ -470,7 +470,7 @@ pub struct Dataset {
 }
 
 /// A model is an AI/ML artifact that can be bound to the ontology for inference.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Model {
     pub model_id: String,
     pub name: String,
@@ -483,7 +483,7 @@ pub struct Model {
 
 /// An object type is the Palantir-style schema definition of a real-world entity or event.
 /// It is the type-level contract from which objects (instances/entities) are derived.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct ObjectType {
     pub object_type_id: String,
     pub name: String,
@@ -505,7 +505,7 @@ pub struct ObjectType {
 }
 
 /// A complete ontology: the catalog of types, spaces, datasets, and models for a project.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Ontology {
     pub ontology_id: String,
     pub name: String,
@@ -898,7 +898,7 @@ pub struct Workflow {
 // §6. RELATIONSHIPS — the link/4th face of the ontology
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, hashtrinity::Term)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Relationship {
     pub relationship_id: String,
     pub from_entity_id: String,

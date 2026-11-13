@@ -30,7 +30,7 @@
 //!    stores each resulting chunk in a `ChunkStore` keyed by content hash — many small partitions,
 //!    not one monolithic column blob.
 //! 2. **Stats** — every partition gets a [`PartitionStats`] (`min`/`max`/`rows`) computed once at
-//!    write time from the rows it actually holds, kept in a `hashtrinity::Table` (never a raw
+//!    write time from the rows it actually holds, kept in a `wirefold::Table` (never a raw
 //!    `HashMap`/`HashSet` — `fold/AGENTS.md`'s rule for this codebase).
 //! 3. **Prune** — [`PartitionedColumn::matching_partitions`] consults stats BEFORE touching a
 //!    partition's bytes: [`PartitionStats::can_match`] proves a partition cannot satisfy
@@ -39,7 +39,7 @@
 //!    and test only the partitions pruning could not rule out.
 
 use crate::{find_boundaries, ChunkStore};
-use hashtrinity::Table;
+use wirefold::Table;
 
 // ── the packed row format — byte-for-byte `proof/Runtime/SangDb.lean`'s `packCol`/`getU64` ────────   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 
@@ -147,7 +147,7 @@ pub struct PartitionedColumn {
     /// Partition order: each partition's content hash, oldest-to-newest, so the column's row order
     /// is exactly the concatenation of these partitions in this sequence.
     order: Vec<String>,
-    /// hash → stats. A `hashtrinity::Table`, never a raw `HashMap` (`fold/AGENTS.md`'s rule for
+    /// hash → stats. A `wirefold::Table`, never a raw `HashMap` (`fold/AGENTS.md`'s rule for
     /// this codebase — `Table::put`/`get` in place of `entry().or_insert()`).
     stats: Table<String, PartitionStats>,
 }
