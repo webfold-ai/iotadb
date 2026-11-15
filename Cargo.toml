@@ -55,9 +55,5 @@ tokio = { version = "1", features = ["test-util"] }
 object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
 [workspace]
-members = [".", "sangdb-log", "sangdb-server", "auth/kleis"]
-# memoryfold is not built here yet: it depends on `sangsec` (Webfold/sangsec), which still depends on the retired
-# `hashtrinity` (and through it on a removed apeiron revision), so no workspace that contains it can resolve. Its sources already
-# use wirefold, unverified. Re-add it as a member once sangsec (and the repos under it) are on wirefold/apeiron.
-exclude = ["memoryfold"]
+members = [".", "sangdb-log", "sangdb-server", "auth/kleis", "memoryfold"]
 resolver = "2"
