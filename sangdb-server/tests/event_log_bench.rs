@@ -5,8 +5,8 @@
 //!
 //! - quality: the workload's own correctness check (counts, gap-free revs, replay returns what was written);
 //! - speed: appends/s, replay (server start to first answer) and read events/s;
-//! - baseline: the SAME payloads through (a) a raw `sangdb_log::Log::append` in this process (the floor: no HTTP, no
-//!   index) and (b) the existing RESP face `RPUSH` of the same bytes onto one list, which is what a caller would
+//! - baseline: the SAME payloads through (a) the event log in this process (the floor: no HTTP, fsync per request) and
+//!   (b) the existing RESP face `RPUSH` of the same bytes onto one list, which is what a caller would
 //!   otherwise do today. RESP durable lists write the WHOLE list on every push (see resp_durable.rs: the record is the
 //!   key's resulting state), so it is O(n) per push and the table shows how it scales, not just one point.
 //!
@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 
 use sangdb::event_log::{EventLog, NewEvent};
 use sangdb::http_stack::{Client, StatusCode};
-use sangdb_log::{FileWriter, FsyncPolicy, Log};
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
@@ -140,18 +139,6 @@ fn resp_rpush(resp_port: u16, n: usize) -> Duration {
     t0.elapsed()
 }
 
-fn raw_log_appends(dir: &Path, n: usize) -> Duration {
-    let path = dir.join("raw.log");
-    let writer = FileWriter::open_append(&path).unwrap();
-    let (mut log, _) = Log::open(writer, path.clone(), FsyncPolicy::EveryRecord).unwrap();
-    let p = payload();
-    let t0 = Instant::now();
-    for i in 0..n {
-        log.append(format!("{{\"stream\":\"s{}\",\"id\":\"e{i}\",\"data\":\"{p}\"}}", i % 8).as_bytes()).unwrap();
-    }
-    t0.elapsed()
-}
-
 fn inproc_event_log(dir: &Path, n: usize, batch: usize) -> Duration {
     let mut l = EventLog::open(&dir.join("inproc.log")).unwrap();
     let p = payload();
@@ -173,14 +160,9 @@ async fn bench() {
     println!("payload ~240 bytes/event; every append fsyncs before it is acknowledged\n");
     println!("{:<46} {:>9} {:>12} {:>12}", "workload", "events", "seconds", "events/s");
 
-    // Baseline floor: the raw journal, no HTTP and no index.
-    for n in [2000usize] {
-        let d = raw_log_appends(&dir, n);
-        println!("{:<46} {:>9} {:>12.3} {:>12.0}", "BASELINE raw sangdb-log append (in-process)", n, d.as_secs_f64(), rate(n, d));
-    }
-    // In-process EventLog (adds the rev/idempotency index, still no HTTP).
+    // Floor: the event log in this process (the sangdb-log journal plus the rev/idempotency index), no HTTP.
     let d = inproc_event_log(&dir, 2000, 1);
-    println!("{:<46} {:>9} {:>12.3} {:>12.0}", "EventLog in-process, batch 1", 2000, d.as_secs_f64(), rate(2000, d));
+    println!("{:<46} {:>9} {:>12.3} {:>12.0}", "FLOOR EventLog in-process, batch 1", 2000, d.as_secs_f64(), rate(2000, d));
     let d = inproc_event_log(&dir, 20_000, 100);
     println!("{:<46} {:>9} {:>12.3} {:>12.0}", "EventLog in-process, batch 100", 20_000, d.as_secs_f64(), rate(20_000, d));
 
