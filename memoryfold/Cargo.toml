@@ -18,7 +18,7 @@ serde_json = "1"
 # (16d7b8f) has two `fn is_ident_byte` definitions (lines 347 + 1688 of src/lib.rs) that
 # break the `cargo check` build. The fix is unreleased on main; the branch head is the
 # correct rev.
-sangsec = { git = "https://github.com/webfold-ai/sangsec", rev = "d2bdcb87da36a8ae296d58b37e92303a320316d4" }
+sangsec = { git = "https://github.com/webfold-ai/sangsec", rev = "fad2caebd1d0babc93ed4e301f82a58ac81a06aa" }
 # kleis: the sangdb spec twin — append-only `.kvlog` AOF (readable by `sang db kv`).
 # Pinned to github Webfold/kleis master (a696e1d, 2026-10-04) so the canonical durable store's
 # on-disk format is reproducible for any external consumer. The `kvlog` module is in the default
