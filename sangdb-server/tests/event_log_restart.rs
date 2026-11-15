@@ -69,6 +69,14 @@ impl Server {
     }
 }
 
+/// A test that panics before `kill` must not leave a server running (a leaked one held the cargo lane lock open).
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 fn line(stream: &str, id: &str, data: &str) -> String {
     format!("{{\"stream\":\"{stream}\",\"id\":\"{id}\",\"data\":\"{data}\"}}\n")
 }
