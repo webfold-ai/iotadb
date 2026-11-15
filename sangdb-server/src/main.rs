@@ -134,6 +134,12 @@ async fn main() {
                 std::process::exit(2);
             });
             http_state.posting = Arc::new(std::sync::Mutex::new(store));
+            // The event log face: replays `<dir>/events/<table>.log`, refusing a history with a hole or mid-file damage.
+            let events = sangdb::event_log::EventStore::open(std::path::Path::new(&dir)).unwrap_or_else(|e| {
+                eprintln!("sangdb-server: cannot open the event log in {dir}: {e}");
+                std::process::exit(2);
+            });
+            http_state.events = Arc::new(std::sync::Mutex::new(events));
         }
         None if std::env::var("SANGDB_EPHEMERAL").as_deref() == Ok("1") => {
             eprintln!("sangdb-server: SANGDB_EPHEMERAL=1, the posting face is RAM-only and is lost on exit");
