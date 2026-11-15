@@ -122,6 +122,9 @@ async fn main() {
     let http_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(8080);
     let resp_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(6379);
     let pg_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(5432);
+    // Where the three listeners bind. Default 0.0.0.0 (the Docker/server deployment); an embedded or per-user instance
+    // sets SANGDB_BIND=127.0.0.1 so an unauthenticated store is never reachable from the network.
+    let bind = std::env::var("SANGDB_BIND").ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty()).unwrap_or_else(|| "0.0.0.0".to_string());
 
     // Column/fold and vector faces — the monolith's own demo_state so the same `curl` examples sangdb_server.rs documents
     // still work unmodified. The posting face is durable: it replays `posting.log` from SANGDB_DATA_DIR, and its demo
@@ -175,6 +178,7 @@ async fn main() {
     println!(
         "  HTTP  :{http_port}  (column/fold, vector, posting (durable) faces + /rel/* + /geo/*)"
     );
+    println!("  bind  :{bind}");
     println!("  RESP2 :{resp_port}  (row face — real redis-cli/ioredis compatible)");
     println!("  PG    :{pg_port}  (SQL face — real psql-compatible wire protocol)");
 
@@ -182,9 +186,9 @@ async fn main() {
     let http_router = sangdb::http::router(http_state)
         .merge(rel_router(rel_state))
         .merge(geo::geo_router(geo_state));
-    let http = sangdb::http_stack::serve(("0.0.0.0", http_port), http_router);
-    let resp = sangdb::resp::serve(("0.0.0.0", resp_port), resp_state);
-    let pg = sangdb::resp::pg_serve(("0.0.0.0", pg_port), pg_db);
+    let http = sangdb::http_stack::serve((bind.as_str(), http_port), http_router);
+    let resp = sangdb::resp::serve((bind.as_str(), resp_port), resp_state);
+    let pg = sangdb::resp::pg_serve((bind.as_str(), pg_port), pg_db);
 
     tokio::select! {
         r = http => r.expect("sangdb HTTP server"),
