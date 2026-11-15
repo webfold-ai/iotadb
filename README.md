@@ -14,13 +14,17 @@ This repository is the single home of the engine, its wire/server modules, the j
 
 | Member | What |
 |---|---|
-| `.` (`sangdb`) | the engine (five faces) plus `http`, `http_stack`, `s3`, `meili`, `crud`, `masq`, `geo_embed`, `resp` and `resp_durable` (formerly the separate `sangdb-core` repo) |
+| `.` (`sangdb`) | the engine (five faces) plus `http`, `http_stack`, `s3`, `meili`, `crud`, `masq`, `geo_embed`, `resp`, `resp_durable` and `posting_durable` (formerly the separate `sangdb-core` repo) |
 | `sangdb-log/` | CRC-framed, fsync'd append-only log; the RESP journal is built on it |
 | `sangdb-server/` | the application binary (HTTP + RESP2 + Postgres wire); refuses to start without `SANGDB_DATA_DIR` (`SANGDB_EPHEMERAL=1` opts in to RAM-only) |
 | `auth/kleis/` | the credential plane (root `kleis` crate; its `provider/` sub-workspace is not imported yet) |
 
-RAM-only state is named so at every call site: `resp::new_ephemeral_state()` and `resp::new_ephemeral_row_table()`. Use
-`resp::open_durable(dir)` for anything that must survive a restart.
+RAM-only state is named so at every call site: `resp::new_ephemeral_state()`, `resp::new_ephemeral_row_table()` and
+`posting_durable::PostingStore::ephemeral()`. Use `resp::open_durable(dir)` and `PostingStore::open(dir)` for anything
+that must survive a restart.
+
+**Durable faces now:** the RESP row face (strings, lists, sorted sets, hashes) and the posting face (documents + BM25).
+**Still RAM-only:** the column/fold, vector, stream, S3, Meilisearch (`/meili`), rel-graph and SQL faces (see `sangdb-server/README.md`).
 
 ## Build
 

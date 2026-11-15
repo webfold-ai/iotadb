@@ -156,6 +156,7 @@ pub mod meili;
 pub mod s3;
 pub mod geo_embed;
 pub mod resp_durable;
+pub mod posting_durable;
 
 /// Landing a Prisma/Neon/Upstash/Vercel SaaS app on sangdb: the shared 95% of that migration
 /// (field-name reconciliation, scalar coercion, per-table parity accounting), so a new app

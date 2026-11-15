@@ -21,6 +21,7 @@ Cargo.lock
 
 # Durable-RESP test data written relative to the crate root
 /.test-data
+/.prebuilt
 
 # kleis tests write their stores here; they were committed by mistake and rewritten by every test run
 /auth/kleis/.scratch/

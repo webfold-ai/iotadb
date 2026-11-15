@@ -524,7 +524,7 @@ mod tests {
 
         let state = AppState {
             fold: crate::Versioned::new(Map::new()),
-            posting: crate::Versioned::new(Map::new()),
+            posting: Arc::new(std::sync::Mutex::new(crate::posting_durable::PostingStore::ephemeral())),
             vector: crate::Versioned::new(Map::new()),
             stream: Arc::new(Mutex::new(Map::new())),
             stream_groups: Arc::new(Mutex::new(Map::new())),
