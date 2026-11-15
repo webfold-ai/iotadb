@@ -51,6 +51,10 @@
 
 use super::{fold_group, group_sum, meili, s3, ConsumerGroup, KdTree, Law, Log, Polled, PostingIndex, Versioned};
 use crate::posting_durable::{PostingDoc, PostingStore, MAX_DOCS_PER_WRITE, MAX_FIELD_BYTES};
+#[path = "events_http.rs"]
+mod events_http;
+pub use events_http::SharedEvents;
+use crate::event_log::EventStore;
 use crate::Lorelake;
 use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
 use wirefold::Table;
@@ -109,6 +113,9 @@ fn looks_like_json(s: &str) -> bool {
 pub struct AppState {
     pub fold: SharedFold,
     pub posting: SharedPosting,
+    /// The event log face (`event_log.rs`, `events_http.rs`): an append-only, gap-free, idempotent log with a global rev,
+    /// durable when the server has a data directory, unavailable (503) when it does not.
+    pub events: SharedEvents,
     pub vector: SharedVector,
     pub stream: SharedStream,
     pub stream_groups: SharedGroups,
@@ -730,6 +737,9 @@ pub fn router(state: AppState) -> Router {
         .get("/:table/bm25", bind!(posting, bm25_posting))
         .get("/:table/search", bind!(posting, search_posting))
         .get("/:table/search_prefix", bind!(posting, search_prefix_posting))
+        .post("/:table/events/append", bind!(events, events_http::append))
+        .get("/:table/events", bind!(events, events_http::read))
+        .get("/:table/events/head", bind!(events, events_http::head))
         .post("/:table/vector/ingest", bind!(vector, ingest_vector))
         .post("/:table/nearest", bind!(vector, nearest_vector))
         .post("/:table/k_nearest", bind!(vector, k_nearest_vector))
@@ -786,6 +796,7 @@ pub fn demo_state() -> AppState {
     AppState {
         fold: Versioned::new(fold),
         posting: Arc::new(std::sync::Mutex::new(posting)),
+        events: Arc::new(std::sync::Mutex::new(EventStore::unavailable())),
         vector: Versioned::new(vector),
         stream: Arc::new(Mutex::new(stream)),
         stream_groups: Arc::new(Mutex::new(HashMap::new())),
@@ -803,6 +814,7 @@ mod tests {
         AppState {
             fold: Versioned::new(HashMap::new()),
             posting: Arc::new(std::sync::Mutex::new(PostingStore::ephemeral())),
+            events: Arc::new(std::sync::Mutex::new(EventStore::unavailable())),
             vector: Versioned::new(HashMap::new()),
             stream: Arc::new(Mutex::new(HashMap::new())),
             stream_groups: Arc::new(Mutex::new(HashMap::new())),
