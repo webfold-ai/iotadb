@@ -1,0 +1,8 @@
+[package]
+name = "iotadb-bm25"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The one BM25 formula for iotaDB and every consumer (webfold, memoryfold). No dependencies."
+
+[dependencies]
