@@ -1259,9 +1259,15 @@ fn lexical_score(
             continue;
         }
         let df = postings.neighbors(token).len() as f32;
-        let idf = (((corpus_size as f32 - df + 0.5) / (df + 0.5)) + 1.0).ln();
-        let norm = 1.0 - b + b * record.tokens.len() as f32 / average_length.max(1.0);
-        score += idf * tf * (k1 + 1.0) / (tf + k1 * norm);
+        // The one BM25 formula (iotadb-bm25); this function only gathers tf, df and lengths.
+        score += bm25::term(
+            tf,
+            df,
+            corpus_size as f32,
+            record.tokens.len() as f32,
+            average_length.max(1.0),
+            bm25::Params { k1: f64::from(k1), b: f64::from(b) },
+        );
     }
     score
 }

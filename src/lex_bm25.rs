@@ -68,10 +68,10 @@ pub const LEX_BM25_HEADER: usize = 80;
 
 /// BM25 `k1` — the saturation point. The Lucene and Tantivy default; one number to change later
 /// for an experiment, not a different formula.
-pub const BM25_K1: f32 = 1.2;
+pub const BM25_K1: f32 = bm25::K1 as f32;
 
 /// BM25 `b` — the length-normalisation strength. The Lucene and Tantivy default.
-pub const BM25_B: f32 = 0.75;
+pub const BM25_B: f32 = bm25::B as f32;
 
 /// The token-length cap applied by the parity (Tantivy-equivalent) tokenizer. Mirrors
 /// `tantivy::tokenizer::RemoveLongFilter::DEFAULT_MAX_TOKEN_LENGTH`.
@@ -721,8 +721,7 @@ impl<'a> Bm25Searcher<'a> {
         // 3. The BM25 idf — the LUCENE/TANTIVY DEFAULT: `ln(1 + (N - df + 0.5) / (df + 0.5))`.
         //    Both libraries return this exact expression so scores are directly comparable.
         let idf_for = |df: usize| -> f32 {
-            let df_f = df as f32;
-            ((1.0 + (n - df_f + 0.5) / (df_f + 0.5)).ln()).max(0.0)
+            bm25::idf(df as f32, n).max(0.0)
         };
         // 4. Score every (doc, term) hit, fold across terms by mode, then take top-k or count.
         match mode {
@@ -851,19 +850,20 @@ where
     }
 }
 
-/// One BM25 contribution: `idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * dl / avgdl))`.
-/// `dl` is the document's token count; `avgdl` is the corpus average. Returns `0.0` if any
-/// argument is non-finite.
+/// One BM25 contribution: `idf * tf_norm`, the formula from the shared `iotadb-bm25` crate (the one
+/// home of BM25). `dl` is the document's token count; `avgdl` is the corpus average. Returns `0.0` if any
+/// argument or the result is non-finite.
 #[inline]
 fn bm25_term_score(tf: f32, dl: f32, avgdl: f32, idf: f32) -> f32 {
     if !tf.is_finite() || !dl.is_finite() || !avgdl.is_finite() || !idf.is_finite() {
         return 0.0;
     }
-    let denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * dl / avgdl);
-    if denom == 0.0 {
-        return 0.0;
+    let s = idf * bm25::tf_norm(tf, dl, avgdl, bm25::Params::default());
+    if s.is_finite() {
+        s
+    } else {
+        0.0
     }
-    idf * (tf * (BM25_K1 + 1.0)) / denom
 }
 
 // ── the tokenizer ──────────────────────────────────────────────────────────────────────────────

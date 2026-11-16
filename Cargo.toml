@@ -20,6 +20,8 @@ native = []
 wasm = []
 
 [dependencies]
+# The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
+bm25 = { version = "0.1.0", path = "bm25", package = "iotadb-bm25" }
 wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "98df8bfb8051fb24ca43ce3ddc446641684ef8f9", default-features = false, features = ["codec", "derive", "validate", "syntax"] }
 # Pinned by rev, not left on transport's default branch: the default branch is whatever it names
 # for hashtrinity and relayfold, and every consumer must hold exactly one hashtrinity.
@@ -55,5 +57,5 @@ tokio = { version = "1", features = ["test-util"] }
 object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
 [workspace]
-members = [".", "sangdb-log", "sangdb-server", "auth/kleis", "memoryfold"]
+members = [".", "sangdb-log", "sangdb-server", "auth/kleis", "memoryfold", "bm25"]
 resolver = "2"
