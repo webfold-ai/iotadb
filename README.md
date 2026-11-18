@@ -71,3 +71,43 @@ and must not carry their own copy. The former copies were consolidated here:
 ## License
 
 SPDX: `Apache-2.0`. Webfold substrate (fold-extracted).
+
+<!-- webfold-release:start -->
+## What this is
+
+**iotadb** is the durable store underneath the stack: the RESP row face, the append-only event log, and the durable posting/BM25 face the search and crawl indexes live in.
+
+## Quick start
+
+```bash
+cargo build --release -p sangdb-server
+SANGDB_DATA_DIR=/var/lib/iotadb ./target/release/sangdb-server 8081 6379 5433
+```
+
+## Status
+
+Merged on `main`: the durable posting face (PR #24) and the event log (PR #25); the lockfile fix for `--locked` builds is PR #29.
+
+## Reproducing the published numbers
+
+The MLCommons atlas, the fleet benchmark, and the pre-print's tables are reproduced by the
+`webfold-ai/repro` package (private during the release window): one setup script, one test runner,
+and a setup guide that names the dataset, the hardware tiers, and the expected values per tier.
+Numbers quoted here are measured outputs of merged `main` commits, not projections.
+
+## Authors and attribution
+
+- **Lucas 'Paperboy' Rose-Winters** — creator of the durable-state lineage this store extends; his work inspired and underpins it.
+- **Clay Townsend** and **Liam Lloyd** — core of the pre-print and of the benchmark narrative.
+- **TWN / Webfold AI** (Hobart, Tasmania, Australia) — platform integration, production services,
+  release engineering, and the business framing.
+
+## License
+
+See `LICENSE` in this repository. Third-party datasets and models keep their own terms; the
+reproduction guide names each one and where its licence applies.
+
+## Part of
+
+**Webfold AI** — an Australian AI lab based in Tasmania, Australia. <https://webfold.ai>
+<!-- webfold-release:end -->
