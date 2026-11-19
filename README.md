@@ -1,6 +1,7 @@
 # iotadb
 
-Iotadb — the canonical sangorm/data store engine, extracted from bedrock. Webfold AI primitives underneath.
+Iotadb — the data store engine. Row, column, posting, vector and edge faces
+over version-chunked durable storage. Webfold AI primitives underneath.
 
 ## What it is
 
