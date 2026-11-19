@@ -894,7 +894,7 @@ mod tests {
         assert!(body.contains("\"key\":\"view\",\"value\":10"));
     }
 
-    /// **The real proof for the fold face's confirmed gap** (`sangdb/http.rs`'s `SharedFold` used
+    /// **The real proof for the fold face's confirmed gap** (`iotadb/http.rs`'s `SharedFold` used
     /// to be `Arc<Mutex<HashMap<...>>>`): pin the table map exactly as `list_tables`/`read_table`
     /// now do, run a real, independent ingest to genuine completion (not "probably interleaved" —
     /// `.await`ed to done), and only then read through the pinned snapshot. A `Mutex`-based design

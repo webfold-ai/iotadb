@@ -1,6 +1,6 @@
 //! Tripwire for the G13 writers audit: the only file-backed append/replay writer in `src/` is the
-//! `DurableStore` (already on `sangdb-log`). A new `OpenOptions` / `.append(true)` anywhere else
-//! under `src/` fails this test until it is converted to `sangdb-log` or added to [`ALLOWED`]
+//! `DurableStore` (already on `iotadb-log`). A new `OpenOptions` / `.append(true)` anywhere else
+//! under `src/` fails this test until it is converted to `iotadb-log` or added to [`ALLOWED`]
 //! with the reason it must stay.
 //!
 //! The checker [`scan`] is pure over `(path, text)` pairs, so it runs on the real tree (must be
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// `(path suffix, why a raw `OpenOptions` may stay there)`.
 const ALLOWED: &[(&str, &str)] = &[(
     "src/workflow/store.rs",
-    "DurableStore: the sangdb-log-backed store. Its OpenOptions are the export_kvlog_lines output \
+    "DurableStore: the iotadb-log-backed store. Its OpenOptions are the export_kvlog_lines output \
      file (a plain-text dump for `sang db kv`, not a log) and tests that forge a torn tail / a \
      legacy file on purpose.",
 )];

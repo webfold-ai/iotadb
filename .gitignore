@@ -15,9 +15,9 @@ Cargo.lock
 .idea/
 *.swp
 
-# sangdb-log scratch (test artifacts)
-/sangdb-log/.scratch
-/sangdb-log/target
+# iotadb-log scratch (test artifacts)
+/iotadb-log/.scratch
+/iotadb-log/target
 
 # Durable-RESP test data written relative to the crate root
 /.test-data

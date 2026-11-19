@@ -1,10 +1,10 @@
-# sangdb
+# iotadb
 
-Sangdb — the canonical sangorm/data store engine, extracted from bedrock. Webfold AI primitives underneath.
+Iotadb — the canonical sangorm/data store engine, extracted from bedrock. Webfold AI primitives underneath.
 
 ## What it is
 
-sangdb is part of the Webfold AI substrate — a Rust-native stack extracted from
+iotadb is part of the Webfold AI substrate — a Rust-native stack extracted from
 the fold monorepo and now published as a stand-alone crate.
 
 ## One repo, one workspace
@@ -14,9 +14,9 @@ This repository is the single home of the engine, its wire/server modules, the j
 
 | Member | What |
 |---|---|
-| `.` (`sangdb`) | the engine (five faces) plus `http`, `http_stack`, `s3`, `meili`, `crud`, `masq`, `geo_embed`, `resp`, `resp_durable` and `posting_durable` (formerly the separate `sangdb-core` repo) |
-| `sangdb-log/` | CRC-framed, fsync'd append-only log; the RESP journal is built on it |
-| `sangdb-server/` | the application binary (HTTP + RESP2 + Postgres wire); refuses to start without `SANGDB_DATA_DIR` (`SANGDB_EPHEMERAL=1` opts in to RAM-only) |
+| `.` (`iotadb`) | the engine (five faces) plus `http`, `http_stack`, `s3`, `meili`, `crud`, `masq`, `geo_embed`, `resp`, `resp_durable` and `posting_durable` (formerly the separate `iotadb-core` repo) |
+| `iotadb-log/` | CRC-framed, fsync'd append-only log; the RESP journal is built on it |
+| `iotadb-server/` | the application binary (HTTP + RESP2 + Postgres wire); refuses to start without `IOTADB_DATA_DIR` (`IOTADB_EPHEMERAL=1` opts in to RAM-only) |
 | `auth/kleis/` | the credential plane (root `kleis` crate; its `provider/` sub-workspace is not imported yet) |
 
 RAM-only state is named so at every call site: `resp::new_ephemeral_state()`, `resp::new_ephemeral_row_table()` and
@@ -24,7 +24,7 @@ RAM-only state is named so at every call site: `resp::new_ephemeral_state()`, `r
 that must survive a restart.
 
 **Durable faces now:** the RESP row face (strings, lists, sorted sets, hashes) and the posting face (documents + BM25).
-**Still RAM-only:** the column/fold, vector, stream, S3, Meilisearch (`/meili`), rel-graph and SQL faces (see `sangdb-server/README.md`).
+**Still RAM-only:** the column/fold, vector, stream, S3, Meilisearch (`/meili`), rel-graph and SQL faces (see `iotadb-server/README.md`).
 
 ## Build
 
@@ -38,7 +38,7 @@ cargo build --release
 |---|---|
 | Crate root | `src/lib.rs` |
 | Binary (if any) | `src/bin/<bin>` |
-| Ontology (the one implementation) | `src/ontology/` (`sangdb::ontology`) |
+| Ontology (the one implementation) | `src/ontology/` (`iotadb::ontology`) |
 | Ontology reflect/union CLI | `src/bin/ontology_reflect.rs` |
 
 ## Integration
@@ -47,25 +47,25 @@ Pin via Cargo:
 
 ```toml
 [dependencies]
-sangdb = { path = "../sangdb" }
+iotadb = { path = "../iotadb" }
 ```
 
-Webfold AI substrate: crates.io: `sangdb`
+Webfold AI substrate: crates.io: `iotadb`
 
 ## Ontology: one canonical implementation
 
-`sangdb::ontology` is the only implementation of the ontology layer (schema/entity/provenance,
+`iotadb::ontology` is the only implementation of the ontology layer (schema/entity/provenance,
 Foundry-style object/link/action types, `Relationships`, `OntologyStore`, OWL/Turtle and
 OpenAPI/GraphQL/SQL importers, conflict resolution, reasoning, the reflective face, domain
-catalogues). Other repos depend on it (`sangdb = { git = "https://github.com/webfold-ai/iotadb" }`)
+catalogues). Other repos depend on it (`iotadb = { git = "https://github.com/webfold-ai/iotadb" }`)
 and must not carry their own copy. The former copies were consolidated here:
 
 | Former copy | Disposition |
 |---|---|
 | `Webfold AI/ontology-store` | source removed; it was this module minus `relationships.rs` |
 | `Webfold AI/biota` `app/src/ontology/` | source removed; only unique piece (`ontology_reflect` CLI) now lives in `src/bin/` |
-| `Webfold AI/domain-ontologies` | keeps its catalogue data, imports `sangdb::ontology`; its `darkweb` catalogue is the one catalogue not in this crate |
-| `Webfold AI/ontology-forecast` | the modelfold-dependent forecaster, depends on `sangdb::ontology` |
+| `Webfold AI/domain-ontologies` | keeps its catalogue data, imports `iotadb::ontology`; its `darkweb` catalogue is the one catalogue not in this crate |
+| `Webfold AI/ontology-forecast` | the modelfold-dependent forecaster, depends on `iotadb::ontology` |
 | `webfold-ai/iotadb-core` | still vendors six ontology data types (`ontology_types.rs`) to avoid this crate's dependency cone; not consolidated |
 
 ## License
@@ -80,8 +80,8 @@ SPDX: `Apache-2.0`. Webfold AI substrate (fold-extracted).
 ## Quick start
 
 ```bash
-cargo build --release -p sangdb-server
-SANGDB_DATA_DIR=/var/lib/iotadb ./target/release/sangdb-server 8081 6379 5433
+cargo build --release -p iotadb-server
+IOTADB_DATA_DIR=/var/lib/iotadb ./target/release/iotadb-server 8081 6379 5433
 ```
 
 ## Status

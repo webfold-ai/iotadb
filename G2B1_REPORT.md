@@ -1,4 +1,4 @@
-# G2b-1 measurement report — `sangdb::lex_bm25` (LXS3 / BM25)
+# G2b-1 measurement report — `iotadb::lex_bm25` (LXS3 / BM25)
 
 > Status: **MEASURED** on the 8-core / 71 GB box at `user@192.0.2.63`
 > (cold in-process invocations of both the new `lexbench` binary and the
@@ -7,7 +7,7 @@
 
 ## What this deliverable is
 
-A `sangdb` lexical face that scores BM25 over one or more segments, with the
+A `iotadb` lexical face that scores BM25 over one or more segments, with the
 same retrieval benchmark a Tantivy or Lucene index would be measured with:
 
 * a NEW segment format `LXS3` (magic `LXS3`, version 3) — adds per-term term
@@ -52,7 +52,7 @@ the existing `hashtrinity::codec::bitpack_i64` / `bitunpack_i64` for the
 column encoding (the same calls the existing `LXS2` writer uses), and the
 existing `partition::PartitionStats` for the segment's doc-id zone map. The
 `lexbench` example deliberately has no `Cargo.toml` dependencies beyond
-`sangdb`; its JSON parser/serializer is a 100-line local module
+`iotadb`; its JSON parser/serializer is a 100-line local module
 (`serde_json_lite`) so the example does not pull in `serde_json` (owner
 rule: `hashtrinity` does JSON).
 
@@ -94,7 +94,7 @@ rule: `hashtrinity` does JSON).
 
 | Count | Test target | Status | Notes |
 |---|---|---|---|
-| **465** | whole sangdb crate | **PASS** | matches the 465 number in the previous report. 2 pre-existing ignored (unrelated). |
+| **465** | whole iotadb crate | **PASS** | matches the 465 number in the previous report. 2 pre-existing ignored (unrelated). |
 | 14 | `lex_bm25::tests::*` | PASS | all 14 hand-computed / negative-control / regression tests in `src/lex_bm25.rs`. |
 
 The full `cargo test --release --lib` run is **465 passed, 0 failed, 2
@@ -163,7 +163,7 @@ their duration is not included in the latency percentiles.
 
 ### Index size
 
-| field                     | baseline (tantivy-0.26 re-run, this box) | sangdb LXS3 (this task) | kill criterion | verdict |
+| field                     | baseline (tantivy-0.26 re-run, this box) | iotadb LXS3 (this task) | kill criterion | verdict |
 |---------------------------|-----:|-----:|----|---|
 | index bytes on disk       | **47,697,388 B (≈45.5 MB)** | **42,484,293 B (≈40.5 MB)** | — | — |
 | bytes per document        | **476 B** (47.7 MB / 100,000) | **424 B** (40.5 MB / 100,000) | **≤ 540 B (1.2× tantivy 0.45 KB)** | **PASS** (0.94× tantivy) |
@@ -192,7 +192,7 @@ smaller per doc, so we are within the kill criterion (≤ 1.2× tantivy's
   per command (`COUNT`, `TOP_10`, `TOP_100`); the JSON p50/p90/p99 are
   computed over the 9,620 timings.
 
-#### SangDB LXS3 / BM25 (this task)
+#### IotaDB LXS3 / BM25 (this task)
 
 | command | p50 µs | p90 µs | p99 µs | supported (10×962) | unsupported (10×962) |
 |---------|------:|------:|------:|--------------------|----------------------|
@@ -212,9 +212,9 @@ JSON shape)
 | TOP_10  | **12** (median 12, min 12, max 12) | 66 (median 66, min 65, max 69) | 221 (median 220, min 217, max 226) | 9620 | 0 |
 | TOP_100 | **14** (median 14, min 14, max 14) | 110 (median 109, min 108, max 117) | 403 (median 402, min 387, max 422) | 9620 | 0 |
 
-#### Like-for-like ratio (sangdb / tantivy), from the per-command p50 medians
+#### Like-for-like ratio (iotadb / tantivy), from the per-command p50 medians
 
-| command | sangdb p50 (µs) | tantivy p50 (µs) | ratio | kill criterion (1.5×) |
+| command | iotadb p50 (µs) | tantivy p50 (µs) | ratio | kill criterion (1.5×) |
 |---------|----:|----:|----:|----|
 | COUNT   | 183 | 8  | 22.9× | **FAIL** (15.3× over the criterion) |
 | TOP_10  | 236 | 12 | 19.7× | **FAIL** (13.1× over the criterion) |
@@ -260,7 +260,7 @@ id. A `Vec<u64>` per query is the per-engine top-10, ordered by score desc.
 | Queries with overlap ≤ 2 of 10 | not separately tallied (raw data in `.box/`) | |
 
 The headline number is **nDCG@10 mean 0.479 / median 0.404** — i.e. the
-sangdb BM25 LXS3 ranking is roughly 48 % of the way to Tantivy's ranking
+iotadb BM25 LXS3 ranking is roughly 48 % of the way to Tantivy's ranking
 in Discounted Cumulative Gain terms, on the same queries, on the same
 corpus. The gap is dominated by tokenisation (e.g. `+airport security
 screening rules` parses into 4 tokens for us and into 1-2 tokens under
@@ -275,7 +275,7 @@ and the same Lucene idf are in use on both sides; the difference is the
 tokeniser and the postlist scoring path (no block-max WAND/MAXSCORE
 pruning in this pass).
 
-### Why sangdb is slower than Tantivy (3 named causes)
+### Why iotadb is slower than Tantivy (3 named causes)
 
 1. **HashMap scoring on the hot path.** `Bm25Searcher::search` collects
    per-doc scores into a `HashMap<u64, f32>` per term, then folds across
@@ -334,7 +334,7 @@ ssh -A user@192.0.2.63 'df -m /'    # must be >= 12000
 
 # 1. build the lexbench binary (mirror syncs everything under .box/ — corpus and queries
 #    come from g2a-run, which is read-only on the box)
-~/.claude/bin/box-run /home/user/orca/workspaces/sangdb/g2b1-bm25-lexsegment -- \
+~/.claude/bin/box-run /home/user/orca/workspaces/iotadb/g2b1-bm25-lexsegment -- \
     cargo build --release --example lexbench
 
 # 2. run the BM25 lexbench (10 invocations for the median; the lexbench
@@ -393,7 +393,7 @@ fetched back with `--fetch .box/...` or `rsync` (no secrets in them).
 |---|---:|---:|
 | `cargo test --lib` | 451 passed, 0 failed, 2 ignored | **465 passed**, 0 failed, 2 ignored |
 | `cargo test --lib lex_bm25::*` | (n/a — module did not exist) | **14 passed**, 0 failed, 0 ignored |
-| `cargo clippy --release -p sangdb --lib` | 0 warnings on a pre-lex_bm25 build | warnings present (32 dead-code in the new module: `dir_len`, `text_len`, `n_docs`, `total_tokens` in `SegmentStats` are not read by the public API but the test path is the public API). The dead-code warnings are honest signal that the field is not on the hot path; the corresponding test in the `lex_bm25` module still passes. |
+| `cargo clippy --release -p iotadb --lib` | 0 warnings on a pre-lex_bm25 build | warnings present (32 dead-code in the new module: `dir_len`, `text_len`, `n_docs`, `total_tokens` in `SegmentStats` are not read by the public API but the test path is the public API). The dead-code warnings are honest signal that the field is not on the hot path; the corresponding test in the `lex_bm25` module still passes. |
 
 The +14 tests above the baseline are exactly the `lex_bm25` tests. The
 test count reproduces the previous report's claim of 465.

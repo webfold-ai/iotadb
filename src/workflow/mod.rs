@@ -1,4 +1,4 @@
-//! SangDB workflow matching and replay, re-derived from Temporal's `.s`.
+//! IotaDB workflow matching and replay, re-derived from Temporal's `.s`.
 //!
 //! Reading Temporal's `.s` (via `sang adapt`): the matcher is ~83% Go ceremony (locking, receivers,
 //! error plumbing); the irreducible essence is the match itself. And that essence collapses:
@@ -10,8 +10,8 @@
 //! The O(d·n) scan is itself a complexity-DoS friction (an attacker filling the backlog).
 //!
 //! The core is pure logic — no I/O, no allocation in the hot path beyond the indices: wasm /
-//! embedded safe. Persistence is the SangDB KV log; this module is the workflow
-//! feature of [`crate::sangdb`], not a separate persistence crate.
+//! embedded safe. Persistence is the IotaDB KV log; this module is the workflow
+//! feature of [`crate::iotadb`], not a separate persistence crate.
 
 // Core is pure logic (no I/O, no globals) — wasm/embedded safe; `no_std` is a trivial follow-on
 // (swap these to `alloc::collections` + a u8-keyed table). std for the first build + benchmark.

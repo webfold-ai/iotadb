@@ -1,6 +1,6 @@
 //! # `lex_bm25` — the lexical face, BM25-scored, multi-segment union.
 //!
-//! SangDB's [`LexSegment`](crate::LexSegment) (magic `LXS2`, version 2) is membership only — every
+//! IotaDB's [`LexSegment`](crate::LexSegment) (magic `LXS2`, version 2) is membership only — every
 //! list is the set of documents that contain a token, no per-document frequency, no per-document
 //! length, no scorer. G2b-1 is the FACE that lives next to it: BM25 over one OR MORE lexical
 //! segments, with the same retrieval benchmark a Tantivy or Lucene index would be measured with.

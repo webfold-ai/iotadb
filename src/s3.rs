@@ -1489,7 +1489,7 @@ mod tests {
         assert_eq!(winners, 1, "conditional PUT must be a single atomic winner, not a race");
     }
 
-    /// **The real proof for this face's confirmed gap** (`sangdb/s3.rs:20-23` used to be
+    /// **The real proof for this face's confirmed gap** (`iotadb/s3.rs:20-23` used to be
     /// `Arc<Mutex<Lorelake>>`): pin a snapshot the way `get_object`/`head_object`/`list_objects`
     /// now do, let a SEPARATE, real concurrent task run a full `PUT` (a `Lorelake::commit`) to
     /// completion — not "probably before/after", genuinely `.await`ed to done — and only THEN
@@ -1557,7 +1557,7 @@ mod tests {
     }
 }
 
-// ── langfuse_sangdb wiring API (repair: the bin referenced these before they existed) ──
+// ── langfuse_iotadb wiring API (repair: the bin referenced these before they existed) ──
 
 /// Credentials for the dev-grade S3 gate. Real SigV4 lives in `transport::sync::sigv4`;
 /// this is a presence-check for accidental exposure, not a signing implementation —

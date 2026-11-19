@@ -38,11 +38,11 @@ pub mod usage_rollup;
 // derived from the audit store's count coordinates.
 //
 // GATED behind the non-default `observability` feature as of 2026-10-05: the
-// module does not compile against the current sangdb — `Lorelake::open` and
+// module does not compile against the current iotadb — `Lorelake::open` and
 // `Lorelake::put_note` do not exist on that API (notes attach to a version via
 // `Lorelake::annotate`, not to an arbitrary `(schema, key)` pair), and nothing
 // outside `src/audit/` references it. Re-enable by default once the sink is
-// rewritten onto the sangdb note/commit surface. See docs/landscape-census.md.
+// rewritten onto the iotadb note/commit surface. See docs/landscape-census.md.
 #[cfg(feature = "observability")]
 pub mod audit;
 

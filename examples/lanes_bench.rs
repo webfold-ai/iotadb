@@ -47,11 +47,11 @@
 //!                                                [--ontology-rows 2000]
 //! ```
 
-use sangdb::lex_bm25::{
+use iotadb::lex_bm25::{
     Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK,
 };
-use sangdb::mrl::{MrlIndex, MrlProfile};
-use sangdb::vector::{CodeBits, Metric};
+use iotadb::mrl::{MrlIndex, MrlProfile};
+use iotadb::vector::{CodeBits, Metric};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -372,7 +372,7 @@ fn main() {
 
     // ---- the ontology lane ------------------------------------------------
     let t = Instant::now();
-    let mut store = sangdb::OntologyStore::with_ontology_defaults();
+    let mut store = iotadb::OntologyStore::with_ontology_defaults();
     for i in 0..args.ontology_rows as u64 {
         let id = format!("doc-{i}");
         let text = doc_text(i);
@@ -383,7 +383,7 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("lanes-bench-ontology-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let t = Instant::now();
-    let seal = sangdb::seal_to_dir(&store, &dir);
+    let seal = iotadb::seal_to_dir(&store, &dir);
     let ontology_seal_ms = t.elapsed().as_secs_f64() * 1000.0;
     let ontology_bytes = dir_bytes(&dir);
     let mut ontology_lat: Vec<f64> = Vec::with_capacity(args.queries);

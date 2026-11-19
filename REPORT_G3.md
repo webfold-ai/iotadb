@@ -1,15 +1,15 @@
-# REPORT — g3 durable log integration into sangdb (g3-sangdb-integration)
+# REPORT — g3 durable log integration into iotadb (g3-iotadb-integration)
 
-**Branch:** `yokoszn/g3-sangdb-integration`
-**Base:** `Webfold/sangdb main @ 8db87b5` (already ships sangdb-log/ from PR #7)
+**Branch:** `yokoszn/g3-iotadb-integration`
+**Base:** `Webfold/iotadb main @ 8db87b5` (already ships iotadb-log/ from PR #7)
 **Operately task:** `g3-durable-log-in-iotadb-FC4uCM1AEsznaShkXYZlUb`
-**Worktree path:** `/home/user/orca/workspaces/sangdb/g3-sangdb-integration`
+**Worktree path:** `/home/user/orca/workspaces/iotadb/g3-iotadb-integration`
 
 ## TL;DR
 
-`src/workflow/store.rs::DurableStore` now stores events in a `sangdb_log::Log<FileWriter>`
+`src/workflow/store.rs::DurableStore` now stores events in a `iotadb_log::Log<FileWriter>`
 under the same `.kvlog` path, with `GroupCommit { 256, 1 MiB }` fsync. Legacy `.kvlog`
-files (plain `S\|…` text) are auto-migrated on first open via `sangdb_log::compat::KvlogReader`
+files (plain `S\|…` text) are auto-migrated on first open via `iotadb_log::compat::KvlogReader`
 into the framed format, atomically rewritten. `sang db kv` compat is preserved via a new
 `export_kvlog_lines(out)` method. Cross-process isolation is exercised by four real-OS-process
 tests; three properties (restart-survives / no-lost-acked / torn-tail-dropped) are property-
@@ -17,7 +17,7 @@ checked against the real implementation AND against three real mutations.
 
 Honest benchmarks (SYNTHETIC, 3 runs each, release, on the build box):
 
-| operation | n | OLD (kvlog whole-file replay) | NEW (sangdb-log framed + group commit) | speedup |
+| operation | n | OLD (kvlog whole-file replay) | NEW (iotadb-log framed + group commit) | speedup |
 |---|---:|---:|---:|---:|
 | `open()` | 1 000   | 0.53 ms | 0.31 ms | **1.7×** |
 | `open()` | 10 000  | 6.30 ms | 2.00 ms | **3.1×** |
@@ -32,7 +32,7 @@ the g3 brief asked me to fix.
 
 ## STEP 0 — baseline
 
-The parent sangdb crate DID NOT build on the box out of the box. The trace was:
+The parent iotadb crate DID NOT build on the box out of the box. The trace was:
 
 ```
 error[E0560]: struct `IndexInput<'_>` has no field named `name`
@@ -53,7 +53,7 @@ yet called by the seam") and nothing in this crate imports its symbols. Per task
 (see `src/lib.rs` line ~131 and `Cargo.toml` `[features]`). Building without the feature
 is the default; the file stays on disk untouched.
 
-After gating, the parent sangdb crate builds and the BASELINE test counts are:
+After gating, the parent iotadb crate builds and the BASELINE test counts are:
 
 ```
 cargo test --release: 500 passed; 0 failed; 2 ignored (lib)
@@ -69,25 +69,25 @@ are upstream `#[ignore]`'d examples. **500 baseline tests, 0 failed.**
 
 The `.kvlog` extension is preserved (existing test scratch filenames and any external
 `sang db kv` reader keep working). The file contents change: instead of plain
-`S\t{key}\t{value}\n` text, the file is now a [`sangdb_log`] framed log. Each record's
+`S\t{key}\t{value}\n` text, the file is now a [`iotadb_log`] framed log. Each record's
 payload is one raw `.kvlog` line WITHOUT the trailing newline — the frame handles
 byte boundaries, torn-tail detection, CRC validation, and fsync.
 
 The wire shape of an individual line is unchanged — `S\t{wf}:{eid}\t{tag|ref|timer}`
 (or `S\t@edge:{parent}\t{child}` for the 4th face) — so the Lean-spec byte format
-(`SangDb.lean §3`) is preserved for every record. The only thing that changed is the
+(`Iotadb.lean §3`) is preserved for every record. The only thing that changed is the
 container: lines now live inside `[len: u32 BE][crc32: u32 BE]` frames.
 
 ### `DurableStore::open` — three cases
 
 1. **Fresh path** — file doesn't exist. Create parent dir, open the framed log empty.
 2. **Legacy `.kvlog`** — first 8 bytes don't decode as a valid framed record. Treat as
-   legacy text, read with [`sangdb_log::compat::KvlogReader`], atomically rewrite the
+   legacy text, read with [`iotadb_log::compat::KvlogReader`], atomically rewrite the
    file in framed format (tmp file → fsync → rename old→.bak → rename tmp→path → fsync
    parent dir), then open in framed format. The migration is one-shot: after it runs
    the file is in new format and subsequent opens go straight to the HOT path.
 3. **Framed `.kvlog`** — first 8 bytes decode as a valid framed record. Use
-   [`sangdb_log::Log::open_at_hot`], which tries the CRC-protected checkpoint sidecar
+   [`iotadb_log::Log::open_at_hot`], which tries the CRC-protected checkpoint sidecar
    (`<path>.checkpoint`) first, falls back to a cold scan if the checkpoint is missing
    or its K-tail window fails to verify.
 
@@ -183,7 +183,7 @@ catches at least one mutant.
 Box: user@192.0.2.63, 8c/72 GB, `nice 10`, `CARGO_BUILD_JOBS=4`. Synthetic
 payload: deterministic 128-byte counter pattern. The `OLD` path is the pre-integration
 `DurableStore`'s whole-file replay (mirrored in `tests/store_bench.rs::BaselineKvlog`).
-The `NEW` path is the sangdb-log-backed `DurableStore` with `GroupCommit { 256, 1 MiB }`.
+The `NEW` path is the iotadb-log-backed `DurableStore` with `GroupCommit { 256, 1 MiB }`.
 
 ### `open()` (lower is better)
 
@@ -237,10 +237,10 @@ passing — no regression.
 
 | file | what |
 |---|---|
-| `Cargo.toml` | Added `sangdb-log = { path = "sangdb-log" }` (and a `trace-sink` feature). |
-| `sangdb-log/Cargo.toml` | Removed the standalone `[workspace]` table (was incompatible with being a path dep from a parent workspace). |
+| `Cargo.toml` | Added `iotadb-log = { path = "iotadb-log" }` (and a `trace-sink` feature). |
+| `iotadb-log/Cargo.toml` | Removed the standalone `[workspace]` table (was incompatible with being a path dep from a parent workspace). |
 | `src/lib.rs` | Gated `pub mod trace_sink` behind the `trace-sink` feature (the only change that unblocks the parent build). |
-| `src/workflow/store.rs` | Rewritten: `sangdb_log::Log<FileWriter>`-backed, with legacy migration, HOT-path open, GroupCommit fsync, `export_kvlog_lines`. Added 2 lib tests. |
+| `src/workflow/store.rs` | Rewritten: `iotadb_log::Log<FileWriter>`-backed, with legacy migration, HOT-path open, GroupCommit fsync, `export_kvlog_lines`. Added 2 lib tests. |
 | `examples/store_cross_proc_child.rs` | New: the child binary for cross-process tests (real OS process). |
 | `tests/store_cross_proc.rs` | New: 4 cross-process isolation tests (replaces PR #7's COULD NOT TEST note). |
 | `tests/store_properties.rs` | New: 12 property tests (3 properties × {real, 3 mutants}). |
@@ -265,7 +265,7 @@ passing — no regression.
 3. **HOT-path checkpoint under a CRASH between the data fsync and the checkpoint write**
    — the existing `Log::sync` writes the data first, then the checkpoint sidecar. A
    crash in the middle would leave a stale checkpoint pointing past the actual data.
-   The R6 tail-verify in `sangdb-log/src/properties.rs` (not modified by this branch)
+   The R6 tail-verify in `iotadb-log/src/properties.rs` (not modified by this branch)
    catches data-side corruption in the K=64 window and `verify_tail_window` rejects
    `checkpoint_offset > file_len`. The reverse — a CHECKPOINT file that points BEFORE
    the actual data — is not detected: recovery would trust the checkpoint and start
@@ -281,5 +281,5 @@ passing — no regression.
 
 ## Commit / PR
 
-This branch is `yokoszn/g3-sangdb-integration`. The next step is `git push origin
-yokoszn/g3-sangdb-integration` followed by a PR against `Webfold/sangdb main`.
+This branch is `yokoszn/g3-iotadb-integration`. The next step is `git push origin
+yokoszn/g3-iotadb-integration` followed by a PR against `Webfold/iotadb main`.

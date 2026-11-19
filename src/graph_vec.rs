@@ -1,4 +1,4 @@
-//! `sangdb::graph_vec` — deterministic graph vectorisation over the ontology/RelGraph face.
+//! `iotadb::graph_vec` — deterministic graph vectorisation over the ontology/RelGraph face.
 //!
 //! # What this module does
 //!

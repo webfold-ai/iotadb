@@ -2,20 +2,20 @@
 //!
 //! ## Substrate (correct, post owner-correction 2026-10-10)
 //!
-//! The catalog lives in `sangdb::ontology`. Specifically:
+//! The catalog lives in `iotadb::ontology`. Specifically:
 //!
-//!   sangdb::ontology::foundry::ObjectType
-//!   sangdb::ontology::foundry::PropertyType
-//!   sangdb::ontology::foundry::LinkType
-//!   sangdb::ontology::foundry::Space
-//!   sangdb::ontology::store::OntologyStore
-//!   sangdb::ontology::codebase_memory::into_store
-//!   sangdb::ontology::codebase_memory::namespace_graph
-//!   sangdb::ontology::codebase_memory::zero_collision
+//!   iotadb::ontology::foundry::ObjectType
+//!   iotadb::ontology::foundry::PropertyType
+//!   iotadb::ontology::foundry::LinkType
+//!   iotadb::ontology::foundry::Space
+//!   iotadb::ontology::store::OntologyStore
+//!   iotadb::ontology::codebase_memory::into_store
+//!   iotadb::ontology::codebase_memory::namespace_graph
+//!   iotadb::ontology::codebase_memory::zero_collision
 //!
-//! sangdb is being renamed to iotadb. Once renamed, the path is
+//! iotadb is being renamed to iotadb. Once renamed, the path is
 //! iotadb::ontology::* with the same exports. Today (2026-10-10) the
-//! crate is published as sangdb on crates.io.
+//! crate is published as iotadb on crates.io.
 //!
 //! The domain catalogues that ride on this substrate:
 //!   domain_ontologies::civic         (Org, Place, Person, Document, Observation, Dataset)
@@ -29,12 +29,12 @@
 //! Domain-ontologies' helpers (e.g. `civic::ot()`, `civic::prop()`) build
 //! `ObjectType` / `PropertyType` instances. They live at
 //! Webfold/domain-ontologies and depend on `bedrock` for the low-level
-//! ontology primitives. The actual storage is `sangdb::ontology::store`.
+//! ontology primitives. The actual storage is `iotadb::ontology::store`.
 //!
 //! ## Why two files
 //!
 //! This file emits the corpus in the `ObjectType` / `PropertyType` shape
-//! for write to sangdb's `OntologyStore`. The 2338 NDJSON entities in
+//! for write to iotadb's `OntologyStore`. The 2338 NDJSON entities in
 //! `australian-sources.md` and friends are the JSON-Schema data-interchange
 //! contract (per au-opendata-ontology/schemas/*.json). Both are derived
 //! from the same source-of-truth (the three catalogue MD tables + the
@@ -44,20 +44,20 @@
 //!
 //! 1. Add this file to a Cargo target in `Webfold/domain-ontologies` (or
 //!    a sibling crate) that path-deps on:
-//!       sangdb = { path = "../sangdb" }
+//!       iotadb = { path = "../iotadb" }
 //!       domain-ontologies = { path = "../domain-ontologies" }
-//!    (or, when sangdb is renamed to iotadb, swap the crate name).
+//!    (or, when iotadb is renamed to iotadb, swap the crate name).
 //! 2. Add a [[bin]] for it; `cargo run --bin launch_corpus`.
 //! 3. The build emits a `Space("civic", "au_corpus (Australian catalogue)")`,
 //!    then inserts the ObjectTypes and the entities via the live
 //!    `OntologyStore::load_ontology` + `put_row` + `put_relationship`
 //!    API surface.
 
-use sangdb::ontology::foundry::{
+use iotadb::ontology::foundry::{
     LinkType, ObjectType, Ontology, PropertyType, Space, ValueType, FieldType,
 };
-use sangdb::ontology::codebase_memory::{into_store, namespace_graph, zero_collision};
-use sangdb::ontology::store::OntologyStore;
+use iotadb::ontology::codebase_memory::{into_store, namespace_graph, zero_collision};
+use iotadb::ontology::store::OntologyStore;
 use domain_ontologies::civic::{ot, prop, text, number, alt_ids, date, datetime, string_array,
                               boolean, doc_type};
 use std::path::Path;

@@ -1,12 +1,12 @@
-# sangdb on the Tasmanian Cloud build layer (tas-nix-build). See docs/NIX.md.
+# iotadb on the Tasmanian Cloud build layer (tas-nix-build). See docs/NIX.md.
 #   (a library: no binary; outputs are the SBOM, the six gates and the repro-check app)
-#   nix build .#sangdb-sbom                     CycloneDX 1.5 SBOM (sangdb and sangdb-log)
-#   nix build .#checks.x86_64-linux.sangdb-test one gate (fmt clippy test doc deny audit)
+#   nix build .#iotadb-sbom                     CycloneDX 1.5 SBOM (iotadb and iotadb-log)
+#   nix build .#checks.x86_64-linux.iotadb-test one gate (fmt clippy test doc deny audit)
 #   nix flake check                             all gates
-#   nix run .#repro-check -- .#sangdb-sbom
+#   nix run .#repro-check -- .#iotadb-sbom
 # Only git-tracked files are visible to Nix: `git add` before building.
 {
-  description = "sangdb: SangDB storage engine crate (+ sangdb-log) on tas-nix-build";
+  description = "iotadb: IotaDB storage engine crate (+ iotadb-log) on tas-nix-build";
 
   inputs = {
     # The build layer, pinned by revision (flake.lock carries the narHash; Nix refuses any other
@@ -51,14 +51,14 @@
     in
     let
       system = "x86_64-linux";
-      name = "sangdb";
+      name = "iotadb";
       common = {
         inherit system name;
         src = ./.;
         # No rust-toolchain.toml in this repository (CI uses `stable`); an exact release keeps the
         # build reproducible without changing every developer's rustup. Same release as hosting-runtime.
         rustChannel = "1.99.0";
-        # sangdb is a library: no binary. mkRustFlake would name a `default` package after the first
+        # iotadb is a library: no binary. mkRustFlake would name a `default` package after the first
         # binary and fail evaluation on an empty list (tas-nix defect 01), so compose the pipeline
         # per system here and publish the same output names mkRustFlake does (minus `default`).
         bins = { };
@@ -79,7 +79,7 @@
       p = tas-nix.lib.mkRustPipeline common;
       # test and clippy: the command the repository's CI gates on (`cargo test --workspace --lib`,
       # .github/workflows/ci.yml). The default `cargo test` also builds the examples, and
-      # examples/mrl_bench.rs no longer compiles (`sangdb::mrl` was replaced by `sangdb::matryoshka`
+      # examples/mrl_bench.rs no longer compiles (`iotadb::mrl` was replaced by `iotadb::matryoshka`
       # in PR #15): a finding, recorded in docs/NIX.md. `--workspace` here (not in `p`) because the
       # library's doc gate adds `--workspace` itself and cargo rejects it twice (tas-nix defect 06).
       pt = tas-nix.lib.mkRustPipeline (

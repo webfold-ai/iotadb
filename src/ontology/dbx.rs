@@ -1,7 +1,7 @@
 //! dbx_ontology — the bridge from live data sources to the bedrock ontology model.
 //!
 //! dbx (github.com/t8y2/dbx) was subsumed into opsfold; its 70-driver
-//! zoo was dropped (one lift path, sangdb's five faces). But the
+//! zoo was dropped (one lift path, iotadb's five faces). But the
 //! ontology needs to ingest schemas from REAL data sources — OM Postgres,
 //! Meteroid Postgres, the customer's own databases, MongoDB collections,
 //! Valkey/Redis keyspaces, Meilisearch indexes, Qdrant collections, etc.
@@ -13,12 +13,12 @@
 //! to `OntologyStore::load_ontology`.
 //!
 //! The driver work itself (the live TCP connection that fetches the
-//! snapshot) is upstream — sangdb's existing face primitives or future
+//! snapshot) is upstream — iotadb's existing face primitives or future
 //! drivers. This module handles only the *shape conversion*: snapshot → ontology.
 //!
-//! ## The source taxonomy (matches sangdb's five faces)
+//! ## The source taxonomy (matches iotadb's five faces)
 //!
-//! | Source              | Snapshot type      | Ontology entry                  | sangdb face |
+//! | Source              | Snapshot type      | Ontology entry                  | iotadb face |
 //! |---------------------|--------------------|----------------------------------|-------------|
 //! | postgres / mysql / sqlite / rocksdb | `CatalogSnapshot` | `ObjectType`s + `LinkType`s | row         |
 //! | mongodb             | `MongoSnapshot`    | one `ObjectType` per collection | document    |
@@ -323,13 +323,13 @@ fn collect_datasets(snapshot: &CatalogSnapshot) -> Vec<crate::Dataset> {
 // ═══════════════════════════════════════════════════════════════════════════════
 //
 // MongoDB is schemaless, so a snapshot is a best-effort schema discovery: the
-// driver samples each collection's documents (the same shape sangdb's document
+// driver samples each collection's documents (the same shape iotadb's document
 // face would carry) and unions the observed fields. The snapshot is the shape
 // of what was found, not a fixed declaration.
 
 /// One field observed in a MongoDB collection. Type inference is by majority
-/// of sampled values — same pattern sangdb's document face uses for its own
-/// column-kind inference (`SangDb.lean:96-116`).
+/// of sampled values — same pattern iotadb's document face uses for its own
+/// column-kind inference (`Iotadb.lean:96-116`).
 #[derive(Clone, Debug, Default)]
 pub struct MongoField {
     pub name: String,
@@ -1013,7 +1013,7 @@ fn json_value_kind(value: &wirefold::codec::syntax::SyntaxTerm) -> String {
 /// ontology model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveSource {
-    /// SQL — postgres, mysql, sqlite, rocksdb (sangdb's row face).
+    /// SQL — postgres, mysql, sqlite, rocksdb (iotadb's row face).
     Sql(SqlKind),
     /// Document — mongodb.
     Document(DocumentKind),

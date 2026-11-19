@@ -140,11 +140,11 @@ I would not read a trend from the dependency windows.
 
 ## What compiled and ran
 
-* Whole-crate build is not possible in this environment: `kleis` at the pinned rev and `relayfold` (needed by `sangdb`
+* Whole-crate build is not possible in this environment: `kleis` at the pinned rev and `relayfold` (needed by `iotadb`
   through `transport`) are private and unreachable here. In a private copy outside the repo I patched git dependencies to local
   paths (hashtrinity, sangsec, pii-core, modelfold, guardfold, aim-core; `kleis` replaced by the in-tree copy at
   `fold/kleis`, which is not the pinned rev) and removed from the private `lib.rs` two modules that do not compile there:
-  `usage_rollup` (needs `sangdb`) and `trace_ontology` (uses `SyntaxTerm::Atom` / `Atom::String`, which the pinned hashtrinity
+  `usage_rollup` (needs `iotadb`) and `trace_ontology` (uses `SyntaxTerm::Atom` / `Atom::String`, which the pinned hashtrinity
   does not have; this is an error in the repo itself, not in the patching). With that, `cargo check --lib`,
   `cargo test --lib claims` (16 passed), `cargo test --lib journal` (15 passed), `cargo test --example link_eval_git`
   (2 passed) and `cargo build --release --example link_eval_git` succeed. Nothing was run in CI.

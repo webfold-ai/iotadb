@@ -1,21 +1,21 @@
 # REPORT — G13: `trace_sink` ported and ungated; writers audit
 
 **Branch:** `yokoszn/g13-trace-sink` (from `origin/main` @ `7e32250`)
-**Operately task:** `g13-sangdb-trace-sink-not-GJKl3WppAWOfDkxyVxzOFj` (not marked Done)
+**Operately task:** `g13-iotadb-trace-sink-not-GJKl3WppAWOfDkxyVxzOFj` (not marked Done)
 
 ## Answer first
 
 1. **`trace_sink` compiles and passes by default; the `trace-sink` cargo feature is gone.** There was
    **no missing upstream capability**. The stale shapes were never hashtrinity's: `IndexInput` is
-   sangdb's own (`src/lib.rs:3358`, `{ kind: IndexKind, bytes, zone }`) and `RowKey` is sangdb's own
+   iotadb's own (`src/lib.rs:3358`, `{ kind: IndexKind, bytes, zone }`) and `RowKey` is iotadb's own
    (`src/ontology/store/mod.rs:152`, `(String, String)`). The only hashtrinity surface the sink needs
    is `codec::syntax` (`Term` derive, `render_surface`, `parse_surface`), which already builds at the
    pinned rev `2c36b99`. The old code also used `serde_json`, which this port drops.
 2. **There is no remaining file-backed append/replay writer in `src/` to convert.** `DurableStore`
-   (`src/workflow/store.rs`) is the only one, and it is already on `sangdb-log`. The brief says
+   (`src/workflow/store.rs`) is the only one, and it is already on `iotadb-log`. The brief says
    `REPORT_G3.md` lists unconverted writers; I did not find that list. What I checked: `REPORT_G3.md`
    at `9423c3d` and at `8db87b5` (PR #7's version), the PR #7 body (`gh pr view 7`),
-   `sangdb-log/ADAPTER.md`, `git grep -i kvlog 8db87b5` (every `kvlog` mention outside `sangdb-log/src`
+   `iotadb-log/ADAPTER.md`, `git grep -i kvlog 8db87b5` (every `kvlog` mention outside `iotadb-log/src`
    before the store was converted: only `workflow/store.rs` and `workflow/api.rs`, and `api.rs` only
    goes through `DurableStore`), and a grep of the current `src/` (table below). So there are zero
    conversions, no per-writer open/append table, and nothing to hold a torn-tail control. A tripwire
@@ -86,7 +86,7 @@ quality assertions are in the bench and ran on every run of both sizes.
 
 | file:line | what it is | stays because |
 |---|---|---|
-| `src/workflow/store.rs` (`DurableStore`) | the only append + replay-on-open log | **already** `sangdb-log` (G3/G14) |
+| `src/workflow/store.rs` (`DurableStore`) | the only append + replay-on-open log | **already** `iotadb-log` (G3/G14) |
 | `src/lib.rs:7028` `write_atomic`, `:7038` `seal_to_dir` | whole-file snapshot of `manifests`/`refs`/`notes` + one file per chunk, tmp+rename | snapshot, not a log: no append, no replay, not `.kvlog` S/D lines |
 | `src/s3_loop.rs:1855-1883` `seal_to_dir_local` | same snapshot shape for the S3 loop | snapshot |
 | `src/vector.rs:2327` `save_to` | tmp+rename dump of one vector collection | snapshot |

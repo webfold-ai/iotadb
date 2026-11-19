@@ -1,12 +1,12 @@
 //! `DurableStore::open` over records larger than the log reader's 64 KiB buffer
 //! (SYNTHETIC events).
 //!
-//! `sangdb-log`'s `MAX_LEN` is 1 GiB per record, but its `ChunkedFileReader` used a
+//! `iotadb-log`'s `MAX_LEN` is 1 GiB per record, but its `ChunkedFileReader` used a
 //! fixed 64 KiB buffer and answered "end of segment" for a frame that did not fit:
 //! recovery then truncated the record away, and the store's own replay loop
 //! (`while let Ok(Some(frame)) = reader.next_frame()`) silently stopped there.
 //! Every event after the big one was lost on reopen. The log-level cases live in
-//! `sangdb-log/tests/big_records.rs`; this is the store on top.
+//! `iotadb-log/tests/big_records.rs`; this is the store on top.
 //!
 //! A big record is an event with a big `timer_id`; the framed record is the
 //! `S\t{wf}:{id}\t{tag}|{ref}|{timer_id}` line, so the framed payload is the
@@ -15,8 +15,8 @@
 
 use std::path::PathBuf;
 
-use sangdb::workflow::replay::{Event, EventType};
-use sangdb::workflow::store::DurableStore;
+use iotadb::workflow::replay::{Event, EventType};
+use iotadb::workflow::store::DurableStore;
 
 const KIB: usize = 1024;
 

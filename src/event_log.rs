@@ -11,7 +11,7 @@
 //!
 //! ## On disk
 //!
-//! One `sangdb-log` file per table (`<dir>/<table>.log`), the same CRC-framed, fsync-before-reply machinery as the RESP
+//! One `iotadb-log` file per table (`<dir>/<table>.log`), the same CRC-framed, fsync-before-reply machinery as the RESP
 //! and posting faces; no second journal format. A record is a **batch**: `[MAGIC][VERSION][first_rev u64][ts_ms u64]
 //! [count u32]` then `count` events of `(stream, id, data)`. A batch is written whole or not at all, and its events get
 //! the consecutive revs `first_rev .. first_rev + count`.
@@ -20,7 +20,7 @@
 //!
 //! Opening replays the file and **checks every batch's `first_rev` equals the rev the previous batches ended on**. A
 //! file whose revs jump, repeat or go backwards is an error, never a guess: the log refuses to open rather than hand
-//! out a history with a hole. A torn final write (a crash mid-append) is dropped by `sangdb-log`, so the surviving
+//! out a history with a hole. A torn final write (a crash mid-append) is dropped by `iotadb-log`, so the surviving
 //! prefix is gap-free by construction. Damage in the *middle* is refused before `Log::open` can truncate everything
 //! after it (`refuse_midfile_damage`).
 //!
@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sangdb_log::{FileWriter, FsyncPolicy, Log, Offset, Writer};
+use iotadb_log::{FileWriter, FsyncPolicy, Log, Offset, Writer};
 
 use crate::resp_durable::{err, now_ms, push_bytes, refuse_midfile_damage, take, take_bytes};
 
@@ -361,7 +361,7 @@ impl EventStore {
     }
 
     fn table_mut(&mut self, name: &str) -> io::Result<&mut EventLog> {
-        let Some(dir) = &self.dir else { return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (SANGDB_DATA_DIR)")) };
+        let Some(dir) = &self.dir else { return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (IOTADB_DATA_DIR)")) };
         if !valid_table(name) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a table name is 1..=64 of a-z, 0-9 and '-'"));
         }
@@ -381,7 +381,7 @@ impl EventStore {
     /// `(events, head)`; an unknown table reads as empty at head 0.
     pub fn read(&self, table: &str, since: u64, stream: Option<&str>, limit: usize) -> io::Result<(Vec<Event>, u64)> {
         if self.dir.is_none() {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (SANGDB_DATA_DIR)"));
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (IOTADB_DATA_DIR)"));
         }
         match self.tables.get(table) {
             Some(t) => Ok((t.read(since, stream, limit)?, t.head())),
@@ -391,7 +391,7 @@ impl EventStore {
 
     pub fn head(&self, table: &str) -> io::Result<u64> {
         if self.dir.is_none() {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (SANGDB_DATA_DIR)"));
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (IOTADB_DATA_DIR)"));
         }
         Ok(self.tables.get(table).map_or(0, EventLog::head))
     }
@@ -400,7 +400,7 @@ impl EventStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sangdb_log::writer::{FaultyWriter, WriterError};
+    use iotadb_log::writer::{FaultyWriter, WriterError};
 
     fn scratch(tag: &str) -> PathBuf {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("evlog-{tag}-{}", std::process::id()));

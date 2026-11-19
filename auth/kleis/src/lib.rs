@@ -1,17 +1,17 @@
-//! **kleis — the credential plane on sangdb.** (κλείς, "key")
+//! **kleis — the credential plane on iotadb.** (κλείς, "key")
 //!
 //! Unkey (API keys) and OpenBao/Vault (secrets) are the **same shape**: `kv (a keyed record) + rel
 //! (the policy graph) + fold (ratelimit / lease)`. They differ only in the applicative — what the
 //! value is and how it's gated. So they are not two services; they are two **faces of one engine** on
-//! sangdb's `.kvlog` (`kvlog.rs`, byte-identical to `SangDb.lean §3`) + the rel tuple format
-//! (`SangDb.lean §5`, `{object}#{relation}`).
+//! iotadb's `.kvlog` (`kvlog.rs`, byte-identical to `Iotadb.lean §3`) + the rel tuple format
+//! (`Iotadb.lean §5`, `{object}#{relation}`).
 //!
 //! **This landing: the API-key face (Unkey).** Fully correct without at-rest encryption — keys are
 //! high-entropy random tokens, the store holds only `sha256(key)` (`sha256.rs`), so a store leak
 //! yields no usable key. The faces:
 //!   * **create / verify / revoke** — the `kv` face: `sha256(key) → meta`, last-write-wins; revoke is
 //!     a monotone write (the `aim-revocation` pattern); expiry is a `now` comparison.
-//!   * **permissions** — the `rel` face: `key:{id}#perm @ {perm}`, exactly sangdb's relation tuples.
+//!   * **permissions** — the `rel` face: `key:{id}#perm @ {perm}`, exactly iotadb's relation tuples.
 //!   * **ratelimit** — the `fold` face: the B/U accumulator over `{id}:{window}` (the window is the
 //!     time coordinate, the streaming law — count the request stream, never re-scan).
 //!
@@ -29,8 +29,8 @@
 //! for `wasm32-unknown-unknown` and `wasm32-wasip1` (the latter with `Kvlog`'s real file I/O
 //! actually functional at runtime, via WASI's capability-scoped filesystem).
 //!
-//! **The `columnar` feature: sangdb's third face.** kv + rel are two of sangdb's three sections
-//! (`SangDb.lean §3`/`§5`); the third — columnar STORE/SELECT/FOLD — is now reachable too, via
+//! **The `columnar` feature: iotadb's third face.** kv + rel are two of iotadb's three sections
+//! (`Iotadb.lean §3`/`§5`); the third — columnar STORE/SELECT/FOLD — is now reachable too, via
 //! `sangorm`'s typed `Db` over `wirefold::Table` ([`CredentialStore::accounts_by_tenant`],
 //! [`CredentialStore::account_counts_by_tenant`]). The `.kvlog` stays the durable store; the
 //! columnar `Db` is an in-memory index mirroring it, rebuilt at `open()` and kept in sync on
@@ -91,7 +91,7 @@ pub struct NewKey {
 }
 
 /// What's stored per key (the `kv` value), keyed by `sha256(key)`. `tenant` is the multi-tenancy
-/// coordinate — the same `ns` `SangDb.lean §5`'s rel API takes, carried on the value here since
+/// coordinate — the same `ns` `Iotadb.lean §5`'s rel API takes, carried on the value here since
 /// the hash itself (high-entropy, presented by the caller) is the addressing and needs no prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyMeta {
@@ -327,7 +327,7 @@ impl KeyMeta {
 }
 
 /// The credential store — every face over one directory, tenant-scoped by key prefix (the same
-/// coordinate `SangDb.lean §5`'s rel API calls `ns`).
+/// coordinate `Iotadb.lean §5`'s rel API calls `ns`).
 pub struct CredentialStore {
     keys: Kvlog,        // h:{hash}→meta ; id:{tenant}:{id}→hash ; gen:{hash}→platform generation
     rel: Kvlog, // key:{id}#perm / secret:{path}#read / group:{g}#member → space-joined subjects (tenant-prefixed by rel.rs)
@@ -1530,7 +1530,7 @@ impl CredentialStore {
     /// Account count per tenant, across every tenant — the columnar FOLD face
     /// (`sangorm::Db::group_sum`), the keyed accumulator over the whole table. Not the same "fold"
     /// as [`Self::ratelimit`]'s window accumulator (a different B/U instance, over a different
-    /// coordinate) — this is sangdb's STORE/SELECT/**FOLD** trinity, GROUP BY tenant, COUNT(*).
+    /// coordinate) — this is iotadb's STORE/SELECT/**FOLD** trinity, GROUP BY tenant, COUNT(*).
     #[cfg(feature = "columnar")]
     #[must_use]
     pub fn account_counts_by_tenant(&self) -> Vec<(String, i64)> {

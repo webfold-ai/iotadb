@@ -1,6 +1,6 @@
-//! memfold — a local, O(1) disk-streaming memoryfold retrieval CLI on the sangdb-spec store.
+//! memfold — a local, O(1) disk-streaming memoryfold retrieval CLI on the iotadb-spec store.
 //!
-//! The store is kleis — the sangdb `.kvlog` AOF twin (`SangDb.lean §3`), so the files memfold
+//! The store is kleis — the iotadb `.kvlog` AOF twin (`Iotadb.lean §3`), so the files memfold
 //! writes are byte-identical to what `sang db kv` reads and writes:
 //!
 //!   * PERSIST — the `memory` collection (`<dir>/memory.kvlog`): each record is one AOF line
@@ -289,7 +289,7 @@ fn cmd_stats() -> Result<(), String> {
             ("rel_kvlog_bytes", jnum(rel_bytes)),
             (
                 "backend",
-                jstr("kleis sangdb .kvlog AOF (S/D lines) — O(1) append, sang-db-kv readable"),
+                jstr("kleis iotadb .kvlog AOF (S/D lines) — O(1) append, sang-db-kv readable"),
             ),
         ]))
     );
@@ -464,7 +464,7 @@ fn main() {
         "history" => cmd_history(rest),
         _ => {
             eprintln!(
-                "memfold — local kleis(sangdb)/hashtrinity fused-retrieval memory (O(1) .kvlog append)\n  \
+                "memfold — local kleis(iotadb)/hashtrinity fused-retrieval memory (O(1) .kvlog append)\n  \
                  memfold add [--session N] [--source ID] \"text\"   (or stdin)\n  \
                  memfold retrieve \"query\" [--k N]\n  \
                  memfold stats\n  \
@@ -484,7 +484,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn record_roundtrips_through_the_sangdb_aof_and_rel_graph() {
+    fn record_roundtrips_through_the_iotadb_aof_and_rel_graph() {
         let dir = std::env::temp_dir().join(format!("memfold_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::env::set_var("MEMORYFOLD_STORE", &dir);
@@ -495,7 +495,7 @@ mod tests {
         append_line(NS, &format!("S\trec:0\t{value}\n")).unwrap();
         append_line("rel", &format!("S\t{NS}:rec:0#mentions\tentity:Cloudflare entity:AWS\n")).unwrap();
 
-        // The file is a real sangdb AOF (S-tab lines), readable by kleis::Kvlog (== sang db kv).
+        // The file is a real iotadb AOF (S-tab lines), readable by kleis::Kvlog (== sang db kv).
         let aof = std::fs::read_to_string(dir.join("memory.kvlog")).unwrap();
         assert!(aof.starts_with("S\trec:0\t"), "AOF must be S\\t lines: {aof:?}");
 

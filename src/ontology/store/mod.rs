@@ -1,4 +1,4 @@
-//! SangDB-backed ontology store.
+//! IotaDB-backed ontology store.
 //!
 //! The Palantir Foundry spec collapses to five faces of one `wirefold::Table`:
 //!   * row     — typed records (ObjectType, Object, LinkType, ActionType, Function, ...)
@@ -394,7 +394,7 @@ impl CountStat {
     }
 }
 
-/// Store for the ontology using SangDB primitives.
+/// Store for the ontology using IotaDB primitives.
 ///
 /// The row face uses one `Table` keyed by `(kind, id)` with `SyntaxTerm` values — the parsed
 /// universal term, not text. Render it to any surface with
@@ -403,7 +403,7 @@ impl CountStat {
 /// The column face is computed on demand via `fold_group` over the row iterator.
 /// The stream face is the `Log` of `OntologyEvent`s with isolated `ConsumerGroup`s.
 ///
-/// FLATTENED 2026-08-22: `OntologyStore` is now a type alias for [`sangdb::Lorelake`].
+/// FLATTENED 2026-08-22: `OntologyStore` is now a type alias for [`iotadb::Lorelake`].
 /// The chunk face (content-addressed blobs), the versioned refs, and the ontology row/edge/
 /// posting/count/log faces are all fields on the SAME struct. One persistence layer
 /// (`seal_to_dir`/`load_from_dir`), one HTTP server, one type.

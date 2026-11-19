@@ -7,7 +7,7 @@
 //! from a token co-occurrence corpus (`embed(i: u32)` indexes its own precomputed table), not an
 //! index over arbitrary externally-supplied vectors (e.g. `mem`'s 768-dim BGE embeddings). What's
 //! reusable is the primitive underneath both: [`band_code`]/[`splitmix_coord`] (moved in verbatim
-//! from `modelfold::arch::speclane` 2026-08-19, so this always-on sangdb file does not force a
+//! from `modelfold::arch::speclane` 2026-08-19, so this always-on iotadb file does not force a
 //! `native`-only bedrock consumer to compile the rest of modelfold — see the comment at their
 //! definition) is the exact multi-table SimHash `LSHRecall.agree`/`clean_recall` are proved over,
 //! generic in the embedding vector — this module points that primitive at points the caller
@@ -33,7 +33,7 @@
 //! buckets do their job.
 
 // `band_code`/`splitmix_coord` used to come from `modelfold::arch::speclane` — moved in verbatim
-// (2026-08-19) so this file, part of sangdb's always-on core, does not force every `native`-only
+// (2026-08-19) so this file, part of iotadb's always-on core, does not force every `native`-only
 // bedrock consumer (e.g. hosting-runtime's edge-lb/overlay-agent) to compile the rest of
 // `modelfold` (the model-architecture tree, GPU kernels) just for two pure math functions. See
 // `docs/no-public-ip-testing-and-authz.md` for the full trace. `speclane::SpectralEmbed`/

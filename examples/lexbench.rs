@@ -1,4 +1,4 @@
-//! # `lexbench` — the in-process BM25 benchmark for `sangdb::lex_bm25`
+//! # `lexbench` — the in-process BM25 benchmark for `iotadb::lex_bm25`
 //!
 //! Reads a JSON-Lines corpus (one `{id, text, ...}` per line) on stdin, builds ONE `LXS3` segment
 //! over the whole thing, then runs the queries in `queries.txt` against it in-process. The
@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-use sangdb::lex_bm25::{Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
+use iotadb::lex_bm25::{Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
 
 /// A single query parsed from the lane's `queries.txt`. `mode` is what the lane's tantivy engine
 /// does for the same tags; `phrase_or_negated` is what makes the call return `Unsupported`.
@@ -98,7 +98,7 @@ fn parse_doc(line: &str, out: &mut Vec<(u64, String)>) {
         return;
     }
     // Naive JSON extraction. We avoid a JSON crate so this binary stays dependency-free at the
-    // Cargo.toml level (the only dep is `sangdb`).
+    // Cargo.toml level (the only dep is `iotadb`).
     let id = match extract_u64_field(line, "sort_field") {
         Some(v) => v,
         None => match extract_u64_field(line, "id") {
@@ -353,7 +353,7 @@ fn main() {
                         q.mode,
                         TopK::Count,
                     ) {
-                        if let sangdb::lex_bm25::SearchOutput::Count(n) = out {
+                        if let iotadb::lex_bm25::SearchOutput::Count(n) = out {
                             count_only_matches.insert(q.raw.clone(), n);
                         }
                     }

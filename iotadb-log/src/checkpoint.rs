@@ -23,7 +23,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-/// Magic marker: identifies the file as a sangdb-log checkpoint (and
+/// Magic marker: identifies the file as a iotadb-log checkpoint (and
 /// rejects any random file the user accidentally passed).
 pub const CHECKPOINT_MAGIC: u32 = 0x5344_4243; // "CBSB" reversed = "BSDB" → "SDB C"...
 

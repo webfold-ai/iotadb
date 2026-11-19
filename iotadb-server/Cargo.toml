@@ -1,20 +1,20 @@
 [package]
-name = "sangdb-server"
+name = "iotadb-server"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
 license = "MIT OR Apache-2.0"
-description = "Dockerized standalone SangDB server: HTTP (column/posting/vector faces + authzed-style rel-graph), RESP2 (row face, journaled), and real Postgres-wire (SQL face) over the sangdb engine in this workspace."
-repository = "https://github.com/webfold-ai/sangdb"
+description = "Dockerized standalone IotaDB server: HTTP (column/posting/vector faces + authzed-style rel-graph), RESP2 (row face, journaled), and real Postgres-wire (SQL face) over the iotadb engine in this workspace."
+repository = "https://github.com/webfold-ai/iotadb"
 publish = false
 
 [[bin]]
-name = "sangdb-server"
+name = "iotadb-server"
 path = "src/main.rs"
 
 [dependencies]
 # The engine and the wire modules are one crate now (this repo's root package), by path.
-sangdb = { path = ".." }
+iotadb = { path = ".." }
 wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "98df8bfb8051fb24ca43ce3ddc446641684ef8f9", default-features = false, features = ["codec", "derive", "validate", "syntax"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }

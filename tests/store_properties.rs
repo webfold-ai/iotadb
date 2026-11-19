@@ -19,8 +19,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use sangdb::workflow::replay::{Event, EventType};
-use sangdb::workflow::store::DurableStore;
+use iotadb::workflow::replay::{Event, EventType};
+use iotadb::workflow::store::DurableStore;
 
 /// Build a scratch file path inside the crate's `.scratch/`.
 fn scratch(name: &str) -> PathBuf {

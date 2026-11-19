@@ -1,5 +1,5 @@
 //! Write a credential store with kleis, then read it back with `sang db kv get` — proving the
-//! store IS sangdb's .kvlog (the "into sangdb" claim), not a private format.
+//! store IS iotadb's .kvlog (the "into iotadb" claim), not a private format.
 use kleis::CredentialStore;
 fn main() {
     let dir = ".scratch/credb";

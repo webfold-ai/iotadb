@@ -1,6 +1,6 @@
-# Harness — Vendor sangdb's ontology assets into the crate and fix include_str paths that escaped the repo after extraction
+# Harness — Vendor iotadb's ontology assets into the crate and fix include_str paths that escaped the repo after extraction
 
-repo: /home/user/projects/sangdb · phase: Planning
+repo: /home/user/projects/iotadb · phase: Planning
 
 status: **FRESH**
 

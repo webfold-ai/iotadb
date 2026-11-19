@@ -1,4 +1,4 @@
-//! The sangdb `.kvlog` AOF, in Rust — byte-identical to `SangDb.lean §3` (`kvSet`/`kvDel`/`kvReplay`):
+//! The iotadb `.kvlog` AOF, in Rust — byte-identical to `Iotadb.lean §3` (`kvSet`/`kvDel`/`kvReplay`):
 //! `S\t{key}\t{value}\n` (set, last-write-wins) | `D\t{key}\n` (delete), replayed into a map on open.
 //! So `sang db kv get` reads a kleis collection and vice versa. This is the one storage primitive the
 //! whole credential plane — keys, permissions, ratelimits — sits on; the faces differ only in the key

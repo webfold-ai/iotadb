@@ -1,4 +1,4 @@
-//! `sangdb::jev` — Jev-class decision layer (Part 4 of the embed-plane work).
+//! `iotadb::jev` — Jev-class decision layer (Part 4 of the embed-plane work).
 //!
 //! # What this module does
 //!
@@ -10,8 +10,8 @@
 //! standing in for them) and produces a decision with a calibrated probability
 //! and a per-decision cost in milliseconds.
 //!
-//! The `modelfold::auto` substrate lives outside `sangdb` (it is in
-//! `webfold-coding-agent/headroom/crates/modelfold/src/auto`, not in the sangdb
+//! The `modelfold::auto` substrate lives outside `iotadb` (it is in
+//! `webfold-coding-agent/headroom/crates/modelfold/src/auto`, not in the iotadb
 //! tree), so this module does NOT depend on it directly. The pattern is what we
 //! are adopting: typed questions, calibrated probabilities, a held-out ECE report.
 //! The classifier here is a small logistic-regression-on-features stand-in that
@@ -45,8 +45,8 @@
 //!
 //! Three reasons, in order of weight:
 //!
-//! 1. `modelfold::auto` is not a dep of `sangdb` (it lives in the
-//!    `webfold-coding-agent` tree, not in `sangdb`), and adding it would
+//! 1. `modelfold::auto` is not a dep of `iotadb` (it lives in the
+//!    `webfold-coding-agent` tree, not in `iotadb`), and adding it would
 //!    pull in `boostfold`, `guardfold`, the cast-cli-macro, and a non-trivial
 //!    transitive set. The wiring is the deliverable, not the classifier
 //!    itself, so a calibrated logistic regression is the right stand-in for
@@ -76,8 +76,8 @@
 //! # What this module does NOT do
 //!
 //! * It is not `modelfold::auto`. It is the pattern that `modelfold::auto`
-//!   would realise when wired into the sangdb tree. A follow-up PR that adds
-//!   `modelfold` as a dep of `sangdb` can replace the `LogisticScorer` with
+//!   would realise when wired into the iotadb tree. A follow-up PR that adds
+//!   `modelfold` as a dep of `iotadb` can replace the `LogisticScorer` with
 //!   an `AutoUnit`-backed scorer in one line.
 //! * It does not learn. The logistic regression's coefficients are set at
 //!   construction (or by `train` on a labelled batch) and not updated at

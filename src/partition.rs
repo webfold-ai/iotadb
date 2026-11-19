@@ -1,9 +1,9 @@
-//! bedrock::sangdb::partition — content-defined column partitioning + per-partition min/max
+//! bedrock::iotadb::partition — content-defined column partitioning + per-partition min/max
 //! statistics, so a predicate scan can skip whole partitions before touching their bytes
 //! (Snowflake's micro-partition pruning — the mechanism it uses INSTEAD of a b-tree index).
 //!
 //! **Checked against the Lean spec first** (per `fold/AGENTS.md`'s rung order — read the proof
-//! before writing the Rust): `proof/Runtime/SangDb.lean` (as of its last change, 2026-07-20) has   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+//! before writing the Rust): `proof/Runtime/Iotadb.lean` (as of its last change, 2026-07-20) has   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 //! no partition/min-max/pruning concept anywhere — grepped exhaustively, its only "chunk"/
 //! "partition" occurrences are the unrelated parallel-task row-range split (`collapsePar`) and the
 //! incremental-snapshot's fixed 4 KB content-addressed blocks. Its column store is still one whole
@@ -14,7 +14,7 @@
 //! whole `.col` file there agree on what row `i` means.
 //!
 //! **Not a new chunking scheme** — the law of subtraction (`song/AGENTS.md`: find the face that
-//! already does this before adding a mechanism). Partitioning reuses `crate::sangdb`'s existing
+//! already does this before adding a mechanism). Partitioning reuses `crate::iotadb`'s existing
 //! content-defined gear-hash chunker (`lorelake::find_boundaries`, the same primitive
 //! `lorelake::chunk`/`ChunkStore::put_chunk` already use for dataset/model versioning) rather than
 //! inventing a second chunk-size policy. The one thing added on top: a packed u64 column is fixed-
@@ -24,7 +24,7 @@
 //! logic here; `min_size`/`avg_size`/`max_size` and the boundary-finding itself stay entirely
 //! lorelake's.
 //!
-//! ## The three moves (`bedrock/src/sangdb/http.rs`'s module doc names theirs the same way)
+//! ## The three moves (`bedrock/src/iotadb/http.rs`'s module doc names theirs the same way)
 //! 1. **Partition** — [`PartitionedColumn::build`] packs a `&[u64]` column into fixed-width LE
 //!    bytes, finds gear-hash boundaries via `lorelake::find_boundaries`, row-aligns them, and
 //!    stores each resulting chunk in a `ChunkStore` keyed by content hash — many small partitions,
@@ -41,7 +41,7 @@
 use crate::{find_boundaries, ChunkStore};
 use wirefold::Table;
 
-// ── the packed row format — byte-for-byte `proof/Runtime/SangDb.lean`'s `packCol`/`getU64` ────────   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+// ── the packed row format — byte-for-byte `proof/Runtime/Iotadb.lean`'s `packCol`/`getU64` ────────   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 
 /// Little-endian u64 column encoding — the same packed layout Lean's `packCol` writes to a `.col`
 /// file, so a partition's decoded bytes and a whole-column file agree on what row `i` means.
@@ -67,9 +67,9 @@ pub fn row_count(bytes: &[u8]) -> usize {
     bytes.len() / 8
 }
 
-// ── the predicate — the same six ops `proof/Runtime/SangDb.lean`'s `Op` inductive names ───────────   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+// ── the predicate — the same six ops `proof/Runtime/Iotadb.lean`'s `Op` inductive names ───────────   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 
-/// A column predicate operator — `proof/Runtime/SangDb.lean`'s `Op` (`eq ne lt gt ge le`), realized   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+/// A column predicate operator — `proof/Runtime/Iotadb.lean`'s `Op` (`eq ne lt gt ge le`), realized   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 /// in Rust so a partition's stats and a scanned row can both be tested against the same six cases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {

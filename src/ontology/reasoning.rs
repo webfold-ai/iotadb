@@ -23,13 +23,13 @@
 //!   says this outright: "one 2-hop closure step with no theorem tying it to any published
 //!   entailment regime or to a fixpoint." Treat it here as the reference definition this module
 //!   generalizes from, never as a proven-correct algorithm.
-//! * `proof/Runtime/SangDb.lean` (`origin/sang-data`, unmerged as of this session) defines
+//! * `proof/Runtime/Iotadb.lean` (`origin/sang-data`, unmerged as of this session) defines
 //!   `reach`: a Zanzibar/SpiceDB-style walk — expand the frontier of `edge : node → subjects`,
 //!   marking each node seen, until the target is found or nothing new is reachable. This is the
 //!   SHAPE both functions below actually port: iterate to the fixpoint, not a fixed hop count.
 //!   No correctness theorem is attached to `reach` either — same rule applies, same honesty.
-//!   Cross-reference: `bedrock::sangdb::reachable` already ports this exact shape over raw `u64`
-//!   edge pairs for the SangDB face; this module is the ontology-typed sibling — schema-level
+//!   Cross-reference: `bedrock::iotadb::reachable` already ports this exact shape over raw `u64`
+//!   edge pairs for the IotaDB face; this module is the ontology-typed sibling — schema-level
 //!   `LinkType` ids and instance-level [`Relationships`] tuples instead of opaque `u64`s.
 //!
 //! So: the fixpoint-iteration shape is `reach`'s, ported faithfully (frontier + seen-set, run
@@ -47,7 +47,7 @@ use std::collections::VecDeque;
 /// [`LinkType`]s transitively — the schema-level "what CAN reach what" question, paired with
 /// [`reachable`]'s instance-level "what DOES reach what, for this entity."
 ///
-/// Ports `SangDb.lean`'s `reach` fixpoint SHAPE (frontier + seen-set, iterate until no new node
+/// Ports `Iotadb.lean`'s `reach` fixpoint SHAPE (frontier + seen-set, iterate until no new node
 /// is found) rather than `OntologyClosure.lean`'s `impliedLinks`/`reason` (a single 2-hop round):
 /// real reachability needs N hops, and the module doc above states plainly that neither cited
 /// Lean definition carries a correctness theorem beyond restating itself.
@@ -61,7 +61,7 @@ pub fn reachable_object_types(ontology: &Ontology, start: &str) -> Vec<String> {
     let mut seen: Table<String, bool> = Table::new();
     seen.mark(start.to_string());
     // LOOP-EXEMPT: BFS FIFO frontier, not a keyed lookup — hashtrinity's four faces don't cover
-    // ordered-queue semantics (same precedent as `sangdb/client.rs`'s `check` and
+    // ordered-queue semantics (same precedent as `iotadb/client.rs`'s `check` and
     // `chunkfold`/`webfold`, see fold/AGENTS.md's migration table).
     let mut frontier: VecDeque<String> = VecDeque::from([start.to_string()]);
     let mut out: Vec<String> = Vec::new();
@@ -144,7 +144,7 @@ pub fn canonical_link_type(ontology: &Ontology, id: &str) -> String {
 /// for this specific entity", as opposed to the schema's "what CAN reach what."
 ///
 /// [`Relationships::objects_of`] is already the single adjacency step (`subject -> relation ->
-/// objects`) `SangDb.lean`'s `reach` takes as its `edge` parameter; this is that function, called
+/// objects`) `Iotadb.lean`'s `reach` takes as its `edge` parameter; this is that function, called
 /// repeatedly to the fixpoint instead of the one-hop reads [`super::provenance::sources_of`] and
 /// friends already do. One relation name per call, matching how the rest of `provenance` walks
 /// one relation at a time (`SOURCE_OF`, `TAGGED`) rather than every edge in the store — an
@@ -158,7 +158,7 @@ pub fn reachable(rel: &crate::Relationships, relation: &str, start: &str) -> Vec
     let mut seen: Table<String, bool> = Table::new();
     seen.mark(start.to_string());
     // LOOP-EXEMPT: BFS FIFO frontier, not a keyed lookup — same precedent as
-    // `reachable_object_types` above and `sangdb/client.rs`'s `check`.
+    // `reachable_object_types` above and `iotadb/client.rs`'s `check`.
     let mut frontier: VecDeque<String> = VecDeque::from([start.to_string()]);
     let mut out: Vec<String> = Vec::new();
     while let Some(node) = frontier.pop_front() {

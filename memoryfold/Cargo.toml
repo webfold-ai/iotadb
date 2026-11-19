@@ -21,7 +21,7 @@ serde_json = "1"
 # break the `cargo check` build. The fix is unreleased on main; the branch head is the
 # correct rev.
 sangsec = { git = "https://github.com/webfold-ai/sangsec", rev = "fad2caebd1d0babc93ed4e301f82a58ac81a06aa" }
-# kleis: the sangdb spec twin — append-only `.kvlog` AOF (readable by `sang db kv`).
+# kleis: the iotadb spec twin — append-only `.kvlog` AOF (readable by `sang db kv`).
 # Pinned to github Webfold/kleis master (a696e1d, 2026-10-04) so the canonical durable store's
 # on-disk format is reproducible for any external consumer. The `kvlog` module is in the default
 # feature set; we use it for both the live store (KvlogJournal) and as the byte-level target for
@@ -56,11 +56,11 @@ chrono = "0.4"
 tracing = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 
-# sangdb — note: this is the *Webfold* sangdb crate, NOT the same as kleis. usage_rollup
+# iotadb — note: this is the *Webfold* iotadb crate, NOT the same as kleis. usage_rollup
 # uses its count face (fold_count / read_count / merge_counts) and session_log uses
 # the row + chunk-store faces. Git dependency on the default branch's 20acbcd (was
-# `path = "../sangdb"`).
-sangdb = { path = ".." }
+# `path = "../iotadb"`).
+iotadb = { path = ".." }
 
 [features]
 default = []
@@ -71,7 +71,7 @@ default = []
 # feature, `flush_to(endpoint, table)` is enabled.
 clickhouse = ["dep:reqwest"]
 # The webfold.agent_usage.v1 audit substrate (`memoryfold::audit`). OFF by
-# default: as of 2026-10-05 `audit::LorelakeAuditSink` targets a sangdb API
+# default: as of 2026-10-05 `audit::LorelakeAuditSink` targets a iotadb API
 # (`Lorelake::open`, `Lorelake::put_note`) that no longer exists, so enabling it
 # breaks the build for every consumer. Re-enable once the sink is rewritten onto
 # `Lorelake::annotate` / the commit surface. See docs/landscape-census.md.

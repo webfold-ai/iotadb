@@ -20,7 +20,7 @@
 //!   and `ontology-runtime` (the six Rust tools/services that compiled TOML configs to SQL and
 //!   served it over Postgres/Spice) are not ported. They're a second phase: what they compute
 //!   (fusion joins, entity-resolution crosswalks, k-anonymity, typed staging) is real and worth
-//!   keeping, but the target changes from "SQL against Postgres" to "sangdb's own faces" —
+//!   keeping, but the target changes from "SQL against Postgres" to "iotadb's own faces" —
 //!   that's a rewrite of the compilation target, not a copy of the tool.
 
 use crate::ontology::*;
@@ -97,7 +97,7 @@ fn link(id: &str, name: &str, from: &str, to: &str, card: Cardinality) -> LinkTy
 }
 
 /// The civic ontology: Place, Org, Person, Document, Observation, Dataset — the Tasmanian/
-/// Australian open-data entity model, on sangdb instead of Postgres/Iceberg.
+/// Australian open-data entity model, on iotadb instead of Postgres/Iceberg.
 ///
 /// `id`, `alt_ids`, and the two enum fields (`place_type`, `doc_type`) carry their source
 /// `pattern`/`enum` constraints as free text in `description` rather than a new

@@ -19,8 +19,8 @@
 //!
 //! The on-disk frame is unchanged: `[len u32 BE][crc32 u32 BE][payload]`.
 
-use sangdb_log::reader::{open_chunked_reader, open_chunked_reader_at, ReaderError, DEFAULT_BUF};
-use sangdb_log::{FileWriter, FsyncPolicy, Log, HEADER_LEN, MAX_LEN};
+use iotadb_log::reader::{open_chunked_reader, open_chunked_reader_at, ReaderError, DEFAULT_BUF};
+use iotadb_log::{FileWriter, FsyncPolicy, Log, HEADER_LEN, MAX_LEN};
 use std::path::PathBuf;
 
 const KIB: usize = 1024;
@@ -49,13 +49,13 @@ fn scratch(name: &str) -> PathBuf {
     // Tests run on parallel threads: one file per (name, thread).
     p.push(format!("{name}.{:?}", std::thread::current().id()).replace(['(', ')'], ""));
     let _ = std::fs::remove_file(&p);
-    let _ = std::fs::remove_file(sangdb_log::checkpoint::checkpoint_path(&p));
+    let _ = std::fs::remove_file(iotadb_log::checkpoint::checkpoint_path(&p));
     p
 }
 
 fn cleanup(p: &PathBuf) {
     let _ = std::fs::remove_file(p);
-    let _ = std::fs::remove_file(sangdb_log::checkpoint::checkpoint_path(p));
+    let _ = std::fs::remove_file(iotadb_log::checkpoint::checkpoint_path(p));
 }
 
 /// A payload of `n` bytes that differs per `salt` and per position, so a
@@ -187,7 +187,7 @@ fn a_big_record_that_is_really_torn_is_still_dropped() {
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         f.write_all(&frame).unwrap();
     }
-    let _ = std::fs::remove_file(sangdb_log::checkpoint::checkpoint_path(&path));
+    let _ = std::fs::remove_file(iotadb_log::checkpoint::checkpoint_path(&path));
     let w = FileWriter::open_append(&path).unwrap();
     let (log, rep) = Log::open(w, path.clone(), FsyncPolicy::Manual).unwrap();
     assert_eq!(rep.valid_bytes, len);

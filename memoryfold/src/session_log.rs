@@ -1,12 +1,12 @@
 //! session_log — reads omp's per-session JSONL transcripts and rolls usage
-//! into sangdb's count face.
+//! into iotadb's count face.
 //!
 //! **Webfold refactor:** the stats TypeScript package (9,420 LoC) implemented
 //! this pipeline on Bun's SQLite: parse JSONL → aggregate per
 //! `(timestamp, model, provider)` → insert into a `messages` table → query
 //! time-series rollups. This module replaces it with a substrate-native
 //! face: the same JSONL shape, parsed via `wirefold::codec::syntax`'s
-//! own `parse_surface` (no serde), rolled into `sangdb::Lorelake`'s count
+//! own `parse_surface` (no serde), rolled into `iotadb::Lorelake`'s count
 //! face (`fold_count`/`read_count`), one row per `(entry_id, session_file)`.
 //!
 //! ## The session JSONL shape (omp's `~/.omp/agent/sessions/` layout)
@@ -25,17 +25,17 @@
 //! (the two types that carry token counts) and maps each into a
 //! `UsageRecord`.
 //!
-//! ## Why sangdb's count face (not a second SQLite)
+//! ## Why iotadb's count face (not a second SQLite)
 //!
 //! The stats TS package's `db.ts` runs `INSERT INTO messages ... ON
 //! CONFLICT(session_file, entry_id) DO UPDATE SET cost_total = ...` — a
-//! per-row upsert with a `NOT EXISTS` dedup check. Sangdb's count face
+//! per-row upsert with a `NOT EXISTS` dedup check. Iotadb's count face
 //! (`fold_count(dim, key, value)` / `read_count(dim, key)` / `merge_counts`)
 //! is the substrate-native isomorph: the same "last write wins per key"
 //! semantic, no SQL, no Bun:sqlite, no separate DB file.
 //!
 //! The rollup dimensions (per-model, per-provider, per-folder,
-//! per-agent-type, per-hour) ride sangdb's `fold_count` with a dimension
+//! per-agent-type, per-hour) ride iotadb's `fold_count` with a dimension
 //! string (`"model"`, `"provider"`, etc.) and the key (`"claude-opus-4-8"`,
 //! `"anthropic"`, `"/work/pi"`).
 

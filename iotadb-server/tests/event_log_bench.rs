@@ -1,5 +1,5 @@
 //! Event log benchmark. `#[ignore]`d: run with
-//! `cargo test -p sangdb-server --test event_log_bench -- --ignored --nocapture --test-threads=1`.
+//! `cargo test -p iotadb-server --test event_log_bench -- --ignored --nocapture --test-threads=1`.
 //!
 //! Three columns, one machine, one data directory on the same disk, all with fsync before the reply (`EveryRecord`):
 //!
@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use sangdb::event_log::{EventLog, NewEvent};
-use sangdb::http_stack::{Client, StatusCode};
+use iotadb::event_log::{EventLog, NewEvent};
+use iotadb::http_stack::{Client, StatusCode};
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
@@ -47,10 +47,10 @@ impl Server {
     async fn start(dir: &Path) -> (Server, Duration) {
         let (http, resp, pg) = (free_port(), free_port(), free_port());
         let t0 = Instant::now();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sangdb-server"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_iotadb-server"))
             .args([http.to_string(), resp.to_string(), pg.to_string()])
-            .env("SANGDB_DATA_DIR", dir)
-            .env_remove("SANGDB_EPHEMERAL")
+            .env("IOTADB_DATA_DIR", dir)
+            .env_remove("IOTADB_EPHEMERAL")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -160,7 +160,7 @@ async fn bench() {
     println!("payload ~240 bytes/event; every append fsyncs before it is acknowledged\n");
     println!("{:<46} {:>9} {:>12} {:>12}", "workload", "events", "seconds", "events/s");
 
-    // Floor: the event log in this process (the sangdb-log journal plus the rev/idempotency index), no HTTP.
+    // Floor: the event log in this process (the iotadb-log journal plus the rev/idempotency index), no HTTP.
     let d = inproc_event_log(&dir, 2000, 1);
     println!("{:<46} {:>9} {:>12.3} {:>12.0}", "FLOOR EventLog in-process, batch 1", 2000, d.as_secs_f64(), rate(2000, d));
     let d = inproc_event_log(&dir, 20_000, 100);

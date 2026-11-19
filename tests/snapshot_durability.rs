@@ -42,10 +42,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use wirefold::codec::syntax::{Atom, SyntaxTerm};
-use sangdb::durable_fs::{Defect, FsOps, RealFs};
-use sangdb::s3_loop::seal_to_dir_local_with;
-use sangdb::vector::{Metric, VectorCollection};
-use sangdb::{
+use iotadb::durable_fs::{Defect, FsOps, RealFs};
+use iotadb::s3_loop::seal_to_dir_local_with;
+use iotadb::vector::{Metric, VectorCollection};
+use iotadb::{
     load_from_dir, seal_to_dir, seal_to_dir_with, table_dumps, CountStat, Lorelake, Note,
     OntologyEvent, Property, PropertyValue, Relationship,
 };
@@ -779,7 +779,7 @@ fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, S
             std::fs::write(root.join("snap.bin"), vec![0xAAu8; 4096]).unwrap();
             let new = vec![0xBBu8; 4113];
             let rec = record(&root, |fs| {
-                sangdb::durable_fs::write_file_durable_with(
+                iotadb::durable_fs::write_file_durable_with(
                     fs,
                     &root.join("snap.bin"),
                     &new,
@@ -799,7 +799,7 @@ fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, S
         }
         Subject::SealToDirLocal => {
             let (old, new) = lakes();
-            sangdb::s3_loop::seal_to_dir_local(&old, &root).unwrap();
+            iotadb::s3_loop::seal_to_dir_local(&old, &root).unwrap();
             let rec = record(&root, |fs| seal_to_dir_local_with(fs, &new, &root, defect));
             let only: &'static [&'static str] = &["chunks", "manifests", "refs"];
             let spec = Reopen {

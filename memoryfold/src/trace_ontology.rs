@@ -275,7 +275,7 @@ pub struct Transcribed {
 }
 
 /// One event → one node. The function is pure: same input, same output, no I/O. The actual
-/// write to `sangdb::Lorelake` (or any other substrate) is the caller's job.
+/// write to `iotadb::Lorelake` (or any other substrate) is the caller's job.
 ///
 /// `provenance_hash` is computed here from `content`; callers that want a hash over the raw
 /// JSONL bytes should pass a separate `provenance_hash_override` (not yet exposed — the
@@ -367,8 +367,8 @@ impl std::fmt::Display for TraceError {
 
 impl std::error::Error for TraceError {}
 
-/// The in-memory store. The persistent store (sangdb's `Lorelake`) implements the same
-/// operations behind a separate adapter under the `trace_sink` feature in the sangdb repo.
+/// The in-memory store. The persistent store (iotadb's `Lorelake`) implements the same
+/// operations behind a separate adapter under the `trace_sink` feature in the iotadb repo.
 ///
 /// `TraceStore` is a *projection*, not a *primary store* — the JSONL remains the source of
 /// truth, and the trace ontology is a read/write cache that can be rebuilt from it. This

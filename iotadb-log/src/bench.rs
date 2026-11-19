@@ -5,8 +5,8 @@
 //!    Reported as records/sec, mean of 3 runs.
 //! 2. **Read latency**: `read_from(0)` end-to-end for the same workload under
 //!    each policy, plus the existing-kvlog write-path as baseline.
-//! 3. **Open() time** vs ledger size: kvlog (whole-file replay) vs sangdb-log
-//!    cold recovery (every frame CRC verified, equal work) vs sangdb-log hot
+//! 3. **Open() time** vs ledger size: kvlog (whole-file replay) vs iotadb-log
+//!    cold recovery (every frame CRC verified, equal work) vs iotadb-log hot
 //!    restart (trusted checkpoint, K-tail-verified, different work).
 //!
 //! **SYNTHETIC**: every byte pattern here is a deterministic counter; the
@@ -376,7 +376,7 @@ fn bench_append_throughput_baseline_kvlog() {
     }
     print_bench_row(
         "BASELINE:kvlog (no fsync)",
-        "sangdb-log",
+        "iotadb-log",
         "append throughput 100k×128B",
         &runs,
     );
@@ -404,7 +404,7 @@ fn bench_append_throughput(policy: FsyncPolicy, label: &str) {
         runs.push(recs_per_sec);
     }
     print_bench_row(
-        &format!("sangdb-log:{label}"),
+        &format!("iotadb-log:{label}"),
         "100k×128B appends",
         "records/sec",
         &runs,
@@ -469,7 +469,7 @@ fn bench_read_from(policy: FsyncPolicy, label: &str) {
         runs_ms.push(dt.as_secs_f64() * 1000.0);
     }
     print_bench_row(
-        &format!("sangdb-log:{label}"),
+        &format!("iotadb-log:{label}"),
         "read_from(0) over 100k×128B",
         "ms",
         &runs_ms,
@@ -483,7 +483,7 @@ fn bench_read_from(policy: FsyncPolicy, label: &str) {
 #[ignore]
 fn bench_open_time_vs_ledger_size() {
     for &n in &[1_000u64, 10_000, 100_000] {
-        // --- sangdb-log ---
+        // --- iotadb-log ---
         let path = scratch_path(&format!("open_sdb_{n}.log"));
         let _ = std::fs::remove_file(&path);
         let w = FileWriter::open_append(&path).unwrap();
@@ -516,13 +516,13 @@ fn bench_open_time_vs_ledger_size() {
             sdb_hot.push(start.elapsed().as_secs_f64() * 1000.0);
         }
         print_bench_row(
-            &format!("sangdb-log open() COLD n={n}"),
+            &format!("iotadb-log open() COLD n={n}"),
             "scan from offset 0 (every frame CRC, buffered)",
             "ms",
             &sdb_cold,
         );
         print_bench_row(
-            &format!("sangdb-log open() HOT n={n}"),
+            &format!("iotadb-log open() HOT n={n}"),
             "tail from CRC-verified checkpoint + K=64 tail-verify",
             "ms",
             &sdb_hot,
@@ -621,7 +621,7 @@ fn synth_in_memory_throughput_smoke() {
     let dt = start.elapsed();
     let recs_per_sec = n as f64 / dt.as_secs_f64();
     println!(
-        "BENCH SYNTH sangdb-log:in-memory (EveryRecord) | 10k×128B appends | records/sec: {recs_per_sec:.0}"
+        "BENCH SYNTH iotadb-log:in-memory (EveryRecord) | 10k×128B appends | records/sec: {recs_per_sec:.0}"
     );
     let n_seen = count_records_parseable(&w.committed);
     assert_eq!(n_seen, 10_000);
@@ -630,9 +630,9 @@ fn synth_in_memory_throughput_smoke() {
 //
 // Speed columns (SYNTHETIC; 100k × 128 B appends, final `sync()` so every policy ends
 // durable; same payloads for every row; mean/min/max of 3 runs):
-//   sangdb-log:every_record               — fsync per append
-//   sangdb-log:group_commit_no_delay_old  — 256 rec / 1 MiB, no time bound (pre-G14)
-//   sangdb-log:group_commit_delay_50ms    — same + max_delay 50 ms (SystemClock; one
+//   iotadb-log:every_record               — fsync per append
+//   iotadb-log:group_commit_no_delay_old  — 256 rec / 1 MiB, no time bound (pre-G14)
+//   iotadb-log:group_commit_delay_50ms    — same + max_delay 50 ms (SystemClock; one
 //                                           `Instant::elapsed` per append)
 //   BASELINE:kvlog (no fsync)             — the old kvlog write path (not equal work:
 //                                           open-per-set, hex-doubled value, no fsync)

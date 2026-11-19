@@ -1,9 +1,9 @@
-//! `sangdb::vector` — the vector face, the SangData three faces over one store.
+//! `iotadb::vector` — the vector face, the SangData three faces over one store.
 //!
 //! The specification is the Lean corpus, not a qdrant-shaped API:
 //!
 //! - **STORE (B)** — vectors as a keyed column (`Table<u64, VectorPoint>`), row ids u64 like
-//!   every other `SangDb` table, durable via atomic file persist (`Runtime/SangDb.lean` §2's
+//!   every other `Iotadb` table, durable via atomic file persist (`Runtime/Iotadb.lean` §2's
 //!   store shape realized in-process).
 //! - **SELECT (NB)** — predicates over the payload: `filtered_nearest` is the membership face
 //!   over the STORE.
@@ -102,7 +102,7 @@
 //! in `the_endpoint_prune_is_inert_on_an_isotropic_corpus`, not hidden.
 //!
 //! **§7, gates.** The codebook is symmetric about zero with ascending levels, so the HIGH bit of
-//! every symbol is exactly its sign — the bit-plane decomposition `SangDb.bitslicedEqCount`
+//! every symbol is exactly its sign — the bit-plane decomposition `Iotadb.bitslicedEqCount`
 //! scores 64 rows at a time over. The kernel implemented here is the per-coordinate lookup form,
 //! not the bit-sliced one; see the gap noted on [`QuantIndex::bound`].
 
@@ -256,7 +256,7 @@ pub const RRF_DAMPING: f32 = 60.0;
 /// **Reciprocal-rank fusion over ranked id lists** — the dense face and the posting face,
 /// read as one.
 ///
-/// `sangdb` already serves both halves: [`VectorCollection`] is the dense read and
+/// `iotadb` already serves both halves: [`VectorCollection`] is the dense read and
 /// `PostingIndex::search` (BM25/membership, worn as Meilisearch by `super::meili`) is the
 /// sparse one. They were never fused, so a caller had to pick an engine per query.
 ///
@@ -930,7 +930,7 @@ impl QuantIndex {
     ///
     /// **Gap.** This is the per-coordinate lookup kernel, one symbol at a time. §7's preferred
     /// form is bit-parallel: the codebook is symmetric with the sign in the high bit, so the
-    /// column is already the bit-plane layout `SangDb.bitslicedEqCount` scores 64 rows at a time
+    /// column is already the bit-plane layout `Iotadb.bitslicedEqCount` scores 64 rows at a time
     /// over, and the sign plane alone is an XOR-then-POPCNT. That kernel is not written here.
     pub fn bound(&self, q: &QuantQuery, row: usize) -> ScoreBound {
         let m = self.meta[row];
@@ -2353,7 +2353,7 @@ impl<P: Clone> VectorCollection<P> {
     {
         let bytes = std::fs::read(path)?;
         Self::from_bytes(&bytes)
-            .ok_or_else(|| io::Error::other(format!("{}: not a sangdb vector dump", path.display())))
+            .ok_or_else(|| io::Error::other(format!("{}: not a iotadb vector dump", path.display())))
     }
 }
 
@@ -2591,7 +2591,7 @@ mod tests {
     #[test]
     // `0.7071` is a normalised 2D unit-vector fixture that falls within clippy's tolerance of
     // `FRAC_1_SQRT_2` (`approx_constant`, deny-by-default). It is test data, not an attempt to spell the
-    // constant (carried over from sangdb-core's copy of this file, per B.2).
+    // constant (carried over from iotadb-core's copy of this file, per B.2).
     #[allow(clippy::approx_constant)]
     fn cosine_and_l2_are_one_law_on_normalized_vectors() {
         // CosineRecall's bridge: ranking under cosine == ranking under ‖x−y‖² once the

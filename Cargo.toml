@@ -1,19 +1,19 @@
 [package]
-name = "sangdb"
+name = "iotadb"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
 # ONE repo, ONE workspace (owner decision 2026-10-06; first merge increment 2026-11-09):
-#   - this package   = the engine (five faces) AND the wire modules that used to live in sangdb-core
+#   - this package   = the engine (five faces) AND the wire modules that used to live in iotadb-core
 #                      (http, http_stack, s3, meili, crud, masq, geo_embed, resp + resp_durable);
-#   - sangdb-log/    = the CRC-framed, fsync'd append-only log the durable RESP journal is built on;
-#   - sangdb-server/ = the application binary (HTTP + RESP2 + Postgres wire), depending on this package by path.
-# Each file exists once. sangdb-core and sangdb-server as separate repos are superseded by this workspace.
+#   - iotadb-log/    = the CRC-framed, fsync'd append-only log the durable RESP journal is built on;
+#   - iotadb-server/ = the application binary (HTTP + RESP2 + Postgres wire), depending on this package by path.
+# Each file exists once. iotadb-core and iotadb-server as separate repos are superseded by this workspace.
 
 [features]
-# `native` and `wasm` were declared by sangdb-core and used by lib.rs `#[cfg]` sites; sangdb never declared them, so
-# those sites (Db::peer_fetch, the wasm_bindgen surface) were never compiled here. Carried over with sangdb-core's
+# `native` and `wasm` were declared by iotadb-core and used by lib.rs `#[cfg]` sites; iotadb never declared them, so
+# those sites (Db::peer_fetch, the wasm_bindgen surface) were never compiled here. Carried over with iotadb-core's
 # default (`native` on) so the engine the server runs is the engine it ran before.
 default = ["native"]
 native = []
@@ -45,17 +45,17 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# `sangdb-log` lives next to the crate root (sibling crate at `sangdb-log/`).
+# `iotadb-log` lives next to the crate root (sibling crate at `iotadb-log/`).
 # Path dependency is intentional: it's the same crate the parent already ships
 # in-tree, and the integration is the whole point of this branch. Promoting it
 # to crates.io/git happens once the integration is merged.
-sangdb-log = { version = "0.1.0", path = "sangdb-log" }
+iotadb-log = { version = "0.1.0", path = "iotadb-log" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-# The s3.rs gateway tests drive a real S3 client against the gateway (from sangdb-core).
+# The s3.rs gateway tests drive a real S3 client against the gateway (from iotadb-core).
 object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
 [workspace]
-members = [".", "sangdb-log", "sangdb-server", "auth/kleis", "memoryfold", "bm25"]
+members = [".", "iotadb-log", "iotadb-server", "auth/kleis", "memoryfold", "bm25"]
 resolver = "2"

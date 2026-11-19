@@ -49,7 +49,7 @@ QUESTIONS = [
      ["winfold"]),
     ("policy decision engine cedar", ["telos", "intent-telos"]),
     ("billing subscriptions usage metering", ["meteroid"]),
-    ("redis and postgres wire compatible store", ["sangdb"]),
+    ("redis and postgres wire compatible store", ["iotadb"]),
     ("json parser codec", ["hashtrinity"]),
     ("http transport server client", ["transport"]),
     ("fetch and crawl web pages natively", ["webfold"]),

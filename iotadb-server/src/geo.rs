@@ -1,5 +1,5 @@
 //! `/geo/*` — GeoJSON ingest and Matryoshka-ordered nearest-neighbour search over
-//! `sangdb::geo_embed`.
+//! `iotadb::geo_embed`.
 //!
 //! - `POST /geo/:table/ingest` — body: a GeoJSON `Feature`, `FeatureCollection` or bare geometry.
 //!   The first non-empty batch fits the table's fixed basis; later batches are embedded against it.
@@ -12,15 +12,15 @@
 //! The basis is fixed between refits, so embeddings from before a refit are not comparable with
 //! embeddings after one. `refit` re-embeds the whole table, so it is a batch operation.
 
-use sangdb::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
-use sangdb::geo_embed::{GeoError, GeoIndex};
+use iotadb::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
+use iotadb::geo_embed::{GeoError, GeoIndex};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
 /// Basis cap for newly created tables. The effective dimension is the smaller of this and the raw
-/// feature width (`sangdb::geo_embed::RAW_DIM`).
+/// feature width (`iotadb::geo_embed::RAW_DIM`).
 const MAX_DIM: usize = 128;
 
 #[derive(Clone, Default)]

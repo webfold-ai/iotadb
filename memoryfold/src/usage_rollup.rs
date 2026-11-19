@@ -1,16 +1,16 @@
 //! usage_rollup — per-model / per-provider / per-folder usage aggregation
-//! over sangdb's count face.
+//! over iotadb's count face.
 //!
 //! **Webfold refactor:** the stats TypeScript package's `db.ts` (2,190
 //! LoC) runs `SELECT ... GROUP BY timestamp, model, provider` against a
 //! SQLite `messages` table, plus 15+ indexes. This module replaces that
-//! with sangdb's `fold_count`/`read_count` — one sangdb `Lorelake` per
+//! with iotadb's `fold_count`/`read_count` — one iotadb `Lorelake` per
 //! store dir, one dimension per rollup axis, one key per coordinate.
 //!
 //! ## The isomorph
 //!
 //! `stats/db.ts`'s rollup is `GROUP BY (dim, key)` over the parsed
-//! usage rows. sangdb's count face is a `(dim, key) → B/U accumulator`
+//! usage rows. iotadb's count face is a `(dim, key) → B/U accumulator`
 //! (`fold_count` + `read_count` + `merge_counts`). Same semantic — one
 //! scalar per `(dim, key)`, order-free merge (commutative fold) — no
 //! SQL, no Bun:sqlite, no second DB file.
@@ -30,7 +30,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sangdb::Lorelake;
+use iotadb::Lorelake;
 
 use crate::session_log::UsageRecord;
 
@@ -45,7 +45,7 @@ pub mod dims {
     pub const HOUR_PROVIDER: &str = "hour_provider";
 }
 
-/// The usage rollup store — one sangdb `Lorelake`, 6 count dims.
+/// The usage rollup store — one iotadb `Lorelake`, 6 count dims.
 pub struct UsageRollup {
     store: Lorelake,
     dir: PathBuf,
@@ -55,11 +55,11 @@ impl UsageRollup {
     /// Open (or create) a usage rollup store rooted at `dir`.
     pub fn open(dir: &Path) -> Result<Self, String> {
         let rollup_dir = dir.join("usage");
-        std::fs::create_dir_all(&rollup_dir).map_err(|e| format!("sangdb usage mkdirs: {e}"))?;
-        let store = match sangdb::load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &rollup_dir) {
+        std::fs::create_dir_all(&rollup_dir).map_err(|e| format!("iotadb usage mkdirs: {e}"))?;
+        let store = match iotadb::load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &rollup_dir) {
             Ok(Some(s)) => s,
             Ok(None) => Lorelake::with_ontology_defaults(),
-            Err(e) => return Err(format!("sangdb load_from_dir: {e}")),
+            Err(e) => return Err(format!("iotadb load_from_dir: {e}")),
         };
         Ok(UsageRollup {
             store,
@@ -68,7 +68,7 @@ impl UsageRollup {
     }
 
     /// Fold one `UsageRecord` into all 6 dims. Each is one `fold_count`
-    /// on sangdb's count face — a B/U accumulator keyed by `(dim, key)`.
+    /// on iotadb's count face — a B/U accumulator keyed by `(dim, key)`.
     pub fn record(&mut self, r: &UsageRecord) {
         let hour = r.timestamp / 3600;
         // Per-model input/output tokens.
@@ -117,9 +117,9 @@ impl UsageRollup {
         &self.dir
     }
 
-    /// Seal to disk (sangdb's own layout).
+    /// Seal to disk (iotadb's own layout).
     pub fn seal(&self) -> Result<(), String> {
-        sangdb::seal_to_dir(&self.store, &self.dir).map_err(|e| format!("sangdb seal: {e}"))?;
+        iotadb::seal_to_dir(&self.store, &self.dir).map_err(|e| format!("iotadb seal: {e}"))?;
         Ok(())
     }
 }

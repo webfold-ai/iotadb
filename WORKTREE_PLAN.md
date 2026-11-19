@@ -8,19 +8,19 @@
 
 ### On-disk format (new)
 - File path is the user-supplied `.kvlog` (extension kept so existing callers / tests don't break).
-- The file is now a **sangdb-log framed log**. Each frame's payload is a single raw `.kvlog` line WITHOUT the trailing newline — the framing handles byte separation.
+- The file is now a **iotadb-log framed log**. Each frame's payload is a single raw `.kvlog` line WITHOUT the trailing newline — the framing handles byte separation.
   - For events: `S\t{wf}:{eid}\t{tag|ref|timer}` (no `\n`)
   - For adjacency: `S\t@edge:{parent}\t{child}` (no `\n`)
-- Per the Lean-spec byte format (`SangDb.lean §3`), the wire for a kvlog record stays `S<TAB>key<TAB>value` (or `D<TAB>key`); the only thing that changes is that bytes are framed with `[len:u32 BE][crc32:u32 BE]` headers. An external reader that wants the raw lines uses `DurableStore::export_kvlog_lines(out_path)`.
+- Per the Lean-spec byte format (`Iotadb.lean §3`), the wire for a kvlog record stays `S<TAB>key<TAB>value` (or `D<TAB>key`); the only thing that changes is that bytes are framed with `[len:u32 BE][crc32:u32 BE]` headers. An external reader that wants the raw lines uses `DurableStore::export_kvlog_lines(out_path)`.
 
 ### Open path
 1. **Detect format**: read first 8 bytes.
-   - If they decode as a valid sangdb-log frame (`decode_at` returns `Ok`) → **new format**, replay via `Log::read_from(0)`.
+   - If they decode as a valid iotadb-log frame (`decode_at` returns `Ok`) → **new format**, replay via `Log::read_from(0)`.
    - Else → **legacy format**, parse with `compat::KvlogReader`.
 2. **Migration**: when legacy is detected, rewrite the file in new format atomically:
    - Build new file at `<path>.migrate.tmp`
    - Replay the legacy content into in-memory maps (same parse rules as the old store)
-   - Write each line into the new file as a sangdb-log record (payload = line bytes)
+   - Write each line into the new file as a iotadb-log record (payload = line bytes)
    - fsync + rename old→old.bak + rename tmp→path + fsync parent dir
    - Reopen in new format and resume.
 
@@ -54,5 +54,5 @@
 
 ## Bench
 - Three sizes (1k / 10k / 100k) for open() and append(). 3 runs each, mean + spread.
-- Baseline = current kvlog path. New = sangdb-log-backed path.
+- Baseline = current kvlog path. New = iotadb-log-backed path.
 

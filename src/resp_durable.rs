@@ -1,7 +1,7 @@
 //! The RESP face's write-ahead journal: what makes the RESP server survive a restart.
 //!
 //! Every acknowledged mutation of a key on any of the four faces (strings, lists, sorted sets, hashes) is appended
-//! to a `sangdb-log` file (CRC-framed, fsync before the reply, a torn tail is dropped on open) while the command
+//! to a `iotadb-log` file (CRC-framed, fsync before the reply, a torn tail is dropped on open) while the command
 //! still holds the table locks, so the journal's order is the mutation order. Opening a journal replays it into the
 //! tables. Expiry is stored as an absolute wall-clock time (`Instant` cannot be persisted), so a key that expired
 //! while the server was down is gone after the restart, not resurrected.
@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sangdb_log::{FileWriter, FsyncPolicy, Log};
+use iotadb_log::{FileWriter, FsyncPolicy, Log};
 
 const PUT: u8 = 1;
 const DEL: u8 = 2;
@@ -88,7 +88,7 @@ pub(crate) fn err(e: impl std::fmt::Debug) -> io::Error {
 
 /// Refuse a journal whose damage is not a torn tail, before `Log::open` gets to it.
 ///
-/// `sangdb_log::Log::open` reads the first invalid frame as the torn end of the last write and TRUNCATES the file there.
+/// `iotadb_log::Log::open` reads the first invalid frame as the torn end of the last write and TRUNCATES the file there.
 /// That is right when a crash cut the final write short, and it silently and permanently destroys every later record when
 /// the damage is in the middle (one flipped byte early in the file and the store opens with only what preceded it). A torn
 /// write can only be at the very end, so a frame that fails its CRC, or has an impossible length, with more bytes after it
@@ -102,10 +102,10 @@ pub(crate) fn refuse_midfile_damage(path: &Path) -> io::Result<()> {
     };
     let total = f.metadata()?.len();
     let mut pos = 0u64;
-    let mut header = [0u8; sangdb_log::HEADER_LEN];
+    let mut header = [0u8; iotadb_log::HEADER_LEN];
     while pos < total {
         let remaining = total - pos;
-        if remaining < sangdb_log::HEADER_LEN as u64 {
+        if remaining < iotadb_log::HEADER_LEN as u64 {
             return Ok(()); // a header cut short: torn tail
         }
         f.seek(SeekFrom::Start(pos))?;
@@ -119,16 +119,16 @@ pub(crate) fn refuse_midfile_damage(path: &Path) -> io::Result<()> {
             f.read_exact(&mut rest)?;
             return if remaining <= (1 << 20) && rest.iter().all(|b| *b == 0) { Ok(()) } else { Err(bad("zero length")) };
         }
-        if len > sangdb_log::MAX_LEN {
+        if len > iotadb_log::MAX_LEN {
             return Err(bad("impossible length"));
         }
-        let need = sangdb_log::HEADER_LEN as u64 + u64::from(len);
+        let need = iotadb_log::HEADER_LEN as u64 + u64::from(len);
         if need > remaining {
             return Ok(()); // the final frame is cut short: torn tail
         }
         let mut payload = vec![0u8; len as usize];
         f.read_exact(&mut payload)?;
-        if sangdb_log::crc32::crc32(&payload) != crc {
+        if iotadb_log::crc32::crc32(&payload) != crc {
             return if need == remaining { Ok(()) } else { Err(bad("crc mismatch")) };
         }
         pos += need;

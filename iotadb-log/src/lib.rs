@@ -1,10 +1,10 @@
-//! `sangdb-log` — an append-only segmented durable log with CRC32 framing and
+//! `iotadb-log` — an append-only segmented durable log with CRC32 framing and
 //! configurable fsync policy. std-only, Aeneas-extractable.
 //!
 //! ## What this crate is
 //!
 //! A standalone typed-crash-resistant replacement for the `kvlog` pattern that
-//! `sangdb`'s `workflow::store` and kleis `kvlog.rs` currently use, addressing
+//! `iotadb`'s `workflow::store` and kleis `kvlog.rs` currently use, addressing
 //! five gaps the brief verifies:
 //!
 //! | gap | this crate |

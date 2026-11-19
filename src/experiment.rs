@@ -1,5 +1,5 @@
-//! `sangdb::experiment` — the **experiment-run store**: the fold-shaped answer to MLflow / ClearML /
-//! W&B / Aim / ZenML / ModelDB / ORMB. The ML-ops face on top of `sangdb::Lorelake`'s DVC/Oxen-style
+//! `iotadb::experiment` — the **experiment-run store**: the fold-shaped answer to MLflow / ClearML /
+//! W&B / Aim / ZenML / ModelDB / ORMB. The ML-ops face on top of `iotadb::Lorelake`'s DVC/Oxen-style
 //! dataset & model versioning (the source-control half); this is the run/metric/lineage half GitLab-
 //! style tooling adds on top of that. Extracted from bedrock's (never-wired-in) `experiment.rs`
 //! (2026-09-21) — bedrock already has a real, separate `lorelake_dataset.rs` that talks to a lorelake
@@ -110,7 +110,7 @@ pub struct ArtifactRef {
 // ─── The store ───────────────────────────────────────────────────────────────
 
 /// The experiment-run store: one `wirefold::Table`-backed struct per face (runs, metrics,
-/// artifacts, lineage). Wrap in `sangdb::Versioned<Self>` for snapshot-isolated concurrent access;
+/// artifacts, lineage). Wrap in `iotadb::Versioned<Self>` for snapshot-isolated concurrent access;
 /// persist the metric series through `lorelake::persist`'s layout.
 #[derive(Clone, Debug, Default)]
 pub struct ExperimentStore {

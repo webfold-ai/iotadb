@@ -9,7 +9,7 @@
 //! - [`AgentUsageSink`] — the trait memoryfold exposes to consumers
 //!   (`conduit::federation`, `webfold-mcp-sdk`, etc.).
 //! - [`LorelakeAuditSink`] — the production sink, backed by
-//!   sangdb's Lorelake (one count + one note coordinate per row).
+//!   iotadb's Lorelake (one count + one note coordinate per row).
 //! - [`InMemoryAuditSink`] — testing sink (clone-and-inspect).
 //! - [`ClickHouseSink`] — feature `clickhouse`, behind a flag.
 //!

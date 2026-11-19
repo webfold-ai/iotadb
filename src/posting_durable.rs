@@ -2,9 +2,9 @@
 //!
 //! The posting face (`http.rs` `/:table/posting/ingest`, `/:table/search`, `/:table/bm25`) used to keep each table's
 //! corpus in process memory, so a restart lost every document. This is the same fix the RESP face got, on the same
-//! machinery: every acknowledged mutation is appended to a `sangdb-log` file (CRC-framed, fsync before the reply, a torn
+//! machinery: every acknowledged mutation is appended to a `iotadb-log` file (CRC-framed, fsync before the reply, a torn
 //! tail is dropped on open, a damaged record is an error) and opening the store replays it. No second journal format,
-//! no second engine: the framing is `sangdb-log`, the byte helpers are `resp_durable`'s, and the ranking is
+//! no second engine: the framing is `iotadb-log`, the byte helpers are `resp_durable`'s, and the ranking is
 //! `lex_bm25` (`Bm25Index` over `LXS3` segment bytes).
 //!
 //! ## What a record is
@@ -31,7 +31,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sangdb_log::{FileWriter, FsyncPolicy, Log};
+use iotadb_log::{FileWriter, FsyncPolicy, Log};
 
 use crate::lex_bm25::{lex_bm25_tokenize, Bm25Error, Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
 use crate::resp_durable::{err, push_bytes, refuse_midfile_damage, take, take_bytes, take_u32};
@@ -171,7 +171,7 @@ impl Default for PostingStore {
 }
 
 impl PostingStore {
-    /// A RAM-only store: its contents are lost on exit. Tests and `SANGDB_EPHEMERAL=1` only.
+    /// A RAM-only store: its contents are lost on exit. Tests and `IOTADB_EPHEMERAL=1` only.
     #[must_use]
     pub fn ephemeral() -> Self {
         Self { tables: BTreeMap::new(), journal: None }

@@ -1,7 +1,7 @@
-//! bedrock::sangdb — the runtime engine under sangorm: the 18-lifted data plane as **five faces
+//! bedrock::iotadb — the runtime engine under sangorm: the 18-lifted data plane as **five faces
 //! of one hashtrinity `Table`**, all `.seed`. This is the ENGINE; sangorm is the ORM API on top.
-//! (2026-07-10: merged in from the standalone `sangdb` crate, per Lucas's directive to consolidate
-//! webtrainer/lorelake/sangdb/iroh/sangorm into `bedrock` as one dependency.)
+//! (2026-07-10: merged in from the standalone `iotadb` crate, per Lucas's directive to consolidate
+//! webtrainer/lorelake/iotadb/iroh/sangorm into `bedrock` as one dependency.)
 //!
 //! ## The collapse (sanguine-datastores `INDEX.md`, MEASURED)
 //!
@@ -21,7 +21,7 @@
 //! Built on `hashtrinity` (the `Table` — every face is a read of it) and this crate's own
 //! service/cluster/daemon layer, where the wires and clustering mount.
 //!
-//! Each face is a proven Lean primitive (Song `Table`/`Web`/`Tabular`, `proof/Runtime/SangDb`); this
+//! Each face is a proven Lean primitive (Song `Table`/`Web`/`Tabular`, `proof/Runtime/Iotadb`); this
 //! crate is the faithful runtime that composes them — never a sixth engine.
 
 use wirefold::codec;
@@ -37,7 +37,7 @@ use tokio::sync::Mutex;
 /// same name so nothing under `src/` needed touching for this.
 pub use async_trait::async_trait;
 
-/// This crate's error type. Extracted alongside sangdb from bedrock, where usage was almost
+/// This crate's error type. Extracted alongside iotadb from bedrock, where usage was almost
 /// entirely `?`-propagation of an underlying error plus one explicit `Error::Parse` construction
 /// site — so that's what's vendored here, not bedrock's full error enum.
 #[derive(Debug)]
@@ -142,12 +142,12 @@ pub mod shuffle;
 pub mod lsh;
 pub mod vector;
 pub mod matryoshka; // Matryoshka Representation Learning — variable-dim embeddings on the vector face
-pub mod mrl; // MRL truncation + quantised coarse store; `examples/mrl_bench.rs` already imports `sangdb::mrl`, but nothing declared it
+pub mod mrl; // MRL truncation + quantised coarse store; `examples/mrl_bench.rs` already imports `iotadb::mrl`, but nothing declared it
 pub mod partition;
 pub mod resp;
 pub mod raw_sync;
 
-// The wire/server modules below came from sangdb-core (one repo, one copy of each file): `http_stack` is the single
+// The wire/server modules below came from iotadb-core (one repo, one copy of each file): `http_stack` is the single
 // HTTP/ring-hash import surface (servelet + transport), `masq` the tracing/bytes shim, `meili`/`s3`/`crud`/`http` the
 // HTTP faces over the engine, `geo_embed` the geo index, `resp`/`resp_durable` the RESP2 row server + its journal.
 pub mod masq;
@@ -159,7 +159,7 @@ pub mod resp_durable;
 pub mod posting_durable;
 pub mod event_log;
 
-/// Landing a Prisma/Neon/Upstash/Vercel SaaS app on sangdb: the shared 95% of that migration
+/// Landing a Prisma/Neon/Upstash/Vercel SaaS app on iotadb: the shared 95% of that migration
 /// (field-name reconciliation, scalar coercion, per-table parity accounting), so a new app
 /// supplies only its table→struct mapping.
 pub mod prisma;
@@ -178,11 +178,11 @@ pub mod otlp;
 /// used by the ThingsBoard/SCADA edge for gateway publish + edge-broker subscribe.
 pub mod mqtt;
 
-/// `crud` — `sangdb_crud_for_collection!` macro + the per-collection HTTP handler generator
+/// `crud` — `iotadb_crud_for_collection!` macro + the per-collection HTTP handler generator
 /// over a `SharedSqlDb`.
 pub mod crud;
 
-/// Durable workflow matching and replay, owned by the SangDB workflow
+/// Durable workflow matching and replay, owned by the IotaDB workflow
 /// workflow feature. The event log is persisted through this module's KV face.
 pub mod workflow;
 
@@ -1079,7 +1079,7 @@ impl<Id: Clone> KdTree<Id> {
 // ── edge · predicate boundary : the authz face (rel-graph reachability) ───────────────────────────
 
 /// Predicate boundary — is `object` reachable from `subject` over the relation edges (ACL / graph
-/// reachability, `x = B/U` as the boolean boundary). Seam: proven as `proof/Runtime/SangDb.lean`   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+/// reachability, `x = B/U` as the boolean boundary). Seam: proven as `proof/Runtime/Iotadb.lean`   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 /// (`relWrite`/`relDelete`) and surfaced today via `bedrock::Relationships`; the transitive walk
 /// here is the base case over the edge table.
 pub fn reachable(edges: &[(u64, u64)], subject: u64, object: u64) -> bool {
@@ -1274,24 +1274,24 @@ mod versioned_tests {
 
 // ── serve · cluster : the wires + clustering mount on bedrock (service/cluster/daemon) ────────────
 //
-// (2026-07-10: this module WAS the standalone `sangdb` crate, depending on `bedrock` for its wire.
-// Consolidated in-crate per Lucas's directive -- "sangdb keeps the faces, bedrock keeps the wire"
+// (2026-07-10: this module WAS the standalone `iotadb` crate, depending on `bedrock` for its wire.
+// Consolidated in-crate per Lucas's directive -- "iotadb keeps the faces, bedrock keeps the wire"
 // is now literally one crate, not a path dependency between two.)
 
 /// The real wire: `crate::http_stack::Router` over the column/fold, posting, vector and stream faces (merged in from
-/// sangdb-core, where it lived with the servelet HTTP stack). Owns `json_escape`, the one copy in the crate.
+/// iotadb-core, where it lived with the servelet HTTP stack). Owns `json_escape`, the one copy in the crate.
 pub mod http;
-/// The dual-mode client (`SangDbClient` trait + `EmbeddedSangDb`) — lifted from
-/// syndesi's `src/sangdb.rs` (2026-08-05) so every fold consumer shares one
+/// The dual-mode client (`IotadbClient` trait + `EmbeddedIotadb`) — lifted from
+/// syndesi's `src/iotadb.rs` (2026-08-05) so every fold consumer shares one
 /// client: check/write/delete rel tuples (Zanzibar-compatible), KV, session
 /// ledger appends, group ACL helpers. The `sang` binary is the embedded mode;
 /// the trait is the seam for remote/pg-wire modes.
 pub mod client;
 
-// ── SQL — the query LIFTED, folded, no CFG (`SangDb.lean`'s SQL section, rung 2, ported not
+// ── SQL — the query LIFTED, folded, no CFG (`Iotadb.lean`'s SQL section, rung 2, ported not
 // re-derived — verified live this session via a real `lake build sang`: `sang db pg`/`sang db
 // serve` really speak Postgres/RESP wire). This is rung 3, native, not a subprocess shim to the
-// Lean binary (`client::EmbeddedSangDb` shells out for the rel/graph face today; SQL does not).
+// Lean binary (`client::EmbeddedIotadb` shells out for the rel/graph face today; SQL does not).
 // Rides the SAME `fold_group` the `column` face already proves (51-517x vs DuckDB) — a lexer +
 // planner that TRANSLATES SQL text into calls against it, not a second storage engine.
 //
@@ -1301,15 +1301,15 @@ pub mod client;
 // PG wire protocol: ported — see `resp::pg_serve`/`pg_connection` (`Sang.lean`'s `Wire.pgServe`/
 // `pgLoop`), real socket-level tests in `resp::tests`.
 //
-// DDL/DML: ported — see `sql_exec` below. `SangDb.lean` itself has no CREATE/INSERT/UPDATE/DELETE
+// DDL/DML: ported — see `sql_exec` below. `Iotadb.lean` itself has no CREATE/INSERT/UPDATE/DELETE
 // text grammar (rows arrive via `insertRow`, a native call, same as `SqlTable::insert` here); this
 // is new surface, not a port, because `tas-data-sql-local` (tasmanian-cloud's managed-SQLite
 // product) needs one, and `SqlTable`/`SharedSqlDb` already have everything DDL/DML needs to stand
 // on (`Table::insert_with`/`remove`, the same `SqlWhere`/`SqlOp` predicate this file already has).
 // Not yet ported (disclosed): ORDER BY, joins, the incremental materialized view
-// (`SangDb.lean §mvDefine`), multi-row `INSERT ... VALUES (...), (...), ...`.
+// (`Iotadb.lean §mvDefine`), multi-row `INSERT ... VALUES (...), (...), ...`.
 
-/// One stored value — a column is `Num` or `Str` for its whole extent, matching `SangDb.lean`'s
+/// One stored value — a column is `Num` or `Str` for its whole extent, matching `Iotadb.lean`'s
 /// `Kind`. Unlike the Lean reference (which dictionary-encodes strings into `u64` because its
 /// on-disk column format is fixed-width `u64`), Rust's `Table` has no such constraint, so a `Str`
 /// carries its real text directly — no dictionary indirection to port.
@@ -1361,7 +1361,7 @@ impl PartialOrd for SqlValue {
 }
 
 /// A stored table: named columns (order-preserving) and rows, keyed by an insertion-order row id.
-/// `Table<u64, Vec<SqlValue>>` — `u64` is the row id, matching `SangDb.lean`'s `getU64`-indexed
+/// `Table<u64, Vec<SqlValue>>` — `u64` is the row id, matching `Iotadb.lean`'s `getU64`-indexed
 /// column extent; the row itself is a real Rust `Vec`, not a second column-file per field.
 /// `Clone` is real, whole-table copying (not a snapshot handle) — `tas-data-sql-local`'s
 /// transactional `batch()` uses it to snapshot a whole [`SharedSqlDb`] registry before running a
@@ -1382,7 +1382,7 @@ impl SqlTable {
         }
     }
 
-    /// Append a row — the STORE face (`SangDb.lean::insertRow`'s column-append, without the
+    /// Append a row — the STORE face (`Iotadb.lean::insertRow`'s column-append, without the
     /// materialized-view O(Δ) maintenance yet — see this section's "not yet ported" list).
     pub fn insert(&mut self, values: Vec<SqlValue>) {
         let id = self.next_id;
@@ -1395,7 +1395,7 @@ impl SqlTable {
     }
 }
 
-/// The predicate (SELECT / NB face) — `SangDb.lean::Op`.
+/// The predicate (SELECT / NB face) — `Iotadb.lean::Op`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlOp {
     Eq,
@@ -1419,7 +1419,7 @@ impl SqlOp {
         }
     }
 
-    /// The predicate — `SangDb.lean::Op.test`.
+    /// The predicate — `Iotadb.lean::Op.test`.
     fn test(self, a: &SqlValue, b: &SqlValue) -> bool {
         match self {
             SqlOp::Eq => a == b,
@@ -1432,7 +1432,7 @@ impl SqlOp {
     }
 }
 
-/// Mirrors `SangDb`'s `Where` (line 249-252).
+/// Mirrors `Iotadb`'s `Where` (line 249-252).
 ///
 /// `PartialEq`/`Eq` come from sangorm's port of the same Lean type, which was a byte-identical
 /// second definition of this struct. One type survived the merge; both test suites did.
@@ -1443,7 +1443,7 @@ pub struct SqlWhere {
     pub lit: String,
 }
 
-/// Mirrors `SangDb`'s `Query` (line 254-259).
+/// Mirrors `Iotadb`'s `Query` (line 254-259).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct SqlQuery {
     pub agg: String,
@@ -1459,7 +1459,7 @@ fn sql_is_agg(t: &str) -> bool {
 
 /// Tokenize a SQL string: quoted literals (`'…'`), whitespace-separated words, `,`/`(`/`)` as
 /// their own tokens, and multi-char comparison operators (`<=`, `>=`, `<>`, `!=`, `==`). A direct
-/// port of `SangDb.lean`'s `lexGo`/`flushTok`/`readQuote` — same three cases, same order.
+/// port of `Iotadb.lean`'s `lexGo`/`flushTok`/`readQuote` — same three cases, same order.
 pub fn sql_lex(s: &str) -> Vec<String> {
     let mut toks = Vec::new();
     let mut cur = String::new();
@@ -1538,7 +1538,7 @@ fn parse_where_conditions(where_toks: &[String]) -> Vec<SqlWhere> {
 }
 
 /// The PLAN — a fold over the token stream by SQL keyword, no CFG (no grammar, no generated
-/// parser) — a direct port of `SangDb.lean::planOfTokens`. Returns `(table, SqlQuery)`.
+/// parser) — a direct port of `Iotadb.lean::planOfTokens`. Returns `(table, SqlQuery)`.
 pub fn sql_plan_of_tokens(toks: &[String]) -> Option<(String, SqlQuery)> {
     let mut clause = "select";
     let mut sel: Vec<String> = Vec::new();
@@ -1656,7 +1656,7 @@ pub fn sql_query_rows(table: &SqlTable, q: &SqlQuery) -> (Vec<String>, Vec<Vec<S
 }
 
 /// Lift SQL text through the lexer and planner, run it, return `(columns, rows)` — `None` if it
-/// does not parse (`SangDb.lean::runSqlRows`). The one entry point the PG-wire face calls for a
+/// does not parse (`Iotadb.lean::runSqlRows`). The one entry point the PG-wire face calls for a
 /// `Query` ('Q') message, once that face lands.
 pub fn sql_run(table: &SqlTable, sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     let toks = sql_lex(sql);
@@ -3021,10 +3021,10 @@ mod column_fold_tests {
 
 // ══════════════ lorelake/mod.rs, merged in — one item, not two ══════════════
 
-// bedrock::lorelake — DVC/Oxen-style dataset & model versioning, backed by `crate::sangdb` (the
+// bedrock::lorelake — DVC/Oxen-style dataset & model versioning, backed by `crate::iotadb` (the
 // row/KV face of `wirefold::Table`) and `hashtrinity-crypto`'s real BLAKE3 for
 // content-addressed, deduplicated chunk storage. (2026-07-10: merged in from the standalone
-// `lorelake` crate, per Lucas's directive to consolidate webtrainer/lorelake/sangdb/iroh/sangorm
+// `lorelake` crate, per Lucas's directive to consolidate webtrainer/lorelake/iotadb/iroh/sangorm
 // into `bedrock` as one dependency.)
 //
 // Every mechanism here is grounded in an existing proof rather than invented:
@@ -3045,10 +3045,10 @@ mod column_fold_tests {
 //   `excision_exact`: a peer's state depends only on its own projection, and excising a bad
 //   replica's chunks is bit-exact restitution to the honest total, not a heuristic reconciliation.
 //
-// Persistence today is whatever `crate::sangdb`'s own `Store` gives — an in-memory `Table`,
+// Persistence today is whatever `crate::iotadb`'s own `Store` gives — an in-memory `Table`,
 // durable via `crate::seal`/`open_seed`'s whole-directory `.seed` snapshot (shelling to
 // `sang clone`/`unclone`). This module adds no NEW disk format; it adds the content-addressed
-// chunking + version/diff layer sangdb doesn't have, on top of the persistence sangdb already
+// chunking + version/diff layer iotadb doesn't have, on top of the persistence iotadb already
 // does.
 
 use crate::partition::{Op, PartitionStats};
@@ -3123,11 +3123,11 @@ pub fn chunk(data: &[u8], min_size: usize, avg_size: usize, max_size: usize) -> 
 
 // ── content-addressed chunk store ───────────────────────────────────────────────────────────────
 
-/// A content-addressed, deduplicated chunk store — `sangdb::Store` (a `wirefold::Table`) keyed
+/// A content-addressed, deduplicated chunk store — `iotadb::Store` (a `wirefold::Table`) keyed
 /// by each chunk's hex BLAKE3 digest.
 ///
 /// `Clone` (like [`Lorelake`]'s own derive below) is what makes the wire layer's
-/// pointer-swap-as-transaction reads possible (`bedrock::sangdb::Versioned`): a reader pins a
+/// pointer-swap-as-transaction reads possible (`bedrock::iotadb::Versioned`): a reader pins a
 /// private snapshot by cloning the whole store once, cheaply relative to re-scanning it under a
 /// lock for the duration of a request — content-addressing means every clone still shares no
 /// mutable state with the original, so a concurrent writer can never observe or corrupt a
@@ -3258,7 +3258,7 @@ impl ChunkStore {
 // segment offsets — under the rule "no `.wal`, `.lock`, `.shm`, or sidecar files. Ever." lorelake
 // already had the data half of that shape (content-defined chunks, content-addressed, deduped);
 // what it did not have was the TOC, so a room's lexical/vector/time indexes lived *beside* the
-// commit as sidecars. `proof/Runtime/SangDb.lean` §2 names the same gap on its own side ("Small     CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+// commit as sidecars. `proof/Runtime/Iotadb.lean` §2 names the same gap on its own side ("Small     CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 // catalog metadata (`schema.tsv`, a `<col>.dict` per text column) still lives as plain side
 // files"). With a TOC, a room/table ships as one addressed blob and `Version` is its footer.
 //
@@ -3318,7 +3318,7 @@ impl IndexKind {
 /// map that lets a query rule it out before reading it.
 ///
 /// `zone` is [`partition::PartitionStats`] verbatim — the Snowflake-style min/max this crate already
-/// prunes columns with ([`partition::PartitionStats::can_match`], `proof/Runtime/SangDb.lean`'s      CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+/// prunes columns with ([`partition::PartitionStats::can_match`], `proof/Runtime/Iotadb.lean`'s      CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 /// `canPrunePartition`) — **not** a second pruning mechanism. For a [`IndexKind::Time`] segment
 /// `min`/`max` are the oldest/newest timestamp the segment covers and `rows` its item count; for
 /// `Lex`/`Vec` they are the segment's own document-id range, which is what makes a segment list
@@ -3547,7 +3547,7 @@ pub struct LogEntry {
 /// version), the three layers DVC/Oxen/git all split the same way.
 ///
 /// `Clone` is deliberate and load-bearing, not incidental: it is what lets
-/// `bedrock::sangdb::Versioned<Lorelake>` implement the pointer-swap-as-transaction read pattern
+/// `bedrock::iotadb::Versioned<Lorelake>` implement the pointer-swap-as-transaction read pattern
 /// entirely in terms of this struct's own existing methods — a writer clones the current
 /// snapshot, mutates the clone via `commit`/`commit_onto`/`delete_ref` exactly as before, then
 /// publishes it; a reader pins an `Arc` of a snapshot and reads through `resolve_ref`/`checkout`/
@@ -3566,7 +3566,7 @@ pub struct Lorelake {
     /// is a name → hash index, no payload duplication. One chunk face, one row face, one
     /// storage layer. Identical entities dedupe for free (the chunk store's `set`-merge).
     pub rows: Table<crate::ontology::RowKey, String>,
-    /// Ontology edge face: `(from, to)` → `Relationship`. The 5th of sangdb's five faces.
+    /// Ontology edge face: `(from, to)` → `Relationship`. The 5th of iotadb's five faces.
     pub edges: Table<(String, String), crate::ontology::Relationship>,
     /// Ontology posting face: token → record id.
     pub posting: Table<String, String>,
@@ -3804,7 +3804,7 @@ impl Lorelake {
     /// decided from the TOC's zone maps ALONE, before a single index byte is read or even looked
     /// up.
     ///
-    /// This is `proof/Runtime/SangDb.lean`'s `canPrunePartition` applied to a time RANGE instead     CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+    /// This is `proof/Runtime/Iotadb.lean`'s `canPrunePartition` applied to a time RANGE instead     CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
     /// of a single value, and it is the SAME predicate, not a second one:
     /// [`partition::PartitionStats::can_match`] called twice. `Ge from` refutes "every item in
     /// this segment is older than the window"; `Le to` refutes "every item is newer". A segment
@@ -4970,7 +4970,7 @@ mod lorelake_core_tests {
 // anywhere, only a codebook (found by the fold, `Song.BoostKernel.lloydFit`'s δS=0 fixed point)   CITATION-EXEMPT: `Song/BoostKernel` is on song's unmerged `clay/song-boost-tabular-integer-grid`
 // and an index per weight (the NB select, `cbAssign`/`assign`).
 //
-// This lives IN `bedrock::sangdb` rather than as its own crate: the compressed manifest is
+// This lives IN `bedrock::iotadb` rather than as its own crate: the compressed manifest is
 // exactly the kind of versioned artifact [`Lorelake`] already exists to store — a
 // checkpoint is just another blob to `commit`/`checkout`, content-addressed, not a reason for a
 // second storage crate (2026-07-10: a standalone `ckptfold` crate was built, folded into the
@@ -5494,7 +5494,7 @@ mod lorelake_checkpoint_tests {
 
 // ══════════════ lorelake/chunk_cache.rs, merged in — one item, not two ══════════════
 
-// bedrock::sangdb::chunk_cache — a local data-cache layer in front of `ChunkStore`'s
+// bedrock::iotadb::chunk_cache — a local data-cache layer in front of `ChunkStore`'s
 // content-addressed reads, placing each chunk on a cache shard by the SAME Ketama-style
 // consistent-hash ring `Proxy`'s `LoadBalance::Consistent` already uses to route HTTP requests
 // onto backend servers (`crate::consistent_ring_index`, extracted from `native_lib.rs`'s
@@ -5503,7 +5503,7 @@ mod lorelake_checkpoint_tests {
 // Routing a request to a server and routing a chunk to a cache shard are the same shape: place
 // a key on one of N local nodes, stable under repetition, spread across nodes.
 //
-// This is Snowflake's local-disk-cache idea, applied to lorelake/sangdb: a compute node caches
+// This is Snowflake's local-disk-cache idea, applied to lorelake/iotadb: a compute node caches
 // frequently-read chunks locally so a repeated read of the same content hits its own shard
 // instead of always falling through to the backing `ChunkStore`. `ChunkStore` itself (a single
 // `wirefold::Table`) has no node-affinity of its own — every read goes to the same map, no
@@ -8094,8 +8094,8 @@ mod lorelake_persist_tests {
 // The typed ORM face: `Model` trait + `Db<M>` async store over `wirefold::Table`.
 //
 // Migrated from the standalone `sangorm` crate on 2026-08-18 per Lucas's directive that
-// `sangorm`, `sangdb`, and `lorelake` are the same data plane over `wirefold::Table` (one
-// idea, one place). The canonical home is `bedrock::sangdb` — no `bedrock::sangdb::orm`
+// `sangorm`, `iotadb`, and `lorelake` are the same data plane over `wirefold::Table` (one
+// idea, one place). The canonical home is `bedrock::iotadb` — no `bedrock::iotadb::orm`
 // submodule, no standalone `sangorm` crate, no third name. The content below was the
 // standalone crate's `lib.rs` after the duplicate SQL types (which lived alongside this
 // module's already-canonical `SqlTable`/`SqlValue`/`sql_run`/`sql_exec` face) were stripped.
@@ -8122,7 +8122,7 @@ use std::any::{Any, TypeId};
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
 
 /// Real (not dictionary-index) ordering — a deliberate, stated divergence from
-/// `SangDb`'s on-disk encoding, not a silent one. On disk, a `str` column's stored value IS
+/// `Iotadb`'s on-disk encoding, not a silent one. On disk, a `str` column's stored value IS
 /// its dictionary index (an artifact of the disk format, load-bearing for storage compactness,
 /// never claimed as a semantic ordering), so `Op.test .lt/.gt/.le/.ge` and the no-`LIMIT` "sort by
 /// key" path both compare dictionary-insertion-order indices for text — `WHERE city < 'X'` does
@@ -8216,14 +8216,14 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
     }
 }
 
-// sangorm — a Toasty-shaped async ORM over sangdb, on the hashtrinity `Table`.
+// sangorm — a Toasty-shaped async ORM over iotadb, on the hashtrinity `Table`.
 ///
 /// ## The collapse: an ORM is the three faces of one `Table`
 ///
-/// sangdb is a columnar store with five faces, and the first three are the trinity — so an ORM over
+/// iotadb is a columnar store with five faces, and the first three are the trinity — so an ORM over
 /// it is not a SQL engine, it is the one `Table` read several ways:
 ///
-/// | ORM verb                            | sangdb face          | trinity | on the `Table`                        |
+/// | ORM verb                            | iotadb face          | trinity | on the `Table`                        |
 /// |--------------------------------------|----------------------|---------|----------------------------------------|
 /// | [`Db::get`] (by primary key)        | STORE / point lookup | **B**   | `Table::get` — O(1) coordinate read     |
 /// | [`Db::filter`] (`WHERE`)            | SELECT               | **NB**  | scan `Table::iter`, keep the matches   |
@@ -8233,11 +8233,11 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// | [`Db::delete`]                       | —                    | —       | `Table::remove` (the bijection face)   |
 ///
 /// **Where the Lean is.** Get/filter/group_sum/search below cite
-/// `proof/Runtime/SangDb.lean`   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+/// `proof/Runtime/Iotadb.lean`   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
 /// — added in `c6465731`, last touched in `f747948d`, and never on `main`. The port here is real
 /// and tested; the proof it ports is not on the trunk, so the module is named without a path.
 /// `nearest`/`k_nearest` cite a *different* file, now on the trunk, instead —
-/// `SangDb.lean` has no vector/embedding content at all (checked directly, not assumed from this
+/// `Iotadb.lean` has no vector/embedding content at all (checked directly, not assumed from this
 /// citation pattern's own past mistake — see `LshIndex`'s module doc); the real proof is
 /// `proof/Substrate/Algebra/Neural/{CosineRecall,LSHRecall}.lean` on `origin/main` (`a314479`,
 /// 2026-08-07 — `lucas/work-sanguine` fast-forwarded into `main`, checked directly).
@@ -8246,12 +8246,12 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// — so the numbers stand as a record and are not re-runnable from this tree.
 ///
 /// The primary key is its own coordinate (`Coord`), so `get` is a single probe — the "next face"
-/// sangdb named. `create` is `put`; `delete` is the tombstone `remove`. There is no per-model engine:
+/// iotadb named. `create` is `put`; `delete` is the tombstone `remove`. There is no per-model engine:
 /// a model is a row shape, a query is one of the faces, storage is one `Table` per type.
 ///
 /// **Posting/vector are native-target only** (`#[cfg(not(target_arch = "wasm32"))]`): they reuse
-/// `sangdb`'s real `PostingIndex`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
-/// second time in this crate, and `sangdb` pulls in `bedrock`/`tokio`/`std::process::Command` (its HTTP
+/// `iotadb`'s real `PostingIndex`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
+/// second time in this crate, and `iotadb` pulls in `bedrock`/`tokio`/`std::process::Command` (its HTTP
 /// face and `sang`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
 /// see `Cargo.toml`'s `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` comment. `Db<M>`
 /// has no wasm-bindgen surface of its own to begin with (same reasoning [`seal`]/[`open_seed`]
@@ -8280,22 +8280,22 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///
 /// ## Roadmap — more faces on the SAME `Db`, ported natively, never shelled out to
 ///
-/// **sangdb is a Rust client: all logic lives in Rust here, no `sang` subprocess.** An earlier
+/// **iotadb is a Rust client: all logic lives in Rust here, no `sang` subprocess.** An earlier
 /// version of this section (and this crate) called `sang db sql`/`sang db rel` as a subprocess —
-/// corrected: `sangdb`'s query/rel logic (`SangDb`'s `sqlLex`/`planOfTokens`/
+/// corrected: `iotadb`'s query/rel logic (`Iotadb`'s `sqlLex`/`planOfTokens`/
 /// `runQuery`, `relAddSubject`/`relRemoveSubject`/`reach`) is proven once in Lean and PORTED
 /// here logic-for-logic, the same move [`seal`]/[`open_seed`] already made for the `.seed` byte
 /// format — never invoked through a subprocess, which a WASM/browser target can't spawn anyway.
 ///
 /// - **rel / Zanzibar** — **landed**: [`RelGraph`] (`relate`/`unrelate`/`check`), a faithful port
-///   of `SangDb:relAddSubject`/`relRemoveSubject`/`reach` (the transitive-closure worklist,
+///   of `Iotadb:relAddSubject`/`relRemoveSubject`/`reach` (the transitive-closure worklist,
 ///   ported node-for-node, not approximated). Cross-validated against the real `sang` binary as
 ///   a test oracle (`rel_graph_matches_the_real_sang_binary_oracle`, `#[ignore]`d, needs
 ///   `SANG_BIN`): the same grant/check/revoke sequence run through both, asserted identical at
 ///   every step — the strongest available proof the port is faithful, not just self-consistent.
 /// - **SQL** — **landed**: [`sql_lex`]/[`sql_plan`] (SQL text → tokens → a `SqlQuery` plan; "no
 ///   grammar, the lexer is the lift" — THE FIRST MOVE, not a hand-rolled recursive-descent
-///   parser), faithfully ported from `SangDb:sqlLex`/`planOfTokens`, PLUS execution:
+///   parser), faithfully ported from `Iotadb:sqlLex`/`planOfTokens`, PLUS execution:
 ///   [`SqlColumns`] is the column-accessor extension to [`Model`] that was the real blocker
 ///   (`WHERE`/`GROUP BY` name columns by string; a generic `M: Model` had no field-by-name
 ///   lookup) — each `Model` writes `column(&self, name: &str) -> Option<SqlValue>` by hand
@@ -8309,13 +8309,13 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///   same grouped-sum query run through both `sang db sql --tsv` and `Db::sql`, asserted
 ///   identical. One deliberate, stated divergence from the on-disk engine: `str`-column
 ///   ordering (`<`/`>`/`<=`/`>=` and the no-`LIMIT` group sort) uses real lexicographic order
-///   here, not the on-disk dictionary-insertion-index quirk `SangDb`'s `Op.test`/
+///   here, not the on-disk dictionary-insertion-index quirk `Iotadb`'s `Op.test`/
 ///   `printGroup` compare against — see [`where_test`]'s doc for why.
 /// - **WASM** — **landed and verified in a real browser, not just compile-checked**: [`RelGraph`]
 ///   carries `#[cfg_attr(feature = "wasm", wasm_bindgen)]` directly (no wrapper needed —
 ///   its methods already take/return wasm-bindgen-compatible types); [`WasmTable`] is the SQL
 ///   surface — dynamic (schema-free) rows loaded from CSV text (the same ingestion shape
-///   `SangDb:96-116`'s `create` uses), running the exact SAME [`execute_query`] core
+///   `Iotadb:96-116`'s `create` uses), running the exact SAME [`execute_query`] core
 ///   [`Db::sql`] does (extracted once, shared — not a second engine). Verified at two levels:
 ///   `wasm-pack build --target nodejs` driven from an actual `node` script (nine checks —
 ///   `relate`/`check`/`unrelate` including transitive userset resolution through a group, and
@@ -8467,13 +8467,13 @@ impl Db {
         self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(_, v)| v.clone()).collect())
     }
 
-    /// **NB — the `WHERE` scan.** Keep the records the predicate accepts (sangdb's SELECT face).
+    /// **NB — the `WHERE` scan.** Keep the records the predicate accepts (iotadb's SELECT face).
     pub async fn filter<M: Model>(&self, pred: impl Fn(&M) -> bool) -> Vec<M> {
         self.tbl::<M>()
             .map_or_else(Vec::new, |t| t.iter().filter(|(_, v)| pred(v)).map(|(_, v)| v.clone()).collect())
     }
 
-    /// **B/U — `GROUP BY … SUM`.** The keyed fold `acc[group] += val` (sangdb's FOLD face), built on
+    /// **B/U — `GROUP BY … SUM`.** The keyed fold `acc[group] += val` (iotadb's FOLD face), built on
     /// the counter `Table` — order-free by construction. Returns `(group, sum)` pairs.
     pub async fn group_sum<M: Model, G: Coord + Eq + Clone + 'static>(
         &self,
@@ -8524,9 +8524,9 @@ impl Db {
 
 // ═══════════════════════════════════════════════════════════════════
 // posting (face 2) + vector (face 3) — native-target only, see the module doc's "Posting/vector
-// are native-target only" note and `Cargo.toml`'s target-gated `sangdb` dependency comment.
+// are native-target only" note and `Cargo.toml`'s target-gated `iotadb` dependency comment.
 // `Db::search`/`search_prefix`/`nearest`/`k_nearest` are the same shape as `filter`/`group_sum`
-// above (a closure picks the field off `M`, sangdb does the real work), reusing `sangdb`'s
+// above (a closure picks the field off `M`, iotadb does the real work), reusing `iotadb`'s
 // `PostingIndex`/`KdTree` directly rather than re-deriving the same trie/k-d-tree here.
 // ═══════════════════════════════════════════════════════════════════
 
@@ -8559,7 +8559,7 @@ impl Db {
         self.vector_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds LshIndex<M::Key>")
     }
 
-    /// **The posting/membership face (sangdb face 2).** Tokenizes every row's `text_of` text into a
+    /// **The posting/membership face (iotadb face 2).** Tokenizes every row's `text_of` text into a
     /// real inverted index + prefix trie (`crate::PostingIndex`) instead of scanning every row for
     /// every query — the index is built on first use and cached until the next `create`/`delete` on
     /// `M` invalidates it (see the module doc), so a repeated `search` against an unchanged table
@@ -8588,7 +8588,7 @@ impl Db {
         out
     }
 
-    /// **The vector/resonance-nearest face (sangdb face 3, ANN).** Builds (or reuses) a multi-table
+    /// **The vector/resonance-nearest face (iotadb face 3, ANN).** Builds (or reuses) a multi-table
     /// LSH index (`crate::lsh::LshIndex`, on the `LSHRecall`/`CosineRecall` primitives
     /// `modelfold::arch::speclane` proves) over `vec_of`'s embedding of every row, cached the same way
     /// [`search`](Self::search)'s posting index is — repeated `nearest`/`k_nearest` calls against an
@@ -8744,8 +8744,8 @@ pub fn orm_open_seed(seed: &Path, dir: &Path) -> io::Result<()> {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// rel/Zanzibar graph — a native port, not a shell-out. sangdb is a Rust client: every face
-// runs here, ported logic-for-logic from the proven Lean source (`SangDb`), never
+// rel/Zanzibar graph — a native port, not a shell-out. iotadb is a Rust client: every face
+// runs here, ported logic-for-logic from the proven Lean source (`Iotadb`), never
 // invoked through a `sang` subprocess. This is why the port cites exact line numbers below —
 // each one is a faithfulness claim, checked against the Lean source directly, not a paraphrase.
 // ═══════════════════════════════════════════════════════════════════
@@ -8784,7 +8784,7 @@ impl RelGraph {
         Self::default()
     }
 
-    /// The NB Set add — idempotent. Native port of `SangDb:relAddSubject` (via `relWrite`).
+    /// The NB Set add — idempotent. Native port of `Iotadb:relAddSubject` (via `relWrite`).
     ///
     /// The fold: `insert_at((ns, node), members ∪ {subject})`. One borrowed probe for the read, one
     /// for the write, and the owned `(String, String)` key is materialized only on the miss —
@@ -8800,7 +8800,7 @@ impl RelGraph {
     }
 
     /// The NB Set remove, `relate`'s dual — erases the key once empty. Native port of
-    /// `SangDb:relRemoveSubject` (via `relDelete`).
+    /// `Iotadb:relRemoveSubject` (via `relDelete`).
     pub fn unrelate(&mut self, ns: &str, object: &str, relation: &str, subject: &str) {
         let node = format!("{object}#{relation}");
         let Some(cur) = self.edges.get_at((ns, node.as_str())) else { return };
@@ -8813,7 +8813,7 @@ impl RelGraph {
         }
     }
 
-    /// The real transitive-closure membership check — a faithful port of `SangDb:351-357`'s
+    /// The real transitive-closure membership check — a faithful port of `Iotadb:351-357`'s
     /// `reach`, not an approximation: a FIFO worklist starting at `{object}#{relation}`
     /// (`pop_front`/`push_back` = Lean's `node :: rest` / `rest ++ new`, the same traversal
     /// order), each node's members checked directly for `subject`, unmatched members that look
@@ -8847,7 +8847,7 @@ impl RelGraph {
     /// 1.19× at 7, 2.12× at 65, 5.09× at 513.**
     pub fn check(&self, ns: &str, object: &str, relation: &str, subject: &str) -> bool {
         // A FIFO worklist, not a keyed fold. `pop_front`/`push_back` IS the ported traversal order
-        // of `SangDb:351-357`'s `node :: rest` / `rest ++ new`; `Table` has no ordering face
+        // of `Iotadb:351-357`'s `node :: rest` / `rest ++ new`; `Table` has no ordering face
         // to carry it, and the faithfulness claim in this doc comment is the point of the port.
         let start = format!("{object}#{relation}");
         let mut worklist = std::collections::VecDeque::from([start]); // LOOP-EXEMPT: FIFO order is the ported Lean traversal order; Table has no ordering face.
@@ -8917,9 +8917,9 @@ impl RelGraph {
 
     /// Serialize to plain text — one `key\tvalue` line per edge, `key` = `{ns}\u{1}{object}#
     /// {relation}` (this struct's own storage key, see [`rel_key`]), `value` the space-joined
-    /// subject list. Not the on-disk `.rel` KV format `SangDb` uses (that's per-namespace,
+    /// subject list. Not the on-disk `.rel` KV format `Iotadb` uses (that's per-namespace,
     /// one collection per `{ns}.rel`; this is the whole in-memory graph, all namespaces, one
-    /// blob) — the point isn't format compatibility with sangdb's disk layout, it's giving a
+    /// blob) — the point isn't format compatibility with iotadb's disk layout, it's giving a
     /// WASM/browser caller a plain string it can hand to ANY storage it likes (OPFS, IndexedDB,
     /// `localStorage`, a `fetch` upload) without this crate reaching into browser storage APIs
     /// itself — that choice belongs to the embedding application, not the library.
@@ -8949,7 +8949,7 @@ impl RelGraph {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// SQL — the α=char universal lift, native. A faithful port of `SangDb`'s `sqlLex`/
+// SQL — the α=char universal lift, native. A faithful port of `Iotadb`'s `sqlLex`/
 // `planOfTokens` (the lexer IS the lift, no grammar — THE FIRST MOVE, not a hand-rolled recursive
 // descent parser): SQL text → tokens → a `SqlQuery` plan. Execution against a typed `Db` needs a
 // column-accessor mechanism `Model` doesn't have yet (WHERE/GROUP BY name columns by string; a
@@ -8957,11 +8957,11 @@ impl RelGraph {
 // next step, not silently skipped: the lex+plan half is complete and tested; execution is open.
 // ═══════════════════════════════════════════════════════════════════
 
-/// Mirrors `SangDb`'s `Op` (`ofString?`/`opOfSql`, lines 237-241, 881-886).
+/// Mirrors `Iotadb`'s `Op` (`ofString?`/`opOfSql`, lines 237-241, 881-886).
 
-/// Native port of `SangDb:892-895`'s `readQuote` — consume a `'`-quoted literal, return
+/// Native port of `Iotadb:892-895`'s `readQuote` — consume a `'`-quoted literal, return
 
-/// Native port of `SangDb:922-963`'s `planOfTokens` — fold the token stream by SQL keyword
+/// Native port of `Iotadb:922-963`'s `planOfTokens` — fold the token stream by SQL keyword
 // ═══════════════════════════════════════════════════════════════════
 // SQL EXECUTION — the column-accessor extension `sql_lex`/`sql_plan` needed, wired up: run a
 // `SqlQuery` against a typed `Db`. The real blocker was that `WHERE`/`GROUP BY` name columns by
@@ -8975,17 +8975,17 @@ impl RelGraph {
 /// struct doesn't give for free — each `Model` writes this explicitly, one arm per SQL-visible
 /// field.
 pub trait SqlColumns: Model {
-    /// The column's value by name — `None` for an unknown column name, matching `SangDb`'s
+    /// The column's value by name — `None` for an unknown column name, matching `Iotadb`'s
     /// `colKind`'s "no such column" case (a query naming an unknown column is a real query error,
     /// surfaced as [`SqlExecError::NoSuchColumn`], never a panic).
     fn column(&self, name: &str) -> Option<SqlValue>;
 }
 
 /// Real (not dictionary-index) ordering — a deliberate, stated divergence from
-/// `SangDb`'s on-disk encoding, not a silent one. On disk, a `str` column's stored value IS
+/// `Iotadb`'s on-disk encoding, not a silent one. On disk, a `str` column's stored value IS
 /// its dictionary index (an artifact of the disk format, load-bearing for storage compactness,
 /// never claimed as a semantic ordering), so `Op.test .lt/.gt/.le/.ge` and the no-`LIMIT` "sort by
-/// key" path (`SangDb:401-402`) both compare dictionary-insertion-order indices for text —
+/// key" path (`Iotadb:401-402`) both compare dictionary-insertion-order indices for text —
 /// e.g. `WHERE city < 'X'` does NOT mean alphabetically-before-X on disk today. `Db` holds real
 /// typed values, not an encoded dictionary, so there is no reason to reproduce that artifact:
 /// numeric columns compare numerically, string columns compare lexicographically, both ways
@@ -8994,9 +8994,9 @@ pub trait SqlColumns: Model {
 /// a row iterator and a column-by-name accessor. Extracted so [`Db::sql`] (typed, `M: SqlColumns`,
 /// native/server-side) and [`WasmTable::sql`] (dynamic rows, wasm32-only, browser-facing) run the
 /// SAME logic instead of two copies — one idea, one place, only the row SHAPE differs. Returns
-/// `(columns, rows)`, matching `SangDb`'s `queryRows` shape exactly: no `GROUP BY` → one
+/// `(columns, rows)`, matching `Iotadb`'s `queryRows` shape exactly: no `GROUP BY` → one
 /// row, `[agg_value]`; `GROUP BY g` → one row per group, `[group_label, agg_value]`, sorted by
-/// aggregate value descending when `LIMIT` is present (`SangDb:400`'s "top N" path) or by
+/// aggregate value descending when `LIMIT` is present (`Iotadb:400`'s "top N" path) or by
 /// group value ascending otherwise (this crate's own natural-order choice — see [`where_test`]'s
 /// doc for why that's a deliberate improvement on the on-disk dictionary-index sort, not a port
 /// of it).
@@ -9130,7 +9130,7 @@ impl Db {
 // wasm-bindgen-compatible types). SQL needs one: `Db<M>` is generic over a typed `Model`, and
 // JS has no equivalent of Rust's static typing to instantiate it with — `WasmTable` holds
 // dynamic (schema-free) rows instead, loaded from CSV text (the same ingestion shape
-// `SangDb:96-116`'s `create` uses), and runs the SAME [`execute_query`] core `Db::sql`
+// `Iotadb:96-116`'s `create` uses), and runs the SAME [`execute_query`] core `Db::sql`
 // does — one executor, two row shapes.
 // ═══════════════════════════════════════════════════════════════════
 
@@ -9161,7 +9161,7 @@ pub struct WasmTable {
 #[wasm_bindgen]
 impl WasmTable {
     /// Load rows from CSV text — a header row of column names, then one data row per line.
-    /// Column kind inferred the same way `SangDb:96-116`'s `create` does: a column is `num`
+    /// Column kind inferred the same way `Iotadb:96-116`'s `create` does: a column is `num`
     /// iff every cell in it parses as an unsigned integer, else `str`.
     #[wasm_bindgen(constructor)]
     pub fn from_csv(csv: &str) -> WasmTable {
@@ -9535,8 +9535,8 @@ mod sangorm_tests {
 
     /// Cross-validated against the REAL `sang` binary as a test oracle, not mocked: the same
     /// grant/check/revoke sequence run through both the native `RelGraph` here and `sang db rel
-    /// {write,check,delete}` on a real, fresh sangdb directory, asserting IDENTICAL results at
-    /// every step — the strongest available proof this port is faithful to `SangDb`'s
+    /// {write,check,delete}` on a real, fresh iotadb directory, asserting IDENTICAL results at
+    /// every step — the strongest available proof this port is faithful to `Iotadb`'s
     /// `relAddSubject`/`relRemoveSubject`/`reach`, not just internally self-consistent. Ignored
     /// by default (needs a built `sang`); run with `SANG_BIN=/path/to/sang cargo test --
     /// --ignored`.
@@ -9644,9 +9644,9 @@ mod sangorm_tests {
     }
 
     #[test]
-    fn sql_plan_handles_sangdbs_own_documented_worked_example() {
-        // `SangDb`'s own usage string cites this exact shape
-        // (`sangdb sql <db> "SELECT col, SUM(v) FROM t WHERE c = 'x' GROUP BY col ORDER BY 2 DESC LIMIT n"`)
+    fn sql_plan_handles_iotadbs_own_documented_worked_example() {
+        // `Iotadb`'s own usage string cites this exact shape
+        // (`iotadb sql <db> "SELECT col, SUM(v) FROM t WHERE c = 'x' GROUP BY col ORDER BY 2 DESC LIMIT n"`)
         // — parsed here the same way, structurally.
         let toks = sql_lex("SELECT col, SUM(v) FROM t WHERE c = 'x' GROUP BY col ORDER BY 2 DESC LIMIT 5");
         let (table, q) = sql_plan_of_tokens(&toks).unwrap();
@@ -9769,7 +9769,7 @@ mod sangorm_tests {
 
     /// Cross-validated against the REAL `sang` binary as a test oracle, the same discipline
     /// `rel_graph_matches_the_real_sang_binary_oracle` already established for rel: the SAME rows
-    /// loaded into both a real sangdb table (via `sang db create` from a CSV) and this crate's own
+    /// loaded into both a real iotadb table (via `sang db create` from a CSV) and this crate's own
     /// `Db`, the SAME `SELECT` run through both `sang db sql --tsv` and `Db::sql`, asserting the
     /// grouped results agree (order-independent — this crate's own natural-order sort is a stated,
     /// deliberate divergence from the on-disk dictionary-index sort, not something to cross-check
@@ -10278,7 +10278,7 @@ pub mod catalogue {
             // workspace root; from any other cwd the catalogue silently vanished from the union.
             //
             // These paths are `../assets/`, inside this crate, and must stay that way. While
-            // sangdb lived at `bedrock/sangdb/` they were `../../assets/`, reaching up into
+            // iotadb lived at `bedrock/iotadb/` they were `../../assets/`, reaching up into
             // bedrock's root — which survived the extraction as a path that escapes the repo
             // entirely, so every consumer fetching this crate over git failed to compile with
             // "couldn't read .../src/../../assets/ontologies/UNIVERSAL_ONTOLOGY.json".

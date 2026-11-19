@@ -1,4 +1,4 @@
-//! `mrl_bench` — measure the MRL (Matryoshka) truncation on the `sangdb::vector` face.
+//! `mrl_bench` — measure the MRL (Matryoshka) truncation on the `iotadb::vector` face.
 //!
 //! Reads an optional JSONL corpus (one record per line, fields `{id, text, vector?}`),
 //! falls back to a synthetic Gaussian corpus when the path is absent. Builds an
@@ -29,8 +29,8 @@
 //! Output: a JSON report on stdout, one line per truncation. The harness downstream of
 //! the bench reads this line for the bake-off table.
 
-use sangdb::mrl::{MrlIndex, MrlProfile};
-use sangdb::vector::{Metric, ReadMode};
+use iotadb::mrl::{MrlIndex, MrlProfile};
+use iotadb::vector::{Metric, ReadMode};
 use std::time::Instant;
 
 /// CLI parsing — `std::env::args` only, no clap (the bench binary is intentionally
@@ -175,7 +175,7 @@ fn run() {
         }
         let profile = MrlProfile {
             prefix_dim,
-            bits: sangdb::vector::CodeBits::Four,
+            bits: iotadb::vector::CodeBits::Four,
             renormalize: args.renormalize,
             seed: 0xC0FFEE,
         };

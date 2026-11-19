@@ -1,20 +1,20 @@
 # `[workspace]` removed (was here for the standalone `cargo test` of just the
-# sangdb-log crate): the parent `sangdb` crate now depends on this one via a
+# iotadb-log crate): the parent `iotadb` crate now depends on this one via a
 # path dep, and a crate that declares its own `[workspace]` is not usable as a
-# path dep. The standalone test/build of sangdb-log now happens via the parent
-# workspace (`cargo test -p sangdb-log`). The `path = "src/lib.rs"` lib
-# declaration is kept so the lib name `sangdb_log` stays stable for the parent
-# crate's `use sangdb_log::…` imports.
+# path dep. The standalone test/build of iotadb-log now happens via the parent
+# workspace (`cargo test -p iotadb-log`). The `path = "src/lib.rs"` lib
+# declaration is kept so the lib name `iotadb_log` stays stable for the parent
+# crate's `use iotadb_log::…` imports.
 
 [package]
-name = "sangdb-log"
+name = "iotadb-log"
 version = "0.1.0"
 edition = "2021"
 description = "Append-only segmented durable log with CRC32 framing and configurable fsync policy. std-only, Aeneas-extractable."
 license = "Apache-2.0"
 
 [lib]
-name = "sangdb_log"
+name = "iotadb_log"
 path = "src/lib.rs"
 
 [dependencies]

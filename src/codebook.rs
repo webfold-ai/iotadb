@@ -1,21 +1,21 @@
 //! `Codebook`/`fit`/`assign` — the δS=0 Lloyd codebook fit (Song `Boost.lean`'s `lloydFit`/
-//! `cbAssign`), the piece of `modelfold::boost::quant` that `sangdb`'s checkpoint-compression face
-//! (`compress_tensor` below, in `sangdb/mod.rs`) actually calls.
+//! `cbAssign`), the piece of `modelfold::boost::quant` that `iotadb`'s checkpoint-compression face
+//! (`compress_tensor` below, in `iotadb/mod.rs`) actually calls.
 //!
-//! Ported verbatim from `modelfold::boost::quant` (2026-08-19) so `sangdb/mod.rs` — compiled
+//! Ported verbatim from `modelfold::boost::quant` (2026-08-19) so `iotadb/mod.rs` — compiled
 //! unconditionally under plain `native` — stops forcing a `native`-only bedrock consumer (e.g.
 //! `hosting-runtime`) to compile the rest of `modelfold` for these two free functions.
 //!
 //! **Deliberately partial**, unlike the `switchyard`/`guard` port: `modelfold::boost::quant` also
 //! has `quantize`, `QLeafStat`, `quantized_histogram`, and `dense_dequant` — the mixed-precision
 //! gradient-boosting histogram machinery `Codebook`/`fit`/`assign` were themselves written for
-//! (see that module's own doc comment). Those four are unused here (`sangdb` calls only `fit` and
+//! (see that module's own doc comment). Those four are unused here (`iotadb` calls only `fit` and
 //! `assign`, and reads only `Codebook.levels` — never `.codes`/`.scale`, never the boosting
 //! histogram at all) and were left behind in `modelfold`: porting them would mean also porting
 //! `wirefold::{Monoid, Regen, Table}` accumulation code and `crate::boost::LeafStat` for zero
-//! callers on this side. If `sangdb` ever needs the histogram path too, port it then, not now.
+//! callers on this side. If `iotadb` ever needs the histogram path too, port it then, not now.
 //!
-//! Not part of `sangdb`'s persisted format: `compress_tensor` (in `sangdb/mod.rs`) reads
+//! Not part of `iotadb`'s persisted format: `compress_tensor` (in `iotadb/mod.rs`) reads
 //! `cb.levels` out of the `Codebook` this `fit` returns and copies it into bedrock's own
 //! `CompressedTensor { shape, levels, indices }`, which has its own hand-rolled
 //! length-prefixed `serialize`/checkout format — the `Codebook` struct itself is never

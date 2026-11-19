@@ -78,7 +78,7 @@ Operately task: launch-corpus-australian-BeNqhdbEIAZzLgENF2whRa.
 This directory is in the **au-opendata-ontology JSON-Schema shape**, which is the OLD substrate (that repo is archived). The LIVE substrate is:
 
 - `Webfold/domain-ontologies` — the catalog vocabulary (`ObjectType`, `PropertyType`, `LinkType`, `Space`, `ValueType` from `bedrock::ontology`)
-- `Webfold/memoryfold` — the persistence layer (sangdb + hashtrinity tables)
+- `Webfold/memoryfold` — the persistence layer (iotadb + hashtrinity tables)
 - The "iotadb" substrate the owner mentioned — likely the relational graph inside memoryfold / iotadb
 - `Webfold/au-opendata-ontology` is archived; do not use it.
 
@@ -88,15 +88,15 @@ The next pass: replace this directory with a Rust file that builds the world mod
 
 ## Substrate (correct, owner-correction 2026-10-10)
 
-The world model is written via the **sangdb** substrate (soon renamed **iotadb**):
+The world model is written via the **iotadb** substrate (soon renamed **iotadb**):
 
 | layer | crate | what |
 |---|---|---|
 | ontology primitives | `bedrock::ontology` | `ObjectType`, `PropertyType`, `LinkType`, `Space` |
 | domain catalogues | `Webfold/domain-ontologies` | `civic::org()`, `infra::*`, `geopolity::*`, etc. |
-| **storage** | **`sangdb::ontology`** (→ iotadb) | **`OntologyStore`, `into_store`, `namespace_graph`, `zero_collision`** |
-| relational graph | `sangdb::ontology::codebase_memory` | `into_store(store, &[&onto]) -> usize` |
-| schema-from-DB bridge | `sangdb::ontology::dbx` | live SQL/Mongo/etc → `Ontology` |
+| **storage** | **`iotadb::ontology`** (→ iotadb) | **`OntologyStore`, `into_store`, `namespace_graph`, `zero_collision`** |
+| relational graph | `iotadb::ontology::codebase_memory` | `into_store(store, &[&onto]) -> usize` |
+| schema-from-DB bridge | `iotadb::ontology::dbx` | live SQL/Mongo/etc → `Ontology` |
 
 `build_ontology.rs` builds the corpus as an `Ontology` value, then calls `into_store(&mut store, &[&onto])` — the canonical write path every domain catalogue uses. The 2338 NDJSON entities in this directory are the data-interchange contract (JSON-Schema shape, valid against `au-opendata-ontology/schemas/*.json`); the Rust file is the live substrate emission.
 

@@ -1,5 +1,5 @@
 //! Matryoshka Representation Learning (MRL) — variable-dim embeddings
-//! on the `sangdb::vector` face.
+//! on the `iotadb::vector` face.
 //!
 //! The MRL paper (Kusupati et al., 2022, arXiv:2205.13147) trains a
 //! model so that the leading `k` dimensions of an embedding carry the
@@ -16,7 +16,7 @@
 //! - `matryoshka_score(q, v, k)`: inner product of the
 //!   `k`-truncated vectors.
 //! - `matryoshka_dist2(q, v, k)`: squared L2 distance of the
-//!   `k`-truncated vectors (the metric the sangdb::vector
+//!   `k`-truncated vectors (the metric the iotadb::vector
 //!   `QuantIndex` uses internally).
 //! - `best_dim_recall(...)`: a function that picks `k` for a
 //!   recall budget (the buyer's "I can afford 64 bytes per
@@ -28,7 +28,7 @@
 //!   loss; this module just consumes the trained embeddings.
 //! - The persistence. Storing the full vector in `VectorPoint`
 //!   and truncating at query time is the singe-row-keep strategy
-//!   sangdb already uses (no MRL-specific storage shape).
+//!   iotadb already uses (no MRL-specific storage shape).
 //!
 //! # References
 //!
@@ -72,7 +72,7 @@ pub fn truncate_query(q: &[f32], k: usize) -> Vec<f32> {
 }
 
 /// Inner product of the `k`-truncated `q` and `v`. This is the
-/// score the sangdb::vector `QuantIndex` uses (with the L2
+/// score the iotadb::vector `QuantIndex` uses (with the L2
 /// bridge `‖q−v‖² = 2(1 − q·v)` for unit vectors).
 pub fn matryoshka_score(q: &[f32], v: &[f32], k: usize) -> f32 {
     let qk = truncate(q, k);
@@ -81,7 +81,7 @@ pub fn matryoshka_score(q: &[f32], v: &[f32], k: usize) -> f32 {
 }
 
 /// Squared L2 distance of the `k`-truncated `q` and `v`. This
-/// is the distance the sangdb::vector `QuantIndex` returns
+/// is the distance the iotadb::vector `QuantIndex` returns
 /// (the `ScoreBound` is the bound on this value).
 pub fn matryoshka_dist2(q: &[f32], v: &[f32], k: usize) -> f32 {
     let qk = truncate(q, k);

@@ -249,7 +249,7 @@
         "modelfold": "modelfold",
         "pii-svc": "pii-svc",
         "relayfold": "relayfold",
-        "sangdb": "sangdb",
+        "iotadb": "iotadb",
         "sangsec": "sangsec",
         "tas-nix": "tas-nix",
         "transcode": "transcode",
@@ -297,7 +297,7 @@
         "url": "https://github.com/Tasmanian-Cloud/saga"
       }
     },
-    "sangdb": {
+    "iotadb": {
       "flake": false,
       "locked": {
         "lastModified": 1792735246,
@@ -306,13 +306,13 @@
         "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/webfold-ai/sangdb"
+        "url": "https://github.com/webfold-ai/iotadb"
       },
       "original": {
         "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/webfold-ai/sangdb"
+        "url": "https://github.com/webfold-ai/iotadb"
       }
     },
     "sangsec": {

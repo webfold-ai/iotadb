@@ -1,10 +1,10 @@
 //! The HTTP and ring-hash surface this crate builds on, in one place.
 //!
-//! Every HTTP type sangdb-core serves or fetches with (`Router`, `Request`, `Response`,
+//! Every HTTP type iotadb-core serves or fetches with (`Router`, `Request`, `Response`,
 //! `Method`, `StatusCode`, `PathParams`, `Client`, `serve`, the error types) comes from the
 //! servelet crates, and the consistent-hash ring comes from `transport::load_balance`.
 //! Re-exporting them here keeps a single import path for the rest of the crate and for
-//! consumers such as sangdb-server, so a consumer needs no direct servelet dependency.
+//! consumers such as iotadb-server, so a consumer needs no direct servelet dependency.
 
 pub use servelet_client::Client;
 pub use servelet_core::{Error, Method, Request, Response, Result, StatusCode, Uri};

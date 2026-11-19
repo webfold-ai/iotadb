@@ -29,7 +29,7 @@
 //!    provenance only. Re-indexing the same `doc_id` replaces the tree at replay.
 //! 5. **One canonical store path.** `$MEMORYFOLD_STORE` overrides the dir; default
 //!    `$XDG_DATA_HOME/memoryfold` (or `~/.local/share/memoryfold`). The file is
-//!    `memoryfold/memoryfold.kvlog` (a kleis `.kvlog` collection, the sangdb kvlog spec twin).
+//!    `memoryfold/memoryfold.kvlog` (a kleis `.kvlog` collection, the iotadb kvlog spec twin).
 //!
 //! Protocol: MCP over stdio, one JSON-RPC message per line. `initialize`, `tools/list`,
 //! `tools/call`, `ping`; notifications are accepted silently.

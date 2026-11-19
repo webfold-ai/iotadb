@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use sangdb::trace_sink::{tracenode_ref, TraceField, TraceNodeRecord};
-use sangdb::{load_from_dir, seal_to_dir, Lorelake};
+use iotadb::trace_sink::{tracenode_ref, TraceField, TraceNodeRecord};
+use iotadb::{load_from_dir, seal_to_dir, Lorelake};
 
 const CHUNK: (usize, usize, usize) = (64, 256, 1024);
 const RUNS: usize = 3;

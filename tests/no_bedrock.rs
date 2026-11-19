@@ -1,8 +1,8 @@
-//! Structural guard (carried over from sangdb-core's `tests/no_bedrock.rs`): the predecessor monolith must not be
+//! Structural guard (carried over from iotadb-core's `tests/no_bedrock.rs`): the predecessor monolith must not be
 //! a DEPENDENCY of this workspace. The needle is assembled at run time so this file does not contain it.
 //!
-//! Scope differs from the sangdb-core original on purpose: that crate was written bedrock-free, so it scanned every
-//! source line. The sangdb engine files merged in here still carry `bedrock::` provenance in comments, so this scans
+//! Scope differs from the iotadb-core original on purpose: that crate was written bedrock-free, so it scanned every
+//! source line. The iotadb engine files merged in here still carry `bedrock::` provenance in comments, so this scans
 //! what actually makes a dependency: every non-comment line of every manifest and of the lockfile.
 
 use std::fs;

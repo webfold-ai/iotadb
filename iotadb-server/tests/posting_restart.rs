@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use sangdb::http_stack::{Client, StatusCode};
+use iotadb::http_stack::{Client, StatusCode};
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
@@ -25,29 +25,29 @@ struct Server {
 }
 
 impl Server {
-    /// Start `sangdb-server` with the given data directory (or RAM-only when `None`) and wait until it answers.
+    /// Start `iotadb-server` with the given data directory (or RAM-only when `None`) and wait until it answers.
     async fn start(data_dir: Option<&Path>) -> Server {
         let (http, resp, pg) = (free_port(), free_port(), free_port());
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sangdb-server"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
         cmd.args([http.to_string(), resp.to_string(), pg.to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
         match data_dir {
-            Some(d) => cmd.env("SANGDB_DATA_DIR", d).env_remove("SANGDB_EPHEMERAL"),
-            None => cmd.env("SANGDB_EPHEMERAL", "1").env_remove("SANGDB_DATA_DIR"),
+            Some(d) => cmd.env("IOTADB_DATA_DIR", d).env_remove("IOTADB_EPHEMERAL"),
+            None => cmd.env("IOTADB_EPHEMERAL", "1").env_remove("IOTADB_DATA_DIR"),
         };
-        let mut child = cmd.spawn().expect("spawn sangdb-server");
+        let mut child = cmd.spawn().expect("spawn iotadb-server");
         let base = format!("http://127.0.0.1:{http}");
         let client = Client::new();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
-                panic!("sangdb-server exited early: {status}");
+                panic!("iotadb-server exited early: {status}");
             }
             if let Ok(r) = client.get(format!("{base}/")).send().await {
                 if r.status() == StatusCode::OK {
                     break;
                 }
             }
-            assert!(Instant::now() < deadline, "sangdb-server did not start");
+            assert!(Instant::now() < deadline, "iotadb-server did not start");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Server { child, base }
@@ -127,10 +127,10 @@ async fn a_damaged_journal_stops_the_server_instead_of_starting_empty() {
     std::fs::write(&path, &bytes).unwrap();
 
     let (http, resp, pg) = (free_port(), free_port(), free_port());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sangdb-server"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_iotadb-server"))
         .args([http.to_string(), resp.to_string(), pg.to_string()])
-        .env("SANGDB_DATA_DIR", &dir)
-        .env_remove("SANGDB_EPHEMERAL")
+        .env("IOTADB_DATA_DIR", &dir)
+        .env_remove("IOTADB_EPHEMERAL")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

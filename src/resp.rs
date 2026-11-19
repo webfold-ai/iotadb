@@ -49,7 +49,7 @@ pub struct RespState {
 
 /// A RAM-ONLY state: every key is gone when the process ends, a `kill -9` included. Named `ephemeral` on purpose
 /// (it was `new_state`): nothing that holds state anyone needs afterwards may use it. Use [`open_durable`] for
-/// that; this exists for tests and for the server's explicit `SANGDB_EPHEMERAL=1` mode.
+/// that; this exists for tests and for the server's explicit `IOTADB_EPHEMERAL=1` mode.
 #[must_use]
 pub fn new_ephemeral_state() -> RespState {
     RespState {
@@ -1027,7 +1027,7 @@ pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>) -> io::Resul
 // `proof/Runtime/Sang.lean`), verified live this session via a real `lake build sang`: `sang db
 // pg <port>` genuinely speaks this to a real `psql`. Same file as RESP above on purpose — the
 // Lean reference puts both protocols in ONE `Wire` namespace ("one codec, two applicatives"; the
-// engine underneath is the SQL face, the wire adds none), and `bedrock::sangdb` follows that
+// engine underneath is the SQL face, the wire adds none), and `bedrock::iotadb` follows that
 // shape rather than splitting wire protocols across files.
 //
 // **Scope, matching the Lean reference:** SSLRequest negotiation (decline with 'N', matching
@@ -1174,7 +1174,7 @@ async fn pg_connection(mut stream: TcpStream, db: crate::SharedSqlDb) {
     // The StartupMessage itself carries params (user/database/…) we don't need to honor to
     // complete a real handshake — matching `Sang.lean::pgServe`, which reads it and moves on.
     let mut hello = auth_ok();
-    hello.extend(param_status("server_version", "16.0 (sangdb)"));
+    hello.extend(param_status("server_version", "16.0 (iotadb)"));
     hello.extend(param_status("client_encoding", "UTF8"));
     hello.extend(ready_for_query());
     if stream.write_all(&hello).await.is_err() {
@@ -1664,9 +1664,9 @@ mod tests {
     fn startup_message() -> Vec<u8> {
         let mut body = enc32(196608).to_vec(); // 3.0 << 16
         body.extend(strz("user"));
-        body.extend(strz("sangdb"));
+        body.extend(strz("iotadb"));
         body.extend(strz("database"));
-        body.extend(strz("sangdb"));
+        body.extend(strz("iotadb"));
         body.push(0);
         let mut msg = enc32(body.len() as i32 + 4).to_vec();
         msg.extend(body);

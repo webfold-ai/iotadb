@@ -15,10 +15,10 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use sangdb::s3_loop::{
+use iotadb::s3_loop::{
     cold_start, publish, query_serve, replicate, Client, Config, Stats,
 };
-use sangdb::Lorelake;
+use iotadb::Lorelake;
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -49,7 +49,7 @@ fn main() -> io::Result<()> {
 
     // Probe
     let t_probe = Instant::now();
-    let probe_report = sangdb::s3_loop::probe(&client)?;
+    let probe_report = iotadb::s3_loop::probe(&client)?;
     let probe_wall = t_probe.elapsed().as_millis() as u64;
     eprintln!(
         "probe: caps={:?} if_none_match={:?} if_match={:?} wall={}ms",
@@ -160,7 +160,7 @@ fn main() -> io::Result<()> {
     );
     // Now: pick a segment (or two) and fetch only the chunks it needs.
     let mut lake_for_query = cold.lake;
-    let segments: Vec<(usize, sangdb::IndexSegment)> = {
+    let segments: Vec<(usize, iotadb::IndexSegment)> = {
         // Find the head version's segments and pick the first two.
         let head = lake_for_query
             .resolve_ref("main")
@@ -215,7 +215,7 @@ fn main() -> io::Result<()> {
         )
     };
     let corrupt_key = format!("chunks/{victim_hash}");
-    let (path, headers, _, _) = sangdb::s3_loop::signed_request_with_headers(
+    let (path, headers, _, _) = iotadb::s3_loop::signed_request_with_headers(
         client.s3(),
         client.bucket(),
         "PUT",
@@ -284,7 +284,7 @@ fn main() -> io::Result<()> {
 
     // Read the ref ETag NOW (after A's publish).
     let (etag_now, _etag_b) = {
-        let (path, headers, _, _) = sangdb::s3_loop::signed_request_with_headers(
+        let (path, headers, _, _) = iotadb::s3_loop::signed_request_with_headers(
             client.s3(),
             client.bucket(),
             "HEAD",
@@ -320,7 +320,7 @@ fn main() -> io::Result<()> {
     // etag_now. A second publisher reading the SAME etag_now and PUTting
     // afterward would get 412.
     let vb_bytes = vb.as_bytes().to_vec();
-    let (path, headers, _, _) = sangdb::s3_loop::signed_request_with_headers(
+    let (path, headers, _, _) = iotadb::s3_loop::signed_request_with_headers(
         client.s3(),
         client.bucket(),
         "PUT",
@@ -350,7 +350,7 @@ fn main() -> io::Result<()> {
     let status = parse_status(&raw);
     // Now do a SECOND PUT with the SAME etag_now — the store MUST reject it.
     let va_bytes = va.as_bytes().to_vec();
-    let (path2, headers2, _, _) = sangdb::s3_loop::signed_request_with_headers(
+    let (path2, headers2, _, _) = iotadb::s3_loop::signed_request_with_headers(
         client.s3(),
         client.bucket(),
         "PUT",

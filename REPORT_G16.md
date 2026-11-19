@@ -1,4 +1,4 @@
-# G16 — sangdb snapshot durability
+# G16 — iotadb snapshot durability
 
 Branch `yokoszn/g16-snapshot-durability`, from `origin/main` @ `519738f`. Every build and test ran on
 the build box via `box-run`; nothing was compiled locally.
@@ -116,14 +116,14 @@ not run in CI as it stands.**
 ## Numbers
 
 **Test counts** (same command before and after: `cargo test --quiet --no-fail-fast`, parent crate;
-`cargo test -p sangdb-log --quiet` separately):
+`cargo test -p iotadb-log --quiet` separately):
 
 | | passed | failed | ignored |
 |---|---|---|---|
 | parent, baseline `519738f` | 544 | 0 | 10 |
 | parent, after | **561** | 0 | 11 |
-| sangdb-log, baseline | 74 | 0 | 12 |
-| sangdb-log, after | 74 | 0 | 12 |
+| iotadb-log, baseline | 74 | 0 | 12 |
+| iotadb-log, after | 74 | 0 | 12 |
 
 (+17 = the new `snapshot_durability` tests; +1 ignored = the bench.) Clippy reports nothing in the new
 files or in the regions of `lib.rs` / `s3_loop.rs` / `vector.rs` / `foundry.rs` touched here; the

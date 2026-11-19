@@ -9,7 +9,7 @@
 //! syscalls into a crash image (dropping what was never synced) and runs the real readers on it.
 //!
 //! `Defect` is the mutation seam for that checker, the same shape as `g14_open(clock, Mutation)`
-//! in `sangdb-log`: the property checker runs the *real* sequence (must pass) and the same
+//! in `iotadb-log`: the property checker runs the *real* sequence (must pass) and the same
 //! sequence with one step moved or dropped (must fail). Production passes [`Defect::None`].
 
 use std::collections::BTreeSet;

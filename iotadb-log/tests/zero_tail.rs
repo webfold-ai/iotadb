@@ -11,7 +11,7 @@
 //!
 //! Three groups:
 //! 1. regression: zero tails of 8, 16 and 4096 bytes after N valid records.
-//! 2. differential: sangdb-log against an inline copy of the reference
+//! 2. differential: iotadb-log against an inline copy of the reference
 //!    `recover` over every truncation, every single-bit flip, and zero / junk
 //!    tails of a small log; recovery on a real file, recovery in memory, and
 //!    the read path on raw bytes with no recovery in between.
@@ -20,7 +20,7 @@
 //!
 //! The on-disk frame is unchanged: `[len u32 BE][crc32 u32 BE][payload]`.
 
-use sangdb_log::{FaultyWriter, FileWriter, FsyncPolicy, Log, WriterError};
+use iotadb_log::{FaultyWriter, FileWriter, FsyncPolicy, Log, WriterError};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -29,7 +29,7 @@ use std::path::PathBuf;
 // Source: Tasmanian-Cloud/saga, crates/fleet-lease/src/frame.rs, `main` at
 // commit ef21a9a2f8f5570649517752e2224dfac3d8dc83 (`crc32`, `read_be_u32`,
 // `frame_end`, `recover`, `encode_frame`). Inlined verbatim in rule, not
-// imported: it uses its own CRC, so it is independent of sangdb-log's.
+// imported: it uses its own CRC, so it is independent of iotadb-log's.
 
 const REF_HEADER_LEN: usize = 8;
 const REF_MAX_LEN: u32 = 0x4000_0000;
@@ -148,7 +148,7 @@ fn expected(bytes: &[u8]) -> Observed {
 /// returned as the second value (after recovery there must be none).
 fn drain<I, E: std::fmt::Debug>(it: I) -> (Vec<Vec<u8>>, Vec<String>)
 where
-    I: Iterator<Item = Result<sangdb_log::IterRecord, E>>,
+    I: Iterator<Item = Result<iotadb_log::IterRecord, E>>,
 {
     let mut ok = Vec::new();
     let mut errs = Vec::new();
@@ -323,7 +323,7 @@ fn only_zeros_is_an_empty_log() {
 
 // ─── 2. differential against the reference ─────────────────────────────────
 
-/// One input through all three sangdb-log paths against the reference.
+/// One input through all three iotadb-log paths against the reference.
 fn check(tag: &str, bytes: &[u8]) {
     let want = expected(bytes);
     assert_eq!(

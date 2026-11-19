@@ -11,7 +11,7 @@
 //!   the wait ends (a long poll; a streaming SSE layer sits on top of this in the callers). `x-head-rev` is the head.
 //! - `GET /<table>/events/head` — `{"head":N}`.
 //!
-//! Without a `SANGDB_DATA_DIR` the face answers `503`: an event log that forgets on restart is not offered.
+//! Without a `IOTADB_DATA_DIR` the face answers `503`: an event log that forgets on restart is not offered.
 
 use std::time::{Duration, Instant};
 

@@ -9,13 +9,13 @@ vs 8.6M/s in-memory, SYNTHETIC); `DurableStore` (`GroupCommit{256, 1 MiB}`) had 
 
 | piece | where |
 |---|---|
-| `GroupCommit { .., max_delay: Option<u64> }` (ticks, 1 tick = 1 ms; `None` = pre-G14 behaviour, clock never read) | `sangdb-log/src/policy.rs` |
-| `Clock` trait, `SystemClock` (`Instant`-based ms), `ManualClock` (shared atomic, test/driver), `TICKS_PER_SECOND` | `sangdb-log/src/clock.rs` (new) |
-| `Log<W, C: Clock = SystemClock>`; `open*_with_clock`; `Log::flush_due() -> Result<bool>`, `due_in()`, `unsynced_records()`, `oldest_unsynced_tick()`, `clock()` | `sangdb-log/src/log.rs` |
+| `GroupCommit { .., max_delay: Option<u64> }` (ticks, 1 tick = 1 ms; `None` = pre-G14 behaviour, clock never read) | `iotadb-log/src/policy.rs` |
+| `Clock` trait, `SystemClock` (`Instant`-based ms), `ManualClock` (shared atomic, test/driver), `TICKS_PER_SECOND` | `iotadb-log/src/clock.rs` (new) |
+| `Log<W, C: Clock = SystemClock>`; `open*_with_clock`; `Log::flush_due() -> Result<bool>`, `due_in()`, `unsynced_records()`, `oldest_unsynced_tick()`, `clock()` | `iotadb-log/src/log.rs` |
 | `append` checks the oldest un-synced record's age **before writing** and syncs first if `age >= max_delay` | `Log::append` |
 | `Log::sync()` now clears the group (it used to leave stale pending counters) | `Log::sync` |
 | `DurableStore`: `STORE_FSYNC_POLICY` = `GroupCommit{256, 1 MiB, max_delay 100 ms}` (pub), `flush_due()`, `flush_due_in_ms()`, `sync()` | `src/workflow/store.rs` |
-| `FaultyWriter::sync_count` (fsync probe) | `sangdb-log/src/writer.rs` |
+| `FaultyWriter::sync_count` (fsync probe) | `iotadb-log/src/writer.rs` |
 
 `FsyncPolicy::GroupCommit` gained a field, so every struct-literal / pattern site stops compiling
 on purpose: nobody keeps the old hole by accident. Update with `max_delay: None` to keep the old
@@ -48,7 +48,7 @@ that, and add shutdown/ordering surface. The guarantee holds on an idle log iff 
 | suite | before (clean `origin/main`) | after |
 |---|---|---|
 | parent crate `cargo test --no-fail-fast` | **517 passed / 1 failed / 9 ignored** (see note) | **520 passed / 0 failed / 9 ignored** |
-| `cargo test -p sangdb-log` | 61 passed / 0 failed / 9 ignored | 74 passed / 0 failed / 12 ignored (9 + 3 new benches) |
+| `cargo test -p iotadb-log` | 61 passed / 0 failed / 9 ignored | 74 passed / 0 failed / 12 ignored (9 + 3 new benches) |
 
 Note: the stated baseline is 518/0/9. On the build box, clean `origin/main` actually gives
 517/1/9: `store_cross_proc::cross_process_many_children_all_visible` failed 6 of 6 runs
@@ -120,7 +120,7 @@ Real-clock cross-check (`SystemClock`, 300 appends 2 ms apart, 3 runs): old peak
   clock in `DurableStore`; pinned at the `Log` level with `ManualClock`, store test asserts only
   sleep-then-sync).
 * `syndesi harness verify` locally (V1–V3 are bare `cargo` commands; local cargo is banned);
-  V3 equivalent run via box-run (above); clippy clean for `sangdb-log`; rustfmt was only run (check mode) on the two new files, where it
+  V3 equivalent run via box-run (above); clippy clean for `iotadb-log`; rustfmt was only run (check mode) on the two new files, where it
   reports only line-wrapping diffs (the tree uses a compact style); nothing was reformatted.
 
 ## Follow-ups (not in this PR)

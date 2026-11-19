@@ -1,5 +1,5 @@
 //! MRL-ordered coarse-to-fine retrieval: recall@10 and latency vs exact full-dimension search.
-use sangdb::geo_embed::{GeoIndex, Hit};
+use iotadb::geo_embed::{GeoIndex, Hit};
 use std::time::Instant;
 
 struct Lcg(u64);

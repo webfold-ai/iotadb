@@ -18,8 +18,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
-use sangdb::workflow::replay::{Event, EventType};
-use sangdb::workflow::store::DurableStore;
+use iotadb::workflow::replay::{Event, EventType};
+use iotadb::workflow::store::DurableStore;
 
 /// Find the path of the current test binary (the integration-test runner).
 /// cargo sets `CARGO_BIN_EXE_<name>` for integration tests when they need the

@@ -20,7 +20,7 @@
 
     # hashtrinity is built from this input as a path dependency (see `manifest` below), not through
     # the Cargo git source: the graph holds hashtrinity at TWO revisions (2c36b99 for modelfold,
-    # guardfold, sangsec and kleis; 92a8863 for memoryfold, sangdb, transport and relayfold; the sources are identical,
+    # guardfold, sangsec and kleis; 92a8863 for memoryfold, iotadb, transport and relayfold; the sources are identical,
     # only Cargo.toml/README/workflows differ) and the build layer takes one input per repository.
     hashtrinity = { url = "git+https://github.com/webfold-ai/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa&shallow=1"; flake = false; };
 
@@ -33,7 +33,7 @@
     modelfold = { url = "git+https://github.com/webfold-ai/modelfold?rev=a546c524e0bd148d52cc50e319a33c974d756d90&shallow=1"; flake = false; };
     pii-svc = { url = "git+https://github.com/webfold-ai/pii-svc?rev=834a647fbd5d7ebac9561b65872562a011ae8a9b&shallow=1"; flake = false; };
     relayfold = { url = "git+https://github.com/webfold-ai/relayfold?rev=84169b1a5720828eb0d4925fb840c1afd88f9df8&shallow=1"; flake = false; };
-    sangdb = { url = "git+https://github.com/webfold-ai/sangdb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20&shallow=1"; flake = false; };
+    iotadb = { url = "git+https://github.com/webfold-ai/iotadb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20&shallow=1"; flake = false; };
     sangsec = { url = "git+https://github.com/webfold-ai/sangsec?rev=d2bdcb87da36a8ae296d58b37e92303a320316d4&shallow=1"; flake = false; };
     transcode = { url = "git+https://github.com/webfold-ai/transcode?rev=f855e4217105863354f58c1d1c840685fff6e44b&shallow=1"; flake = false; };
     transport = { url = "git+https://github.com/webfold-ai/transport?rev=829b91fe7295559649842dcacd6a224b69ac6999&shallow=1"; flake = false; };
@@ -41,7 +41,7 @@
   };
 
   outputs =
-    { self, tas-nix, hashtrinity, aim, apeiron, guardfold, kleis, modelfold, pii-svc, relayfold, sangdb, sangsec, transcode, transport, verdict, ... }:
+    { self, tas-nix, hashtrinity, aim, apeiron, guardfold, kleis, modelfold, pii-svc, relayfold, iotadb, sangsec, transcode, transport, verdict, ... }:
     let
       system = "x86_64-linux";
       pkgs = tas-nix.inputs.nixpkgs.legacyPackages.${system};
@@ -51,7 +51,7 @@
       # cargo `[patch]` in the tree's own `.cargo/config.toml`, as a path dependency; Cargo.toml stays
       # verbatim. The path is the input's store path, deliberately NOT a directory inside the source
       # tree: Crane's dependency build replaces every package it finds in the tree with an empty stub,
-      # and third-party crates (modelfold, sangdb, kleis, ...) that depend on a stubbed hashtrinity then
+      # and third-party crates (modelfold, iotadb, kleis, ...) that depend on a stubbed hashtrinity then
       # fail to compile (build-layer defect, nixlib-defects kss-02: the layer does not expose
       # `depsExtraArgs`). It is a config file and not a Cargo.toml edit because Crane writes the
       # manifest text with `builtins.toFile`, which refuses a store path. `extraBuildInputs` below puts
@@ -151,7 +151,7 @@
           "https://github.com/webfold-ai/modelfold" = modelfold;
           "https://github.com/webfold-ai/pii-svc" = pii-svc;
           "https://github.com/webfold-ai/relayfold" = relayfold;
-          "https://github.com/webfold-ai/sangdb" = sangdb;
+          "https://github.com/webfold-ai/iotadb" = iotadb;
           "https://github.com/webfold-ai/sangsec" = sangsec;
           "https://github.com/webfold-ai/transcode" = transcode;
           "https://github.com/webfold-ai/transport" = transport;

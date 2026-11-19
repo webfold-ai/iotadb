@@ -1,9 +1,9 @@
-//! `prisma` — land a Prisma/Neon/Upstash/Vercel SaaS app on sangdb without rewriting the migration.
+//! `prisma` — land a Prisma/Neon/Upstash/Vercel SaaS app on iotadb without rewriting the migration.
 //!
 //! ## What this is for
 //!
 //! An app built the usual way — Next.js on Vercel, Postgres on Neon, Redis on Upstash, Prisma as
-//! the ORM — migrates to sangdb by exporting its tables as JSON and mapping each row onto a
+//! the ORM — migrates to iotadb by exporting its tables as JSON and mapping each row onto a
 //! [`Model`](crate::orm::Model). That mapping is 95% the same every time: reconcile the field names,
 //! coerce the JSON scalars, and account for every row so nothing vanishes quietly.
 //!

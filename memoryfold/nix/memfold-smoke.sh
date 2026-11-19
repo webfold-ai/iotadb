@@ -51,7 +51,7 @@ for f in score lexical semantic entity temporal; do jq -e ".hits[0].$f | numbers
 out="$("$mf" stats)"
 [ "$(jq_ .count "$out")" = 3 ] && [ "$(jq_ .memory_kvlog_bytes "$out")" -gt 0 ] && [ "$(jq_ .rel_kvlog_bytes "$out")" -gt 0 ] && ok "stats: count 3, both logs non-empty" || bad "stats: $out"
 
-# on disk: the sangdb AOF twin (S\trec:N\t<hex msgpack>), the rel graph, the count file
+# on disk: the iotadb AOF twin (S\trec:N\t<hex msgpack>), the rel graph, the count file
 [ "$(grep -c '^S	rec:[0-9]*	[0-9a-f]*$' "$store/memory.kvlog")" = 3 ] && ok "disk: memory.kvlog has 3 'S rec:N <hex>' lines" || bad "disk: memory.kvlog format"
 grep -q '^S	memory:rec:2#mentions	entity:' "$store/rel.kvlog" && ok "disk: rel.kvlog records record 2's entities" || bad "disk: rel.kvlog"
 [ "$(cat "$store/count")" = 3 ] && ok "disk: count file is 3" || bad "disk: count file"

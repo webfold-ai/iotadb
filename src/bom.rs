@@ -1,6 +1,6 @@
-//! The AI bill-of-materials (BOM) types `DatasetStore::render_bom` (in `sangdb/mod.rs`) seals —
+//! The AI bill-of-materials (BOM) types `DatasetStore::render_bom` (in `iotadb/mod.rs`) seals —
 //! ported (not verbatim-whole-file; see below) from `modelfold::vision::corpus` (2026-08-19) so
-//! `sangdb/mod.rs` — compiled unconditionally under plain `native` — stops forcing a
+//! `iotadb/mod.rs` — compiled unconditionally under plain `native` — stops forcing a
 //! `native`-only bedrock consumer (e.g. `hosting-runtime`) to compile the rest of `modelfold`.
 //!
 //! `modelfold::vision::corpus` itself has **zero intra-`modelfold` imports** — only
@@ -9,27 +9,27 @@
 //! `codec`+`derive` features this needs already enabled — see `Cargo.toml`). That makes it a
 //! self-contained unit exactly like `modelfold::auto::{switchyard, guard}` were.
 //!
-//! **Unlike that port, this one is a subset, not the whole 777-line file.** `sangdb` only ever
+//! **Unlike that port, this one is a subset, not the whole 777-line file.** `iotadb` only ever
 //! constructs and reads [`BomArtifact`] plus the input types `render_bom` takes
 //! (`ArtifactKind`, `BomInput`, `BomCode`, `BomModel`, `BomEnvironment`, `BomEvidence`) and calls
 //! [`bom_from_log`] on a [`CorpusLogEntry`] trail — confirmed by grepping every
-//! `modelfold::vision::corpus::` touchpoint in `sangdb/mod.rs` before porting. The source file
-//! also carries a much larger, unused-by-`sangdb` apparatus that stays in `modelfold`:
+//! `modelfold::vision::corpus::` touchpoint in `iotadb/mod.rs` before porting. The source file
+//! also carries a much larger, unused-by-`iotadb` apparatus that stays in `modelfold`:
 //! `MediaRef`, `DatasetRevision`, `FieldKind`/`FieldSchema`/`schema_digest` (a general corpus
 //! schema catalog), `BomHashMismatch`/`BomVerificationReport`/`BomStore`/`verify_reproduction`
 //! (a reproduction-closure verifier explicitly written, per its own doc comment, to let
-//! `modelfold` depend on neither `bedrock` NOR any concrete store — `bedrock::sangdb::DatasetStore`
+//! `modelfold` depend on neither `bedrock` NOR any concrete store — `bedrock::iotadb::DatasetStore`
 //! is only its *documented* natural implementor, never an actual coupling), and
-//! `CorpusCatalog`/`CorpusDataset`. None of that is reachable from `sangdb/mod.rs` today; porting
-//! it here would just be dead weight and a second copy of a subsystem `sangdb` doesn't use.
+//! `CorpusCatalog`/`CorpusDataset`. None of that is reachable from `iotadb/mod.rs` today; porting
+//! it here would just be dead weight and a second copy of a subsystem `iotadb` doesn't use.
 //!
-//! Not part of `sangdb`'s persisted format: `render_bom` computes a fresh [`BomArtifact`] from the
+//! Not part of `iotadb`'s persisted format: `render_bom` computes a fresh [`BomArtifact`] from the
 //! dataset's live Lorelake revision log on every call and returns it to the caller — it is never
-//! written back into the `Lorelake` store by `sangdb` itself (confirmed by reading
+//! written back into the `Lorelake` store by `iotadb` itself (confirmed by reading
 //! `DatasetStore::render_bom` end to end: the only store interaction is `self.log(id)`, a read).
 //! Serialization (`to_json`/`from_json`) exists on the type for the caller's own use, not for any
-//! on-disk compatibility `sangdb` promises — so porting this type carries no wire-format risk,
-//! same conclusion as the `Codebook` port in `sangdb/codebook.rs`.
+//! on-disk compatibility `iotadb` promises — so porting this type carries no wire-format risk,
+//! same conclusion as the `Codebook` port in `iotadb/codebook.rs`.
 
 use wirefold::codec::syntax::{parse_surface, render_surface, AsTerm, Surface};
 use wirefold::crypto::{blake3, to_hex};
@@ -240,7 +240,7 @@ impl BomArtifact {
 
 /// Corpus error type. Kept to the variants `BomArtifact::from_json` can actually raise on this
 /// side (`modelfold::vision::corpus::CorpusError` also has `DuplicateId`/`UnknownReference`/
-/// `InvalidNumber`, raised only by the catalog machinery `sangdb` doesn't use — see this module's
+/// `InvalidNumber`, raised only by the catalog machinery `iotadb` doesn't use — see this module's
 /// header — so those three are left out here rather than carried as permanently-unused variants).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CorpusError {

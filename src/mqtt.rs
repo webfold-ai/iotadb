@@ -1,4 +1,4 @@
-//! Native MQTT v3.1.1 client — the protocol lives in sangdb, not in a third-party crate.
+//! Native MQTT v3.1.1 client — the protocol lives in iotadb, not in a third-party crate.
 //!
 //! The ThingsBoard/SCADA edge of the fold talks MQTT everywhere: gateways publish device
 //! telemetry, edge brokers route field data, and ThingsBoard's own transport is MQTT. Before

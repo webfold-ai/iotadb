@@ -167,7 +167,7 @@
     {
       "query": "redis and postgres wire compatible store",
       "expected": [
-        "sangdb"
+        "iotadb"
       ],
       "top3": [
         "tasmanian-cloud",

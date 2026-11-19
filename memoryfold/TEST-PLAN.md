@@ -1,4 +1,4 @@
-# TEST-PLAN.md — memoryfold durable journal (task bridge-sangdb-project-Ebtu4fYmQz6sdYcXfGLuQM)
+# TEST-PLAN.md — memoryfold durable journal (task bridge-iotadb-project-Ebtu4fYmQz6sdYcXfGLuQM)
 
 Control matrix per CLAIMS (the brief calls for a control to be RED on a
 mutation, GREEN on the recorded behaviour, GREEN again on restore). Every

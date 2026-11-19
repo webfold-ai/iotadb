@@ -12,8 +12,8 @@ use std::env;
 use std::path::PathBuf;
 use std::process::exit;
 
-use sangdb::workflow::replay::{Event, EventType};
-use sangdb::workflow::store::DurableStore;
+use iotadb::workflow::replay::{Event, EventType};
+use iotadb::workflow::store::DurableStore;
 
 fn main() {
     let args: Vec<String> = env::args().collect();

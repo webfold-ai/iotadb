@@ -1,7 +1,7 @@
-//! ontology_reflect — the reflective ontology CLI (sangdb).
+//! ontology_reflect — the reflective ontology CLI (iotadb).
 //!
 //! Ported from `Webfold/biota` `bin/src/ontology_reflect.rs` (it was the only
-//! non-duplicate piece of biota's ontology copy), retargeted at `sangdb::ontology` (imports) and the shipped `assets/ontologies/` core (default path;
+//! non-duplicate piece of biota's ontology copy), retargeted at `iotadb::ontology` (imports) and the shipped `assets/ontologies/` core (default path;
 //! it used to read `$FOLD_ROOT/benchmarks/intl/`). One fix: a leading `--flag` is no longer taken as the core path.
 //!
 //!   ontology_reflect [core.json]                 — list the reflected object types
@@ -26,8 +26,8 @@
 //! process), so list mode and `--emit` reflect nothing and say so. Embed the reflection functions
 //! in a host that registers its models to see them.
 
-use sangdb::ontology::OntologyStore;
-use sangdb::ontology::{emit_merged, reflect_object_types};
+use iotadb::ontology::OntologyStore;
+use iotadb::ontology::{emit_merged, reflect_object_types};
 use std::path::{Path, PathBuf};
 
 /// The shipped static core, bundled so a copied or installed binary does not depend on the
@@ -68,7 +68,7 @@ fn run(args: &[String], tmp: &mut TempCore) -> Result<(), String> {
         }
         None => {
             let p = std::env::temp_dir()
-                .join(format!("sangdb-ontology-core-{}.json", std::process::id()));
+                .join(format!("iotadb-ontology-core-{}.json", std::process::id()));
             std::fs::write(&p, BUNDLED_CORE)
                 .map_err(|e| format!("write bundled core {}: {e}", p.display()))?;
             tmp.0 = Some(p.clone());
@@ -100,7 +100,7 @@ fn run(args: &[String], tmp: &mut TempCore) -> Result<(), String> {
             .map(PathBuf::from)
             .unwrap_or_else(|| out_dir.join("UNIVERSAL_ONTOLOGY_UNIONED.json"));
         let namespace = !args.iter().any(|a| a == "--no-namespace");
-        let r = sangdb::ontology::union_ontologies(&core, &domains, &out, namespace)
+        let r = iotadb::ontology::union_ontologies(&core, &domains, &out, namespace)
             .map_err(|e| format!("union failed: {e}"))?;
         for (src, o, l, d) in &r.per_source {
             println!("  + {src}: {o} object type(s), {l} link type(s), {d} dataset(s)");
@@ -135,7 +135,7 @@ fn run(args: &[String], tmp: &mut TempCore) -> Result<(), String> {
         return Ok(());
     }
 
-    let registered = sangdb::sangorm_onto::tables().len();
+    let registered = iotadb::sangorm_onto::tables().len();
     if registered == 0 {
         eprintln!(
             "note: no sangorm models are registered in this process; this binary reflects nothing beyond the static core"
@@ -160,7 +160,7 @@ fn run(args: &[String], tmp: &mut TempCore) -> Result<(), String> {
     let term =
         wirefold::codec::syntax::parse_surface(wirefold::codec::syntax::Surface::Json, &body)
             .map_err(|e| format!("parse {}: {e:?}", core.display()))?;
-    let onto = sangdb::ontology::lift_ontology(&term)
+    let onto = iotadb::ontology::lift_ontology(&term)
         .map_err(|e| format!("lift {}: {e}", core.display()))?;
     store.load_ontology(&onto);
     println!(

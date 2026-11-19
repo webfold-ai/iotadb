@@ -34,7 +34,7 @@ The 4 remaining failures are pre-existing on this base, untouched here:
 `cargo clippy --lib --bin landscape_mcp`: **zero warnings** in `src/landscape.rs`
 and `src/bin/landscape_mcp.rs` (3 fixed: `iter().any()` → `contains()`, one
 elidable lifetime). `memoryfold` still emits 66 pre-existing warnings elsewhere in
-the crate; `modelfold` 1075, `sangdb` 28 — all untouched.
+the crate; `modelfold` 1075, `iotadb` 28 — all untouched.
 
 ## Negative controls (proven red, not asserted)
 
@@ -103,7 +103,7 @@ postings-level cache format, not a bigger hammer on the walk.
 1. `src/audit/` does not compile — inherited from
    `yokoszn/agent-observability-stack` commit `6f91547`, not on `origin/main`.
    Fixed: the missing `//` on `quadrant.rs` line 4 (one character). Not
-   rewritten: `LorelakeAuditSink` targets `sangdb::Lorelake::open` and
+   rewritten: `LorelakeAuditSink` targets `iotadb::Lorelake::open` and
    `::put_note`, neither of which exists. Coordinator approved gating
    `pub mod audit` behind a new non-default `observability` feature instead.
    **Owner: yokoszn/agent-observability-stack.**

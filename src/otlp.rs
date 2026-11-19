@@ -1,4 +1,4 @@
-//! `sangdb::otlp` — the OTLP/JSON → sangdb bridge: decode span records from
+//! `iotadb::otlp` — the OTLP/JSON → iotadb bridge: decode span records from
 //! the syndesi JSONL wire format (and the OTLP resource-spans envelope) into
 //! the append-only `Log`, with poison as friction.
 //!
@@ -6,7 +6,7 @@
 //! `opsfold::integrations::otlp` + `opsfold::integrations::otlp::http` — real OTLP/gRPC and OTLP/HTTP+JSON
 //! receivers landing spans in the ONE shared `Span` store that
 //! `/traces/query` reads. This module is the DURABLE LOG ARM for the JSONL
-//! floor: the same wire records, appended to a sangdb `Log` for replay and
+//! floor: the same wire records, appended to a iotadb `Log` for replay and
 //! audit. It is not a parallel trace store.
 //!
 //! This is the "OTLP decode" gap named in

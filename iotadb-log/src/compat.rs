@@ -1,6 +1,6 @@
 //! Compatibility reader for the existing `.kvlog` format (kleis
-//! `kvlog.rs` / sangdb `workflow/store.rs`, byte-identical to
-//! `SangDb.lean §3`).
+//! `kvlog.rs` / iotadb `workflow/store.rs`, byte-identical to
+//! `Iotadb.lean §3`).
 //!
 //! **On-disk format** (already shipped — DO NOT BREAK READ COMPATIBILITY):
 //! - `S\t{key}\t{value}\n` — set, key→value, last-write-wins
@@ -14,7 +14,7 @@
 //! `\n` is dropped.
 //!
 //! **This is a READER only.** It never writes to the `.kvlog` — writes go
-//! to a native sangdb-log file. The migration is "open the legacy file
+//! to a native iotadb-log file. The migration is "open the legacy file
 //! once, replay into our format, point new writes at the new file."
 
 use crate::log::IterRecord;

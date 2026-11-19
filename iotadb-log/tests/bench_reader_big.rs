@@ -1,5 +1,5 @@
 //! Recovery speed of `ChunkedFileReader` (SYNTHETIC logs; `#[ignore]`d, run with
-//! `cargo test --release -p sangdb-log --test bench_reader_big -- --ignored --nocapture`).
+//! `cargo test --release -p iotadb-log --test bench_reader_big -- --ignored --nocapture`).
 //!
 //! Cold recovery = `Log::open` over an existing file (one `ChunkedFileReader` walk,
 //! every frame CRC-checked). Warm page cache, best of 7 opens, MB/s of file bytes.
@@ -7,7 +7,7 @@
 //! below 64 KiB are the baseline-comparable ones. Frames above the old buffer have
 //! no "before" (main truncates them away), so they print `before = n/a (data loss)`.
 
-use sangdb_log::{FileWriter, FsyncPolicy, Log};
+use iotadb_log::{FileWriter, FsyncPolicy, Log};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -17,7 +17,7 @@ fn scratch(name: &str) -> PathBuf {
     std::fs::create_dir_all(&p).unwrap();
     p.push(name);
     let _ = std::fs::remove_file(&p);
-    let _ = std::fs::remove_file(sangdb_log::checkpoint::checkpoint_path(&p));
+    let _ = std::fs::remove_file(iotadb_log::checkpoint::checkpoint_path(&p));
     p
 }
 
@@ -61,7 +61,7 @@ fn run(label: &str, payload_len: usize, total_bytes: usize) {
         mbps
     );
     let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_file(sangdb_log::checkpoint::checkpoint_path(&path));
+    let _ = std::fs::remove_file(iotadb_log::checkpoint::checkpoint_path(&path));
 }
 
 #[test]

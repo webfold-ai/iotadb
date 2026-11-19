@@ -6,9 +6,9 @@
 //!
 //! * The store **is a `Web`** (`os/Substrate/Algebra/Web.lean`): `node : wf → event-log` (each
 //!   workflow's history) and `adj : wf → [wf]` (parent→child, the **4th/graph face**). Nothing else.
-//! * Persistence **is the same fold, one level down.** sangdb's collection is an append-only
+//! * Persistence **is the same fold, one level down.** iotadb's collection is an append-only
 //!   `.kvlog` — `S\t{key}\t{value}\n` records, replayed last-write-wins into a map on open
-//!   (`SangDb.lean §3`, `kvReplay`/`kvSet`). That replay is `HashTrinity.insertWith` folded over the
+//!   (`Iotadb.lean §3`, `kvReplay`/`kvSet`). That replay is `HashTrinity.insertWith` folded over the
 //!   log; the event history is *itself* an append-only log. So the event log and its persistence are
 //!   the **same operation** — `recover` folds the `.kvlog` to rebuild the histories, then `replay`
 //!   folds each history to rebuild the state. Event-sourcing is the fold all the way down.
@@ -24,13 +24,13 @@
 //!
 //! ## On-disk format (g3 integration)
 //!
-//! As of this branch the `.kvlog` file is **a [`sangdb_log`] framed log** under the same path:
+//! As of this branch the `.kvlog` file is **a [`iotadb_log`] framed log** under the same path:
 //! every record carries a `[len: u32 BE][crc32: u32 BE][payload]` header, and the payload is a
 //! raw `.kvlog` line WITHOUT the trailing newline (the frame header handles byte separation).
 //! A reader that wants the legacy `.kvlog` line layout (e.g. `sang db kv`) calls
 //! [`DurableStore::export_kvlog_lines`] to dump the same lines back out.
 //!
-//! The Lean-spec byte format (`SangDb.lean §3`) is **preserved** for an `S\t{key}\t{value}\n` line —
+//! The Lean-spec byte format (`Iotadb.lean §3`) is **preserved** for an `S\t{key}\t{value}\n` line —
 //! every line the old store wrote is still a line the new store produces. The only thing that
 //! changed is the wrapping: lines now live inside frames, so torn-tail detection, CRC validation
 //! and a configurable fsync policy come for free.
@@ -38,7 +38,7 @@
 //! ## Migration
 //!
 //! Opening an existing legacy `.kvlog` (plain `S\|…` / `D\|…` text) replays the lines via
-//! [`sangdb_log::compat::KvlogReader`], atomically rewrites the file in the new format, and
+//! [`iotadb_log::compat::KvlogReader`], atomically rewrites the file in the new format, and
 //! returns a [`DurableStore`] pointing at the rewritten file. After this one-time migration the
 //! file is in new format forever. Subsequent opens go straight to the framed path.
 //!
@@ -61,13 +61,13 @@
 //!   written (the bytes are in the page cache); only a power loss / kernel panic can.
 //!
 //! Documented here, not in a separate header, so the choice is in the same file the policy is
-//! enforced. The full contract is on [`sangdb_log::FsyncPolicy::GroupCommit`].
+//! enforced. The full contract is on [`iotadb_log::FsyncPolicy::GroupCommit`].
 //!
 //! Binds to the *real* format: `sang db kv` reads this store's `.kvlog` via
 //! [`DurableStore::export_kvlog_lines`] and vice versa.
 
 use super::replay::{replay, Event, EventType, MutableState};
-use sangdb_log::{
+use iotadb_log::{
     compat::{KvlogLine, KvlogReader},
     frame::{decode_at, HEADER_LEN, MAX_LEN},
     reader::open_chunked_reader_at,
@@ -81,12 +81,12 @@ use std::path::{Path, PathBuf};
 /// A workflow id.
 pub type WfId = String;
 
-/// Time bound on un-synced events, in [`sangdb_log::TICKS_PER_SECOND`] ticks (1 tick = 1 ms):
+/// Time bound on un-synced events, in [`iotadb_log::TICKS_PER_SECOND`] ticks (1 tick = 1 ms):
 /// **100 ms**. Derived from the clock's unit, never a bare number, so a ms-vs-µs mismatch cannot
 /// silently scale the guarantee. 100 ms caps the steady-trickle cost at ~10 fsyncs/s while keeping
 /// the power-loss window at a tenth of a second (+ the owner's `flush_due` period, see
 /// [`DurableStore::flush_due`]).
-pub const STORE_MAX_DELAY_TICKS: u64 = 100 * sangdb_log::TICKS_PER_SECOND / 1000;
+pub const STORE_MAX_DELAY_TICKS: u64 = 100 * iotadb_log::TICKS_PER_SECOND / 1000;
 
 /// The fsync policy this store uses. `GroupCommit` is the production choice (see module-level
 /// rustdoc for the rationale), now with a time bound ([`STORE_MAX_DELAY_TICKS`]) so the last
@@ -105,7 +105,7 @@ pub struct DurableStore {
     node: BTreeMap<WfId, Vec<Event>>, // the Web's node HMap — each workflow's history
     adj: BTreeMap<WfId, Vec<WfId>>,   // the Web's adj HMap — the 4th/graph face
     /// Path of the on-disk file — held alongside the [`Log`] so the public `path()` method
-    /// does not need to peek into the log's internals (the field is private to `sangdb_log`).
+    /// does not need to peek into the log's internals (the field is private to `iotadb_log`).
     log_path: PathBuf,
     /// The framed `.kvlog` log — bytes on disk, CRC-validated, fsync-group-committed.
     /// Always `Some` after `open` returns. `Option` is only there so `drop` can release the
@@ -123,7 +123,7 @@ impl DurableStore {
     /// and rebuild the maps exactly as the old code did.
     ///
     /// On an existing legacy `.kvlog` (plain `S\|…` / `D\|…` text): read it via
-    /// [`sangdb_log::compat::KvlogReader`], rebuild the maps, then **atomically rewrite the
+    /// [`iotadb_log::compat::KvlogReader`], rebuild the maps, then **atomically rewrite the
     /// file in the new framed format** so subsequent opens go straight to the fast path.
     pub fn open(log_path: impl AsRef<Path>) -> std::io::Result<Self> {
         Self::open_with_policy(log_path, STORE_FSYNC_POLICY)
@@ -323,7 +323,7 @@ fn decode(event_id: i64, v: &str) -> Option<Event> {
 
 /// Apply one framed-log payload (a legacy `.kvlog` line WITHOUT trailing newline) to the
 /// in-memory maps. Same parse rules as the old code's per-line loop. Used by the cold-recovery
-/// scan that walks frames via the [`sangdb_log::reader::ChunkedFileReader`] (avoids the
+/// scan that walks frames via the [`iotadb_log::reader::ChunkedFileReader`] (avoids the
 /// per-record `read_into` syscall storm in the public `read_from` iterator).
 fn ingest_line_payload(
     payload: &[u8],
@@ -356,7 +356,7 @@ fn ingest_line_payload(
     // 'D' unused for an append-only event log; ignore unknown tags.
 }
 
-/// `true` if the file at `path` starts with a valid sangdb-log frame header.
+/// `true` if the file at `path` starts with a valid iotadb-log frame header.
 ///
 /// "Valid" here means: the length field is `1..=MAX_LEN` and the CRC over the payload matches.
 /// A real back-compat reader would also need to ensure the payload is a valid `.kvlog` line,
@@ -364,7 +364,7 @@ fn ingest_line_payload(
 /// compat reader on a fresh file.
 ///
 /// **Only the first frame is read** — we don't `read_to_end` the file here, because the
-/// [`sangdb_log::Log::open`] call right after this does its own buffered read. The first
+/// [`iotadb_log::Log::open`] call right after this does its own buffered read. The first
 /// frame's CRC-pass is the single bit that distinguishes "framed" from "legacy"; reading
 /// the whole file would double every open.
 fn is_framed_log(path: &Path) -> std::io::Result<bool> {
@@ -493,19 +493,19 @@ fn tmp_sibling(current: &Path, label: &str) -> PathBuf {
     parent.join(format!(".{stem}.{label}.tmp"))
 }
 
-fn io_err_from_writer(e: sangdb_log::WriterError) -> std::io::Error {
-    use sangdb_log::WriterError;
+fn io_err_from_writer(e: iotadb_log::WriterError) -> std::io::Error {
+    use iotadb_log::WriterError;
     match e {
         WriterError::Io(e) => e,
         WriterError::SimulatedCrash => std::io::Error::other("simulated crash"),
     }
 }
 
-fn io_err_from_iter(e: sangdb_log::log::FrameReadErr) -> std::io::Error {
+fn io_err_from_iter(e: iotadb_log::log::FrameReadErr) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e}"))
 }
 
-// sangdb_log::Log doesn't expose a `.path()` getter; we hold the path separately on the
+// iotadb_log::Log doesn't expose a `.path()` getter; we hold the path separately on the
 // store so the public `path()` method doesn't need to peek at the Log's private field.
 
 #[cfg(test)]
@@ -540,7 +540,7 @@ mod tests {
     /// durable once `max_delay` has passed and the owner calls `flush_due`; `flush_due` is a
     /// no-op when nothing is pending. Only the sleep-then-sync direction is asserted (the "younger
     /// than max_delay may be lost" side is pinned deterministically at the `Log` level with a
-    /// `ManualClock`, `sangdb-log/src/properties.rs`).
+    /// `ManualClock`, `iotadb-log/src/properties.rs`).
     #[test]
     fn flush_due_makes_the_last_event_of_a_quiet_store_durable() {
         let path = scratch("flush_due.kvlog");
@@ -606,7 +606,7 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
-    /// **WAL torn-write recovery** (sangdb's `aof-load-truncated`): a crash mid-append leaves an
+    /// **WAL torn-write recovery** (iotadb's `aof-load-truncated`): a crash mid-append leaves an
     /// un-terminated final record. Recovery drops exactly that one and keeps every intact commit.
     #[test]
     fn torn_final_record_is_truncated() {

@@ -5,7 +5,7 @@
 //! ## Why this slice, and not DCIM/BGP/security/observability
 //!
 //! A survey across opsfold, netverify/netfold, and CreatureGRC (see
-//! `bedrock/docs/sangdb-infra-ontology-survey.md` for the full writeup) found:
+//! `bedrock/docs/iotadb-infra-ontology-survey.md` for the full writeup) found:
 //!
 //! - **Racks and rack elevations already exist** — `opsfold::netops::dcim::Rack`/`DeviceMount`
 //!   (`opsfold/src/netops.rs:292,357`), served at the real NetBox-compatible `/api/dcim/*` paths.

@@ -7,7 +7,7 @@
 //! Corpus: every `*.md` file under `corpus_dir` (sorted by path), split into paragraphs on blank
 //! lines; each paragraph is one document, ids in that order. Queries: one per line.
 //! Output: `lex\t<query#>\t<rank>\t<doc_id>\t<score_f32_bits_hex>`.
-use sangdb::lex_bm25::{Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
+use iotadb::lex_bm25::{Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
 
 fn corpus(dir: &str) -> Vec<String> {
     let mut files = Vec::new();

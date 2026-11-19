@@ -1,4 +1,4 @@
-//! `trace_sink` — the sangdb half of T19. Persists `memoryfold::trace_ontology::TraceNode`
+//! `trace_sink` — the iotadb half of T19. Persists `memoryfold::trace_ontology::TraceNode`
 //! into a [`Lorelake`] with [`Lorelake::commit_indexed_onto`], the same one-artifact
 //! "data + co-located indexes" commit the rest of the crate uses.
 //!
@@ -43,7 +43,7 @@
 //! ## What this module does NOT do
 //!
 //! - It does **not** depend on `memoryfold`: [`TraceNodeRecord`] is the wire shape, field for
-//!   field, so sangdb stays free of a path dep on a sibling Webfold repo.
+//!   field, so iotadb stays free of a path dep on a sibling Webfold repo.
 //! - It does **not** reject causal-link cycles; that lives in
 //!   `memoryfold::trace_ontology::TraceStore::insert`. This sink trusts the producer.
 //! - It does **not** index pre-1970 timestamps: the zone map is [`crate::PartitionStats`]
@@ -54,7 +54,7 @@
 //!
 //! - Webfold subspace: `prime-agent-features-in`, scope-3.
 //! - Operately tasks: t19-wiring-connection-BeS2j2qp5YQY1aicjMtzZa (module),
-//!   g13-sangdb-trace-sink-not-GJKl3WppAWOfDkxyVxzOFj (port to the current `IndexInput` /
+//!   g13-iotadb-trace-sink-not-GJKl3WppAWOfDkxyVxzOFj (port to the current `IndexInput` /
 //!   `RowKey` shapes and ungate).
 //! - Companion: `Webfold/memoryfold yokoszn/t19-trace-ontology`.
 //! - Companion: `Webfold/intent yokoszn/t19-trace-emit`.
@@ -64,7 +64,7 @@ use wirefold::Term;
 
 use crate::{tokenize, IndexInput, IndexKind, LexSegment, Lorelake, PostingIndex};
 
-/// The minimum wire shape of a `TraceNode` the sangdb sink needs. Matches the
+/// The minimum wire shape of a `TraceNode` the iotadb sink needs. Matches the
 /// `memoryfold::trace_ontology::TraceNode` field-for-field (as documented there; not compared
 /// against memoryfold's source in this crate), so a record renders the same bytes every time.
 #[derive(Clone, Debug, PartialEq, Eq, Term)]

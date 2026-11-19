@@ -15,7 +15,7 @@ PORT="${G4_PORT:-19000}"
 # --delete'd but the brief says "keep only inside your box-side $BOXRUN_WORK".
 AK="g4ak-$$"
 SK="g4sk-$$"
-BUCKET="g4-sangdb"
+BUCKET="g4-iotadb"
 EP="http://127.0.0.1:${PORT}"
 
 WORK="${BOXRUN_WORK:-.box}"

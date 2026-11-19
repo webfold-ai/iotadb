@@ -1,4 +1,4 @@
-//! `sangdb::mrl` — Matryoshka Representation Learning (MRL) truncation over the vector face.
+//! `iotadb::mrl` — Matryoshka Representation Learning (MRL) truncation over the vector face.
 //!
 //! # What this module does
 //!

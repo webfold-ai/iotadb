@@ -121,7 +121,7 @@
       "kind": "fixed",
       "query": "redis and postgres wire compatible store",
       "expect": [
-        "sangdb"
+        "iotadb"
       ],
       "evidence": null,
       "top3": [

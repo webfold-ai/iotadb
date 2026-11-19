@@ -3,7 +3,7 @@
 //!
 //! `[0;8]` is `len = 0, crc32 = 0`, and the CRC32 of nothing is 0, so it *looks*
 //! like a valid empty frame to a walk that only checks CRCs. Recovery and the
-//! read path reject length 0 (sangdb#12: a zero-filled tail is torn, not a
+//! read path reject length 0 (iotadb#12: a zero-filled tail is torn, not a
 //! record); the hot-open tail window used to let it through.
 //!
 //! Is it reachable after #12? Not by a crash: a crash leaves zeros AFTER the last
@@ -20,8 +20,8 @@
 //! These tests drive the REAL `verify_tail_window` and the REAL `open_at_hot`; the
 //! negative control is the same code with the fix reverted (see the PR).
 
-use sangdb_log::checkpoint::{checkpoint_path, verify_tail_window};
-use sangdb_log::{FileWriter, FsyncPolicy, Log, HEADER_LEN};
+use iotadb_log::checkpoint::{checkpoint_path, verify_tail_window};
+use iotadb_log::{FileWriter, FsyncPolicy, Log, HEADER_LEN};
 use std::path::PathBuf;
 
 const K: u32 = 64;

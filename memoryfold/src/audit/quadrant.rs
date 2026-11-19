@@ -101,7 +101,7 @@ pub struct QuadrantMetrics {
 
 /// Compute the quadrant metrics from a slice of events. Use this
 /// when the audit store is in-memory (tests); the production path
-/// reads from sangdb count coordinates directly.
+/// reads from iotadb count coordinates directly.
 #[must_use]
 pub fn compute_metrics(events: &[AgentUsageEvent]) -> QuadrantMetrics {
     let mut out = QuadrantMetrics::default();

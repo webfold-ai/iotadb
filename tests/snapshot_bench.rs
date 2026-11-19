@@ -22,7 +22,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use sangdb::durable_fs::write_file_durable;
+use iotadb::durable_fs::write_file_durable;
 
 const RUNS: usize = 3;
 const SIZES: [(usize, &str); 2] = [(1 << 20, "1 MB"), (64 << 20, "64 MB")];

@@ -4,7 +4,7 @@
 //!
 //! - [`InMemoryAuditSink`] — testing / dev. Cloned; inner `Vec` is
 //!   `Arc`-shared.
-//! - [`LorelakeAuditSink`] — production. Backed by sangdb's
+//! - [`LorelakeAuditSink`] — production. Backed by iotadb's
 //!   `Lorelake` (fold-native count + note face).
 //! - [`ClickHouseSink`] — behind the `clickhouse` feature flag;
 //!   typed Insert for high-volume commercial SaaS audit.
@@ -79,7 +79,7 @@ impl AgentUsageSink for InMemoryAuditSink {
     }
 }
 
-/// Production sink backed by sangdb's `Lorelake`.
+/// Production sink backed by iotadb's `Lorelake`.
 ///
 /// One event becomes:
 /// 1. A commit on the [`AUDIT_REF`] ref carrying the full event JSON, with
@@ -87,13 +87,13 @@ impl AgentUsageSink for InMemoryAuditSink {
 /// 2. Count coordinates on the four rollup dimensions
 ///    (`status`, `policy_decision`, `tool_name`, `client_family`).
 ///
-/// The `Lorelake` trait is satisfied by `sangdb::Lorelake` —
-/// memoryfold already depends on sangdb, so no new edge.
+/// The `Lorelake` trait is satisfied by `iotadb::Lorelake` —
+/// memoryfold already depends on iotadb, so no new edge.
 pub struct LorelakeAuditSink {
-    store: std::sync::Arc<std::sync::Mutex<sangdb::Lorelake>>,
+    store: std::sync::Arc<std::sync::Mutex<iotadb::Lorelake>>,
 }
 
-/// Chunk sizing for the audit store — the same defaults sangdb's
+/// Chunk sizing for the audit store — the same defaults iotadb's
 /// `Lorelake::with_ontology_defaults` uses, and the same ones `UsageRollup::open`
 /// passes to `load_from_dir`.
 const AUDIT_CHUNK_MIN: usize = 64 * 1024;
@@ -110,7 +110,7 @@ impl LorelakeAuditSink {
     ///
     /// # API note (2026-10)
     ///
-    /// sangdb's `Lorelake` no longer has an associated `open(path)` — it is
+    /// iotadb's `Lorelake` no longer has an associated `open(path)` — it is
     /// constructed by the module-level `load_from_dir(min, avg, max, dir)`
     /// (or `open(...)`) and otherwise by `Lorelake::with_ontology_defaults`.
     /// This follows `UsageRollup::open`, which opens the sibling count store
@@ -122,9 +122,9 @@ impl LorelakeAuditSink {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir).map_err(|e| format!("memoryfold::audit: mkdir: {e}"))?;
         let lorelake =
-            match sangdb::load_from_dir(AUDIT_CHUNK_MIN, AUDIT_CHUNK_AVG, AUDIT_CHUNK_MAX, dir) {
+            match iotadb::load_from_dir(AUDIT_CHUNK_MIN, AUDIT_CHUNK_AVG, AUDIT_CHUNK_MAX, dir) {
                 Ok(Some(store)) => store,
-                Ok(None) => sangdb::Lorelake::with_ontology_defaults(),
+                Ok(None) => iotadb::Lorelake::with_ontology_defaults(),
                 Err(e) => return Err(format!("memoryfold::audit: open: {e}")),
             };
         Ok(Self {
@@ -141,13 +141,13 @@ impl AgentUsageSink for LorelakeAuditSink {
             .expect("memoryfold: lorelake audit sink poisoned");
 
         // Event blob: the full event JSON committed under the audit ref, with the
-        // `(schema, tenant, trace_id)` key carried as the commit's note. sangdb dropped
+        // `(schema, tenant, trace_id)` key carried as the commit's note. iotadb dropped
         // `put_note`; `commit_with` is its blob-write face now — it returns the version
         // hash and leaves the event in the ref's log, so the audit trail is
         // `Lorelake::log(AUDIT_REF)`.
         if let Ok(json) = serde_json::to_vec(event) {
             let key = format!("{}:{}:{}", event.schema, event.tenant_id, event.trace_id);
-            let _version = guard.commit_with(AUDIT_REF, &json, sangdb::Note::new(key));
+            let _version = guard.commit_with(AUDIT_REF, &json, iotadb::Note::new(key));
         }
 
         // Count coordinates on the four rollup dimensions.

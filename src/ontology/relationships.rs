@@ -1,11 +1,11 @@
-//! Moved verbatim from bedrock's src/native_lib.rs (the "Sangdb/Authzed face: relationships
+//! Moved verbatim from bedrock's src/native_lib.rs (the "Iotadb/Authzed face: relationships
 //! over hashtrinity" section) -- provenance/twin_edge in mod.rs needed this type but it had
 //! never actually been extracted anywhere; that's why those modules referenced `Relationships`
 //! without it existing in this crate.
 
 use wirefold::{Coord, CoordMap, PHI};
 
-// -- Sangdb/Authzed face: relationships over hashtrinity ----------------
+// -- Iotadb/Authzed face: relationships over hashtrinity ----------------
 
 /// One stored relationship, with the validity window Zanzibar leaves to its revision log.
 ///

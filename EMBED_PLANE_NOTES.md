@@ -1,18 +1,18 @@
 # Embed-plane notes
 
-> Branch: `yokoszn/embed-plane` on `Webfold/sangdb` ([PR #5](https://github.com/webfold-ai/sangdb/pull/5))
+> Branch: `yokoszn/embed-plane` on `Webfold/iotadb` ([PR #5](https://github.com/webfold-ai/iotadb/pull/5))
 > DoD target: working `src/mrl.rs` + `src/graph_vec.rs` + `src/jev.rs`, with
 > `examples/mrl_bench.rs` and box-side measurements of the MRL path on the
 > 8-core / 72 GB box.
 
 ## What's in this branch (4 commits on top of `90d139b`)
 
-1. `feat(sangdb): MRL truncation in the vector face` — `src/mrl.rs`,
+1. `feat(iotadb): MRL truncation in the vector face` — `src/mrl.rs`,
    `examples/mrl_bench.rs`, `EMBED_PLANE_NOTES.md`, `.gitignore`.
-2. `feat(sangdb): box numbers for MRL bench + scripts` — `bench-results/`
+2. `feat(iotadb): box numbers for MRL bench + scripts` — `bench-results/`
    and `scripts/` to drive `box-run`.
-3. `feat(sangdb): graph_vec module` — `src/graph_vec.rs` (Part 3).
-4. `feat(sangdb): jev decision layer` — `src/jev.rs` (Part 4).
+3. `feat(iotadb): graph_vec module` — `src/graph_vec.rs` (Part 3).
+4. `feat(iotadb): jev decision layer` — `src/jev.rs` (Part 4).
 
 ## What the bench reports on the box (8-core, 72 GB)
 
@@ -111,7 +111,7 @@ The brief asks for typed questions over `(query, candidate, zone)` with
 calibrated probabilities, thresholdable, fan-out, confidence gating,
 routing, guardrails. The deliverable is the wiring; the classifier is a
 calibrated logistic-regression-on-features stand-in for `modelfold::auto`,
-which lives in the `webfold-coding-agent` tree (not a dep of `sangdb`).
+which lives in the `webfold-coding-agent` tree (not a dep of `iotadb`).
 Substituting an `AutoUnit`-backed scorer is a one-line change.
 
 The five typed questions:

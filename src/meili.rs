@@ -460,7 +460,7 @@ fn err(message: &str) -> String {
 }
 
 
-/// Meilisearch answers `application/json`, not the NDJSON the native sangdb routes use — the JS
+/// Meilisearch answers `application/json`, not the NDJSON the native iotadb routes use — the JS
 /// client parses the body as one JSON value.
 fn json(status: StatusCode, body: String) -> Response {
     Response::new(status, body).with_header("content-type", "application/json")

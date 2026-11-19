@@ -1618,7 +1618,7 @@ pub mod core {
     // `<room_dir>/<table>.kvlog` — keyed by row identity, valued by JSON. This
     // preserves the original per-table file split (so `check`'s grants-only
     // read still never opens the drawer manifest) while persisting through
-    // kleis's sangdb-spec-compatible AOF instead of hand-rolled TSV.
+    // kleis's iotadb-spec-compatible AOF instead of hand-rolled TSV.
 
     fn json_err(e: SyntaxError) -> RoomError {
         RoomError::Io(io::Error::new(io::ErrorKind::InvalidData, e.msg))

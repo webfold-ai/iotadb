@@ -11,7 +11,7 @@ use super::*;
 // ═══════════════════════════════════════════════════════════════════════════════
 //
 // These primitives collapse Palantir's Ontology into the same Webfold schema/entity
-// model. They are the vocabulary the webgui, workflows, and SangDB store share.
+// model. They are the vocabulary the webgui, workflows, and IotaDB store share.
 //
 //   Object type  ↔ Schema  (the type contract)
 //   Object       ↔ Entity  (the instance)
@@ -269,7 +269,7 @@ pub struct ObjectView {
     pub link_type_ids: Vec<String>,
     /// Embedded tabs (visualizations, dashboards, applications).
     pub tabs: Vec<ObjectViewTab>,
-    /// Row-level security filter (sangdb relationship expression).
+    /// Row-level security filter (iotadb relationship expression).
     pub security_filter: Option<String>,
 }
 
@@ -525,7 +525,7 @@ pub struct Ontology {
 // Everything below is an `Ontology` value. There is no `Priority` enum, no `Team` struct, no new
 // field on any Rust type — Linear's shape is *rows*, loaded with
 // [`OntologyStore::load_ontology`](crate::OntologyStore::load_ontology), stored
-// through sangdb's faces, and rendered from the object types rather than from screens that
+// through iotadb's faces, and rendered from the object types rather than from screens that
 // hard-code them.
 //
 // That is the difference that matters for parity. Adding `priority: Priority` to a struct buys

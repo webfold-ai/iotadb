@@ -2,15 +2,15 @@
 //!
 //! A crash can leave the file extended with zeros before the data lands. The
 //! store must truncate that tail and keep exactly the records before it, then
-//! accept new appends: the same rule `sangdb-log`'s read path and the saga
+//! accept new appends: the same rule `iotadb-log`'s read path and the saga
 //! reference `frame::recover` apply (a length-0 frame is torn, not a record).
-//! The log-level differential lives in `sangdb-log/tests/zero_tail.rs`.
+//! The log-level differential lives in `iotadb-log/tests/zero_tail.rs`.
 
 use std::io::Write;
 use std::path::PathBuf;
 
-use sangdb::workflow::replay::{Event, EventType};
-use sangdb::workflow::store::DurableStore;
+use iotadb::workflow::replay::{Event, EventType};
+use iotadb::workflow::store::DurableStore;
 
 fn scratch(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

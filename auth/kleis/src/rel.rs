@@ -1,11 +1,11 @@
-//! **The authzed/SpiceDB/Zanzibar face** — direct port of `proof/Runtime/SangDb.lean §5`. A relation
+//! **The authzed/SpiceDB/Zanzibar face** — direct port of `proof/Runtime/Iotadb.lean §5`. A relation
 //! tuple is `object#relation @ subject`; `subject` is either a leaf (`"user:alice"`) or a userset
 //! reference to another tuple (`"group:eng#member"`). `check` is not a separate engine — it is
 //! [`reach`], the transitive collapse (the same fixpoint-over-a-frontier the proof's `reach` is),
 //! expanding through userset-shaped members until the subject is found or nothing new is reachable.
 //!
 //! **Namespacing is the tenant coordinate.** The proof's CLI takes `<ns>` as the collection scope
-//! (`sangdb rel write <db> <ns> <object> <relation> <subject>` → the tuple lives at `{ns}.rel`); here
+//! (`iotadb rel write <db> <ns> <object> <relation> <subject>` → the tuple lives at `{ns}.rel`); here
 //! it's folded into the key (`{ns}:{object}#{relation}`) rather than a second file handle — one
 //! `Kvlog`, one more coordinate, same primitive. `ns` is a tenant id, an app namespace, or both
 //! composed (`"acme/billing"`) — the tuple store doesn't care, it's just a string prefix.
@@ -23,7 +23,7 @@ pub(crate) fn tuple_key(ns: &str, object: &str, relation: &str) -> String {
 }
 
 /// Add `subject` to a space-joined member list — idempotent (the NB Set face: presence, not count).
-/// Exact Rust twin of `SangDb.lean`'s `relAddSubject`.
+/// Exact Rust twin of `Iotadb.lean`'s `relAddSubject`.
 pub(crate) fn add_subject(cur: &str, subject: &str) -> String {
     let members: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty()).collect();
     if members.contains(&subject) {
@@ -37,7 +37,7 @@ pub(crate) fn add_subject(cur: &str, subject: &str) -> String {
 
 /// Remove `subject` from a space-joined member list — the NB Set face's remove, the exact dual of
 /// [`add_subject`]. `None` means the relation is now empty (the caller should delete the key, not
-/// store `""`, so a later add starts clean). Exact Rust twin of `SangDb.lean`'s `relRemoveSubject`.
+/// store `""`, so a later add starts clean). Exact Rust twin of `Iotadb.lean`'s `relRemoveSubject`.
 pub(crate) fn remove_subject(cur: &str, subject: &str) -> Option<String> {
     let remaining: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty() && *s != subject).collect();
     if remaining.is_empty() {
@@ -114,7 +114,7 @@ pub fn delete_unchecked(rel: &mut Kvlog, ns: &str, object: &str, relation: &str,
 }
 
 /// **`check`** — is `subject` reachable from `object#relation` within namespace `ns`, expanding
-/// through userset-shaped members transitively? Exact Rust twin of `SangDb.lean`'s `reach`: a
+/// through userset-shaped members transitively? Exact Rust twin of `Iotadb.lean`'s `reach`: a
 /// worklist fixpoint over the frontier, starting at `object#relation` itself. A member that is
 /// itself a userset reference (contains `#`, e.g. `"group:eng#member"`) is added to the frontier —
 /// this is the whole computed-userset/nested-group mechanism, not a separate feature.

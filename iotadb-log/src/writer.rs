@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn file_writer_writes_syncs_and_reads_back() {
-        let tmp = std::env::temp_dir().join("sangdb_log_file_writer_test.bin");
+        let tmp = std::env::temp_dir().join("iotadb_log_file_writer_test.bin");
         std::fs::remove_file(&tmp).ok();
         {
             let mut w = FileWriter::open_append(&tmp).unwrap();
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn two_file_writers_on_the_same_file_see_each_others_appends() {
-        let tmp = std::env::temp_dir().join("sangdb_log_two_handles_test.bin");
+        let tmp = std::env::temp_dir().join("iotadb_log_two_handles_test.bin");
         std::fs::remove_file(&tmp).ok();
         let mut a = FileWriter::open_append(&tmp).unwrap();
         let b = FileWriter::open_append(&tmp).unwrap();

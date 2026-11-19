@@ -44,7 +44,7 @@ pub use conflicts::*;
 
 /// Transitive closure over the link graph — schema-level (`LinkType`) and instance-level
 /// (`Relationships`). See its module doc for what's ported from `OntologyClosure.lean` vs
-/// `SangDb.lean` and the `rfl`-only caveat on both.
+/// `Iotadb.lean` and the `rfl`-only caveat on both.
 mod reasoning;
 pub use reasoning::*;
 
@@ -56,7 +56,7 @@ pub use reasoning::*;
 /// the change-event log (`OntologyEvent`), the universal import path (`lift_ontology`, its own
 /// `import` child), and OWL/Turtle both ways (its own `owl` child). Was the sibling directory
 /// `ontology_store/` — moved in here so there is one module tree for the ontology, not two.
-/// Gated on `native`: it rides `sangdb`.
+/// Gated on `native`: it rides `iotadb`.
 mod store;
 pub use store::*;
 
@@ -67,7 +67,7 @@ pub mod dbx;
 pub use dbx::*;
 
 /// Relationships/Tuple -- moved verbatim from bedrock's native_lib.rs (2026-09-21), where it
-/// lived unnoticed as the "Sangdb/Authzed face" despite provenance/twin_edge below already
+/// lived unnoticed as the "Iotadb/Authzed face" despite provenance/twin_edge below already
 /// depending on it here. Flattened like dbx/foundry: provenance's own code calls it bare
 /// (Relationships, not relationships::Relationships).
 mod relationships;
@@ -91,12 +91,12 @@ mod codebase_memory;
 pub use codebase_memory::*;
 
 // Domain catalogues (civic/board/agent_sessions/geopolity/infra/trust_safety) -- clients of the
-// union machinery above, consolidated back in here (2026-09-21) since sangdb's own code already
+// union machinery above, consolidated back in here (2026-09-21) since iotadb's own code already
 // referenced crate::ontology::civic_ontology/board_ontology/etc unconditionally; they can't live
-// in a separate domain-ontologies crate without sangdb depending back on it, which would be the
-// exact cycle the original sangdb/bedrock split was designed to avoid. `twin` stays out --
+// in a separate domain-ontologies crate without iotadb depending back on it, which would be the
+// exact cycle the original iotadb/bedrock split was designed to avoid. `twin` stays out --
 // already correctly extracted to the standalone `service-twin` crate.
-// agent_sessions stays namespaced -- sangdb's own catalogue registration already calls it
+// agent_sessions stays namespaced -- iotadb's own catalogue registration already calls it
 // module-qualified (crate::ontology::agent_sessions::agent_sessions_ontology).
 pub mod agent_sessions;
 // The other five are called bare (crate::ontology::civic_ontology, not ::civic::civic_ontology)
@@ -333,7 +333,7 @@ impl Entity {
 ///
 /// This is deliberately a string contract over the existing `Entity` shape,
 /// not a second identity type. Each component is one path segment so the
-/// resulting value is unambiguous and safe to use as a SangDB/ontology key.
+/// resulting value is unambiguous and safe to use as a IotaDB/ontology key.
 /// Source-specific ids remain aliases and must not replace this value.
 #[must_use]
 pub fn canonical_subject_id(scope: &str, kind: &str, key: &str) -> Option<String> {
@@ -821,7 +821,7 @@ pub mod provenance {
 
     /// Walk the supersede chain from `fact` to what stands now.
     ///
-    /// **Not a new traversal.** `proof/Runtime/SangDb.lean`'s `reach` is *the transitive collapse*
+    /// **Not a new traversal.** `proof/Runtime/Iotadb.lean`'s `reach` is *the transitive collapse*
     /// — the one-hop fold iterated to its least fixpoint — and that file is explicit that
     /// SpiceDB/Zanzibar `check` is that collapse rather than a separate engine. `super::reachable`
     /// already ports `reach` over a [`Relationships`] graph (one relation name, an `objects_of`

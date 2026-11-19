@@ -1,6 +1,6 @@
 //! Store benchmark: `DurableStore::open()` and `DurableStore::append()` at 1k / 10k / 100k events.
 //!
-//! Compares the new path (sangdb-log-backed `DurableStore` after the g3 integration) against the
+//! Compares the new path (iotadb-log-backed `DurableStore` after the g3 integration) against the
 //! OLD path (a `BaselineKvlog` that mirrors the pre-integration `DurableStore`'s on-disk format
 //! and recovery: append `S\t{k}\t{v}\n`, open by reading the whole file as a `String` and folding
 //! into a `BTreeMap`).
@@ -9,7 +9,7 @@
 //!
 //! **Three runs per measurement**, mean + spread.
 //!
-//! Run with `cargo test --release -p sangdb --test store_bench -- --ignored --nocapture`.
+//! Run with `cargo test --release -p iotadb --test store_bench -- --ignored --nocapture`.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -17,8 +17,8 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use sangdb::workflow::replay::{Event, EventType};
-use sangdb::workflow::store::DurableStore;
+use iotadb::workflow::replay::{Event, EventType};
+use iotadb::workflow::store::DurableStore;
 
 /// Build a scratch file path inside the crate's `.scratch/` (per task rule: writes stay in worktree).
 fn scratch(name: &str) -> PathBuf {
@@ -30,7 +30,7 @@ fn scratch(name: &str) -> PathBuf {
     p
 }
 
-/// Deterministic 128-byte synthetic payload (matches `sangdb-log/src/bench.rs::synth_payload`).
+/// Deterministic 128-byte synthetic payload (matches `iotadb-log/src/bench.rs::synth_payload`).
 fn synth_payload(i: u64) -> [u8; 128] {
     let mut out = [0u8; 128];
     let mut k = 0;
@@ -150,7 +150,7 @@ fn bench_open_new_vs_old() {
         println!(
             "{:>8} | {:>22} | {:>10.3} | {:>10.3} | {:>14.0}",
             n,
-            "NEW:sangdb-log open()",
+            "NEW:iotadb-log open()",
             new_mean,
             new_spread,
             n as f64 / (new_mean / 1000.0),
@@ -211,7 +211,7 @@ fn bench_append_new_vs_old() {
         println!(
             "{:>8} | {:>22} | {:>14.0} | {:>14.0}",
             n,
-            "NEW:sangdb-log append",
+            "NEW:iotadb-log append",
             new_rec_per_sec_mean,
             new_rec_per_sec_spread,
         );

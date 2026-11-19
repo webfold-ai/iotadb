@@ -26,7 +26,7 @@ case "$ACTION" in
       -e RUSTFS_ACCESS_KEY="$AK" \
       -e RUSTFS_SECRET_KEY="$SK" \
       -e RUSTFS_REGION=us-east-1 \
-      -e RUSTFS_BUCKET=g4-sangdb \
+      -e RUSTFS_BUCKET=g4-iotadb \
       -v "${VOL}:/data" \
       rustfs/rustfs:latest >/dev/null
     # Wait for the port to come up (rustfs takes a few seconds).

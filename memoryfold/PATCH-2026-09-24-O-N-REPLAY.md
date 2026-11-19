@@ -78,15 +78,15 @@ still ~14 ms because the CLI is a short-lived process that re-reads the AOF
 every invocation. That's the wrong architecture: Webfold state belongs in
 pi's process.
 
-### Next step: Webfold-as-extension, projected through sangdb's ontology
+### Next step: Webfold-as-extension, projected through iotadb's ontology
 
 The architectural fix has two parts:
 
 1. **Webfold in pi's process** — napi-rs / Bun FFI / shared object. The user
    pre-approved FFI when the question comes up again; we haven't hit it yet.
 
-2. **Project memory records through sangdb's `agent_sessions` ontology** at
-   `sangdb/src/ontology/agent_sessions.rs:96`. The five-call sequence
+2. **Project memory records through iotadb's `agent_sessions` ontology** at
+   `iotadb/src/ontology/agent_sessions.rs:96`. The five-call sequence
    (`graph_snapshot_to_ontology` → `namespace_graph` → `zero_collision` →
    `into_store`) is the canonical path. Records become `(session, episode)`
    nodes; queries become folded ontology graph walks. Per-query cost becomes

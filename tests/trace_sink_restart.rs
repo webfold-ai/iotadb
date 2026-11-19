@@ -17,8 +17,8 @@
 
 use std::path::{Path, PathBuf};
 
-use sangdb::trace_sink::{tracenode_ref, TraceField, TraceNodeRecord};
-use sangdb::{load_from_dir, seal_to_dir, IndexInput, LexSegment, Lorelake};
+use iotadb::trace_sink::{tracenode_ref, TraceField, TraceNodeRecord};
+use iotadb::{load_from_dir, seal_to_dir, IndexInput, LexSegment, Lorelake};
 
 const CHUNK: (usize, usize, usize) = (64, 256, 1024);
 
@@ -301,7 +301,7 @@ fn mutant_drops_time_segment(lake: &mut Lorelake, n: &TraceNodeRecord) {
 /// Both segments are committed but the `Lex` one is built with `kind` and `actor` swapped.
 fn mutant_swaps_kind_and_actor(lake: &mut Lorelake, n: &TraceNodeRecord) {
     let lex_bytes =
-        sangdb::trace_sink::lex_segment_of([&n.actor, &n.kind, &n.status, &n.confidence]);
+        iotadb::trace_sink::lex_segment_of([&n.actor, &n.kind, &n.status, &n.confidence]);
     let lex = LexSegment::input(&lex_bytes).unwrap();
     let (time_bytes, stamps) = n.time_segment().unwrap();
     lake.commit_indexed(

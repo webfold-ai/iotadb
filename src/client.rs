@@ -1,12 +1,12 @@
-//! sangDB client — columnar/relational + authz (SpiceDB/Zanzibar-compatible).
+//! Iotadb client — columnar/relational + authz (SpiceDB/Zanzibar-compatible).
 //!
-//! Dual-mode: embedded (sangdb binary via CLI or embedded library) or remote
+//! Dual-mode: embedded (iotadb binary via CLI or embedded library) or remote
 //! (Web protocol over HTTP, or PostgreSQL wire protocol).
 //!
 //! The Web protocol follows `@web.lean`: nodes = rows, adj = graph edges,
 //! preduce = query fold, encircle = completion.
 //!
-//! The authz layer uses sangDB's `rel check` for transitive closure over
+//! The authz layer uses Iotadb's `rel check` for transitive closure over
 //! `object#relation @ subject` tuples — same semantics as SpiceDB's
 //! CheckPermission. No separate SpiceDB needed.
 
@@ -14,8 +14,8 @@ use wirefold::Error;
 use wirefold::Table;
 
 #[derive(Error, Debug)]
-pub enum SangDbError {
-    #[error("sangDB error: {0}")]
+pub enum IotadbError {
+    #[error("Iotadb error: {0}")]
     Error(String),
     #[error("check denied: {0}")]
     Denied(String),
@@ -30,61 +30,61 @@ pub enum CheckResult {
     Denied,
 }
 
-/// sangDB query result — rows of string columns
+/// Iotadb query result — rows of string columns
 pub type QueryResult = Vec<Vec<String>>;
 
-/// Dual-mode sangDB client: embedded (CLI) or remote (pg wire/REST)
+/// Dual-mode Iotadb client: embedded (CLI) or remote (pg wire/REST)
 #[async_trait::async_trait]
-pub trait SangDbClient: Send + Sync {
+pub trait IotadbClient: Send + Sync {
     /// Check if subject has a relation on an object (SpiceDB/Zanzibar compatible).
-    /// Uses sangDB's `rel check` which does transitive closure.
+    /// Uses Iotadb's `rel check` which does transitive closure.
     async fn check(
         &self,
         namespace: &str,
         object: &str,
         relation: &str,
         subject: &str,
-    ) -> Result<CheckResult, SangDbError>;
+    ) -> Result<CheckResult, IotadbError>;
 
     /// Write a relation tuple (object#relation @ subject). Idempotent (the NB Set face's add —
-    /// `SangDb.lean::relAddSubject`): writing the same tuple twice leaves the graph unchanged.
+    /// `Iotadb.lean::relAddSubject`): writing the same tuple twice leaves the graph unchanged.
     async fn write(
         &self,
         namespace: &str,
         object: &str,
         relation: &str,
         subject: &str,
-    ) -> Result<(), SangDbError>;
+    ) -> Result<(), IotadbError>;
 
     /// Remove a relation tuple — the NB Set face's remove, the exact dual of `write`
-    /// (`SangDb.lean::relRemoveSubject`/`rel delete`). Default `NotConfigured`: only
-    /// `EmbeddedSangDb` implements it today (the CLI verb it needs, `sang db rel delete`).
+    /// (`Iotadb.lean::relRemoveSubject`/`rel delete`). Default `NotConfigured`: only
+    /// `EmbeddedIotadb` implements it today (the CLI verb it needs, `sang db rel delete`).
     async fn delete(
         &self,
         _namespace: &str,
         _object: &str,
         _relation: &str,
         _subject: &str,
-    ) -> Result<(), SangDbError> {
-        Err(SangDbError::NotConfigured)
+    ) -> Result<(), IotadbError> {
+        Err(IotadbError::NotConfigured)
     }
 
-    /// Execute a SQL query. NOTE: sangDB's `sql` is **SELECT-only** (no DDL/DML);
+    /// Execute a SQL query. NOTE: Iotadb's `sql` is **SELECT-only** (no DDL/DML);
     /// writes go through the KV / columnar / rel faces below.
-    async fn query(&self, sql: &str) -> Result<QueryResult, SangDbError>;
+    async fn query(&self, sql: &str) -> Result<QueryResult, IotadbError>;
 
     // ── KV face (NB presence / B last-write) — `sang db kv set/get/keys` ──
 
     /// Set a key in a KV collection (the NB/B face write).
-    async fn kv_set(&self, _coll: &str, _key: &str, _val: &str) -> Result<(), SangDbError> {
-        Err(SangDbError::NotConfigured)
+    async fn kv_set(&self, _coll: &str, _key: &str, _val: &str) -> Result<(), IotadbError> {
+        Err(IotadbError::NotConfigured)
     }
     /// Get a key's value (None if absent).
-    async fn kv_get(&self, _coll: &str, _key: &str) -> Result<Option<String>, SangDbError> {
+    async fn kv_get(&self, _coll: &str, _key: &str) -> Result<Option<String>, IotadbError> {
         Ok(None)
     }
     /// List keys in a collection, optionally filtered by prefix.
-    async fn kv_keys(&self, _coll: &str, _prefix: &str) -> Result<Vec<String>, SangDbError> {
+    async fn kv_keys(&self, _coll: &str, _prefix: &str) -> Result<Vec<String>, IotadbError> {
         Ok(Vec::new())
     }
 
@@ -99,7 +99,7 @@ pub trait SangDbClient: Send + Sync {
         agent_id: &str,
         kind: &str,
         body: &str,
-    ) -> Result<(), SangDbError> {
+    ) -> Result<(), IotadbError> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         body.hash(&mut h);
@@ -113,7 +113,7 @@ pub trait SangDbClient: Send + Sync {
         session_id: &str,
         query: &str,
         limit: usize,
-    ) -> Result<QueryResult, SangDbError> {
+    ) -> Result<QueryResult, IotadbError> {
         let sql = format!(
             "SELECT kind, key, body, score FROM context_cells WHERE session_id = {} AND body LIKE {} ORDER BY score DESC LIMIT {}",
             sql_quote(session_id),
@@ -132,7 +132,7 @@ pub trait SangDbClient: Send + Sync {
     /// `namespace`'s rel-graph (`{ns}.rel`) — the same KV collection `relWrite`/`rel check`
     /// already read/write, just enumerated instead of point-checked. O(N) in graph size (matches
     /// `scanGroup`'s own "v1 reads whole columns" precedent) — an index is the natural next rung.
-    async fn scan_rel(&self, namespace: &str) -> Result<Vec<(String, String)>, SangDbError> {
+    async fn scan_rel(&self, namespace: &str) -> Result<Vec<(String, String)>, IotadbError> {
         let coll = format!("{namespace}.rel");
         let keys = self.kv_keys(&coll, "").await?;
         let mut out = Vec::with_capacity(keys.len());
@@ -146,19 +146,19 @@ pub trait SangDbClient: Send + Sync {
 
     /// Read the schema text for `namespace`, if one has been written (`{ns}.schema`, key
     /// `"current"` — one schema per namespace, matching authzed's per-tenant model).
-    async fn read_schema(&self, namespace: &str) -> Result<Option<String>, SangDbError> {
+    async fn read_schema(&self, namespace: &str) -> Result<Option<String>, IotadbError> {
         self.kv_get(&format!("{namespace}.schema"), "current").await
     }
 
     /// Persist the schema text for `namespace` (last-write-wins, the KV Map face).
-    async fn write_schema(&self, namespace: &str, text: &str) -> Result<(), SangDbError> {
+    async fn write_schema(&self, namespace: &str, text: &str) -> Result<(), IotadbError> {
         self.kv_set(&format!("{namespace}.schema"), "current", text)
             .await
     }
 
     /// The current monotonic change revision for `namespace` (`{ns}.changelog`, key
     /// `"_revision"`) — 0 if nothing has ever been appended. Backs `ZedToken`s and `Watch`.
-    async fn current_revision(&self, namespace: &str) -> Result<u64, SangDbError> {
+    async fn current_revision(&self, namespace: &str) -> Result<u64, IotadbError> {
         Ok(self
             .kv_get(&format!("{namespace}.changelog"), "_revision")
             .await?
@@ -169,7 +169,7 @@ pub trait SangDbClient: Send + Sync {
     /// Append one change record, advancing the revision counter — read-increment-write, not
     /// atomic across concurrent writers (a stated v1 scope reduction, same honesty as every
     /// other O(N)-scan face here; a single `authzed-serve` process is the only writer today).
-    async fn append_change(&self, namespace: &str, body: &str) -> Result<(), SangDbError> {
+    async fn append_change(&self, namespace: &str, body: &str) -> Result<(), IotadbError> {
         let coll = format!("{namespace}.changelog");
         let next = self.current_revision(namespace).await? + 1;
         self.kv_set(&coll, &format!("{next:020}"), body).await?;
@@ -178,7 +178,7 @@ pub trait SangDbClient: Send + Sync {
 
     /// Every change record with revision strictly greater than `since`, in revision order —
     /// `Watch`'s poll-based backing (see `authzed.rs`'s module doc for why it's poll, not stream).
-    async fn changes_since(&self, namespace: &str, since: u64) -> Result<Vec<String>, SangDbError> {
+    async fn changes_since(&self, namespace: &str, since: u64) -> Result<Vec<String>, IotadbError> {
         let coll = format!("{namespace}.changelog");
         let keys = self.kv_keys(&coll, "").await?;
         let mut revs: Vec<u64> = keys
@@ -229,20 +229,20 @@ pub fn group_userset(group: &str) -> String {
 /// previously or subsequently granted to the group via [`grant_to_group`] —
 /// no per-member re-grant needed.
 pub async fn add_group_member(
-    db: &dyn SangDbClient,
+    db: &dyn IotadbClient,
     group: &str,
     subject: &str,
-) -> Result<(), SangDbError> {
+) -> Result<(), IotadbError> {
     db.write(GROUP_NAMESPACE, &group_object(group), "member", subject)
         .await
 }
 
 /// Remove `subject` from `group` — the exact dual of [`add_group_member`].
 pub async fn remove_group_member(
-    db: &dyn SangDbClient,
+    db: &dyn IotadbClient,
     group: &str,
     subject: &str,
-) -> Result<(), SangDbError> {
+) -> Result<(), IotadbError> {
     db.delete(GROUP_NAMESPACE, &group_object(group), "member", subject)
         .await
 }
@@ -250,10 +250,10 @@ pub async fn remove_group_member(
 /// Whether `subject` is a (possibly transitive, if groups are nested) member
 /// of `group`.
 pub async fn is_group_member(
-    db: &dyn SangDbClient,
+    db: &dyn IotadbClient,
     group: &str,
     subject: &str,
-) -> Result<bool, SangDbError> {
+) -> Result<bool, IotadbError> {
     Ok(db
         .check(GROUP_NAMESPACE, &group_object(group), "member", subject)
         .await?
@@ -265,11 +265,11 @@ pub async fn is_group_member(
 /// usersets over per-member grants: a member added to the group tomorrow
 /// inherits this permission automatically, with no write here to redo.
 pub async fn grant_to_group(
-    db: &dyn SangDbClient,
+    db: &dyn IotadbClient,
     object: &str,
     relation: &str,
     group: &str,
-) -> Result<(), SangDbError> {
+) -> Result<(), IotadbError> {
     db.write(GROUP_NAMESPACE, object, relation, &group_userset(group))
         .await
 }
@@ -278,11 +278,11 @@ pub async fn grant_to_group(
 /// [`grant_to_group`]. Does not remove any member from the group itself
 /// (see [`remove_group_member`] for that).
 pub async fn revoke_from_group(
-    db: &dyn SangDbClient,
+    db: &dyn IotadbClient,
     object: &str,
     relation: &str,
     group: &str,
-) -> Result<(), SangDbError> {
+) -> Result<(), IotadbError> {
     db.delete(GROUP_NAMESPACE, object, relation, &group_userset(group))
         .await
 }
@@ -294,7 +294,7 @@ mod group_tests {
 
     /// A real (not stubbed) transitive-closure rel-graph mock — a faithful,
     /// from-scratch BFS over `#`-shaped userset references, the same shape
-    /// `SangDb.lean`'s `reach` (and this session's own `sangorm::RelGraph`
+    /// `Iotadb.lean`'s `reach` (and this session's own `sangorm::RelGraph`
     /// port of it) use: a worklist starting at `{object}#{relation}`, each
     /// node's members checked directly for `subject`, unmatched members that
     /// look like userset references queued for further expansion. Needed
@@ -311,14 +311,14 @@ mod group_tests {
     }
 
     #[async_trait::async_trait]
-    impl SangDbClient for TransitiveMockDb {
+    impl IotadbClient for TransitiveMockDb {
         async fn write(
             &self,
             ns: &str,
             object: &str,
             relation: &str,
             subject: &str,
-        ) -> Result<(), SangDbError> {
+        ) -> Result<(), IotadbError> {
             let k = key(ns, &format!("{object}#{relation}"));
             let mut edges = self.edges.lock().unwrap();
             let cur = edges.get(&k).cloned().unwrap_or_default();
@@ -340,7 +340,7 @@ mod group_tests {
             object: &str,
             relation: &str,
             subject: &str,
-        ) -> Result<(), SangDbError> {
+        ) -> Result<(), IotadbError> {
             let k = key(ns, &format!("{object}#{relation}"));
             let mut edges = self.edges.lock().unwrap();
             if let Some(cur) = edges.get(&k).cloned() {
@@ -364,7 +364,7 @@ mod group_tests {
             object: &str,
             relation: &str,
             subject: &str,
-        ) -> Result<CheckResult, SangDbError> {
+        ) -> Result<CheckResult, IotadbError> {
             let edges = self.edges.lock().unwrap();
             // BFS worklist: FIFO order (push_back/pop_front) drives the graph traversal itself,
             // not a keyed lookup — hashtrinity's four faces don't cover ordered-queue semantics
@@ -393,7 +393,7 @@ mod group_tests {
             Ok(CheckResult::Denied)
         }
 
-        async fn query(&self, _sql: &str) -> Result<QueryResult, SangDbError> {
+        async fn query(&self, _sql: &str) -> Result<QueryResult, IotadbError> {
             Ok(Vec::new())
         }
     }
@@ -508,20 +508,20 @@ mod group_tests {
     }
 }
 
-// ── Embedded sangDB client (shells out to sangdb binary) ────────────────────
+// ── Embedded Iotadb client (shells out to iotadb binary) ────────────────────
 
 /// Embedded client that shells out to the `sang` binary.
 ///
 /// The real CLI is `sang db <sub>` (relational/kv/search/rel/seed) — there is
-/// no standalone `sangdb` binary; the `db` subcommand is prepended in
+/// no standalone `iotadb` binary; the `db` subcommand is prepended in
 /// `run_cmd`. The binary is taken from `$SANG_BIN` (so it can point at the
 /// repo's `sang` wrapper), else `sang` on PATH.
-pub struct EmbeddedSangDb {
+pub struct EmbeddedIotadb {
     db_path: String,
     bin: String,
 }
 
-impl EmbeddedSangDb {
+impl EmbeddedIotadb {
     pub fn new(db_path: impl Into<String>) -> Self {
         Self {
             db_path: db_path.into(),
@@ -537,32 +537,32 @@ impl EmbeddedSangDb {
         }
     }
 
-    fn run_cmd(&self, args: &[&str]) -> Result<String, SangDbError> {
+    fn run_cmd(&self, args: &[&str]) -> Result<String, IotadbError> {
         // Real CLI: `sang db <args...>`.
         let output = std::process::Command::new(&self.bin)
             .arg("db")
             .args(args)
             .output()
             .map_err(|e| {
-                SangDbError::Error(format!("sang binary '{}' not found: {e}", self.bin))
+                IotadbError::Error(format!("sang binary '{}' not found: {e}", self.bin))
             })?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(SangDbError::Error(stderr.trim().to_string()));
+            return Err(IotadbError::Error(stderr.trim().to_string()));
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 }
 
 #[async_trait::async_trait]
-impl SangDbClient for EmbeddedSangDb {
+impl IotadbClient for EmbeddedIotadb {
     async fn check(
         &self,
         namespace: &str,
         object: &str,
         relation: &str,
         subject: &str,
-    ) -> Result<CheckResult, SangDbError> {
+    ) -> Result<CheckResult, IotadbError> {
         let ns = namespace;
         let _full_object = if ns.is_empty() {
             object.to_string()
@@ -591,7 +591,7 @@ impl SangDbClient for EmbeddedSangDb {
         object: &str,
         relation: &str,
         subject: &str,
-    ) -> Result<(), SangDbError> {
+    ) -> Result<(), IotadbError> {
         self.run_cmd(&[
             "rel",
             "write",
@@ -610,7 +610,7 @@ impl SangDbClient for EmbeddedSangDb {
         object: &str,
         relation: &str,
         subject: &str,
-    ) -> Result<(), SangDbError> {
+    ) -> Result<(), IotadbError> {
         self.run_cmd(&[
             "rel",
             "delete",
@@ -623,7 +623,7 @@ impl SangDbClient for EmbeddedSangDb {
         Ok(())
     }
 
-    async fn query(&self, sql: &str) -> Result<QueryResult, SangDbError> {
+    async fn query(&self, sql: &str) -> Result<QueryResult, IotadbError> {
         let output = self.run_cmd(&["sql", &self.db_path, sql])?;
         if output.is_empty() {
             return Ok(Vec::new());
@@ -635,14 +635,14 @@ impl SangDbClient for EmbeddedSangDb {
         Ok(rows)
     }
 
-    async fn kv_set(&self, coll: &str, key: &str, val: &str) -> Result<(), SangDbError> {
+    async fn kv_set(&self, coll: &str, key: &str, val: &str) -> Result<(), IotadbError> {
         self.run_cmd(&["kv", "set", &self.db_path, coll, key, val])?;
         Ok(())
     }
 
-    async fn kv_get(&self, coll: &str, key: &str) -> Result<Option<String>, SangDbError> {
+    async fn kv_get(&self, coll: &str, key: &str) -> Result<Option<String>, IotadbError> {
         let out = self.run_cmd(&["kv", "get", &self.db_path, coll, key])?;
-        // SangDb.lean's `kv get` CLI prints the literal string "(nil)" for a missing key
+        // Iotadb.lean's `kv get` CLI prints the literal string "(nil)" for a missing key
         // (`kvReplay`'s `.getD k "(nil)"`) — a real value can never equal that sentinel exactly
         // (a genuine schema/blob would need to happen to BE the 5-char string "(nil)", which
         // none of this trait's callers ever store), so both it and an empty stdout mean absent.
@@ -653,7 +653,7 @@ impl SangDbClient for EmbeddedSangDb {
         })
     }
 
-    async fn kv_keys(&self, coll: &str, prefix: &str) -> Result<Vec<String>, SangDbError> {
+    async fn kv_keys(&self, coll: &str, prefix: &str) -> Result<Vec<String>, IotadbError> {
         let out = if prefix.is_empty() {
             self.run_cmd(&["kv", "keys", &self.db_path, coll])?
         } else {
@@ -667,17 +667,17 @@ impl SangDbClient for EmbeddedSangDb {
     }
 }
 
-// ── Remote sangDB client (PostgreSQL wire protocol) ─────────────────────────
+// ── Remote Iotadb client (PostgreSQL wire protocol) ─────────────────────────
 
-/// Remote client that connects to a sangDB server via PostgreSQL wire protocol.
-/// Uses a raw TCP connection since sangDB speaks PG v3 wire.
-pub struct RemoteSangDb {
+/// Remote client that connects to a Iotadb server via PostgreSQL wire protocol.
+/// Uses a raw TCP connection since Iotadb speaks PG v3 wire.
+pub struct RemoteIotadb {
     host: String,
     port: u16,
     db_name: String,
 }
 
-impl RemoteSangDb {
+impl RemoteIotadb {
     pub fn new(host: impl Into<String>, port: u16, db_name: impl Into<String>) -> Self {
         Self {
             host: host.into(),
@@ -688,15 +688,15 @@ impl RemoteSangDb {
 }
 
 #[async_trait::async_trait]
-impl SangDbClient for RemoteSangDb {
+impl IotadbClient for RemoteIotadb {
     async fn check(
         &self,
         namespace: &str,
         object: &str,
         relation: &str,
         subject: &str,
-    ) -> Result<CheckResult, SangDbError> {
-        // Use sangDB pg wire: send a rel check via SQL query
+    ) -> Result<CheckResult, IotadbError> {
+        // Use Iotadb pg wire: send a rel check via SQL query
         let sql = format!("SELECT rel_check('{namespace}', '{object}', '{relation}', '{subject}')");
         let result = self.query(&sql).await?;
         let allowed = result
@@ -717,7 +717,7 @@ impl SangDbClient for RemoteSangDb {
         object: &str,
         relation: &str,
         subject: &str,
-    ) -> Result<(), SangDbError> {
+    ) -> Result<(), IotadbError> {
         let sql = format!(
             "INSERT INTO relation_tuples VALUES ('{namespace}', '{object}', '{relation}', '{subject}')"
         );
@@ -725,7 +725,7 @@ impl SangDbClient for RemoteSangDb {
         Ok(())
     }
 
-    async fn query(&self, _sql: &str) -> Result<QueryResult, SangDbError> {
+    async fn query(&self, _sql: &str) -> Result<QueryResult, IotadbError> {
         // TODO: implement raw TCP PG v3 wire protocol
         // For now, shell out to psql
         let output = tokio::process::Command::new("psql")
@@ -741,9 +741,9 @@ impl SangDbClient for RemoteSangDb {
             .arg(_sql)
             .output()
             .await
-            .map_err(|e| SangDbError::Error(e.to_string()))?;
+            .map_err(|e| IotadbError::Error(e.to_string()))?;
         if !output.status.success() {
-            return Err(SangDbError::Error(
+            return Err(IotadbError::Error(
                 String::from_utf8_lossy(&output.stderr).to_string(),
             ));
         }
@@ -755,21 +755,21 @@ impl SangDbClient for RemoteSangDb {
     }
 }
 
-// ── MayActChecker for AIM (sangDB-backed, replaces SpiceDB) ─────────────────
+// ── MayActChecker for AIM (Iotadb-backed, replaces SpiceDB) ─────────────────
 
-/// X-MAYACT checker backed by sangDB's `rel check` instead of SpiceDB.
+/// X-MAYACT checker backed by Iotadb's `rel check` instead of SpiceDB.
 /// Can be used with the EmbeddedAimClient's broker.
-pub struct SangDbMayActChecker {
-    db: Box<dyn SangDbClient>,
+pub struct IotadbMayActChecker {
+    db: Box<dyn IotadbClient>,
 }
 
-impl SangDbMayActChecker {
-    pub fn new(db: Box<dyn SangDbClient>) -> Self {
+impl IotadbMayActChecker {
+    pub fn new(db: Box<dyn IotadbClient>) -> Self {
         Self { db }
     }
 }
 
-impl SangDbMayActChecker {
+impl IotadbMayActChecker {
     /// Check if actor_sub may act as subject (principal mapping matches SpiceDB convention)
     pub async fn may_act(
         &self,
@@ -777,7 +777,7 @@ impl SangDbMayActChecker {
         actor_id: &str,
         subject_realm: &str,
         subject_id: &str,
-    ) -> Result<bool, SangDbError> {
+    ) -> Result<bool, IotadbError> {
         let object = format!("{subject_realm}/{subject_id}");
         let subject = format!("{actor_realm}:{actor_id}");
         let result = self
@@ -788,20 +788,20 @@ impl SangDbMayActChecker {
     }
 }
 
-/// Create a sangDB client from config
-pub fn create_sangdb_client(mode: SangDbMode) -> Box<dyn SangDbClient> {
+/// Create a Iotadb client from config
+pub fn create_iotadb_client(mode: IotadbMode) -> Box<dyn IotadbClient> {
     match mode {
-        SangDbMode::Embedded { path } => Box::new(EmbeddedSangDb::new(path)),
-        SangDbMode::Remote {
+        IotadbMode::Embedded { path } => Box::new(EmbeddedIotadb::new(path)),
+        IotadbMode::Remote {
             host,
             port,
             db_name,
-        } => Box::new(RemoteSangDb::new(host, port, db_name)),
-        SangDbMode::None => Box::new(NoopSangDb),
+        } => Box::new(RemoteIotadb::new(host, port, db_name)),
+        IotadbMode::None => Box::new(NoopIotadb),
     }
 }
 
-pub enum SangDbMode {
+pub enum IotadbMode {
     Embedded {
         path: String,
     },
@@ -813,18 +813,18 @@ pub enum SangDbMode {
     None,
 }
 
-struct NoopSangDb;
+struct NoopIotadb;
 
 #[async_trait::async_trait]
-impl SangDbClient for NoopSangDb {
-    async fn check(&self, _: &str, _: &str, _: &str, _: &str) -> Result<CheckResult, SangDbError> {
+impl IotadbClient for NoopIotadb {
+    async fn check(&self, _: &str, _: &str, _: &str, _: &str) -> Result<CheckResult, IotadbError> {
         Ok(CheckResult::Denied)
     }
-    async fn write(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), SangDbError> {
-        Err(SangDbError::NotConfigured)
+    async fn write(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), IotadbError> {
+        Err(IotadbError::NotConfigured)
     }
-    async fn query(&self, _: &str) -> Result<QueryResult, SangDbError> {
-        Err(SangDbError::NotConfigured)
+    async fn query(&self, _: &str) -> Result<QueryResult, IotadbError> {
+        Err(IotadbError::NotConfigured)
     }
 }
 
@@ -859,13 +859,13 @@ pub struct WebResponse {
     pub error: Option<String>,
 }
 
-/// Web protocol client — connects to sangDB over plain HTTP JSON.
-pub struct WebSangDb {
+/// Web protocol client — connects to Iotadb over plain HTTP JSON.
+pub struct WebIotadb {
     base_url: String,
     client: crate::http_stack::Client,
 }
 
-impl WebSangDb {
+impl WebIotadb {
     pub fn new(base_url: &str) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -873,8 +873,8 @@ impl WebSangDb {
         }
     }
 
-    /// Send a Web query to sangDB. Builds JSON manually via gateway::meta::json.
-    pub async fn query_web(&self, packet: &WebPacket) -> Result<WebResponse, SangDbError> {
+    /// Send a Web query to Iotadb. Builds JSON manually via gateway::meta::json.
+    pub async fn query_web(&self, packet: &WebPacket) -> Result<WebResponse, IotadbError> {
         let url = format!("{}/v1/web/query", self.base_url);
         let body = encode_web_packet(packet);
         let resp = self
@@ -884,14 +884,14 @@ impl WebSangDb {
             .body(body)
             .send()
             .await
-            .map_err(|e| SangDbError::Error(e.to_string()))?;
+            .map_err(|e| IotadbError::Error(e.to_string()))?;
         let status = resp.status();
         let text = resp
             .text()
             .await
-            .map_err(|e| SangDbError::Error(e.to_string()))?;
+            .map_err(|e| IotadbError::Error(e.to_string()))?;
         if !status.is_success() {
-            return Err(SangDbError::Error(format!("HTTP {status}: {text}")));
+            return Err(IotadbError::Error(format!("HTTP {status}: {text}")));
         }
         decode_web_response(&text)
     }
@@ -1034,7 +1034,7 @@ fn find_string(data: &str, key: &str) -> Option<String> {
     Some(data[val_start..val_start + end].to_string())
 }
 
-fn decode_web_response(text: &str) -> Result<WebResponse, SangDbError> {
+fn decode_web_response(text: &str) -> Result<WebResponse, IotadbError> {
     let mut nodes = Table::new();    // Parse "nodes":{"key1":["v1","v2"],...}
     let nodes_start = text.find("\"nodes\":{");
     if let Some(ns) = nodes_start {
@@ -1047,14 +1047,14 @@ fn decode_web_response(text: &str) -> Result<WebResponse, SangDbError> {
                 let ks = pos + kq + 1;
                 let ke = obj[ks..]
                     .find('"')
-                    .ok_or_else(|| SangDbError::Error("bad node key".into()))?;
+                    .ok_or_else(|| IotadbError::Error("bad node key".into()))?;
                 let key = obj[ks..ks + ke].to_string();
                 pos = ks + ke + 1;
                 if let Some(arr_start) = obj[pos..].find('[') {
                     let arr_body = &obj[pos + arr_start + 1..];
                     let arr_end = arr_body
                         .find(']')
-                        .ok_or_else(|| SangDbError::Error("bad node array".into()))?;
+                        .ok_or_else(|| IotadbError::Error("bad node array".into()))?;
                     let vals: Vec<String> = arr_body[..arr_end]
                         .split(',')
                         .map(|s| s.trim().trim_matches('"').to_string())
@@ -1078,7 +1078,7 @@ fn decode_web_response(text: &str) -> Result<WebResponse, SangDbError> {
     })
 }
 
-fn find_matching_brace(s: &str) -> Result<usize, SangDbError> {
+fn find_matching_brace(s: &str) -> Result<usize, IotadbError> {
     let mut depth = 1;
     for (i, c) in s.chars().enumerate() {
         match c {
@@ -1092,7 +1092,7 @@ fn find_matching_brace(s: &str) -> Result<usize, SangDbError> {
             _ => {}
         }
     }
-    Err(SangDbError::Error("unmatched brace".into()))
+    Err(IotadbError::Error("unmatched brace".into()))
 }
 
 #[cfg(test)]
@@ -1130,7 +1130,7 @@ mod web_tests {
     fn test_space_to_web() {
         let rows = vec![vec!["1".into(), "x".into()]];
         let edges: Vec<(String, String, String, String, String, String)> = vec![];
-        let p = WebSangDb::space_to_web("gh", "repo", &["a".into(), "b".into()], &rows, &edges);
+        let p = WebIotadb::space_to_web("gh", "repo", &["a".into(), "b".into()], &rows, &edges);
         assert_eq!(p.nodes.len(), 1);
         assert!(p.nodes.get(&"gh/repo/0".to_string()).is_some());
     }

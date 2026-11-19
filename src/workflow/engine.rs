@@ -18,7 +18,7 @@
 //! event-sourcing + deterministic replay, end to end — and it holds **by construction**, because
 //! `record` applies the very `apply_event` that `replay` folds. The invariant is test-verified across
 //! a full drive (`live_state_is_always_the_replay`). A crash anywhere loses nothing: reload the
-//! history, fold it, you are exactly where you were. That is durability's precondition (the sangdb
+//! history, fold it, you are exactly where you were. That is durability's precondition (the iotadb
 //! binding then just persists `history`).
 //!
 //! The decision loop, faithful: `start` opens the run and schedules the first workflow task; the

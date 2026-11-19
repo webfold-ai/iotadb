@@ -945,7 +945,7 @@ dependencies = [
  "pii-core",
  "regex",
  "reqwest",
- "sangdb",
+ "iotadb",
  "sangsec",
  "serde",
  "serde_json",
@@ -1532,16 +1532,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
-name = "sangdb"
+name = "iotadb"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/sangdb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20#657dc93c3506ccb7f1c7d9169d4e149964857f20"
+source = "git+https://github.com/webfold-ai/iotadb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20#657dc93c3506ccb7f1c7d9169d4e149964857f20"
 dependencies = [
  "async-trait",
  "bytes",
  "hashtrinity",
  "rustls",
  "rustls-native-certs",
- "sangdb-log",
+ "iotadb-log",
  "serde",
  "serde_json",
  "tokio",
@@ -1550,9 +1550,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "sangdb-log"
+name = "iotadb-log"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/sangdb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20#657dc93c3506ccb7f1c7d9169d4e149964857f20"
+source = "git+https://github.com/webfold-ai/iotadb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20#657dc93c3506ccb7f1c7d9169d4e149964857f20"
 
 [[package]]
 name = "sangsec"

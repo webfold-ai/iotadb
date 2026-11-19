@@ -130,9 +130,9 @@ bigger hammer on the walk.
 | 3 | sandboxed CI pipeline | lore-pipeline | caretaker, security, hosting-runtime | **TABLE ERROR** — there is no `lore-pipeline` on this machine. The real home is `lore` (`lore/lore-pr`, `lore/lore-integration-tests`); the phrase appears only in the memory note `feedback_check-lore-pipeline-before-new-ci-systems.md`. |
 | 4 | policy decision engine cedar | telos / intent-telos | **telos**, attic, twn-group | HIT (`intent-telos` does not exist; `telos` does). |
 | 5 | billing subscriptions usage metering | meteroid | **meteroid**, worktrees, meteroid-clients | HIT at rank 1. |
-| 6 | redis and postgres wire compatible store | sangdb | open-mercato, decision-engine, hosting-runtime | **index failure** — sangdb's README is short and its manifest has no `description` key, so its crate record carries almost no text. |
+| 6 | redis and postgres wire compatible store | iotadb | open-mercato, decision-engine, hosting-runtime | **index failure** — iotadb's README is short and its manifest has no `description` key, so its crate record carries almost no text. |
 | 7 | json parser codec | hashtrinity | research, figma-import | **index failure**, and a regression from round 2: the depth-3 prune cut `hashtrinity`'s deeper crate READMEs. |
-| 8 | http transport server client | transport | ai-projects, lore, faultbox | **index failure** — "transport" is a common word; sangdb/hashtrinity manifests all mention it. |
+| 8 | http transport server client | transport | ai-projects, lore, faultbox | **index failure** — "transport" is a common word; iotadb/hashtrinity manifests all mention it. |
 | 9 | fetch and crawl web pages natively | webfold | worktrees, fold-memory | **index failure** — webfold's manifest description is near-verbatim the query, so it should rank 1; something is diluting it. |
 | 10 | wings rooms drawers memory store | memoryfold | captable, ontology-store, memoryfold-kleis-store | **index failure** — `memoryfold-kleis-store` is in the top 3, so the corpus is right and the scoring is picking the wrong member of the right family. |
 
@@ -146,7 +146,7 @@ corpus gap and is the first thing to look at next.
 1. **`src/audit/` does not compile** (pre-existing, inherited from
    `yokoszn/agent-observability-stack` commit 6f91547, not on `origin/main`).
    - quadrant.rs line 4 had lost its `//` — fixed, one character.
-   - `LorelakeAuditSink` targets `sangdb::Lorelake::open` and `::put_note`, neither of
+   - `LorelakeAuditSink` targets `iotadb::Lorelake::open` and `::put_note`, neither of
      which exists; notes attach to a version via `Lorelake::annotate`. **Not rewritten** —
      coordinator approved gating `pub mod audit` behind a new non-default `observability`
      feature instead. Owner: yokoszn/agent-observability-stack.

@@ -166,7 +166,7 @@
     {
       "query": "redis and postgres wire compatible store",
       "expected": [
-        "sangdb"
+        "iotadb"
       ],
       "top3": [
         "memory",
@@ -193,7 +193,7 @@
       ],
       "baseline_hit": false,
       "baseline_ms": 1598.0761160026304,
-      "top_snippet": "/home/user/.claude/projects/-home-user-projects/memory/sangdb-real-wire-compat-and-xyne-spaces-review.md"
+      "top_snippet": "/home/user/.claude/projects/-home-user-projects/memory/iotadb-real-wire-compat-and-xyne-spaces-review.md"
     },
     {
       "query": "json parser codec",
