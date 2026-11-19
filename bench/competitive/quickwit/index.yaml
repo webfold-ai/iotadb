@@ -1,0 +1,31 @@
+# Quickwit index config for the C1 log fixture (CONTRACTS.md).
+# doc_mapping: the fixture's NDJSON fields; ts is the timestamp field (ms).
+version: 0.8
+index_id: webfold-logs
+doc_mapping:
+  field_mappings:
+    - name: ts
+      type: datetime
+      input_formats: [rfc3339]
+      fast: true
+    - name: level
+      type: text
+      indexed: true
+      stored: true
+    - name: service
+      type: text
+      indexed: true
+      stored: true
+    - name: request_id
+      type: text
+      indexed: true
+      stored: true
+    - name: msg
+      type: text
+      indexed: true
+      stored: true
+      record: position
+  timestamp_field: ts
+  mode: lenient
+search_settings:
+  default_search_fields: [msg, level, service]

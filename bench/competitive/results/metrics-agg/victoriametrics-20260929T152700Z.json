@@ -1,0 +1,17 @@
+{
+ "peer": "victoriametrics-single-node",
+ "fixture_hours": 24,
+ "fixture_sha256": "ac5016e45516385dfb1d1a8338caa15630b08e25e912cb8b2ea0701e440f5826",
+ "workload": "C2 metrics-agg",
+ "queries": {
+  "sum(rate(requests_total[5m]))by(service)": {
+   "groups": 0,
+   "values_sample": []
+  },
+  "max_over_time(latency_ms[1h])": {
+   "groups": 0,
+   "values_sample": []
+  }
+ },
+ "_status": "MEASURED-PEER (sangdb side pending wire adapter + column-face time-bucket fold harness)"
+}

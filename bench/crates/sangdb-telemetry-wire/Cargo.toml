@@ -1,0 +1,18 @@
+[package]
+name = "sangdb-telemetry-wire"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Wire adapters speaking the Quickwit search API + VictoriaMetrics import/query API over sangdb's posting/column/Log faces — the VALIDATION-BACKLOG item-2 deliverable. Bench-harness home until promoted into sangdb proper."
+
+[[bin]]
+name = "sangdb-telemetry-wire"
+path = "src/main.rs"
+
+[dependencies]
+sangdb.workspace = true
+hashtrinity.workspace = true
+biota-http-server = { path = "../../../biota/http-server" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

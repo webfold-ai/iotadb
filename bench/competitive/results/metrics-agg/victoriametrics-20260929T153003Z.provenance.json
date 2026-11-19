@@ -1,0 +1,5 @@
+{
+ "git_sha": "a2a3936ce4a427cba18eb8aca1aded240ea4d64c",
+ "peer_image": "docker.io/victoriametrics/victoria-metrics:v1.102.0",
+ "method": "same-box docker, line-protocol import"
+}

@@ -1,0 +1,57 @@
+# docker/docker-compose.yml — bring up:
+#   - sangdb-server (HTTP 8080, RESP2 6379, Postgres 5432)
+#   - biota-sheets (HTTP 8039) — pulled in via run-biota-live.sh
+#   - sangdb-bench (orchestrator) — depends on both
+#
+# Usage:
+#   docker compose -f docker/docker-compose.yml up --build
+#   # expect results in /bench/results
+
+services:
+  sangdb:
+    image: Webfold/sangdb-server:latest
+    # If you don't have a published image, build from
+    # fold-worktrees/sangdb-server/ instead:
+    # build:
+    #   context: ../../fold-worktrees/sangdb-server
+    ports:
+      - "8080:8080"   # HTTP
+      - "6379:6379"   # RESP2
+      - "5432:5432"   # Postgres-wire
+    environment:
+      RUST_LOG: info
+      SANGDB_DATA: /data
+    volumes:
+      - sangdb-data:/data
+
+  biota:
+    # We don't publish biota-live yet; build it from the source tree.
+    build:
+      context: ../../
+      dockerfile: docker/biota-live.Dockerfile
+    ports:
+      - "8039:8039"
+    depends_on:
+      - sangdb
+
+  bench:
+    build:
+      context: ..
+      dockerfile: docker/alpine.Dockerfile
+    environment:
+      SANGDB_HOST: sangdb
+      SANGDB_PORT: "8080"
+      BIOTA_LIVE_HOST: biota
+      BIOTA_LIVE_PORT: "8039"
+      RUST_LOG: info
+    volumes:
+      - ./results:/bench/results
+    depends_on:
+      - sangdb
+      - biota
+    entrypoint: ["/bench/scripts/run-all.sh", "release"]
+    # Drop privileges for production. Useless inside Docker but the
+    # convention is helpful.
+
+volumes:
+  sangdb-data:

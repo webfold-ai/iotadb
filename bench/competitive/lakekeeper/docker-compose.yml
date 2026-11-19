@@ -1,0 +1,71 @@
+version: "3.8"
+
+# Lakekeeper peer stack — C5 (CONTRACTS.md). Unlike quickwit/ and victoriametrics/ (a single
+# `docker run`), Lakekeeper needs a Postgres metadata backend + S3-compatible object storage +
+# a bootstrap/warehouse-create step before its Iceberg REST catalog API is callable at all —
+# see lakehouse-deploy/TENANCY.md and lakekeeper/examples/minimal/docker-compose.yaml upstream.
+# Documenting the deviation rather than silently forcing it into the single-container shape.
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # S3-compatible storage. Upstream's own minimal example uses `pgsty/silo`; that (and
+  # `minio/minio`, `quay.io/minio/minio`) are all pull-denied in this environment (registry
+  # policy, not a config bug on this side — see FAILURE-LEDGER.json FL-003). localstack's S3
+  # implementation is the substitute: pulls fine, single container, same S3 REST surface.
+  s3:
+    # Pinned below the 2026 licensing change: `:latest` (2026.8.4) now hard-exits without a
+    # LOCALSTACK_AUTH_TOKEN even for S3-only use — FL-003. `:3.0` is the last fully-free major.
+    image: localstack/localstack:3.0
+    environment:
+      SERVICES: s3
+      AWS_ACCESS_KEY_ID: minio-root-user
+      AWS_SECRET_ACCESS_KEY: minio-root-password
+      DEFAULT_REGION: us-east-1
+    ports:
+      - "127.0.0.1:4566:4566"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.13.6
+    command: serve
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+    environment:
+      LAKEKEEPER__PG_ENCRYPTION_KEY: "This-is-NOT-Secure! (bench-only, ephemeral)"
+      LAKEKEEPER__PG_DATABASE_URL_READ: "postgresql://postgres:postgres@db:5432/postgres"
+      LAKEKEEPER__PG_DATABASE_URL_WRITE: "postgresql://postgres:postgres@db:5432/postgres"
+    ports:
+      - "127.0.0.1:8181:8181"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8181/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  migrate:
+    image: quay.io/lakekeeper/catalog:v0.13.6
+    command: migrate
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      LAKEKEEPER__PG_ENCRYPTION_KEY: "This-is-NOT-Secure! (bench-only, ephemeral)"
+      LAKEKEEPER__PG_DATABASE_URL_READ: "postgresql://postgres:postgres@db:5432/postgres"
+      LAKEKEEPER__PG_DATABASE_URL_WRITE: "postgresql://postgres:postgres@db:5432/postgres"
+    restart: "no"

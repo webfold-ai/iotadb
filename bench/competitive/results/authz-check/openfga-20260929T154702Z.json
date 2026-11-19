@@ -1,0 +1,28 @@
+{
+ "peer": "openfga",
+ "fixture_tuples": 2003,
+ "fixture_sha256": "35bfa439f94dba198bb7b867469d6ecc5547f548450691b07a09a8bd9431aab6",
+ "workload": "C4 authz-check",
+ "write_wall_s": 1.442,
+ "avg_check_wall_s": 0.0945,
+ "checks": {
+  "direct_grant": {
+   "expect": true,
+   "got": true
+  },
+  "group_transitive_grant": {
+   "expect": true,
+   "got": true
+  },
+  "negative": {
+   "expect": false,
+   "got": false
+  }
+ },
+ "list_objects_for_needle_indirect": {
+  "objects": [
+   "document:needle_doc_group"
+  ]
+ },
+ "_status": "MEASURED-PEER (sangdb side pending native harness \u2014 needs a `sang` binary build; sangdb's own edge-face Check/Write/Expand/objects_of API already exists in src/client.rs + src/ontology/relationships.rs, unlike C1/C2 this is a build gap, not a missing native face)"
+}

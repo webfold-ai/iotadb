@@ -1,0 +1,44 @@
+[package]
+name = "sangdb-bench-bin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+default-run = "eval-runner"
+
+[[bin]]
+name = "eval-runner"
+path = "main.rs"
+
+[dependencies]
+sangdb-bench-eval = { path = "../sangdb-bench-eval" }
+sangdb-bench-core = { path = "../sangdb-bench-core" }
+
+[[bench]]
+name = "crdt_correctness"
+path = "benches/crdt_correctness.rs"
+harness = false
+
+[[bench]]
+name = "store_throughput"
+path = "benches/store_throughput.rs"
+harness = false
+
+[[bench]]
+name = "replication_latency"
+path = "benches/replication_latency.rs"
+harness = false
+
+[[bench]]
+name = "ontology_merge"
+path = "benches/ontology_merge.rs"
+harness = false
+
+[dev-dependencies]
+# Tests + benches use these to drive the primitives directly.
+sangdb-bench-crdt = { path = "../sangdb-bench-crdt" }
+sangdb-bench-store = { path = "../sangdb-bench-store" }
+sangdb-bench-replication = { path = "../sangdb-bench-replication" }
+sangdb = { git = "https://github.com/webfold-ai/sangdb" }
+hashtrinity = { git = "https://github.com/webfold-ai/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0" }
+criterion = { version = "0.5", features = ["html_reports"] }
