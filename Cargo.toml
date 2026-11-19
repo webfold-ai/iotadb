@@ -18,6 +18,11 @@ license = "Apache-2.0"
 default = ["native"]
 native = []
 wasm = []
+# The citation gate's LIVE clients: Semantic Scholar (authentication) and Crossref (retraction).
+# Off by default, so the default build needs no HTTP stack and the gate's LOGIC — which is what
+# the fail-closed test exercises — is always compiled and always tested. The clients only decide
+# where the answers come from; the gate's verdict does not change with them.
+citations = ["reqwest"]
 
 [dependencies]
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
@@ -45,6 +50,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The citation gate's live clients (the `citations` feature): Semantic Scholar for
+# authentication, Crossref for retraction. Optional so the default build needs no HTTP stack;
+# the gate's LOGIC — the part that fails closed — is always compiled and always tested.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"], optional = true }
 # `iotadb-log` lives next to the crate root (sibling crate at `iotadb-log/`).
 # Path dependency is intentional: it's the same crate the parent already ships
 # in-tree, and the integration is the whole point of this branch. Promoting it
@@ -53,6 +62,8 @@ iotadb-log = { version = "0.1.0", path = "iotadb-log" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# The review layer's seal/load round-trip test writes a lake to a temporary directory.
+tempfile = "3"
 # The s3.rs gateway tests drive a real S3 client against the gateway (from iotadb-core).
 object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
