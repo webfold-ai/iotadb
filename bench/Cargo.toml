@@ -20,9 +20,12 @@ authors = ["Clay Townsend <clay@twn.systems>"]
 publish = false
 
 [workspace.dependencies]
-# Path to the local sangdb checkout (the one with `merge_max_converges` proven
-# and resolve_by_max re-exported via ontology::*).
-sangdb = { git = "https://github.com/Ptyktos/sangdb" }
+# The store this bench measures. It is the parent repo of this bench now, so the pin
+# names that repo's canonical GitHub home at a fixed revision (the one that was main
+# when the bench moved in) instead of tracking an unpinned branch -- every result then
+# names the exact engine revision it measured. The package was renamed `sangdb` ->
+# `iotadb` in that repo; `package =` keeps the crate name `sangdb` for the bench code.
+sangdb = { git = "https://github.com/webfold-ai/iotadb", rev = "c9cb2e28ed68ea476ad886edab8a1fc9f1bc293d", package = "iotadb" }
 # hashtrinity = the underlying Table (the K::Coord fold carrier).
 # Pinned to the same rev the workspace uses; bumping needs the lockfile
 # resnapshot via scripts/lock-deps.sh.
@@ -35,6 +38,7 @@ foldhash = "0.1"
 hashbrown = "0.15"
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
+
 
 [profile.release]
 opt-level = 3
@@ -49,3 +53,4 @@ incremental = true
 # criterion benchmark profiles
 # benches live in the crates/benches-bin member (virtual manifests
 # can't have [[bench]])
+

@@ -1,4 +1,17 @@
-# sangdb-bench
+# sangdb-bench — the benchmark harness, in-tree under `iotadb/bench/`
+
+This harness lives **inside the iotadb repo**, under `bench/`. It was imported from
+the standalone `iotaDB-bench` repo with its git history preserved (the import is a
+merge commit whose second parent is the bench repo's last `main`), so every old
+commit is still reachable from this repo's history. The standalone repo is
+archived; this directory is its home.
+
+`bench/` is its own cargo workspace with its own lockfile, and it pins the engine
+revision it measures (`github.com/webfold-ai/iotadb` at a fixed rev) instead of
+tracking a branch — so a result names the exact engine commit it was measured
+against.
+
+---
 
 Empirical evaluation, micro-benchmarks, integration tests, and reproducible
 results for the **sangdb + hashtrinity + ontology / cell-CRDT** stack
