@@ -1,0 +1,31 @@
+{
+  "_comment": "Pinned peer revisions. Image digests get recorded per-run in each result's .provenance.json; these are the 'tested against' versions of record.",
+  "quickwit": {
+    "repo": "https://github.com/quickwit-oss/quickwit",
+    "version": "0.8.2",
+    "image": "docker.io/quickwit/quickwit:0.8.2",
+    "notes": "last standalone release line before the Datadog acquisition changed project governance; re-pin + re-run before ANY version-sensitive claim"
+  },
+  "victoriametrics": {
+    "repo": "https://github.com/VictoriaMetrics/VictoriaMetrics",
+    "version": "v1.102.x (single-node victoriametrics, not cluster)",
+    "image": "docker.io/victoriametrics/victoria-metrics:v1.102.0",
+    "notes": "single-node is the honest peer for sangdb's single-writer faces; cluster VM is a different product class"
+  },
+  "openfga": {
+    "repo": "https://github.com/openfga/openfga",
+    "version": "v1.15.0",
+    "image": "docker.io/openfga/openfga:v1.15.0",
+    "notes": "in-memory datastore-engine (default) — no external store needed for same-box runs; also the authz backend lakehouse-deploy's Lakekeeper itself uses (TENANCY.md), so this peer and the lakekeeper/ peer share one dependency"
+  },
+  "lakekeeper": {
+    "repo": "https://github.com/lakekeeper/lakekeeper",
+    "version": "v0.13.6",
+    "image": "quay.io/lakekeeper/catalog:v0.13.6",
+    "notes": "requires Postgres 17 + S3-compatible storage + a bootstrap/warehouse-create step before the Iceberg REST catalog API is usable — heavier than a single `docker run`, see lakekeeper/docker-compose.yml"
+  },
+  "sangdb": {
+    "repo": "https://github.com/webfold-ai/sangdb",
+    "source": "local checkout ~/projects/sangdb-fix (path-dep), commit recorded per-run in provenance"
+  }
+}

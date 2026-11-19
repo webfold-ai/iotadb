@@ -1,0 +1,11 @@
+{
+ "peer": "lakekeeper",
+ "fixture_namespaces": 30,
+ "fixture_sha256": "7097cfbd4522d11f407114ac9f2bd14cb1b3a5766dd386329aac621dd70a601d",
+ "workload": "C5 catalog-ops",
+ "namespace_and_table_create_wall_s": 2.548,
+ "load_table_round_trip_ok": true,
+ "r6_stale_commit_conflict_status": 409,
+ "r6_expected_status": 409,
+ "_status": "MEASURED-PEER-ONLY (no sangdb native catalog face exists \u2014 see CONTRACTS.md C5 and lib.rs's row-face 'iceberg' entry, which is aspirational/unimplemented; this is a capability-gap reference contract, not a parity claim)"
+}

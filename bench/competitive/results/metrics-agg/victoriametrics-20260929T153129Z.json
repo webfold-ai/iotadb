@@ -1,0 +1,85 @@
+{
+ "peer": "victoriametrics-single-node",
+ "fixture_hours": 24,
+ "fixture_sha256": "ac5016e45516385dfb1d1a8338caa15630b08e25e912cb8b2ea0701e440f5826",
+ "workload": "C2 metrics-agg",
+ "ack_visibility_delay_s": 1.91,
+ "instant_query_visibility_delay_s": 54.51,
+ "queries": {
+  "sum(rate(requests_total[5m]))by(service)": {
+   "groups": 8,
+   "values_sample": [
+    [
+     1727686400,
+     "0.044267119298245616"
+    ],
+    [
+     1727686400,
+     "0"
+    ],
+    [
+     1727686400,
+     "0.04211175087719296"
+    ],
+    [
+     1727686400,
+     "0.025485245614034986"
+    ],
+    [
+     1727686400,
+     "0"
+    ],
+    [
+     1727686400,
+     "0.011597277192982291"
+    ],
+    [
+     1727686400,
+     "0.03452180350877187"
+    ],
+    [
+     1727686400,
+     "0"
+    ]
+   ]
+  },
+  "max_over_time(latency_ms[1h])": {
+   "groups": 8,
+   "values_sample": [
+    [
+     1727686400,
+     "44.534134"
+    ],
+    [
+     1727686400,
+     "43.630795"
+    ],
+    [
+     1727686400,
+     "40.232851"
+    ],
+    [
+     1727686400,
+     "57.110942"
+    ],
+    [
+     1727686400,
+     "56.646613"
+    ],
+    [
+     1727686400,
+     "31.584899"
+    ],
+    [
+     1727686400,
+     "54.640913"
+    ],
+    [
+     1727686400,
+     "59.982776"
+    ]
+   ]
+  }
+ },
+ "_status": "MEASURED-PEER (sangdb side pending wire adapter + column-face time-bucket fold harness)"
+}

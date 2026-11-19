@@ -1,0 +1,22 @@
+[package]
+name = "sangdb-telemetry-wire"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Wire adapters speaking the Quickwit search API + VictoriaMetrics import/query API over sangdb's posting/column/Log faces — the VALIDATION-BACKLOG item-2 deliverable. Bench-harness home until promoted into sangdb proper."
+
+[[bin]]
+name = "sangdb-telemetry-wire"
+path = "src/main.rs"
+
+[dependencies]
+sangdb.workspace = true
+hashtrinity.workspace = true
+# The HTTP server core this wire adapter serves on. It was a machine-local path dep
+# (../../biota/http-server) that only resolved on the checkout it was written against;
+# it is pinned to the GitHub repo and revision that carry the crate, so the bench
+# resolves for anyone who clones it.
+biota-http-server = { git = "https://github.com/webfold-ai/biota", rev = "1c131604cba96cfd9b99f3a1c807fcd68c47d40f" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -1,0 +1,11 @@
+{
+    "items": [
+        { "id": "a", "title": "Apple",  "sku": "A", "is_active": true,
+          "pricing": { "currency_code": "AUD", "unit_price_gross": "10" } },
+        { "id": "b", "title": "Banana", "sku": "B", "is_active": true,
+          "pricing": { "currency_code": "AUD", "unit_price_gross": "20" } },
+        { "id": "c", "title": "Cherry", "sku": "C", "is_active": true,
+          "pricing": { "currency_code": "AUD", "unit_price_gross": "30" } }
+    ],
+    "total": 3
+}

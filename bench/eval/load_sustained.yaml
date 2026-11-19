@@ -1,0 +1,25 @@
+{
+  "name": "load_sustained_1000_edits",
+  "description": "1000 edits in a tight loop, end-to-end timing, exercised against a live biota-sheets HTTP server. Confirms the per-edit cost stays flat as the document grows (the O(1) empirical claim).",
+  "base_url": "http://127.0.0.1:8039",
+  "steps": [
+    {
+      "label": "warmup",
+      "endpoint": "/edit?row=0&col=0&value=warmup",
+      "query": "",
+      "value": null,
+      "body": null,
+      "expect_status": 200,
+      "expect_body_contains": "ok"
+    },
+    {
+      "label": "burst_1000_cells",
+      "endpoint": "/edit",
+      "query": "",
+      "value": "burst",
+      "body": null,
+      "expect_status": 200,
+      "expect_body_contains": "ok"
+    }
+  ]
+}

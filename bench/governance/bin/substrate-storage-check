@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# substrate-storage-check — MIG-4/MIG-1 enforcement for CI / caretakerd prtriage.
+#
+# rust-implementation-spec.md MIG-4: "New storage code MUST live in bedrock::sangdb
+# or bedrock::lorelake. A crate MUST NOT re-create a sangdb or lorelake crate."
+# MIG-1: zero std maps. This is the mechanical check the 2026-09-29 telemetry-adapter
+# failure (a HashMap-of-Vecs store shipped as "sangdb", FL-010 in sangdb-bench) is
+# the witness for.
+#
+# Scans Rust sources for STORE-SHAPED files: a store/lake/index-named struct whose
+# state is a std map of vecs, plus ingest/commit/seal-shaped fns, with no
+# substrate storage import (sangdb / hashtrinity / bedrock / lorelake). Exempted:
+# the substrate crates themselves, files carrying a `SANGDB_SUBSTRATE_OK: <reason>`
+# waiver line, and test modules.
+#
+# Usage: substrate-storage-check [REPO_ROOT]   (default: cwd)
+set -euo pipefail
+ROOT="${1:-.}"
+offenders=0
+while IFS= read -r f; do
+  case "$f" in
+    *sangdb/*|*sangdb-fix/*|*hashtrinity/*|*lorelake/*|*/target/*|*/.git/*) continue ;;
+  esac
+  if grep -q "SANGDB_SUBSTRATE_OK" "$f"; then continue; fi
+  if grep -q "use sangdb::\|use hashtrinity::\|use bedrock::\|use lorelake::" "$f"; then continue; fi
+  if grep -qE "struct \w*(Store|Lake|Index)\b" "$f" \
+     && grep -qE "HashMap<[^>]*Vec<" "$f" \
+     && grep -qE "fn (ingest|insert|put_|commit|seal|record)" "$f"; then
+    echo "MIG-4/MIG-1 VIOLATION: $f"
+    echo "  store-shaped struct + std-map-of-vecs state + ingest/commit fns, no substrate import."
+    echo "  Use sangdb's faces / Lorelake (commit_indexed/append_indexed/artifact/seal_to_dir),"
+    echo "  or add '// SANGDB_SUBSTRATE_OK: <reason>' with the review-visible justification."
+    offenders=$((offenders + 1))
+  fi
+done < <(find "$ROOT" -name "*.rs" -not -path "*/target/*" -not -path "*/.git/*" \
+  -not -path "*/tests/*" 2>/dev/null | sort)
+if [ "$offenders" -gt 0 ]; then
+  echo "substrate-storage-check: FAIL ($offenders file(s))" >&2
+  exit 1
+fi
+echo "substrate-storage-check: OK"

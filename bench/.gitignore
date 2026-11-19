@@ -1,0 +1,19 @@
+/target/
+/results/*/*.json
+!/results/snapshots/
+# Allow eval JSONs but ignore the generated `evaluations/` summary reports:
+/results/evals/**/*.txt
+/results/aggregated/
+
+# Lean build artifacts (lake / aeneas Lean backend) — the lake packages
+# dir embeds full git checkouts of Mathlib, Aeneas, etc. Do not commit.
+proof/.lake/
+proof/build/
+
+# OS junk
+.DS_Store
+.idea/
+.vscode/
+
+# Lockfile drift: keep Cargo.lock tracked (we DO want it), so don't
+# ignore it.
