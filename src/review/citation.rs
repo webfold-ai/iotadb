@@ -316,6 +316,21 @@ pub fn gate(
     }
 }
 
+/// A resolver that cannot resolve anything.
+///
+/// The default when the `citations` feature is off: the gate then rejects every reference,
+/// which is the fail-closed behaviour, not a pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableResolver;
+
+impl ReferenceResolver for UnavailableResolver {
+    fn resolve(&self, doi: &str) -> Result<VerifiedReference, ResolveError> {
+        Err(ResolveError::Unreachable(format!(
+            "no resolver is configured: {doi} cannot be authenticated"
+        )))
+    }
+}
+
 /// A resolver that answers from a script — for tests, and for a review whose references have
 /// already been authenticated offline.
 #[derive(Clone, Debug, Default)]

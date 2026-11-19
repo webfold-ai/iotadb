@@ -463,7 +463,16 @@ pub fn seal(lake: &Lorelake, dir: &Path) -> io::Result<SealReport> {
 
 /// Load a lake back from a directory. `Ok(None)` when the directory holds no lake yet.
 pub fn load(dir: &Path) -> io::Result<Option<Lorelake>> {
-    crate::load_from_dir(64, 256, 1024, dir)
+    load_with(dir, (64, 256, 1024))
+}
+
+/// Load a lake back with an explicit chunk geometry.
+///
+/// The geometry must be the one the lake was written with: the chunk sizes decide how the
+/// data is split, so a reader with different sizes would write a different lake over the same
+/// content. The house default is `(64, 256, 1024)`.
+pub fn load_with(dir: &Path, chunk: (usize, usize, usize)) -> io::Result<Option<Lorelake>> {
+    crate::load_from_dir(chunk.0, chunk.1, chunk.2, dir)
 }
 
 #[cfg(test)]

@@ -37,9 +37,14 @@ pub mod appraisal;
 pub mod citation;
 pub mod flow;
 pub mod log;
+pub mod png;
 pub mod protocol;
 pub mod schema;
 pub mod screening;
+pub mod writeup;
+
+#[cfg(test)]
+mod pipeline_tests;
 
 use wirefold::Table;
 

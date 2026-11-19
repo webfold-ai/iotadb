@@ -23,6 +23,10 @@ wasm = []
 # the fail-closed test exercises — is always compiled and always tested. The clients only decide
 # where the answers come from; the gate's verdict does not change with them.
 citations = ["reqwest"]
+# The write-up's vision-language critic: the rendered figure and its spec, sent to a
+# vision endpoint for inspection. Off by default; the pipeline's LOGIC — including the refusal
+# a rejected figure produces — is always compiled and always tested.
+vlm = ["reqwest"]
 
 [dependencies]
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
