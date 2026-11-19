@@ -20,6 +20,27 @@ native = []
 wasm = []
 
 [dependencies]
+# `crate::memory::journal` and the room store need the .kvlog AOF.
+kleis = { path = "auth/kleis", default-features = false }
+
+# ── absorbed from memoryfold (2026-11-19) ────────────────────────────────────
+# The episodic-memory surface was a separate crate in this repository; it is now
+# `crate::memory`. These are the dependencies it brought with it.
+# sangsec was renamed to webfold-ai/talon; the rev is identical to the one it
+# pinned, so this is a URL change and not a resolution change.
+sangsec = { git = "https://github.com/webfold-ai/talon", rev = "fad2caebd1d0babc93ed4e301f82a58ac81a06aa" }
+pii-core = { git = "https://github.com/webfold-ai/pii-svc", package = "pii-core", default-features = false }
+modelfold = { git = "https://github.com/webfold-ai/modelfold" }
+guardfold = { git = "https://github.com/webfold-ai/guardfold" }
+aim-core = { git = "https://github.com/webfold-ai/aim", package = "aim-core", rev = "1ab27ad9bfe8b25d95beec8a11da32813e6a709f" }
+regex = "1"
+thiserror = "2"
+tempfile = "3"
+sha2 = "0.10"
+chrono = "0.4"
+tracing = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
 bm25 = { version = "0.1.0", path = "bm25", package = "iotadb-bm25" }
 wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "98df8bfb8051fb24ca43ce3ddc446641684ef8f9", default-features = false, features = ["codec", "derive", "validate", "syntax"] }
@@ -57,5 +78,5 @@ tokio = { version = "1", features = ["test-util"] }
 object_store = { version = "0.12", default-features = false, features = ["aws"] }
 
 [workspace]
-members = [".", "iotadb-log", "iotadb-server", "auth/kleis", "memoryfold", "bm25"]
+members = [".", "iotadb-log", "iotadb-server", "auth/kleis", "bm25"]
 resolver = "2"

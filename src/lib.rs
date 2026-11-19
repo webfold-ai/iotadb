@@ -83,6 +83,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// both its own request-routing `Proxy` and this crate's chunk-cache shard placement. Kept under
 /// the same crate-relative paths (`crate::guard::fnv1a32`, `crate::consistent_ring_index`,
 /// `crate::CONSISTENT_HASH_VNODES`) so the call sites in `sqlexec.rs`/`lib.rs` didn't need to change.
+pub mod memory;
 pub mod guard {
     /// FNV-1a, 32-bit.
     pub fn fnv1a32(bytes: &[u8]) -> u32 {

@@ -1,7 +1,0 @@
-
-# target/ — cargo build output, never committed
-target/
-
-.harness/
-*.memfold-build.log
-.memfold-build.log

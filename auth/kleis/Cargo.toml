@@ -25,7 +25,13 @@ oidc = ["dep:p256", "dep:jsonwebtoken", "dep:serde", "dep:serde_json", "dep:wire
 delegation = ["dep:aim-core"]
 # The columnar STORE/SELECT/FOLD face — iotadb's third face, via `sangorm`'s typed `Db` over `hashtrinity::Table`.
 # The `.kvlog` stays the durable source of truth; the columnar `Db` is an in-memory index rebuilt at `open()`.
-columnar = ["dep:sangorm", "dep:wirefold", "wirefold/derive"]
+# The columnar face used to be built on `sangorm` (this repository's own iotadb
+# package, by path). That back-edge is a package cycle the moment iotadb wants to
+# depend on kleis, and no consumer ever enabled the feature. The typed `Db` mirror
+# belongs in a crate that depends on iotadb, not in one that iotadb depends on.
+# No sangorm: the feature is kept so the cfg-gated code below stays honest about
+# what it needs.
+columnar = ["dep:wirefold", "wirefold/derive"]
 
 [dependencies]
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "jwk"], optional = true }
@@ -34,4 +40,3 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 aim-core = { git = "https://github.com/webfold-ai/aim", optional = true }
 wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "98df8bfb8051fb24ca43ce3ddc446641684ef8f9", default-features = false, features = ["codec", "derive", "validate", "syntax"], optional = true }
-sangorm = { path = "../..", package = "iotadb", optional = true }

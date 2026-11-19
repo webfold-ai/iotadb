@@ -962,21 +962,34 @@ dependencies = [
 name = "iotadb"
 version = "0.1.0"
 dependencies = [
+ "aim-core 0.1.0 (git+https://github.com/webfold-ai/aim?rev=1ab27ad9bfe8b25d95beec8a11da32813e6a709f)",
  "async-trait",
  "bytes",
+ "chrono",
+ "guardfold",
  "iotadb-bm25",
  "iotadb-log",
+ "kleis",
+ "modelfold",
  "object_store",
+ "pii-core",
+ "regex",
+ "reqwest",
  "rustls",
  "rustls-native-certs",
+ "sangsec",
  "serde",
  "serde_json",
  "servelet-client",
  "servelet-core",
  "servelet-h1",
  "servelet-router",
+ "sha2",
+ "tempfile",
+ "thiserror",
  "tokio",
  "tokio-rustls",
+ "tracing",
  "transport",
  "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=98df8bfb8051fb24ca43ce3ddc446641684ef8f9)",
 ]
@@ -1062,7 +1075,6 @@ name = "kleis"
 version = "0.1.0"
 dependencies = [
  "aim-core 0.1.0 (git+https://github.com/webfold-ai/aim)",
- "iotadb",
  "jsonwebtoken",
  "p256",
  "serde",
@@ -1139,30 +1151,6 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "memoryfold"
-version = "0.1.0"
-dependencies = [
- "aim-core 0.1.0 (git+https://github.com/webfold-ai/aim?rev=1ab27ad9bfe8b25d95beec8a11da32813e6a709f)",
- "chrono",
- "guardfold",
- "iotadb",
- "iotadb-bm25",
- "kleis",
- "modelfold",
- "pii-core",
- "regex",
- "reqwest",
- "sangsec",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tracing",
- "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=98df8bfb8051fb24ca43ce3ddc446641684ef8f9)",
-]
 
 [[package]]
 name = "miniz_oxide"
@@ -1794,7 +1782,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "sangsec"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/sangsec?rev=fad2caebd1d0babc93ed4e301f82a58ac81a06aa#fad2caebd1d0babc93ed4e301f82a58ac81a06aa"
+source = "git+https://github.com/webfold-ai/talon?rev=fad2caebd1d0babc93ed4e301f82a58ac81a06aa#fad2caebd1d0babc93ed4e301f82a58ac81a06aa"
 dependencies = [
  "anyhow",
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=d0eda3226193542949306f767d7280404921546f)",
