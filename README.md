@@ -1,11 +1,11 @@
 # sangdb
 
-Sangdb — the canonical sangorm/data store engine, extracted from bedrock. Webfold primitives underneath.
+Sangdb — the canonical sangorm/data store engine, extracted from bedrock. Webfold AI primitives underneath.
 
 ## What it is
 
-sangdb is part of the Webfold substrate — a Rust-native stack extracted from
-the Webfold fold monorepo and now published as a stand-alone crate.
+sangdb is part of the Webfold AI substrate — a Rust-native stack extracted from
+the fold monorepo and now published as a stand-alone crate.
 
 ## One repo, one workspace
 
@@ -50,27 +50,27 @@ Pin via Cargo:
 sangdb = { path = "../sangdb" }
 ```
 
-Webfold substrate: crates.io: `sangdb`
+Webfold AI substrate: crates.io: `sangdb`
 
 ## Ontology: one canonical implementation
 
 `sangdb::ontology` is the only implementation of the ontology layer (schema/entity/provenance,
 Foundry-style object/link/action types, `Relationships`, `OntologyStore`, OWL/Turtle and
 OpenAPI/GraphQL/SQL importers, conflict resolution, reasoning, the reflective face, domain
-catalogues). Other repos depend on it (`sangdb = { git = "https://github.com/webfold-ai/sangdb" }`)
+catalogues). Other repos depend on it (`sangdb = { git = "https://github.com/webfold-ai/iotadb" }`)
 and must not carry their own copy. The former copies were consolidated here:
 
 | Former copy | Disposition |
 |---|---|
-| `Webfold/ontology-store` | source removed; it was this module minus `relationships.rs` |
-| `Webfold/biota` `app/src/ontology/` | source removed; only unique piece (`ontology_reflect` CLI) now lives in `src/bin/` |
-| `Webfold/domain-ontologies` | keeps its catalogue data, imports `sangdb::ontology`; its `darkweb` catalogue is the one catalogue not in this crate |
-| `Webfold/ontology-forecast` | the modelfold-dependent forecaster, depends on `sangdb::ontology` |
-| `Webfold/sangdb-core` | still vendors six ontology data types (`ontology_types.rs`) to avoid this crate's dependency cone; not consolidated |
+| `Webfold AI/ontology-store` | source removed; it was this module minus `relationships.rs` |
+| `Webfold AI/biota` `app/src/ontology/` | source removed; only unique piece (`ontology_reflect` CLI) now lives in `src/bin/` |
+| `Webfold AI/domain-ontologies` | keeps its catalogue data, imports `sangdb::ontology`; its `darkweb` catalogue is the one catalogue not in this crate |
+| `Webfold AI/ontology-forecast` | the modelfold-dependent forecaster, depends on `sangdb::ontology` |
+| `webfold-ai/iotadb-core` | still vendors six ontology data types (`ontology_types.rs`) to avoid this crate's dependency cone; not consolidated |
 
 ## License
 
-SPDX: `Apache-2.0`. Webfold substrate (fold-extracted).
+SPDX: `Apache-2.0`. Webfold AI substrate (fold-extracted).
 
 <!-- webfold-release:start -->
 ## What this is
@@ -117,14 +117,14 @@ This repository is one part of the Webfold stack. The parts you need are **not**
 | what | where |
 |---|---|
 | **the evals** — one binary, 101 benchmarks, closed-form scoring, zero model calls in the judging path | [`webfold-ai/agent-evals`](https://github.com/webfold-ai/agent-evals) |
-| **the gates** — the caretakers that refuse work (policy, provenance, scope) | [`Webfold/caretaker`](https://github.com/webfold-ai/caretaker) |
-| **the store** — the substrate; new storage code belongs here | [`Webfold/sangdb`](https://github.com/webfold-ai/sangdb), [`webfold-ai/iotadb`](https://github.com/webfold-ai/iotadb) |
+| **the gates** — the caretakers that refuse work (policy, provenance, scope) | [`webfold-ai/caretaker`](https://github.com/webfold-ai/caretaker) |
+| **the store** — the substrate; new storage code belongs here | [`webfold-ai/iotadb`](https://github.com/webfold-ai/iotadb) |
 | **the training** — the distributed fleet and the Gram/RidgeFold shards | [`webfold-ai/webtrainer`](https://github.com/webfold-ai/webtrainer) |
-| **the models** — the model crates and the checkpoint format | [`webfold-ai/modelfold`](https://github.com/webfold-ai/modelfold), [`Webfold/seed-format`](https://github.com/webfold-ai/seed-format) |
+| **the models** — the model crates and the checkpoint format | [`webfold-ai/modelfold`](https://github.com/webfold-ai/modelfold), [`webfold-ai/seed-format`](https://github.com/webfold-ai/seed-format) |
 | **the serving** — the engine, the gateway and the admission guard | [`webfold-ai/peregrine-ng`](https://github.com/webfold-ai/peregrine-ng), [`webfold-ai/ai-gateway`](https://github.com/webfold-ai/ai-gateway), [`webfold-ai/guardfold`](https://github.com/webfold-ai/guardfold) |
-| **the statistics** — the monoid, the Gram, the significance tests | [`Webfold/statfold`](https://github.com/webfold-ai/statfold) |
-| **the product** — the engine, the API and the console | [`webfold-ai/webfold`](https://github.com/webfold-ai/webfold), [`webfold-ai/webfold-saas-api`](https://github.com/webfold-ai/webfold-saas-api), [`Webfold/webfold-webgui`](https://github.com/webfold-ai/webfold-webgui) |
-| **the agent** — the coding agent the harness adapters are written for | [`Webfold/webfold-coding-agent`](https://github.com/webfold-ai/webfold-coding-agent) |
+| **the statistics** — the monoid, the Gram, the significance tests | [`webfold-ai/statfold`](https://github.com/webfold-ai/statfold) |
+| **the product** — the engine | [`webfold-ai/webfold`](https://github.com/webfold-ai/webfold) |
+| **the agent** — the coding agent the harness adapters are written for | [`webfold-ai/webfold-coding-agent`](https://github.com/webfold-ai/webfold-coding-agent) |
 
 **The evals are the gate.** A change is measured by `agent-evals` (or by the benchmark
 harness in this repository), never by a private script:
