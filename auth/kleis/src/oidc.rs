@@ -14,6 +14,8 @@
 
 use crate::Account;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use p256::elliptic_curve::sec1::ToSec1Point;
+use base64::Engine as _;
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 use serde::{Deserialize, Serialize};
 
@@ -70,12 +72,24 @@ impl Keystore {
     fn from_secret(sk: p256::SecretKey) -> Self {
         let priv_pem = sk.to_pkcs8_pem(LineEnding::LF).expect("pkcs8 pem");
         let encoding_key = EncodingKey::from_ec_pem(priv_pem.as_bytes()).expect("ec encoding key");
-        let jwk_str = sk.public_key().to_jwk_string();
-        let mut jwk: serde_json::Value = serde_json::from_str(&jwk_str).expect("jwk json");
-        let kid = crate::sha256::sha256_hex(jwk_str.as_bytes())[..16].to_string();
-        jwk["kid"] = serde_json::Value::String(kid.clone());
-        jwk["use"] = serde_json::Value::String("sig".into());
-        jwk["alg"] = serde_json::Value::String("ES256".into());
+        // Public JWK built here rather than by `to_jwk_string()`: p256 0.14 dropped the
+        // `jwk` feature (it was the reason the dependency stayed on the 0.13 line, whose
+        // elliptic-curve pulls an unpatched `crypto-bigint`). An ES256 public JWK is the
+        // fixed object in RFC 7518 §6.2.1.2, so it is three fields and two base64urls.
+        let point = sk.public_key().to_sec1_point(false);
+        let point_bytes = point.as_bytes();
+        assert_eq!(point_bytes.len(), 65, "uncompressed P-256 point is 0x04||X||Y");
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let kid = crate::sha256::sha256_hex(point_bytes)[..16].to_string();
+        let jwk = serde_json::json!({
+            "kty": "EC",
+            "crv": "P-256",
+            "use": "sig",
+            "alg": "ES256",
+            "kid": kid,
+            "x": b64.encode(&point_bytes[1..33]),
+            "y": b64.encode(&point_bytes[33..65]),
+        });
         Self { kid, encoding_key, jwk }
     }
 
