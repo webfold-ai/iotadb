@@ -1,0 +1,17 @@
+{"corpus":"lane_bench_v1","rows":5000,"queries":200,"dim":768,"control":"none",
+"lanes":[
+{"lane":"lexical","impl":"LXS3 BM25","build_ms":6.780,"bytes":84681,"bytes_per_doc":16.9,"p50_ms":0.0010,"p95_ms":0.0011,"recall_at_10":0.8000,"projected_gb_own_crawl":0.017,"projected_gb_au_corpus":0.427},
+{"lane":"dense-mrl-16","impl":"MRL coarse+fine","build_ms":24.547,"bytes":100000,"bytes_per_doc":20.0,"p50_ms":7.2941,"p95_ms":11.0709,"recall_at_10":0.7440,"projected_gb_own_crawl":0.020,"projected_gb_au_corpus":0.504},
+{"lane":"dense-mrl-64","impl":"MRL coarse+fine","build_ms":22.272,"bytes":220000,"bytes_per_doc":44.0,"p50_ms":7.3954,"p95_ms":8.9536,"recall_at_10":0.8000,"projected_gb_own_crawl":0.044,"projected_gb_au_corpus":1.109},
+{"lane":"dense-mrl-256","impl":"MRL coarse+fine","build_ms":51.260,"bytes":700000,"bytes_per_doc":140.0,"p50_ms":8.4955,"p95_ms":10.1499,"recall_at_10":0.8000,"projected_gb_own_crawl":0.140,"projected_gb_au_corpus":3.528},
+{"lane":"hybrid-rrf-mrl-16","impl":"RRF(k=60) over lexical + dense-mrl-16","build_ms":31.327,"bytes":184681,"bytes_per_doc":36.9,"p50_ms":0.0077,"p95_ms":0.0114,"recall_at_10":0.9995,"projected_gb_own_crawl":0.037,"projected_gb_au_corpus":0.931},
+{"lane":"hybrid-raw-sum-mrl-16","impl":"CONTROL: raw-score sum over the same two lanes","bytes":184681,"p50_ms":0.0073,"recall_at_10":1.0000,"delta_vs_rrf":-0.0005},
+{"lane":"hybrid-rrf-mrl-64","impl":"RRF(k=60) over lexical + dense-mrl-64","build_ms":29.052,"bytes":304681,"bytes_per_doc":60.9,"p50_ms":0.0075,"p95_ms":0.0082,"recall_at_10":1.0000,"projected_gb_own_crawl":0.061,"projected_gb_au_corpus":1.536},
+{"lane":"hybrid-raw-sum-mrl-64","impl":"CONTROL: raw-score sum over the same two lanes","bytes":304681,"p50_ms":0.0069,"recall_at_10":1.0000,"delta_vs_rrf":0.0000},
+{"lane":"hybrid-rrf-mrl-256","impl":"RRF(k=60) over lexical + dense-mrl-256","build_ms":58.040,"bytes":784681,"bytes_per_doc":156.9,"p50_ms":0.0075,"p95_ms":0.0108,"recall_at_10":1.0000,"projected_gb_own_crawl":0.157,"projected_gb_au_corpus":3.955},
+{"lane":"hybrid-raw-sum-mrl-256","impl":"CONTROL: raw-score sum over the same two lanes","bytes":784681,"p50_ms":0.0070,"recall_at_10":1.0000,"delta_vs_rrf":0.0000},
+{"lane":"ontology","impl":"Lorelake row+name-index","build_ms":4.980,"seal_ms":2561.521,"bytes":323552,"bytes_per_doc":161.8,"p50_ms":0.0016,"p95_ms":0.0054,"recall_at_10":null,"projected_gb_own_crawl":null,"projected_gb_au_corpus":null}
+],
+"controls":{"best_hybrid":{"mrl_dim":256,"rrf_recall_at_10":1.0000,"rrf_p50_ms":0.0075,"rrf_p95_ms":0.0108,"raw_sum_recall_at_10":1.0000,"raw_sum_p50_ms":0.0070,"delta":0.0000},"note":"raw-sum is the mistake the roadmap names: the two lanes' scores are not comparable, so summing them ranks differently; the per-lane delta is printed with each hybrid lane"},
+"corpus_scales":{"own_crawl_docs":1000000,"au_corpus_docs":25200000,"au_corpus_note":"FineWeb AU 15BT scale (25.2M documents, 643634 .au hosts)"},
+"rrf_k":60}
