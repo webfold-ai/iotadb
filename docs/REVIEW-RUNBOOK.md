@@ -28,6 +28,7 @@ projection of it. Nothing here draws a flow diagram; the flow is computed.
 ## The commands
 
 ```sh
+review demo   <lake-dir> <ref>          # write a complete demo review and seal it
 review flow   <lake-dir> <ref>          # the PRISMA flow, computed from the records
 review audit  <lake-dir> <ref>          # Cohen's kappa per screen round; RoB 2 and GRADE
 review render <lake-dir> <ref>          # the report — refused unless every gate passes
@@ -39,6 +40,30 @@ review gate   <lake-dir> <ref>          # the citation gate (needs --features ci
 
 Every command verifies the `.chain` digest **before** it reads anything: a review whose records
 no longer hash to their checkpoint is refused, not reported.
+
+## Try it
+
+```sh
+cargo run --bin review -- demo /tmp/review-demo reviews/demo
+cargo run --bin review -- flow /tmp/review-demo reviews/demo
+cargo run --bin review -- render /tmp/review-demo reviews/demo
+```
+
+The demo writes 40 records — three reports (one duplicate, one excluded at screening, one
+included), one study, four blinded screening decisions, one arbitration, one RoB 2 assessment,
+one reference and all 27 checklist items — and seals them into a lake. The flow it produces:
+
+```text
+Records identified: 3   (removed before screening: 1 duplicate)
+Records screened: 2     (excluded: 1 wrong_design)
+Reports assessed: 1    Studies included: 1
+Screening round 1: 2 blinded pairs, 1 agreement, κ = 0.000, 1 dispute, arbitrated
+Appraisal: s1 → RoB 2 high (D3 attrition) → GRADE certainty low, downgraded for risk of bias
+```
+
+Rewrite one byte of a chunk under `/tmp/review-demo/chunks/` and every command refuses the
+lake (exit 1): the content hash no longer matches, the version is dropped, and the `.chain`
+checkpoint is what catches a record that was rewritten in place.
 
 ## The four gates — what stops a build
 

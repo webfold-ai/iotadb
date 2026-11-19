@@ -41,6 +41,7 @@ fn main() -> ExitCode {
     let reference = args[3].clone();
 
     match command.as_str() {
+        "demo" => demo(lake_dir, &reference),
         "flow" => with_store(lake_dir, &reference, |store| {
             let flow = flow::flow(store);
             print!("{}", flow.to_markdown());
@@ -191,7 +192,191 @@ fn main() -> ExitCode {
 
 /// The usage text.
 fn usage() -> String {
-    "usage: review <flow|audit|render|writeup|chain|seal|gate> <lake-dir> <ref> [out]".to_string()
+    "usage: review <demo|flow|audit|render|writeup|chain|seal|gate> <lake-dir> <ref> [out]"
+        .to_string()
+}
+
+/// Write a small, complete demo review into a lake and seal it.
+///
+/// The demo is the RUNBOOK's worked example: three reports (one duplicate, one excluded at
+/// screening, one included), one study, two blinded screeners, one arbitration, one RoB 2
+/// assessment, one reference, and all 27 checklist items. It is a *fixture* — the point is
+/// that every command has something to read.
+fn demo(lake_dir: &Path, reference: &str) -> ExitCode {
+    use iotadb::review::schema::{
+        ArbiterResolution, ChecklistItem, Decision, ExclusionReason, Protocol, Report,
+        ReportStatus, Rob2Assessment, Rob2Domain, Rob2Judgement, ScreeningDecision, Source, Stage,
+        Study,
+    };
+
+    let mut store = ReviewStore::new();
+    let mut protocol = Protocol::new(
+        "demo",
+        "Does folding improve retrieval latency?",
+        "2024-06-30",
+    );
+    protocol.search_strings = vec!["(fold AND retrieval)".into()];
+    protocol.analysis_plan = "Random-effects meta-analysis of the reported latency delta.".into();
+    if let Err(e) = store.register_protocol(protocol) {
+        eprintln!("cannot register the protocol: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = store.lock(1_700_000_000_000) {
+        eprintln!("cannot lock the protocol: {e}");
+        return ExitCode::FAILURE;
+    }
+    let reports = [
+        (
+            "r1",
+            "A duplicate record",
+            ReportStatus::Excluded {
+                at: Stage::Identification,
+                reason: ExclusionReason::Duplicate,
+            },
+        ),
+        (
+            "r2",
+            "Wrong design",
+            ReportStatus::Excluded {
+                at: Stage::Screening,
+                reason: ExclusionReason::WrongDesign,
+            },
+        ),
+        ("r3", "The included study", ReportStatus::Included),
+    ];
+    for (id, title, status) in reports {
+        if let Err(e) = store.add_report(Report {
+            id: id.into(),
+            source: Source::Database,
+            title: title.into(),
+            doi: Some(format!("10.1000/{id}")),
+            status,
+            at_ms: 1_700_000_001_000,
+        }) {
+            eprintln!("cannot add the report: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Err(e) = store.add_study(Study {
+        id: "s1".into(),
+        title: "The included study".into(),
+        report_ids: vec!["r3".into()],
+        included: true,
+        exclusion: None,
+    }) {
+        eprintln!("cannot add the study: {e}");
+        return ExitCode::FAILURE;
+    }
+    for (report, reviewer, decision) in [
+        ("r3", "reviewer-a", Decision::Include),
+        ("r3", "reviewer-b", Decision::Include),
+        ("r2", "reviewer-a", Decision::Include),
+        ("r2", "reviewer-b", Decision::Exclude),
+    ] {
+        if let Err(e) = store.record_decision(ScreeningDecision {
+            report_id: report.into(),
+            reviewer: reviewer.into(),
+            round: 1,
+            blinded: true,
+            decision,
+            reason: None,
+            at_ms: 1_700_000_005_000,
+        }) {
+            eprintln!("cannot record the decision: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Err(e) = store.resolve(ArbiterResolution {
+        report_id: "r2".into(),
+        round: 1,
+        arbiter: "reviewer-c".into(),
+        decision: Decision::Exclude,
+        at_ms: 1_700_000_006_000,
+    }) {
+        eprintln!("cannot resolve the dispute: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = store.add_appraisal(Rob2Assessment {
+        study_id: "s1".into(),
+        outcome: "latency".into(),
+        domains: vec![
+            Rob2Domain {
+                id: "D1".into(),
+                judgement: Rob2Judgement::Low,
+                note: "randomised".into(),
+            },
+            Rob2Domain {
+                id: "D2".into(),
+                judgement: Rob2Judgement::Low,
+                note: String::new(),
+            },
+            Rob2Domain {
+                id: "D3".into(),
+                judgement: Rob2Judgement::High,
+                note: "attrition".into(),
+            },
+            Rob2Domain {
+                id: "D4".into(),
+                judgement: Rob2Judgement::Low,
+                note: String::new(),
+            },
+            Rob2Domain {
+                id: "D5".into(),
+                judgement: Rob2Judgement::Low,
+                note: String::new(),
+            },
+        ],
+    }) {
+        eprintln!("cannot add the appraisal: {e}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = store.add_reference(iotadb::review::schema::Reference {
+        key: "smith2020".into(),
+        doi: "10.1000/r3".into(),
+        title: "The included study".into(),
+        year: 2020,
+        evidence: vec!["study:s1".into()],
+    }) {
+        eprintln!("cannot add the reference: {e}");
+        return ExitCode::FAILURE;
+    }
+    for template in &iotadb::review::schema::PRISMA_2020 {
+        if let Err(e) = store.set_checklist_item(ChecklistItem {
+            id: template.id,
+            subitems: template.subitems.iter().map(|s| (*s).to_string()).collect(),
+            title: template.title.to_string(),
+            evidence: vec!["study:s1".into()],
+        }) {
+            eprintln!("cannot set the checklist item: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let mut lake = iotadb::Lorelake::new(CHUNK.0, CHUNK.1, CHUNK.2);
+    match store.commit(&mut lake, reference) {
+        Ok(receipt) => println!(
+            "committed {} records as {}",
+            receipt.records, receipt.version
+        ),
+        Err(e) => {
+            eprintln!("cannot commit the review: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match log::seal(&lake, lake_dir) {
+        Ok(report) => {
+            println!(
+                "sealed to {}: {} chunks written",
+                lake_dir.display(),
+                report.chunks_written
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("cannot seal: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Load a lake from a directory.
