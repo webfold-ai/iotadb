@@ -54,7 +54,7 @@ iotadb-log = { version = "0.1.0", path = "iotadb-log" }
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 # The s3.rs gateway tests drive a real S3 client against the gateway (from iotadb-core).
-object_store = { version = "0.12", default-features = false, features = ["aws"] }
+object_store = { version = "0.14", default-features = false, features = ["aws"] }
 
 [workspace]
 members = [".", "iotadb-log", "iotadb-server", "auth/kleis", "memoryfold", "bm25"]

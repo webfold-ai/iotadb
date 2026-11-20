@@ -687,7 +687,7 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 [[package]]
 name = "cast-cli-macro"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/modelfold#ba11386588bbd26960307da2230e9bdd27a7291a"
+source = "git+https://github.com/Ptyktos/modelfold#6f07ff837d6c639991cc2e38250c7434e701c495"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1837,7 +1837,7 @@ dependencies = [
 [[package]]
 name = "modelfold"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/modelfold#ba11386588bbd26960307da2230e9bdd27a7291a"
+source = "git+https://github.com/Ptyktos/modelfold#6f07ff837d6c639991cc2e38250c7434e701c495"
 dependencies = [
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
  "cast-cli-macro",
@@ -3419,4 +3419,10 @@ version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
+[[patch.unused]]
+name = "guardfold"
+version = "0.1.0"
 
+[[patch.unused]]
+name = "modelfold"
+version = "0.1.0"

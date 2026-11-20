@@ -45,7 +45,9 @@ guardfold = { git = "https://github.com/webfold-ai/guardfold" }
 # aim-core provides the canonical webfold.agent_usage.v1 wire shape;
 # the audit module accepts and emits that shape. Git dependency on the aim workspace (was
 # `path = "../aim-core"`).
-aim-core = { git = "https://github.com/webfold-ai/aim", package = "aim-core", rev = "1ab27ad9bfe8b25d95beec8a11da32813e6a709f" }
+# Pinned to the p256 0.14 branch of webfold-ai/aim (PR #34): the previous rev's p256 0.13
+# pulls an unpatched crypto-bigint (RUSTSEC-2026-0387).
+aim-core = { git = "https://github.com/webfold-ai/aim", package = "aim-core", rev = "03eba1cb099acf98674986cbb5f840c4dfbdbb8a" }
 # RRSI search loop deps (used by memoryfold::auto::rrsi).
 regex = "1"
 thiserror = "2"
