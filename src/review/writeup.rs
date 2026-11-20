@@ -332,6 +332,27 @@ pub fn outline(store: &ReviewStore) -> Outline {
 /// same gates the flow renderer applies — and it does not exist if the critic rejected a
 /// figure. A rejected figure is a *refusal*, not a caption saying "this looks wrong".
 pub fn compose(store: &ReviewStore, critic: &dyn FigureCritic) -> Result<String, WriteupError> {
+    let (report, _figures) = compose_parts(store, critic)?;
+    Ok(report)
+}
+
+/// The write-up, compiled to a PDF.
+///
+/// The same gates, the same critic, the same figures — the report body and the rendered
+/// figures, typeset by [`crate::review::pdf`].
+pub fn compose_pdf(
+    store: &ReviewStore,
+    critic: &dyn FigureCritic,
+) -> Result<Vec<u8>, WriteupError> {
+    let (report, figures) = compose_parts(store, critic)?;
+    Ok(crate::review::pdf::compile_markdown(&report, &figures))
+}
+
+/// The write-up's parts: the report body and the rendered figures.
+fn compose_parts(
+    store: &ReviewStore,
+    critic: &dyn FigureCritic,
+) -> Result<(String, Vec<RenderedFigure>), WriteupError> {
     // The same gates as the plain renderer: an incomplete flow or an unsatisfied checklist
     // stops the write-up before any prose is written.
     let flow = flow::flow(store);
@@ -380,7 +401,7 @@ pub fn compose(store: &ReviewStore, critic: &dyn FigureCritic) -> Result<String,
         "\nCritic: accepted the figure ({})\n",
         critique.reason
     ));
-    Ok(out)
+    Ok((out, vec![rendered]))
 }
 
 // ── the shipped critic ──────────────────────────────────────────────────────

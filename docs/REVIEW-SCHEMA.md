@@ -108,4 +108,5 @@ Nothing is migrated in place: the review records have no prior format. The inten
 | the fail-closed gate (unverifiable, retracted, post-cutoff, no DOI) | `src/review/citation.rs` |
 | the chain, the seal/load round trip, the tamper and lost-tail detectors | `src/review/log.rs` |
 | the PNG, the chart, the critic's refusal | `src/review/png.rs`, `src/review/writeup.rs` |
+| the compiled PDF: the xref, the trailer, the image XObject, the metrics | `src/review/pdf.rs` |
 | the whole pipeline: records → lake → seal → load → report, and the tampered lake | `tests/review_pipeline.rs` |

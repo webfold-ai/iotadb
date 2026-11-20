@@ -37,6 +37,7 @@ pub mod appraisal;
 pub mod citation;
 pub mod flow;
 pub mod log;
+pub mod pdf;
 pub mod png;
 pub mod protocol;
 pub mod schema;

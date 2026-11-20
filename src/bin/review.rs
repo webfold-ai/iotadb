@@ -71,6 +71,31 @@ fn main() -> ExitCode {
                 }
             }
         }),
+        "pdf" => {
+            if args.len() < 5 {
+                eprintln!("{}", usage());
+                return ExitCode::from(2);
+            }
+            let out = Path::new(&args[4]);
+            with_store(lake_dir, &reference, |store| {
+                match writeup::compose_pdf(store, critic().as_ref()) {
+                    Ok(bytes) => match std::fs::write(out, &bytes) {
+                        Ok(()) => {
+                            println!("wrote {} ({} bytes)", out.display(), bytes.len());
+                            true
+                        }
+                        Err(e) => {
+                            eprintln!("cannot write {}: {e}", out.display());
+                            false
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("the PDF was refused: {e}");
+                        false
+                    }
+                }
+            })
+        }
         "writeup" => with_store(lake_dir, &reference, |store| {
             match writeup::compose(store, critic().as_ref()) {
                 Ok(report) => {

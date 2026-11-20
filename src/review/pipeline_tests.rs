@@ -316,6 +316,50 @@ fn the_write_up_renders_a_figure_the_critic_accepts() {
 }
 
 #[test]
+fn the_write_up_compiles_to_a_pdf_that_a_reader_can_open() {
+    let store = a_review();
+    let dir = tempfile::tempdir().unwrap();
+    seal_review(&store, dir.path());
+    let lake = log::load_with(dir.path(), CHUNK).unwrap().unwrap();
+    let (records, _) = ReviewStore::read(&lake, "reviews/demo").unwrap();
+    let reloaded = ReviewStore::replay(records);
+
+    let pdf = writeup::compose_pdf(&reloaded, &writeup::LocalCritic).expect("the PDF compiles");
+    assert!(pdf.starts_with(b"%PDF-1.7"));
+    assert!(pdf.ends_with(b"%%EOF\n"));
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/Type /Catalog"));
+    assert!(text.contains("/Type /Pages"));
+    assert!(text.contains("/Subtype /Image"), "the figure is embedded");
+    // The report's own numbers are in the PDF.
+    assert!(text.contains("Records identified: 3"));
+    assert!(text.contains("Studies included in the synthesis: 1"));
+}
+
+#[test]
+fn a_rejected_figure_stops_the_pdf_as_well_as_the_report() {
+    struct Reject;
+    impl writeup::FigureCritic for Reject {
+        fn inspect(
+            &self,
+            figure: &writeup::RenderedFigure,
+        ) -> Result<writeup::Critique, writeup::CritiqueError> {
+            Ok(writeup::Critique {
+                figure: figure.spec.id.clone(),
+                rejected: true,
+                reason: "the bars do not match the data".into(),
+            })
+        }
+    }
+    let store = a_review();
+    let error = writeup::compose_pdf(&store, &Reject).unwrap_err();
+    assert!(
+        matches!(&error, writeup::WriteupError::FigureRejected { figure, .. } if figure == "prisma-flow"),
+        "error was {error:?}"
+    );
+}
+
+#[test]
 fn the_citation_gate_fails_the_build_on_an_unverifiable_doi() {
     let store = a_review();
     let protocol = store.active_protocol().cloned().unwrap();

@@ -202,7 +202,7 @@ pub fn bar_chart(bars: &[Bar], width: u32, height: u32) -> Image {
 
     let margin_left = 8u32;
     let margin_right = 8u32;
-    let plot_bottom = height - 34; // the legend row lives under the baseline
+    let plot_bottom = height.saturating_sub(34); // the legend row lives under the baseline
     let plot_top = 8u32;
     let plot_width = width.saturating_sub(margin_left + margin_right);
     let plot_height = plot_bottom.saturating_sub(plot_top);
