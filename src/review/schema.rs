@@ -762,7 +762,7 @@ impl Protocol {
 }
 
 /// One record in the review's append-only stream.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReviewRecord {
     /// The record's position in the stream, from 1. Never reused, never skipped.
     pub seq: u64,
@@ -772,7 +772,7 @@ pub struct ReviewRecord {
 }
 
 /// The kinds of record the review stream carries.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RecordKind {
     /// A protocol version.
@@ -793,6 +793,10 @@ pub enum RecordKind {
     Reference(Reference),
     /// A checklist item.
     Checklist(ChecklistItem),
+    /// A run of a decision endpoint.
+    DecisionRun(crate::review::decision::DecisionRun),
+    /// One typed answer from a decision endpoint.
+    TypedDecision(crate::review::decision::TypedDecision),
 }
 
 impl RecordKind {
@@ -809,6 +813,8 @@ impl RecordKind {
             RecordKind::Grade(_) => "grade",
             RecordKind::Reference(_) => "reference",
             RecordKind::Checklist(_) => "checklist",
+            RecordKind::DecisionRun(_) => "decision_run",
+            RecordKind::TypedDecision(_) => "typed_decision",
         }
     }
 }

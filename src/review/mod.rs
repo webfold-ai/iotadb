@@ -35,6 +35,7 @@
 
 pub mod appraisal;
 pub mod citation;
+pub mod decision;
 pub mod flow;
 pub mod log;
 pub mod pdf;
@@ -86,6 +87,10 @@ pub struct ReviewStore {
     pub checklist: Table<String, ChecklistItem>,
     /// The artifacts, keyed by name; the `hash` is the `.chain` digest of the artifact's records.
     pub artifacts: Table<String, ArtifactRef>,
+    /// The decision-endpoint runs, keyed by run id.
+    pub decision_runs: Table<String, crate::review::decision::DecisionRun>,
+    /// The typed answers, keyed by `"<run>:<question_id>"`.
+    pub typed_decisions: Table<String, crate::review::decision::TypedDecision>,
     /// The id of the protocol this review is running under.
     active_protocol: Option<String>,
     /// The next stream position.
@@ -146,6 +151,8 @@ impl Default for ReviewStore {
             references: Table::new(),
             checklist: Table::new(),
             artifacts: Table::new(),
+            decision_runs: Table::new(),
+            typed_decisions: Table::new(),
             active_protocol: None,
             next_seq: 0,
         }
@@ -336,6 +343,39 @@ impl ReviewStore {
         Ok(())
     }
 
+    /// Record a decision-endpoint run.
+    pub fn add_decision_run(
+        &mut self,
+        run: crate::review::decision::DecisionRun,
+    ) -> Result<(), StoreError> {
+        if self.decision_runs.contains_key(&run.id) {
+            return Err(StoreError::Duplicate {
+                kind: "decision run",
+                id: run.id.clone(),
+            });
+        }
+        self.decision_runs.put(run.id.clone(), run.clone());
+        self.push_record(RecordKind::DecisionRun(run));
+        Ok(())
+    }
+
+    /// Record a typed answer, with its raw answer JSON kept verbatim.
+    pub fn add_typed_decision(
+        &mut self,
+        decision: crate::review::decision::TypedDecision,
+    ) -> Result<(), StoreError> {
+        let key = format!("{}:{}", decision.run, decision.question_id);
+        if self.typed_decisions.contains_key(&key) {
+            return Err(StoreError::Duplicate {
+                kind: "typed decision",
+                id: key,
+            });
+        }
+        self.typed_decisions.put(key, decision.clone());
+        self.push_record(RecordKind::TypedDecision(decision));
+        Ok(())
+    }
+
     /// Record an artifact, with its `.chain` digest as the integrity column.
     pub fn record_artifact(&mut self, artifact: ArtifactRef) {
         self.artifacts.put(artifact.name.clone(), artifact.clone());
@@ -407,6 +447,15 @@ impl ReviewStore {
                 RecordKind::Checklist(item) => {
                     store.checklist.put(item.id.to_string(), item.clone())
                 }
+                RecordKind::DecisionRun(run) => {
+                    store.decision_runs.put(run.id.clone(), run.clone())
+                }
+                RecordKind::TypedDecision(decision) => {
+                    store.typed_decisions.put(
+                        format!("{}:{}", decision.run, decision.question_id),
+                        decision.clone(),
+                    );
+                }
             }
             store.log.push(record);
         }
@@ -435,6 +484,11 @@ impl ReviewStore {
             "reference" => self.references.contains_key(&id.to_string()),
             "checklist" => self.checklist.contains_key(&id.to_string()),
             "artifact" => self.artifacts.iter().any(|(_, a)| a.hash == id),
+            "decision_run" => self.decision_runs.contains_key(&id.to_string()),
+            "typed_decision" => self
+                .typed_decisions
+                .iter()
+                .any(|(_, d)| d.question_id == id),
             _ => false,
         }
     }

@@ -26,6 +26,8 @@ and the review faces, added by this extension:
 | grade | `<outcome>` | the GRADE certainty, and the reasons for every level |
 | reference | `<citation key>` | a DOI, its year, and the evidence behind it |
 | checklist | `<item 1..27>` | one PRISMA 2020 item and its evidence pointers |
+| decision run | `<run id>` | a decision-endpoint run: endpoint, model string, suite, start |
+| typed decision | `<run>:<question id>` | one typed answer: the chosen label, the probability map as delivered, the `cone_residual`, and the answer JSON **verbatim** |
 
 `attempt` and `shard` did not exist before this extension; they are the two faces the
 tracking schema names and the store did not yet carry.
@@ -109,4 +111,5 @@ Nothing is migrated in place: the review records have no prior format. The inten
 | the chain, the seal/load round trip, the tamper and lost-tail detectors | `src/review/log.rs` |
 | the PNG, the chart, the critic's refusal | `src/review/png.rs`, `src/review/writeup.rs` |
 | the compiled PDF: the xref, the trailer, the image XObject, the metrics | `src/review/pdf.rs` |
+| the typed decision records: the raw answer, the flagged row, the residual as a residual | `src/review/decision.rs` |
 | the whole pipeline: records → lake → seal → load → report, and the tampered lake | `tests/review_pipeline.rs` |

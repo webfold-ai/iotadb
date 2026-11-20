@@ -360,6 +360,50 @@ fn a_rejected_figure_stops_the_pdf_as_well_as_the_report() {
 }
 
 #[test]
+fn a_decision_run_and_its_typed_answers_survive_the_round_trip() {
+    use crate::review::decision::{parse_answer, DecisionRun};
+
+    let mut store = a_review();
+    let run = DecisionRun {
+        id: "run-1".into(),
+        endpoint: "http://127.0.0.1:8000".into(),
+        model: "peregrine-ng-fold-decider-v1".into(),
+        suite: "apolinario/decision-index 0.2.1".into(),
+        started_at_ms: 1_700_000_000_000,
+    };
+    store.add_decision_run(run.clone()).unwrap();
+
+    const CHOICE: &str = r#"{"type":"choice","choice":"a","probabilities":{"a":0.75,"b":0.25}}"#;
+    const NOUL: &str = r#"{"type":"noul","noul":0.513}"#;
+    let choice = parse_answer("run-1", "q1", CHOICE).unwrap();
+    let noul = parse_answer("run-1", "q2", NOUL).unwrap();
+    store.add_typed_decision(choice.clone()).unwrap();
+    store.add_typed_decision(noul.clone()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    seal_review(&store, dir.path());
+    let lake = log::load_with(dir.path(), CHUNK).unwrap().expect("a lake");
+    let (records, status) = ReviewStore::read(&lake, "reviews/demo").unwrap();
+    assert!(status.is_verified(), "{status:?}");
+
+    let reloaded = ReviewStore::replay(records);
+    assert_eq!(reloaded.decision_runs.len(), 1);
+    assert_eq!(reloaded.typed_decisions.len(), 2);
+    let stored = reloaded
+        .typed_decisions
+        .get(&"run-1:q1".to_string())
+        .expect("the choice answer is in the record");
+    assert_eq!(stored.raw, CHOICE, "the answer is kept verbatim");
+    assert_eq!(stored.choice.as_deref(), Some("a"));
+    assert_eq!(stored.probability_of("b"), Some(0.25));
+    let residual = reloaded
+        .typed_decisions
+        .get(&"run-1:q2".to_string())
+        .expect("the noul answer is in the record");
+    assert_eq!(residual.cone_residual, Some(0.513));
+}
+
+#[test]
 fn the_citation_gate_fails_the_build_on_an_unverifiable_doi() {
     let store = a_review();
     let protocol = store.active_protocol().cloned().unwrap();
