@@ -70,6 +70,11 @@ your harness sets against this list before blaming the server.
   `gh api repos/webfold-ai/iotadb/commits/main --jq .sha`, the revision of the server binary you will run, and the pins in
   the consumer's `Cargo.toml` and compose files. Never test against a binary built earlier; rebuild from current main,
   delete the old output first, and record the source sha and the binary sha256 in the evidence.
+- A prebuilt current server on the box (as of 2026-11-21, not re-checked): a fresh clone under
+  `/home/user-admin/factory/.src/iotadb-main` (the directory exists: checked 2026-11-22), built with
+  `cargo build --release -p iotadb-server` WITHOUT `--locked`, binary kept under
+  `/home/user-admin/factory/.artifacts/iotadb-<sha>/iotadb-server`. A `nohup`ed build loses the forwarded ssh agent, so run
+  it through `box-run`. Rebuild from current main rather than trusting that binary.
 - The low-footprint cargo settings for the box are `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_INCREMENTAL=0`. Do not run
   `cargo test -p memoryfold` without `--lib`: it builds about 90 bench binaries (about 8 GB).
 
