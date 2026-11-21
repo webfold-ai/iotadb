@@ -19,7 +19,7 @@ repository is a defect to delete, not a pattern to follow.
 - Benchmarks call iotaDB for retrieval. Never write a "reference" BM25 or ranker inside a harness; a private
   reimplementation is not our system. A benchmark result from a stale binary, shared or deleted state, or contaminated
   timing is discarded, not shown.
-- Do not put JSON through `serde_json` in new code; the in-house codec is the JSON path for the stack.
+- The kvlog store path encodes multi-line values with the in-house codec (msgpack, hex), not `serde_json`. This is not a blanket rule for the crate: `iotadb-server/src/main.rs` itself still uses `serde_json` for HTTP bodies (checked 2026-11-22 at 5b4b587).
 
 ## The server
 
@@ -84,7 +84,7 @@ your harness sets against this list before blaming the server.
 - History: on 2026-10-06 the owner decided that the former `sangdb`, `sangdb-core`, `kleis` and `lorelake` become ONE
   product in ONE repository with one vocabulary; `iotalake` survives only as a possible name for the lake service inside it.
   The merge landed on 2026-11-09 (merge commit 8c7e3f3 in the former `sangdb` repository, which now redirects to this
-  one: checked 2026-11-22 with `gh api repos/Webfold/sangdb`): the engine, the server, the journal (`iotadb-log`), the
+  one: checked 2026-11-22 by asking the GitHub API for the old repository path): the engine, the server, the journal (`iotadb-log`), the
   credential plane (`auth/kleis`) and memoryfold in one workspace. The separate core, server, kleis and memoryfold
   repositories were archived as of 2026-11-09. At head memoryfold is still a directory of this workspace and PR #39
   ("absorb memoryfold ... a module now") is open (checked 2026-11-22).
