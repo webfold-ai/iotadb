@@ -1,0 +1,13 @@
+[package]
+name = "iotadb-bench-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+iotadb-bench-crdt = { path = "../iotadb-bench-crdt" }
+iotadb-bench-core = { path = "../iotadb-bench-core" }

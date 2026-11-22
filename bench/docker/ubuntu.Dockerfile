@@ -1,4 +1,4 @@
-# sangdb-bench ubuntu — the "everything plus the kitchen sink"
+# iotadb-bench ubuntu — the "everything plus the kitchen sink"
 # option. Includes OpenSSL, sqlite, python3 with venv, plus all the
 # tooling devs usually have locally. Use this when you want the
 # numbers to match what your laptop reports as closely as possible.
@@ -41,8 +41,8 @@ COPY --from=builder /build/Cargo.toml /bench/Cargo.toml
 COPY --from=builder /build/Cargo.lock /bench/Cargo.lock
 
 ENV RUST_LOG=info
-ENV SANGDB_HOST=sangdb
-ENV SANGDB_PORT=8080
+ENV IOTADB_HOST=iotadb
+ENV IOTADB_PORT=8080
 ENV BIOTA_LIVE_PORT=8039
 ENTRYPOINT ["/bench/scripts/run-all.sh"]
 CMD []

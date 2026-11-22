@@ -15,15 +15,15 @@ mkdir -p "$MOUNT"
 
 for variant in alpine debian-slim ubuntu; do
     echo "==== $variant ===="
-    docker build -q -f "docker/$variant.Dockerfile" -t "sangdb-bench:$variant" .
+    docker build -q -f "docker/$variant.Dockerfile" -t "iotadb-bench:$variant" .
 
     # Run the bench subset that's deterministic and short. The full
     # matrix runs in CI, where the time budget is larger.
     docker run --rm \
         -v "$MOUNT/$variant:/bench/results" \
-        -e SANGDB_HOST=host.docker.internal \
+        -e IOTADB_HOST=host.docker.internal \
         --add-host=host.docker.internal:host-gateway \
-        "sangdb-bench:$variant" \
+        "iotadb-bench:$variant" \
         -- dev bench=crdt_correctness,store_throughput \
         2>&1 | tail -10
 done

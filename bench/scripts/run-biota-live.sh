@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PORT=${PORT:-8039}
-DATA=${DATA:-/tmp/biota-live-sangdb-bench.json}
+DATA=${DATA:-/tmp/biota-live-iotadb-bench.json}
 mkdir -p "$(dirname "$DATA")"
 [[ -f "$DATA" ]] || cat > "$DATA" <<'JSON'
 {
@@ -28,7 +28,7 @@ if command -v lsof >/dev/null 2>&1; then
     lsof -ti tcp:"$PORT" 2>/dev/null | xargs -r kill -9 || true
 fi
 
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/home/user/projects/.agent-work/cargo-target-sangdb-bench}
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/home/user/projects/.agent-work/cargo-target-iotadb-bench}
 mkdir -p "$CARGO_TARGET_DIR"
 export CARGO_TARGET_DIR
 
@@ -44,6 +44,6 @@ BIN="$CARGO_TARGET_DIR/release/biota-live"
 [[ -x "$BIN" ]] || BIN="$CARGO_TARGET_DIR/debug/biota-live"
 
 "$BIN" "127.0.0.1:$PORT" "$DATA" --no-persist &
-echo $! > /tmp/biota-live-sangdb-bench.pid
+echo $! > /tmp/biota-live-iotadb-bench.pid
 sleep 0.5
-echo "biota-live up on $PORT (pid $(cat /tmp/biota-live-sangdb-bench.pid))"
+echo "biota-live up on $PORT (pid $(cat /tmp/biota-live-iotadb-bench.pid))"

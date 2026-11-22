@@ -17,7 +17,7 @@
    "what": "queries still 0 groups after time pin",
    "cause": "import-204 is NOT query-visible: in-memory parts flush on a tick (default 5s) and instant-query index propagation lags further",
    "fix": "-inmemoryDataFlushInterval=200ms + bounded visibility polls; delays recorded as first-class results (ack_visibility_delay_s, instant_query_visibility_delay_s)",
-   "class": "C3/R1 FINDING (peer characteristic): VM ACK boundary != query-visible boundary; measured 1.9s series-visible, 54.5s instant-query-visible (variance run-to-run 3s..54s) \u2014 sangdb's Log ACK is per-record and synchronous-visible by comparison"
+   "class": "C3/R1 FINDING (peer characteristic): VM ACK boundary != query-visible boundary; measured 1.9s series-visible, 54.5s instant-query-visible (variance run-to-run 3s..54s) \u2014 iotadb's Log ACK is per-record and synchronous-visible by comparison"
   },
   {
    "id": "FL-003",
@@ -53,7 +53,7 @@
    "what": "searchable-after-ingest delay measured 62.0s (default commit_timeout_s=60)",
    "cause": "ingest ACK = ingest-queue ack; durability/searchability boundary is the indexer commit",
    "fix": "recorded as first-class result (searchable_after_ingest_delay_s)",
-   "class": "C3/R1 FINDING: matches CONTRACTS.md's predicted peer semantics \u2014 combined with VM's 2s/54.5s, both incumbent telemetry stores ACK before the data is durable/visible; sangdb's per-record Log is the design contrast to be measured"
+   "class": "C3/R1 FINDING: matches CONTRACTS.md's predicted peer semantics \u2014 combined with VM's 2s/54.5s, both incumbent telemetry stores ACK before the data is durable/visible; iotadb's per-record Log is the design contrast to be measured"
   },
   {
    "id": "FL-005",
@@ -103,8 +103,8 @@
    "date": "2026-09-30",
    "peer": "wire-adapter",
    "what": "the first cut of the wire adapter held ALL state in RAM (HashMap/Vec) while RESULTS claimed durability; caught by the human, not by any check",
-   "cause": "MIG-4/MIG-1 violated \u2014 storage hand-wired instead of using sangdb's Lorelake; rust-implementation-spec.md never consulted before writing persistence",
-   "fix": "adapter rewired through Lorelake (append_indexed + seal_to_dir before ACK, load_from_dir + resolve_ref/artifact replay at boot); R1 SIGKILL test PASSES through the real store; root AGENTS.md + sangdb-bench/AGENTS.md now carry the STORAGE RULE; boot refuses to start without SANGDB_WIRE_DIR",
+   "cause": "MIG-4/MIG-1 violated \u2014 storage hand-wired instead of using iotadb's Lorelake; rust-implementation-spec.md never consulted before writing persistence",
+   "fix": "adapter rewired through Lorelake (append_indexed + seal_to_dir before ACK, load_from_dir + resolve_ref/artifact replay at boot); R1 SIGKILL test PASSES through the real store; root AGENTS.md + iotadb-bench/AGENTS.md now carry the STORAGE RULE; boot refuses to start without IOTADB_WIRE_DIR",
    "class": "PROCESS FAILURE (MIG-4/MIG-1 violation) \u2014 the documentation and enforcement fixes are the deliverable, not just this code fix"
   }
  ]
