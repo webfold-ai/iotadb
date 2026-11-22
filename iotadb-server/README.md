@@ -99,8 +99,12 @@ write costs O(that table's corpus). Wire surface (NDJSON; `<t>` is the table):
 Limits: 1 MiB per text and per payload, 10 000 documents per request; ids are non-negative integers. A line that is not
 valid, or a journal write that fails, rejects the whole request (400 / 500) and applies none of it.
 
-**Not durable yet:** the column/fold, vector, stream, S3 (`/s3`) and Meilisearch (`/meili`) faces behind the HTTP port, the
-rel-graph and the SQL face; they are RAM-only and are lost on restart. Without `IOTADB_DATA_DIR` the server exits;
+The **relation face (`/rel/*`)** is durable: each `(namespace, object#relation)` set is a content-addressed chunk in
+`$IOTADB_DATA_DIR/rel` (a `Lorelake`), sealed to disk before the reply; a write that cannot be made durable is a 500 and is
+not visible afterwards. Its write cost grows with the number of sets (measured: 7 ms at 100 sets, 73 ms at 20 000).
+
+**Not durable yet:** the column/fold, vector, stream, S3 (`/s3`) and Meilisearch (`/meili`) faces behind the HTTP port and
+the SQL face; they are RAM-only and are lost on restart. Without `IOTADB_DATA_DIR` the server exits;
 `IOTADB_EPHEMERAL=1` opts in to a RAM-only run (and seeds the demo corpus).
 
 ## Planner API (`/plan/v1/*`)

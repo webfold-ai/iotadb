@@ -22,7 +22,8 @@
 use iotadb_server::{geo, plan_api};
 
 use iotadb::http_stack::{Method, Request, Response, Router, StatusCode};
-use iotadb::{RelGraph, SharedSqlDb};
+use iotadb::rel_store::DurableRel;
+use iotadb::SharedSqlDb;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -32,7 +33,7 @@ use tokio::sync::Mutex;
 /// iotadb's own "five faces of one Table" framing (the fifth, edge/predicate, is this RelGraph).
 #[derive(Clone)]
 struct RelState {
-    graph: Arc<Mutex<RelGraph>>,
+    graph: Arc<Mutex<DurableRel>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -58,6 +59,16 @@ async fn read_json<T: serde::de::DeserializeOwned>(req: &Request) -> Result<T, R
     })
 }
 
+/// An invalid tuple is the caller's (400); a write that could not be made durable is ours (500).
+fn rel_error(e: &std::io::Error) -> Response {
+    let status = if e.kind() == std::io::ErrorKind::InvalidInput {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    json_response(status, &serde_json::json!({ "error": e.to_string() }))
+}
+
 /// `POST /rel/write` — `RelGraph::relate` (authzed's `WriteRelationships`).
 async fn rel_write(state: RelState, req: Request) -> Response {
     let body: RelRequest = match read_json(&req).await {
@@ -65,8 +76,10 @@ async fn rel_write(state: RelState, req: Request) -> Response {
         Err(e) => return e,
     };
     let mut g = state.graph.lock().await;
-    g.relate(&body.namespace, &body.object, &body.relation, &body.subject);
-    json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+    match g.relate(&body.namespace, &body.object, &body.relation, &body.subject) {
+        Ok(changed) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true, "changed": changed })),
+        Err(e) => rel_error(&e),
+    }
 }
 
 /// `POST /rel/delete` — `RelGraph::unrelate` (authzed's `DeleteRelationships`).
@@ -76,8 +89,10 @@ async fn rel_delete(state: RelState, req: Request) -> Response {
         Err(e) => return e,
     };
     let mut g = state.graph.lock().await;
-    g.unrelate(&body.namespace, &body.object, &body.relation, &body.subject);
-    json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+    match g.unrelate(&body.namespace, &body.object, &body.relation, &body.subject) {
+        Ok(changed) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true, "changed": changed })),
+        Err(e) => rel_error(&e),
+    }
 }
 
 /// `POST /rel/check` — `RelGraph::check` (authzed's `CheckPermission`); the real transitive
@@ -201,8 +216,21 @@ async fn main() {
     // SQL face (Postgres wire) — starts empty; `CREATE TABLE`/`INSERT` over the wire populate it.
     let pg_db: SharedSqlDb = empty_sql_db();
     // Edge/predicate face — the authzed-style rel-graph, freshly wired to HTTP by this binary.
+    let rel_graph = match std::env::var("IOTADB_DATA_DIR").ok().filter(|d| !d.trim().is_empty()) {
+        Some(dir) => {
+            let dir = std::path::Path::new(&dir).join("rel");
+            DurableRel::open(&dir).unwrap_or_else(|e| {
+                eprintln!("iotadb-server: cannot open the relation store in {}: {e}", dir.display());
+                std::process::exit(2);
+            })
+        }
+        None => {
+            eprintln!("iotadb-server: IOTADB_EPHEMERAL=1, the /rel/* face is RAM-only and is lost on exit");
+            DurableRel::ephemeral()
+        }
+    };
     let rel_state = RelState {
-        graph: Arc::new(Mutex::new(RelGraph::new())),
+        graph: Arc::new(Mutex::new(rel_graph)),
     };
 
     println!("iotadb-server");

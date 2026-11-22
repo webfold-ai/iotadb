@@ -156,6 +156,8 @@ pub mod raw_sync;
 // HTTP faces over the engine, `geo_embed` the geo index, `resp`/`resp_durable` the RESP2 row server + its journal.
 pub mod masq;
 pub mod http_stack;
+pub mod query_plan;
+pub mod rel_store;
 pub mod meili;
 pub mod s3;
 pub mod geo_embed;

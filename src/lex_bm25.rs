@@ -679,7 +679,7 @@ impl<'a> Bm25Searcher<'a> {
         top: TopK,
     ) -> std::result::Result<SearchOutput, Bm25Error> {
         if terms.is_empty() {
-            return Ok(SearchOutput::Count(0));
+            return Ok(empty_output(top));
         }
         // 1. Per-term postings across all segments, deduped (a doc that has the term in two
         //    segments is one hit, not two). For BM25 we need (doc_id, tf) pairs at the GLOBAL
@@ -700,19 +700,7 @@ impl<'a> Bm25Searcher<'a> {
         // caller has set up segments wrong; we don't second-guess.)
         let mut per_term: Vec<Vec<(u64, u32)>> = Vec::with_capacity(terms.len());
         for term in terms {
-            let t = term.to_lowercase();
-            let mut all: Vec<(u64, u32)> = Vec::new();
-            for seg in &self.segments {
-                if let Some(i) = seg.find(&t) {
-                    if let Some((ids, tfs)) = seg.postings_at(i) {
-                        for (id, tf) in ids.into_iter().zip(tfs.into_iter()) {
-                            all.push((id, tf));
-                        }
-                    }
-                }
-            }
-            // Sort by doc id ascending; the search loop is sequential, so this is its prep.
-            all.sort_unstable_by_key(|(id, _)| *id);
+            let all = self.merged_postings(term);
             df_total = all.len();
             per_term.push(all);
         }
@@ -752,7 +740,7 @@ impl<'a> Bm25Searcher<'a> {
                 // keep docs present in EVERY term's posting list. If any term's list is empty,
                 // the intersection is empty.
                 if per_term.iter().any(|v| v.is_empty()) {
-                    return Ok(SearchOutput::Count(0));
+                    return Ok(empty_output(top));
                 }
                 // For each term's list, score against a small "currently-in" set. Simpler shape:
                 // collect sets of doc ids and intersect.
@@ -794,6 +782,42 @@ impl<'a> Bm25Searcher<'a> {
         }
     }
 
+    /// The `(doc_id, tf)` postings of `term` across every segment, sorted by doc id ascending. A term
+    /// is lowercased first. The one place postings are gathered: [`search`](Self::search) and the
+    /// query planner both use it.
+    #[must_use]
+    pub fn merged_postings(&self, term: &str) -> Vec<(u64, u32)> {
+        let t = term.to_lowercase();
+        let mut all: Vec<(u64, u32)> = Vec::new();
+        for seg in &self.segments {
+            if let Some(i) = seg.find(&t) {
+                if let Some((ids, tfs)) = seg.postings_at(i) {
+                    all.extend(ids.into_iter().zip(tfs));
+                }
+            }
+        }
+        all.sort_unstable_by_key(|(id, _)| *id);
+        all
+    }
+
+    /// Total documents across segments (the BM25 `N`).
+    #[must_use]
+    pub fn n_docs(&self) -> usize {
+        self.n_total
+    }
+
+    /// Mean document length (the BM25 `avgdl`).
+    #[must_use]
+    pub fn avg_doc_len(&self) -> f32 {
+        self.avgdl
+    }
+
+    /// The document length the BM25 denominator uses for `doc_id`, under the searcher's parity.
+    #[must_use]
+    pub fn effective_doc_len(&self, doc_id: u64) -> f32 {
+        self.length_for_score(self.doc_len(doc_id))
+    }
+
     /// Look up a document's token count from the segment that owns it. Linear scan over the
     /// per-segment `(doc_id, length)` table, kept tiny (one entry per doc in the segment). For
     /// the brief's disjoint-id segments the linear scan is `O(segments)` per lookup; the
@@ -829,6 +853,14 @@ pub enum SearchOutput {
     Count(usize),
 }
 
+/// No matches, in the shape the caller asked for: no hits for `Hits`, a zero for `Count`.
+fn empty_output(top: TopK) -> SearchOutput {
+    match top {
+        TopK::Hits(_) => SearchOutput::Hits(Vec::new()),
+        TopK::Count => SearchOutput::Count(0),
+    }
+}
+
 fn finalise<I>(scores: I, top: TopK) -> SearchOutput
 where
     I: Iterator<Item = (u64, f32)>,
@@ -854,7 +886,7 @@ where
 /// home of BM25). `dl` is the document's token count; `avgdl` is the corpus average. Returns `0.0` if any
 /// argument or the result is non-finite.
 #[inline]
-fn bm25_term_score(tf: f32, dl: f32, avgdl: f32, idf: f32) -> f32 {
+pub(crate) fn bm25_term_score(tf: f32, dl: f32, avgdl: f32, idf: f32) -> f32 {
     if !tf.is_finite() || !dl.is_finite() || !avgdl.is_finite() || !idf.is_finite() {
         return 0.0;
     }
