@@ -64,6 +64,9 @@ pub struct PlanRecord {
     pub pending_approvals: Vec<String>,
     pub detail: String,
     pub planner: String,
+    /// The authenticated principal that asked for this plan. Empty only for library callers
+    /// that have no identity. A principal may not approve a step of a plan it requested.
+    pub requested_by: String,
     pub at_millis: i64,
 }
 
@@ -86,6 +89,8 @@ pub enum StoreError {
         plan_id: String,
         action: String,
     },
+    /// The approver is the principal that requested the plan.
+    SelfApproval(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -93,6 +98,7 @@ impl std::fmt::Display for StoreError {
         match self {
             Self::Plan(e) => write!(f, "{e}"),
             Self::BadInput(m) => write!(f, "bad input: {m}"),
+            Self::SelfApproval(p) => write!(f, "{p} requested this plan and may not approve it"),
             Self::NotPending { plan_id, action } => {
                 write!(
                     f,
@@ -269,6 +275,17 @@ pub fn plan_incident_at(
     strict: bool,
     at_millis: i64,
 ) -> Result<PlanRecord, StoreError> {
+    plan_incident_as(store, incident_kind, strict, "", at_millis)
+}
+
+/// [`plan_incident_at`] recording who asked.
+pub fn plan_incident_as(
+    store: &mut Lorelake,
+    incident_kind: &str,
+    strict: bool,
+    requested_by: &str,
+    at_millis: i64,
+) -> Result<PlanRecord, StoreError> {
     let goal = incident_goal(store, incident_kind)
         .ok_or_else(|| PlanError::UnknownIncident(incident_kind.to_string()))?;
     let specs = action_specs(store);
@@ -305,6 +322,7 @@ pub fn plan_incident_at(
         pending_approvals: Vec::new(),
         detail: String::new(),
         planner: PLANNER.to_string(),
+        requested_by: requested_by.to_string(),
         at_millis,
     };
     match plan::plan(&specs, &state, &goal.goal, &mode) {
@@ -344,6 +362,12 @@ pub fn grant_approval(
     at_millis: i64,
 ) -> Result<ApprovalGrant, StoreError> {
     check_text("approver", approver)?;
+    if records_for(store, plan_id)
+        .iter()
+        .any(|r| !r.requested_by.is_empty() && r.requested_by == approver)
+    {
+        return Err(StoreError::SelfApproval(approver.to_string()));
+    }
     let pending = records_for(store, plan_id).iter().any(|r| {
         r.steps
             .iter()
