@@ -6,7 +6,7 @@ import json, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "results"
-IDENTITY_KEYS = {"git_sha", "peer_image", "method", "sangdb_commit", "host"}
+IDENTITY_KEYS = {"git_sha", "peer_image", "method", "iotadb_commit", "host"}
 missing, empty = [], []
 for raw in sorted(ROOT.rglob("*.json")):
     if raw.name.endswith(".provenance.json"):

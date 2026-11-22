@@ -17,13 +17,13 @@ DATE=$(date -u +%Y-%m-%d)
 OUT=results/snapshots/$DATE
 mkdir -p "$OUT"
 {
-    echo "=== sangdb-bench snapshot @ $DATE ==="
+    echo "=== iotadb-bench snapshot @ $DATE ==="
     echo "host: $(uname -srm)"
     echo "rustc: $(rustc --version)"
     echo "cargo: $(cargo --version)"
     echo
     echo "--- direct path deps ---"
-    grep -A1 "^sangdb = " Cargo.toml || true
+    grep -A1 "^iotadb = " Cargo.toml || true
     grep -A1 "^hashtrinity = " Cargo.toml || true
     echo
     echo "--- dependency tree ---"

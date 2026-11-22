@@ -22,7 +22,7 @@ echo "== R4: seal failure surfaces on /healthz (never silent) =="
 # and the failure MUST be counted + exposed on /healthz (durability: degraded),
 # never eprintln-and-forget. Dir stays 500 through the ingest (that's the point).
 mkdir -p /tmp/wire-r4-probe && chmod 500 /tmp/wire-r4-probe
-(SANGDB_WIRE_DIR=/tmp/wire-r4-probe BIND=127.0.0.1:8097 nohup ~/.cache/cargo-target/release/sangdb-telemetry-wire > /tmp/wire-r4.log 2>&1 &)
+(IOTADB_WIRE_DIR=/tmp/wire-r4-probe BIND=127.0.0.1:8097 nohup ~/.cache/cargo-target/release/iotadb-telemetry-wire > /tmp/wire-r4.log 2>&1 &)
 sleep 2
 head -100 fixtures/logs.ndjson > /tmp/r4-line.ndjson
 curl -s -X POST --data-binary @/tmp/r4-line.ndjson http://127.0.0.1:8097/qw/api/v1/webfold-logs/ingest > /dev/null

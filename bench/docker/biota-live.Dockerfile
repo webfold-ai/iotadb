@@ -1,5 +1,5 @@
 # biota-live docker image, used by docker-compose to stand up the
-# spreadsheet server alongside sangdb-server.
+# spreadsheet server alongside iotadb-server.
 #
 # Build context: ../../../../ (so it can reach ../../biota/).
 

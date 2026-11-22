@@ -82,7 +82,7 @@ store equals the one that produced the records.
 
 | old path | new path | note |
 |---|---|---|
-| `sangdb::experiment::ExperimentStore` | `iotadb::experiment::ExperimentStore` | unchanged; two faces added (`attempts`, `shards`) |
+| `iotadb::experiment::ExperimentStore` | `iotadb::experiment::ExperimentStore` | unchanged; two faces added (`attempts`, `shards`) |
 | — | `iotadb::review::ReviewStore` | the review records; a projection of one record stream |
 | — | `iotadb::review::log` | the `.chain` digest column and the Lorelake persistence |
 | `crates/intent/artifacts/*.chain` (peregrine-agent) | `iotadb::review::log` | the **convention** is reused, not the file: same genesis, same extension rule, same statuses (`Verified`, `LostTail`, `Diverged`) |

@@ -13,8 +13,8 @@
 | VictoriaMetrics peer harness | ✅ script + skeleton, **first run recorded** | `victoriametrics/` (`results/metrics-agg/victoriametrics-20260929T153129Z.json`) |
 | OpenFGA peer harness | ✅ script + model, **first run recorded** | `openfga/` (`results/authz-check/openfga-20260929T154702Z.json`) — 3/3 planted checks correct |
 | Lakekeeper peer harness | ✅ compose stack + script, **first run recorded** | `lakekeeper/` (`results/catalog-ops/lakekeeper-20260929T155429Z.json`) — namespace/table create, load-table, R6 conflict (409) all confirmed live |
-| Wire adapters on the sangdb side (Quickwit search API, VM import/query API) | ❌ BACKLOG — no claim may say "wire-level" until `contract_checks/` passes both sides | see README wire-level section |
-| Native harness on the sangdb side for C4 (a compiled `sang` binary) | ❌ BACKLOG — `sang` is not built in this environment; distinct from a wire-adapter gap, see CONTRACTS.md C4 | — |
+| Wire adapters on the iotadb side (Quickwit search API, VM import/query API) | ❌ BACKLOG — no claim may say "wire-level" until `contract_checks/` passes both sides | see README wire-level section |
+| Native harness on the iotadb side for C4 (a compiled `sang` binary) | ❌ BACKLOG — `sang` is not built in this environment; distinct from a wire-adapter gap, see CONTRACTS.md C4 | — |
 | Native catalog face for C5 | ❌ DOES NOT EXIST — C5 is a capability-gap reference, not something pending a harness | `CONTRACTS.md` C5 |
 | Lean theorem: time-bucket fold bound | ❌ statement pinned in VALIDATION-BACKLOG.md; proof owed in sanguine/proof | — |
 

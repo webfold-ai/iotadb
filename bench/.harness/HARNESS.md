@@ -1,6 +1,6 @@
-# Harness — Build sangdb-telemetry-wire crate for the sandbox suite
+# Harness — Build iotadb-telemetry-wire crate for the sandbox suite
 
-repo: /home/user/projects/sangdb-bench · phase: Planning
+repo: /home/user/projects/iotadb-bench · phase: Planning
 
 status: **FRESH**
 

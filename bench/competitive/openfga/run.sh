@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 N=${1:-10000}
 IMG=$(python3 -c "import json;print(json.load(open('upstreams.json'))['openfga']['image'])")
-SANGDB_SHA=$(cd ../../.. && git rev-parse HEAD 2>/dev/null || echo unknown)
+IOTADB_SHA=$(cd ../../.. && git rev-parse HEAD 2>/dev/null || echo unknown)
 PEER_SHA="pinned-image:${IMG}"
 
 [ -f fixtures/authz_tuples.ndjson ] || python3 scripts/gen_authz_tuples.py --n "$N" --out fixtures/authz_tuples.ndjson
@@ -21,7 +21,7 @@ OUT="results/authz-check/openfga-$(date -u +%Y%m%dT%H%M%SZ).json"
 mkdir -p "$(dirname "$OUT")"
 
 echo "[openfga-peer] creating store + authorization model"
-STORE_ID=$(curl -s -X POST http://127.0.0.1:18080/stores -H 'Content-Type: application/json' -d '{"name":"sangdb-bench"}' | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
+STORE_ID=$(curl -s -X POST http://127.0.0.1:18080/stores -H 'Content-Type: application/json' -d '{"name":"iotadb-bench"}' | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
 MODEL_ID=$(curl -s -X POST "http://127.0.0.1:18080/stores/$STORE_ID/authorization-models" -H 'Content-Type: application/json' --data-binary @openfga/model.json | python3 -c "import json,sys;print(json.load(sys.stdin)['authorization_model_id'])")
 
 echo "[openfga-peer] writing $N tuples (batched, 50/request — OpenFGA's per-request tuple cap)"
@@ -70,7 +70,7 @@ echo "[openfga-peer] list-objects (LookupResources-equivalent) for the planted t
 LIST_OBJECTS=$(curl -s -X POST "http://127.0.0.1:18080/stores/$STORE_ID/list-objects" -H 'Content-Type: application/json' \
   -d "{\"authorization_model_id\":\"$MODEL_ID\",\"user\":\"user:needle_indirect\",\"relation\":\"viewer\",\"type\":\"document\"}")
 
-python3 - "$OUT" "$N" "$FIX_SHA" "$SANGDB_SHA" "$PEER_SHA" "$WRITE_WALL" "$CHECK_WALL" "$DIRECT_ALLOWED" "$GROUP_ALLOWED" "$NEGATIVE_ALLOWED" "$LIST_OBJECTS" << 'PY'
+python3 - "$OUT" "$N" "$FIX_SHA" "$IOTADB_SHA" "$PEER_SHA" "$WRITE_WALL" "$CHECK_WALL" "$DIRECT_ALLOWED" "$GROUP_ALLOWED" "$NEGATIVE_ALLOWED" "$LIST_OBJECTS" << 'PY'
 import json, sys
 out, n, fix, sha, peer, write_wall, check_wall, direct, group, negative, list_objects = sys.argv[1:12]
 json.dump({
@@ -84,7 +84,7 @@ json.dump({
     "negative": {"expect": False, "got": negative == "True"},
   },
   "list_objects_for_needle_indirect": json.loads(list_objects),
-  "_status": "MEASURED-PEER (sangdb side pending native harness — needs a `sang` binary build; sangdb's own edge-face Check/Write/Expand/objects_of API already exists in src/client.rs + src/ontology/relationships.rs, unlike C1/C2 this is a build gap, not a missing native face)",
+  "_status": "MEASURED-PEER (iotadb side pending native harness — needs a `sang` binary build; iotadb's own edge-face Check/Write/Expand/objects_of API already exists in src/client.rs + src/ontology/relationships.rs, unlike C1/C2 this is a build gap, not a missing native face)",
 }, open(out, "w"), indent=1)
 json.dump({"git_sha": sha, "peer_image": peer, "method": "same-box docker, datastore-engine=memory"}, open(out.replace(".json", ".provenance.json"), "w"), indent=1)
 print("wrote", out)

@@ -1947,7 +1947,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sangdb-bench-analytical"
+name = "iotadb-bench-analytical"
 version = "0.1.0"
 dependencies = [
  "criterion",
@@ -1955,27 +1955,27 @@ dependencies = [
  "hashbrown 0.15.5",
  "hashtrinity",
  "iotadb",
- "sangdb-bench-core",
+ "iotadb-bench-core",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "sangdb-bench-bin"
+name = "iotadb-bench-bin"
 version = "0.1.0"
 dependencies = [
  "criterion",
  "hashtrinity",
  "iotadb",
- "sangdb-bench-core",
- "sangdb-bench-crdt",
- "sangdb-bench-eval",
- "sangdb-bench-replication",
- "sangdb-bench-store",
+ "iotadb-bench-core",
+ "iotadb-bench-crdt",
+ "iotadb-bench-eval",
+ "iotadb-bench-replication",
+ "iotadb-bench-store",
 ]
 
 [[package]]
-name = "sangdb-bench-core"
+name = "iotadb-bench-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -1984,29 +1984,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "sangdb-bench-crdt"
+name = "iotadb-bench-crdt"
 version = "0.1.0"
 dependencies = [
  "iotadb",
 ]
 
 [[package]]
-name = "sangdb-bench-eval"
+name = "iotadb-bench-eval"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "sangdb-bench-core",
- "sangdb-bench-crdt",
+ "iotadb-bench-core",
+ "iotadb-bench-crdt",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "sangdb-bench-replication"
+name = "iotadb-bench-replication"
 version = "0.1.0"
 
 [[package]]
-name = "sangdb-bench-s3chaos"
+name = "iotadb-bench-s3chaos"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -2019,14 +2019,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "sangdb-bench-store"
+name = "iotadb-bench-store"
 version = "0.1.0"
 dependencies = [
  "hashtrinity",
 ]
 
 [[package]]
-name = "sangdb-telemetry-wire"
+name = "iotadb-telemetry-wire"
 version = "0.1.0"
 dependencies = [
  "biota-http-server",

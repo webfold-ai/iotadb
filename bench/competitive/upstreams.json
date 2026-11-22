@@ -10,7 +10,7 @@
     "repo": "https://github.com/VictoriaMetrics/VictoriaMetrics",
     "version": "v1.102.x (single-node victoriametrics, not cluster)",
     "image": "docker.io/victoriametrics/victoria-metrics:v1.102.0",
-    "notes": "single-node is the honest peer for sangdb's single-writer faces; cluster VM is a different product class"
+    "notes": "single-node is the honest peer for iotadb's single-writer faces; cluster VM is a different product class"
   },
   "openfga": {
     "repo": "https://github.com/openfga/openfga",
@@ -24,8 +24,8 @@
     "image": "quay.io/lakekeeper/catalog:v0.13.6",
     "notes": "requires Postgres 17 + S3-compatible storage + a bootstrap/warehouse-create step before the Iceberg REST catalog API is usable — heavier than a single `docker run`, see lakekeeper/docker-compose.yml"
   },
-  "sangdb": {
-    "repo": "https://github.com/webfold-ai/sangdb",
-    "source": "local checkout ~/projects/sangdb-fix (path-dep), commit recorded per-run in provenance"
+  "iotadb": {
+    "repo": "https://github.com/webfold-ai/iotadb",
+    "source": "local checkout ~/projects/iotadb-fix (path-dep), commit recorded per-run in provenance"
   }
 }

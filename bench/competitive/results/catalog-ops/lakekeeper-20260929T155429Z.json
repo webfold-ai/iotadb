@@ -7,5 +7,5 @@
  "load_table_round_trip_ok": true,
  "r6_stale_commit_conflict_status": 409,
  "r6_expected_status": 409,
- "_status": "MEASURED-PEER-ONLY (no sangdb native catalog face exists \u2014 see CONTRACTS.md C5 and lib.rs's row-face 'iceberg' entry, which is aspirational/unimplemented; this is a capability-gap reference contract, not a parity claim)"
+ "_status": "MEASURED-PEER-ONLY (no iotadb native catalog face exists \u2014 see CONTRACTS.md C5 and lib.rs's row-face 'iceberg' entry, which is aspirational/unimplemented; this is a capability-gap reference contract, not a parity claim)"
 }
