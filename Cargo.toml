@@ -31,15 +31,18 @@ vlm = ["reqwest"]
 [dependencies]
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
 bm25 = { version = "0.1.0", path = "bm25", package = "iotadb-bm25" }
-wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "98df8bfb8051fb24ca43ce3ddc446641684ef8f9", default-features = false, features = ["codec", "derive", "validate", "syntax"] }
+wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "28d875794d4541eb952d23984be411348dc3f1c0", default-features = false, features = ["codec", "derive", "validate", "syntax"] }
 # Pinned by rev, not left on transport's default branch: the default branch is whatever it names
 # for hashtrinity and relayfold, and every consumer must hold exactly one hashtrinity.
-transport = { version = "0.4.0", git = "https://github.com/webfold-ai/transport", rev = "c8a6e7822ded9a24e30ffc9deac2427eac084076", features = ["syncfold"] }
+# The two-slot algebra R[x]/(x^2 - sigma) and its Table. The planner's scores are cells and its merges are the algebra's
+# order-free fold; already in the graph through wirefold, at this one rev.
+apeiron = { version = "0.1.0", git = "https://github.com/webfold-ai/apeiron", rev = "85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc" }
+transport = { version = "0.4.0", git = "https://github.com/webfold-ai/transport", rev = "b3eb34c3ea8d4eda93543ec645f86d3b275b2eb0", features = ["syncfold"] }
 # The HTTP stack the wire modules (http/s3/meili/crud/client) serve and fetch with; re-exported through `http_stack`.
-servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb" }
-servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb" }
-servelet-h1 = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb" }
-servelet-client = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb" }
+servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "47cc623e1b86eb1e1c45f988dda98e81aeae86e2" }
+servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "47cc623e1b86eb1e1c45f988dda98e81aeae86e2" }
+servelet-h1 = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "47cc623e1b86eb1e1c45f988dda98e81aeae86e2" }
+servelet-client = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "47cc623e1b86eb1e1c45f988dda98e81aeae86e2" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"
@@ -54,6 +57,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# `ontology::plan`: the PDDL planner that replaces hardcoded incident remediation lists. MIT OR Apache-2.0.
+ferroplan = "0.30"
 # The citation gate's live clients (the `citations` feature): Semantic Scholar for
 # authentication, Crossref for retraction. Optional so the default build needs no HTTP stack;
 # the gate's LOGIC — the part that fails closed — is always compiled and always tested.

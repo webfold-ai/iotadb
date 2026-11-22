@@ -325,6 +325,40 @@ impl PostingStore {
         self.tables.keys().cloned().collect()
     }
 
+    /// [`bm25`](Self::bm25) through the query planner: `+term`, `-term` and `"phrase"` operators, a plan chosen
+    /// from the term frequencies, MaxScore pruning, and the report of what it did. `default_all` makes bare terms
+    /// required; `relax` reruns a short all-terms query as any-term. `None` for an unknown table.
+    pub fn bm25_planned(
+        &mut self,
+        table: &str,
+        query: &str,
+        k: usize,
+        default_all: bool,
+        relax: bool,
+    ) -> Option<Result<(Vec<Hit>, crate::query_plan::Report), Bm25Error>> {
+        let t = self.tables.get_mut(table)?;
+        let bytes = match &t.segment {
+            Some(b) => Arc::clone(b),
+            None => {
+                let built = Arc::new(Bm25Index::build(t.docs.iter().map(|(id, (text, _))| (*id, text.as_str()))).segment_bytes());
+                t.segment = Some(Arc::clone(&built));
+                built
+            }
+        };
+        let Some(seg) = LexBm25Segment::open(&bytes) else {
+            return Some(Err(Bm25Error::Unsupported("the cached segment did not open")));
+        };
+        let searcher = Bm25Searcher::new(vec![seg]);
+        let opts = crate::query_plan::PlanOptions { k, result_type: crate::query_plan::ResultType::Topk, relax_if_short: relax };
+        let planned = crate::query_plan::search(&searcher, query, default_all, &opts);
+        let hits = planned
+            .hits
+            .into_iter()
+            .map(|(id, q)| Hit { id, score: crate::query_plan::score::to_f64(q) as f32, payload: t.docs.get(&id).map(|(_, p)| p.clone()).unwrap_or_default() })
+            .collect();
+        Some(Ok((hits, planned.report)))
+    }
+
     /// BM25 top-`k` of `query` over `table`: `None` for an unknown table. `all_terms` requires every query term in
     /// a document; otherwise any term matches and scores add. A query with no indexable term matches nothing.
     pub fn bm25(&mut self, table: &str, query: &str, k: usize, all_terms: bool) -> Option<Result<Vec<Hit>, Bm25Error>> {

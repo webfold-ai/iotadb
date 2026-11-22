@@ -39,5 +39,5 @@ serde_json = { version = "1", optional = true }
 # pulls an unpatched crypto-bigint (RUSTSEC-2026-0387). Float back to the default
 # branch once that PR merges.
 aim-core = { git = "https://github.com/webfold-ai/aim", rev = "03eba1cb099acf98674986cbb5f840c4dfbdbb8a", optional = true }
-wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "98df8bfb8051fb24ca43ce3ddc446641684ef8f9", default-features = false, features = ["codec", "derive", "validate", "syntax"], optional = true }
+wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "28d875794d4541eb952d23984be411348dc3f1c0", default-features = false, features = ["codec", "derive", "validate", "syntax"], optional = true }
 sangorm = { path = "../..", package = "iotadb", optional = true }

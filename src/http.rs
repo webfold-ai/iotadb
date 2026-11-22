@@ -506,7 +506,9 @@ async fn search_prefix_posting(state: SharedPosting, req: Request) -> Response {
 
 /// `GET /<table>/bm25?q=<text>&k=<n>&mode=or|and` — BM25-ranked hits, one NDJSON line each, best first:
 /// `{"id":N,"score":S,"payload":"..."}`. `k` defaults to 10 and is capped at 1000; `mode=and` requires every query term
-/// (default `or`: any term, scores add). A query with no indexable term returns an empty body.
+/// (default `or`: any term, scores add). `mode=auto` parses `+term`, `-term` and `"phrase"` in `q` and plans the query
+/// (`all=1` makes bare terms required, `relax=1` reruns a short all-terms query as any-term); the `x-iotadb-plan`
+/// response header says what ran. Phrases are not order-checked (no positions are stored) and the header says so. A query with no indexable term returns an empty body.
 async fn bm25_posting(state: SharedPosting, req: Request) -> Response {
     let Some(name) = table_param(&req) else { return missing_table_name() };
     let Some(q) = query_param(&req, "q") else {
@@ -519,11 +521,36 @@ async fn bm25_posting(state: SharedPosting, req: Request) -> Response {
             _ => return bad_request("k must be an integer from 1 to 1000"),
         },
     };
-    let all_terms = match query_param(&req, "mode").as_deref() {
-        None | Some("or") => false,
+    let mode = query_param(&req, "mode");
+    let auto = mode.as_deref() == Some("auto");
+    let all_terms = match mode.as_deref() {
+        None | Some("or") | Some("auto") => false,
         Some("and") => true,
-        Some(_) => return bad_request("mode must be or or and"),
+        Some(_) => return bad_request("mode must be or, and or auto"),
     };
+    if auto {
+        // The planner: operators in `q`, `all=1` makes bare terms required, `relax=1` reruns a short all-terms query as any-term.
+        let flag = |n: &str| query_param(&req, n).is_some_and(|v| v == "1" || v == "true");
+        let planned = match lock_posting(&state) {
+            Ok(mut s) => s.bm25_planned(&name, &q, k, flag("all"), flag("relax")),
+            Err(r) => return r,
+        };
+        return match planned {
+            None => no_such_table(&name),
+            Some(Err(e)) => bad_request(&e.to_string()),
+            Some(Ok((hits, report))) => {
+                let mut body = String::new();
+                for h in hits {
+                    body.push_str(&format!("{{\"id\":{},\"score\":{},\"payload\":{}}}\n", h.id, h.score, json_str(&h.payload)));
+                }
+                let plan = format!(
+                    "strategy={:?};relaxed={};phrase_unverified={};scored={};total={}",
+                    report.strategy, report.relaxed, report.phrase_unverified, report.postings_scored, report.postings_total
+                );
+                ndjson(StatusCode::OK, body).with_header("x-iotadb-plan", plan.as_str())
+            }
+        };
+    }
     let result = match lock_posting(&state) {
         Ok(mut s) => s.bm25(&name, &q, k, all_terms),
         Err(r) => return r,
@@ -976,6 +1003,47 @@ mod tests {
 
         let none = client.get(format!("{base}/articles/search?q=nonexistent")).send().await.unwrap();
         assert_eq!(none.text().await.unwrap(), "", "a query with no hits returns an empty (still 200) NDJSON body");
+    }
+
+    #[tokio::test]
+    async fn bm25_auto_mode_plans_operators_and_reports_what_it_ran_over_real_http() {
+        let state = empty_state();
+        let addr = "127.0.0.1:18947";
+        let server_state = state.clone();
+        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let base = format!("http://{addr}");
+        let client = Client::new();
+        client
+            .post(format!("{base}/pages/posting/ingest"))
+            .body("{\"id\":1,\"text\":\"quick brown fox\"}\n{\"id\":2,\"text\":\"quick lazy dog\"}\n{\"id\":3,\"text\":\"lazy brown cat\"}\n")
+            .send()
+            .await
+            .unwrap();
+        let ids = |body: &str| -> Vec<u64> {
+            body.lines().filter_map(|l| l.split("\"id\":").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).collect()
+        };
+        // `+quick -lazy`: required and excluded terms, URL-encoded.
+        let r = client.get(format!("{base}/pages/bm25?mode=auto&q=%2Bquick+-lazy")).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let plan = r.headers().get("x-iotadb-plan").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        assert!(plan.contains("relaxed=false") && plan.contains("phrase_unverified=false"), "{plan}");
+        assert_eq!(ids(&r.text().await.unwrap()), vec![1], "quick without lazy");
+        // A phrase is answered as its words and the header says so.
+        let r = client.get(format!("{base}/pages/bm25?mode=auto&q=%22brown+fox%22")).send().await.unwrap();
+        let plan = r.headers().get("x-iotadb-plan").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        assert!(plan.contains("phrase_unverified=true"), "{plan}");
+        assert_eq!(ids(&r.text().await.unwrap()), vec![1]);
+        // A short all-terms query relaxes on request.
+        let r = client.get(format!("{base}/pages/bm25?mode=auto&all=1&relax=1&k=5&q=quick+brown+dog")).send().await.unwrap();
+        let plan = r.headers().get("x-iotadb-plan").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        assert!(plan.contains("relaxed=true"), "{plan}");
+        assert_eq!(ids(&r.text().await.unwrap()).len(), 3);
+        // The default modes are unchanged and carry no plan header.
+        let r = client.get(format!("{base}/pages/bm25?q=quick")).send().await.unwrap();
+        assert!(r.headers().get("x-iotadb-plan").is_none());
+        let r = client.get(format!("{base}/pages/bm25?mode=nope&q=quick")).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
