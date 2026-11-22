@@ -1,0 +1,6 @@
+{
+ "git_sha": "f275bbe28b0cf05e5637ead15b66d37f4740d06a",
+ "iotadb_commit": "91d88c6",
+ "host": "dev-box",
+ "mode": "same fixture, wire level"
+}

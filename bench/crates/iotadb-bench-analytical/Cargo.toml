@@ -1,0 +1,51 @@
+[package]
+name = "iotadb-bench-analytical"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# This crate is the analytical-DB incumbent-comparison sibling of
+# `iotadb-bench-h2h` (which holds the schema types). The two are kept
+# separate because analytical (cold-scan GROUP BY, hash JOIN, point
+# read) is a different unit-shape from the cell-CRDT cell-CRDT store
+# (`crdt_correctness`/`store_throughput`), and sharing one crate would
+# make the JSON shape a union of the two — harder to aggregate.
+
+[dependencies]
+iotadb.workspace = true
+hashtrinity.workspace = true
+iotadb-bench-core = { path = "../iotadb-bench-core" }
+criterion.workspace = true
+
+# hashbrown = the structural baseline the cold_scan / groupby / join
+# examples compare against. Same crate hashtrinity benches use, so the
+# "ns/row" numbers in this repo and the sister hashtrinity-bench
+# are directly comparable.
+hashbrown.workspace = true
+foldhash.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+# Hashtrinity examples that ARE iotadb-side analytical benchmarks.
+# Migrated from autofold/hashtrinity/examples/ — the cold_scan and
+# groupby and join examples were the ones cited in by-project/iotadb.md
+# as the cold-scan-clickbench / GROUP-BY / hash-JOIN primitive.
+
+[[example]]
+name = "cold_scan_clickhouse"
+path = "examples/cold_scan_clickhouse.rs"
+
+[[example]]
+name = "groupby_clickhouse"
+path = "examples/groupby_clickhouse.rs"
+
+[[example]]
+name = "join_hash"
+path = "examples/join_hash.rs"
+
+[[example]]
+name = "graph_face_classifier"
+path = "examples/graph_face_classifier.rs"

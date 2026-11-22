@@ -107,6 +107,68 @@ pub struct ArtifactRef {
     pub size_bytes: u64,
 }
 
+/// One attempt of a run — a single execution of the work the run describes.
+///
+/// A run is the *experiment*; an attempt is one try at it (a seed, a retry, a rerun after a
+/// failure). The attempt is where the attempt-scoped metrics and parameters live, so two
+/// attempts of the same run are comparable without their numbers colliding.
+#[derive(Clone, Debug)]
+pub struct Attempt {
+    pub id: AttemptId,
+    pub run: RunId,
+    /// The attempt's index within the run, from 0.
+    pub index: u32,
+    pub status: RunStatus,
+    pub params: Table<String, String>,
+    pub started_ms: u128,
+    pub ended_ms: Option<u128>,
+}
+
+/// The identifier of an attempt — the run it belongs to plus its index.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AttemptId(pub String);
+
+impl AttemptId {
+    /// The attempt's identifier.
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+impl std::fmt::Display for AttemptId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}", self.0) }
+}
+
+/// One shard of a run — a partition of the work that can be merged back.
+///
+/// A shard is the unit that is *streamable*: a late shard merges into the running fold
+/// order-free, so a shard is added, never re-run.
+#[derive(Clone, Debug)]
+pub struct Shard {
+    pub id: ShardId,
+    pub run: RunId,
+    /// The shard's index within the run, from 0.
+    pub index: u32,
+    /// How many shards the run is split into.
+    pub total: u32,
+    pub status: RunStatus,
+    /// How many records the shard carried.
+    pub records: u64,
+    pub started_ms: u128,
+    pub ended_ms: Option<u128>,
+}
+
+/// The identifier of a shard — the run it belongs to plus its index.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ShardId(pub String);
+
+impl ShardId {
+    /// The shard's identifier.
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+impl std::fmt::Display for ShardId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}", self.0) }
+}
+
 // ─── The store ───────────────────────────────────────────────────────────────
 
 /// The experiment-run store: one `wirefold::Table`-backed struct per face (runs, metrics,
@@ -118,6 +180,10 @@ pub struct ExperimentStore {
     pub metrics: Table<(String, String), Vec<MetricPoint>>,
     pub artifacts: Table<String, Vec<ArtifactRef>>,
     pub lineage: Table<String, Vec<String>>,
+    /// The attempts, keyed by [`AttemptId`]. One face of the same schema — not a second store.
+    pub attempts: Table<String, Attempt>,
+    /// The shards, keyed by [`ShardId`]. One face of the same schema — not a second store.
+    pub shards: Table<String, Shard>,
 }
 
 impl ExperimentStore {
@@ -188,6 +254,74 @@ impl ExperimentStore {
             run.status = status;
             run.ended_ms = Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis());
         }
+    }
+
+    /// Open an attempt of a run. The attempt index is the next free one, so attempts are
+    /// numbered in the order they were opened and the numbering never repeats.
+    pub fn create_attempt(&mut self, run_id: &RunId) -> AttemptId {
+        let index = self.attempts_of(run_id).len() as u32;
+        let id = AttemptId(format!("{}#a{index}", run_id.0));
+        let attempt = Attempt {
+            id: id.clone(),
+            run: run_id.clone(),
+            index,
+            status: RunStatus::Running,
+            params: Table::new(),
+            started_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            ended_ms: None,
+        };
+        self.attempts.put(id.0.clone(), attempt);
+        id
+    }
+
+    /// End an attempt.
+    pub fn end_attempt(&mut self, attempt_id: &AttemptId, status: RunStatus) {
+        if let Some(attempt) = self.attempts.get_mut(&attempt_id.0.clone()) {
+            attempt.status = status;
+            attempt.ended_ms = Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis());
+        }
+    }
+
+    /// The attempts of a run, in the order they were opened.
+    pub fn attempts_of(&self, run_id: &RunId) -> Vec<&Attempt> {
+        let mut attempts: Vec<&Attempt> = self.attempts.iter().map(|(_, a)| a).filter(|a| a.run == *run_id).collect();
+        attempts.sort_by_key(|a| a.index);
+        attempts
+    }
+
+    /// Open a shard of a run. `total` is how many shards the run is split into; the shard's
+    /// index is the next free one.
+    pub fn create_shard(&mut self, run_id: &RunId, total: u32) -> ShardId {
+        let index = self.shards_of(run_id).len() as u32;
+        let id = ShardId(format!("{}#s{index}", run_id.0));
+        let shard = Shard {
+            id: id.clone(),
+            run: run_id.clone(),
+            index,
+            total,
+            status: RunStatus::Running,
+            records: 0,
+            started_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            ended_ms: None,
+        };
+        self.shards.put(id.0.clone(), shard);
+        id
+    }
+
+    /// End a shard, recording how many records it carried.
+    pub fn end_shard(&mut self, shard_id: &ShardId, status: RunStatus, records: u64) {
+        if let Some(shard) = self.shards.get_mut(&shard_id.0.clone()) {
+            shard.status = status;
+            shard.records = records;
+            shard.ended_ms = Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis());
+        }
+    }
+
+    /// The shards of a run, in the order they were opened.
+    pub fn shards_of(&self, run_id: &RunId) -> Vec<&Shard> {
+        let mut shards: Vec<&Shard> = self.shards.iter().map(|(_, s)| s).filter(|s| s.run == *run_id).collect();
+        shards.sort_by_key(|s| s.index);
+        shards
     }
 
     pub fn get_run(&self, run_id: &RunId) -> Option<&Run> { self.runs.get(&run_id.0) }
@@ -403,6 +537,34 @@ mod tests {
         assert_eq!(qr.rows.len(), 2);
         assert_eq!(qr.rows[0][0], "0");
         assert_eq!(qr.rows[1][0], "1");
+    }
+
+    #[test]
+    fn attempts_of_a_run_are_numbered_in_the_order_they_were_opened() {
+        let mut store = ExperimentStore::new();
+        let run = store.create_run("attempts");
+        let first = store.create_attempt(&run);
+        let second = store.create_attempt(&run);
+        assert_eq!(first.as_str(), format!("{}#a0", run.as_str()));
+        assert_eq!(second.as_str(), format!("{}#a1", run.as_str()));
+        assert_eq!(store.attempts_of(&run).len(), 2);
+        assert_eq!(store.attempts_of(&run)[1].index, 1);
+        store.end_attempt(&second, RunStatus::Failed);
+        assert_eq!(store.attempts_of(&run)[1].status, RunStatus::Failed);
+    }
+
+    #[test]
+    fn shards_of_a_run_carry_their_record_count() {
+        let mut store = ExperimentStore::new();
+        let run = store.create_run("shards");
+        let shard = store.create_shard(&run, 4);
+        assert_eq!(shard.as_str(), format!("{}#s0", run.as_str()));
+        store.end_shard(&shard, RunStatus::Completed, 128);
+        let shards = store.shards_of(&run);
+        assert_eq!(shards.len(), 1);
+        assert_eq!(shards[0].total, 4);
+        assert_eq!(shards[0].records, 128);
+        assert_eq!(shards[0].status, RunStatus::Completed);
     }
 
     #[test]

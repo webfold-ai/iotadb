@@ -19,10 +19,11 @@
 //! per-table `space: Option<&'static str>` ontology annotation, neither of which is a server-side
 //! tenancy/deployment mode). Real gap, disclosed rather than invented.
 
-mod geo;
+use iotadb_server::{geo, plan_api};
 
 use iotadb::http_stack::{Method, Request, Response, Router, StatusCode};
-use iotadb::{RelGraph, SharedSqlDb};
+use iotadb::rel_store::DurableRel;
+use iotadb::SharedSqlDb;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -32,7 +33,7 @@ use tokio::sync::Mutex;
 /// iotadb's own "five faces of one Table" framing (the fifth, edge/predicate, is this RelGraph).
 #[derive(Clone)]
 struct RelState {
-    graph: Arc<Mutex<RelGraph>>,
+    graph: Arc<Mutex<DurableRel>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -58,6 +59,16 @@ async fn read_json<T: serde::de::DeserializeOwned>(req: &Request) -> Result<T, R
     })
 }
 
+/// An invalid tuple is the caller's (400); a write that could not be made durable is ours (500).
+fn rel_error(e: &std::io::Error) -> Response {
+    let status = if e.kind() == std::io::ErrorKind::InvalidInput {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    json_response(status, &serde_json::json!({ "error": e.to_string() }))
+}
+
 /// `POST /rel/write` — `RelGraph::relate` (authzed's `WriteRelationships`).
 async fn rel_write(state: RelState, req: Request) -> Response {
     let body: RelRequest = match read_json(&req).await {
@@ -65,8 +76,10 @@ async fn rel_write(state: RelState, req: Request) -> Response {
         Err(e) => return e,
     };
     let mut g = state.graph.lock().await;
-    g.relate(&body.namespace, &body.object, &body.relation, &body.subject);
-    json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+    match g.relate(&body.namespace, &body.object, &body.relation, &body.subject) {
+        Ok(changed) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true, "changed": changed })),
+        Err(e) => rel_error(&e),
+    }
 }
 
 /// `POST /rel/delete` — `RelGraph::unrelate` (authzed's `DeleteRelationships`).
@@ -76,8 +89,10 @@ async fn rel_delete(state: RelState, req: Request) -> Response {
         Err(e) => return e,
     };
     let mut g = state.graph.lock().await;
-    g.unrelate(&body.namespace, &body.object, &body.relation, &body.subject);
-    json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+    match g.unrelate(&body.namespace, &body.object, &body.relation, &body.subject) {
+        Ok(changed) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true, "changed": changed })),
+        Err(e) => rel_error(&e),
+    }
 }
 
 /// `POST /rel/check` — `RelGraph::check` (authzed's `CheckPermission`); the real transitive
@@ -110,6 +125,37 @@ fn rel_router(state: RelState) -> Router {
             let s = s3.clone();
             async move { rel_check(s, req).await }
         })
+}
+
+/// The planner API, when it is configured. It is mounted only with a credential store, because its
+/// approvals and runs mean nothing without knowing who made them. Half a configuration is an error.
+fn plan_surface() -> Option<plan_api::PlanApi> {
+    let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let (kleis_dir, tenant, executors) = (get("IOTADB_KLEIS_DIR"), get("IOTADB_PLAN_TENANT"), get("IOTADB_PLAN_EXECUTORS"));
+    if kleis_dir.is_none() && tenant.is_none() && executors.is_none() {
+        return None;
+    }
+    let die = |msg: String| -> ! {
+        eprintln!("iotadb-server: {msg}");
+        std::process::exit(2);
+    };
+    let (Some(kleis_dir), Some(tenant), Some(executors)) = (kleis_dir, tenant, executors) else {
+        die("the plan API needs all of IOTADB_KLEIS_DIR, IOTADB_PLAN_TENANT and IOTADB_PLAN_EXECUTORS".into());
+    };
+    let Some(data) = get("IOTADB_DATA_DIR") else {
+        die("the plan API keeps its store under IOTADB_DATA_DIR; set it".into());
+    };
+    let dir = std::path::Path::new(&data).join("ontology");
+    let store = iotadb::open(64, 256, 4096, &dir).unwrap_or_else(|e| die(format!("cannot open the plan store in {}: {e}", dir.display())));
+    let kleis = kleis::CredentialStore::open(&kleis_dir).unwrap_or_else(|e| die(format!("cannot open the credential store in {kleis_dir}: {e}")));
+    let timeout = get("IOTADB_PLAN_STEP_TIMEOUT_SECS").and_then(|s| s.parse().ok()).unwrap_or(60);
+    let executor = plan_api::HttpExecutor::load(
+        std::path::Path::new(&executors),
+        std::time::Duration::from_secs(timeout),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap_or_else(|e| die(format!("cannot load the executor table: {e}")));
+    Some(plan_api::PlanApi::new(store, Some(dir), kleis, tenant, Arc::new(executor)))
 }
 
 fn empty_sql_db() -> SharedSqlDb {
@@ -170,8 +216,21 @@ async fn main() {
     // SQL face (Postgres wire) — starts empty; `CREATE TABLE`/`INSERT` over the wire populate it.
     let pg_db: SharedSqlDb = empty_sql_db();
     // Edge/predicate face — the authzed-style rel-graph, freshly wired to HTTP by this binary.
+    let rel_graph = match std::env::var("IOTADB_DATA_DIR").ok().filter(|d| !d.trim().is_empty()) {
+        Some(dir) => {
+            let dir = std::path::Path::new(&dir).join("rel");
+            DurableRel::open(&dir).unwrap_or_else(|e| {
+                eprintln!("iotadb-server: cannot open the relation store in {}: {e}", dir.display());
+                std::process::exit(2);
+            })
+        }
+        None => {
+            eprintln!("iotadb-server: IOTADB_EPHEMERAL=1, the /rel/* face is RAM-only and is lost on exit");
+            DurableRel::ephemeral()
+        }
+    };
     let rel_state = RelState {
-        graph: Arc::new(Mutex::new(RelGraph::new())),
+        graph: Arc::new(Mutex::new(rel_graph)),
     };
 
     println!("iotadb-server");
@@ -183,9 +242,15 @@ async fn main() {
     println!("  PG    :{pg_port}  (SQL face — real psql-compatible wire protocol)");
 
     let geo_state = geo::GeoState::default();
-    let http_router = iotadb::http::router(http_state)
+    let mut http_router = iotadb::http::router(http_state)
         .merge(rel_router(rel_state))
         .merge(geo::geo_router(geo_state));
+    if let Some(plan) = plan_surface() {
+        println!("  PLAN  /plan/v1/* (kleis-authenticated; scopes plan:read plan:write plan:approve plan:run)");
+        http_router = http_router.merge(plan.router());
+    } else {
+        println!("  PLAN  not mounted (set IOTADB_KLEIS_DIR, IOTADB_PLAN_TENANT and IOTADB_PLAN_EXECUTORS to enable /plan/v1/*)");
+    }
     let http = iotadb::http_stack::serve((bind.as_str(), http_port), http_router);
     let resp = iotadb::resp::serve((bind.as_str(), resp_port), resp_state);
     let pg = iotadb::resp::pg_serve((bind.as_str(), pg_port), pg_db);

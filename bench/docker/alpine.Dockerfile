@@ -1,4 +1,4 @@
-# sangdb-bench alpine — small reproducible bench image.
+# iotadb-bench alpine — small reproducible bench image.
 #
 # Why alpine
 # ----------
@@ -9,14 +9,14 @@
 #
 # Build
 # -----
-#   docker build -f docker/alpine.Dockerfile -t sangdb-bench:alpine .
+#   docker build -f docker/alpine.Dockerfile -t iotadb-bench:alpine .
 #   docker run --rm -v $(pwd)/results:/bench/results \
-#       -e SANGDB_HOST=sangdb sangdb-bench:alpine
+#       -e IOTADB_HOST=iotadb iotadb-bench:alpine
 #
 # Mount points
 # ------------
 # /bench/results  - written by run-all.sh; results/aggregated etc go here
-# /bench/repo     - the sangdb-bench source itself (this container bakes it in)
+# /bench/repo     - the iotadb-bench source itself (this container bakes it in)
 
 FROM rust:1-alpine AS builder
 RUN apk add --no-cache musl-dev pkgconfig git bash python3
@@ -50,8 +50,8 @@ COPY --from=builder /build/Cargo.lock /bench/Cargo.lock
 # Default: run the orchestrator. Override with `docker run ... crdt_correctness`
 # to run one bench.
 ENV RUST_LOG=info
-ENV SANGDB_HOST=sangdb
-ENV SANGDB_PORT=8080
+ENV IOTADB_HOST=iotadb
+ENV IOTADB_PORT=8080
 ENV BIOTA_LIVE_PORT=8039
 ENTRYPOINT ["/bench/scripts/run-all.sh"]
 CMD []

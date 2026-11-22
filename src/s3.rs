@@ -1140,8 +1140,10 @@ mod tests {
     async fn object_store_round_trips_put_get_range_list_with_delimiter_and_multipart() {
         use object_store::aws::AmazonS3Builder;
         use object_store::path::Path as ObjectPath;
+        // object_store 0.14 split the convenience methods (put/get/get_range/
+        // put_multipart) onto `ObjectStoreExt`; `ObjectStore` keeps the *_opts core.
         use object_store::{
-            ListResult, MultipartUpload, ObjectStore, PutPayload,
+            ListResult, MultipartUpload, ObjectStore, ObjectStoreExt, PutPayload,
         };
 
         let state = SharedLake::new(Lorelake::new(64, 256, 4096));

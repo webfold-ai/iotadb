@@ -136,6 +136,10 @@ pub mod ontology;
 // (below) references FieldType/ObjectType/foundry/etc bare (crate::X), not crate::ontology::X.
 pub use ontology::*;
 pub mod experiment;
+// The review layer: PRISMA 2020 as a regenerable artifact. Extends the experiment-tracking
+// schema (run, attempt, shard, artifact, metric) with review records — same store, same
+// faces, no second store (rust-implementation-spec MIG-1/MIG-4).
+pub mod review;
 pub mod bom;
 pub mod codebook;
 pub mod gossip;
@@ -153,6 +157,8 @@ pub mod raw_sync;
 // HTTP faces over the engine, `geo_embed` the geo index, `resp`/`resp_durable` the RESP2 row server + its journal.
 pub mod masq;
 pub mod http_stack;
+pub mod query_plan;
+pub mod rel_store;
 pub mod meili;
 pub mod s3;
 pub mod geo_embed;
