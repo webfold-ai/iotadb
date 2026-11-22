@@ -48,7 +48,6 @@ tempfile = "3"
 sha2 = "0.10"
 chrono = "0.4"
 tracing = "0.1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
 bm25 = { version = "0.1.0", path = "bm25", package = "iotadb-bm25" }
