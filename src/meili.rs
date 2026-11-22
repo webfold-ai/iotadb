@@ -32,7 +32,7 @@
 //! **The index rebuilds per query**, matching the convention `http.rs`'s module doc already states
 //! for the posting/vector routes: `PostingIndex` has no incremental insert, so the corpus
 //! accumulates and the index is built fresh on each search. Honest for this surface; a large
-//! corpus under high query volume would want the cached-and-invalidated design `sangorm::Db`
+//! corpus under high query volume would want the cached-and-invalidated design `iotadb::Db`
 //! already demonstrates.
 //!
 //! **Writes answer with a task envelope, never a task queue.** Meilisearch is async and its client

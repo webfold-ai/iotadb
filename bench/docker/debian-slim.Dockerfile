@@ -1,7 +1,7 @@
-# sangdb-bench debian-slim — larger base but glibc. Some Rust crates
+# iotadb-bench debian-slim — larger base but glibc. Some Rust crates
 # pull in C libraries (ring, native-tls, libsqlite3-sys) that don't
 # always cross-compile cleanly to musl. Use this image when you need
-# sangdb's optional Spicedb support or system sqlite.
+# iotadb's optional Spicedb support or system sqlite.
 #
 # Numbers bench/docker/note.txt cross-references what changes
 # between alpine and debian-slim — should be within run-to-run noise.
@@ -36,8 +36,8 @@ COPY --from=builder /build/Cargo.toml /bench/Cargo.toml
 COPY --from=builder /build/Cargo.lock /bench/Cargo.lock
 
 ENV RUST_LOG=info
-ENV SANGDB_HOST=sangdb
-ENV SANGDB_PORT=8080
+ENV IOTADB_HOST=iotadb
+ENV IOTADB_PORT=8080
 ENV BIOTA_LIVE_PORT=8039
 ENTRYPOINT ["/bench/scripts/run-all.sh"]
 CMD []

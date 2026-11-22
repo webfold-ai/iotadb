@@ -31,7 +31,7 @@
 //!
 //! **The `columnar` feature: iotadb's third face.** kv + rel are two of iotadb's three sections
 //! (`Iotadb.lean §3`/`§5`); the third — columnar STORE/SELECT/FOLD — is now reachable too, via
-//! `sangorm`'s typed `Db` over `wirefold::Table` ([`CredentialStore::accounts_by_tenant`],
+//! `iotadb`'s typed `Db` over `wirefold::Table` ([`CredentialStore::accounts_by_tenant`],
 //! [`CredentialStore::account_counts_by_tenant`]). The `.kvlog` stays the durable store; the
 //! columnar `Db` is an in-memory index mirroring it, rebuilt at `open()` and kept in sync on
 //! write — real typed `filter`/`group_sum` where kv alone could only do ad-hoc key-prefix scans.
@@ -341,11 +341,11 @@ pub struct CredentialStore {
     pub(crate) st: EpochState,
     repairs: Vec<RepairReport>,
     perm_fixes: Vec<kvlog::PermFix>,
-    // The columnar face: an in-memory `sangorm::Db` mirroring `accounts`, rebuilt from the .kvlog
+    // The columnar face: an in-memory `iotadb::Db` mirroring `accounts`, rebuilt from the .kvlog
     // at `open()` and kept in sync on write. `accounts` (the .kvlog) stays the durable source of
     // truth; `idx` exists only to give `filter`/`group_sum` a real typed table to read.
     #[cfg(feature = "columnar")]
-    idx: sangorm::Db,
+    idx: iotadb::Db,
     // Declared last so it is dropped (released) after every log handle is closed.
     _lock: Option<DirLock>,
 }
@@ -362,9 +362,9 @@ pub struct Account {
 
 /// The columnar face's row shape for [`Account`] — key = `{tenant}:{username}` (the same pair
 /// [`CredentialStore::account`] takes), so a lookup, a `filter` by tenant, or a `group_sum` all
-/// read the one `sangorm::Table` [`CredentialStore::idx`] mirrors the `.kvlog` accounts into.
+/// read the one `iotadb::Table` [`CredentialStore::idx`] mirrors the `.kvlog` accounts into.
 #[cfg(feature = "columnar")]
-impl sangorm::Model for Account {
+impl iotadb::Model for Account {
     type Key = String;
     const TABLE: &'static str = "accounts";
     fn key(&self) -> String {
@@ -375,8 +375,8 @@ impl sangorm::Model for Account {
     }
 }
 
-/// Poll a `sangorm::Db` future to completion synchronously — its bodies are in-memory and complete
-/// on first poll (`sangorm`'s own doc comment), so a no-op waker is exactly enough, no runtime
+/// Poll a `iotadb::Db` future to completion synchronously — its bodies are in-memory and complete
+/// on first poll (`iotadb`'s own doc comment), so a no-op waker is exactly enough, no runtime
 /// dependency needed (kleis stays zero-dep even with `columnar` on).
 #[cfg(feature = "columnar")]
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
@@ -477,7 +477,7 @@ impl CredentialStore {
             repairs,
             perm_fixes,
             #[cfg(feature = "columnar")]
-            idx: sangorm::Db::new(),
+            idx: iotadb::Db::new(),
             _lock: lock,
         };
         // A scheduled mass invalidation is finished FIRST: it is idempotent, only ever deletes, and a
@@ -1516,9 +1516,9 @@ impl CredentialStore {
             .collect()
     }
 
-    // ── the columnar face (sangorm) — real typed SELECT/FOLD, alongside kv's point GETs ───────────
+    // ── the columnar face (iotadb) — real typed SELECT/FOLD, alongside kv's point GETs ───────────
 
-    /// Every account within `tenant` — the columnar SELECT face (`sangorm::Db::filter`), a typed
+    /// Every account within `tenant` — the columnar SELECT face (`iotadb::Db::filter`), a typed
     /// scan returning full [`Account`] records where [`Self::list_accounts`] only returns bare
     /// usernames.
     #[cfg(feature = "columnar")]
@@ -1528,7 +1528,7 @@ impl CredentialStore {
     }
 
     /// Account count per tenant, across every tenant — the columnar FOLD face
-    /// (`sangorm::Db::group_sum`), the keyed accumulator over the whole table. Not the same "fold"
+    /// (`iotadb::Db::group_sum`), the keyed accumulator over the whole table. Not the same "fold"
     /// as [`Self::ratelimit`]'s window accumulator (a different B/U instance, over a different
     /// coordinate) — this is iotadb's STORE/SELECT/**FOLD** trinity, GROUP BY tenant, COUNT(*).
     #[cfg(feature = "columnar")]
@@ -2217,7 +2217,7 @@ mod tests {
         assert!(s2.in_group("t", "admins", "alice"));
     }
 
-    // ── the columnar face (sangorm) ─────────────────────────────────────────────────────────────
+    // ── the columnar face (iotadb) ─────────────────────────────────────────────────────────────
 
     #[cfg(feature = "columnar")]
     #[test]

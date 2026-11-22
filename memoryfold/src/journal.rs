@@ -27,7 +27,7 @@
 //! # Storage
 //!
 //! The canonical store is a kleis `.kvlog` collection (`<dir>/<coll>.kvlog`,
-//! `S\t{key}\t{value}\n` lines, byte-identical to `sang db kv get`). Default dir is
+//! `S\t{key}\t{value}\n` lines, byte-identical to `reference-cli db kv get`). Default dir is
 //! `$XDG_DATA_HOME/memoryfold` and the collection is `memoryfold`. `MEMORYFOLD_STORE` can
 //! override the dir. Each event is keyed `e/<seq>` (12-digit zero-padded for stable sort) and
 //! valued the JSON of the event.

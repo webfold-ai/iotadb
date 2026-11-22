@@ -95,7 +95,7 @@ fn cache_path(root: &std::path::Path) -> std::path::PathBuf {
     // XDG cache, named after the corpus root so two roots do not collide.
     let base = std::env::var("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("/home/user/.cache"));
+        .unwrap_or_else(|_| std::path::PathBuf::from(".cache"));
     let slug = root
         .file_name()
         .map(|n| n.to_string_lossy().to_string())

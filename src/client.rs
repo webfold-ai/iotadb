@@ -58,7 +58,7 @@ pub trait IotadbClient: Send + Sync {
 
     /// Remove a relation tuple — the NB Set face's remove, the exact dual of `write`
     /// (`Iotadb.lean::relRemoveSubject`/`rel delete`). Default `NotConfigured`: only
-    /// `EmbeddedIotadb` implements it today (the CLI verb it needs, `sang db rel delete`).
+    /// `EmbeddedIotadb` implements it today (the CLI verb it needs, `reference-cli db rel delete`).
     async fn delete(
         &self,
         _namespace: &str,
@@ -73,7 +73,7 @@ pub trait IotadbClient: Send + Sync {
     /// writes go through the KV / columnar / rel faces below.
     async fn query(&self, sql: &str) -> Result<QueryResult, IotadbError>;
 
-    // ── KV face (NB presence / B last-write) — `sang db kv set/get/keys` ──
+    // ── KV face (NB presence / B last-write) — `reference-cli db kv set/get/keys` ──
 
     /// Set a key in a KV collection (the NB/B face write).
     async fn kv_set(&self, _coll: &str, _key: &str, _val: &str) -> Result<(), IotadbError> {
@@ -294,7 +294,7 @@ mod group_tests {
 
     /// A real (not stubbed) transitive-closure rel-graph mock — a faithful,
     /// from-scratch BFS over `#`-shaped userset references, the same shape
-    /// `Iotadb.lean`'s `reach` (and this session's own `sangorm::RelGraph`
+    /// `Iotadb.lean`'s `reach` (and this session's own `iotadb::RelGraph`
     /// port of it) use: a worklist starting at `{object}#{relation}`, each
     /// node's members checked directly for `subject`, unmatched members that
     /// look like userset references queued for further expansion. Needed
@@ -512,7 +512,7 @@ mod group_tests {
 
 /// Embedded client that shells out to the `sang` binary.
 ///
-/// The real CLI is `sang db <sub>` (relational/kv/search/rel/seed) — there is
+/// The real CLI is `reference-cli db <sub>` (relational/kv/search/rel/seed) — there is
 /// no standalone `iotadb` binary; the `db` subcommand is prepended in
 /// `run_cmd`. The binary is taken from `$SANG_BIN` (so it can point at the
 /// repo's `sang` wrapper), else `sang` on PATH.
@@ -538,7 +538,7 @@ impl EmbeddedIotadb {
     }
 
     fn run_cmd(&self, args: &[&str]) -> Result<String, IotadbError> {
-        // Real CLI: `sang db <args...>`.
+        // Real CLI: `reference-cli db <args...>`.
         let output = std::process::Command::new(&self.bin)
             .arg("db")
             .args(args)

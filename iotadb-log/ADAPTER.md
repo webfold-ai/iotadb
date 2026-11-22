@@ -83,8 +83,8 @@ parent crate can build again.
 
 ## COULD NOT TEST
 
-The build box cannot reach gitlab.example.invalid, so any path dependency
-to hashtrinity fails. The parent iotadb crate therefore does not build on
-the box, and the adapter above could not be compiled or tested there. The
+The build box could not reach the private mirror that served the path dependency on
+hashtrinity, so the parent iotadb crate did not build on the box,
+and the adapter above could not be compiled or tested there. The
 unit tests on the `iotadb-log` crate are the only ones this branch can
 prove.

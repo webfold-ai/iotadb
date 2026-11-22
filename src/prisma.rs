@@ -41,7 +41,7 @@
 //!
 //! Nothing here writes to a store. [`ingest_table`] turns rows into `Vec<T>` plus the parity
 //! tally, and the caller persists them however it persists anything. That keeps the migration
-//! surface testable without a database, and keeps `sangorm`'s dependency set at exactly one.
+//! surface testable without a database, and keeps `iotadb`'s dependency set at exactly one.
 
 use wirefold::codec::syntax::{Atom, SyntaxTerm};
 use wirefold::codec::{parse_surface, Surface, SyntaxError};

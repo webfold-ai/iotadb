@@ -301,7 +301,7 @@ impl CredentialStore {
 
         #[cfg(feature = "columnar")]
         {
-            self.idx = sangorm::Db::new();
+            self.idx = iotadb::Db::new();
             self.rebuild_columnar_index();
         }
         self.guard_security_write()?;

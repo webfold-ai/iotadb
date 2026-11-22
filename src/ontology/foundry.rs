@@ -491,7 +491,7 @@ pub struct ObjectType {
     pub space_id: String,
     /// The parent ObjectType this type specializes (e.g. `"grc_findings"` extends `"event"`).
     /// `None` for the core parents themselves (`entity`, `event`, `asset`, …). The reflective
-    /// ontology generator fills this from the sangorm model's `parent` annotation; the
+    /// ontology generator fills this from the iotadb model's `parent` annotation; the
     /// MANUFACTURING/MEDICAL ontologies already carry `"extends"` in their JSON — the lifter
     /// reads it into this field, so `extends` is first-class everywhere the ontology is served.
     /// Serialized only when present, so existing JSON round-trips byte-identically.

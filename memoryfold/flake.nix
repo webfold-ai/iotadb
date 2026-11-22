@@ -31,7 +31,7 @@
     guardfold = { url = "git+https://github.com/webfold-ai/guardfold?rev=d9ef868bcc571c8518e918541c2edae41f48c71f&shallow=1"; flake = false; };
     kleis = { url = "git+https://github.com/webfold-ai/kleis?rev=a696e1df11c1a600eb5c6d291a21ddfc0995585f&shallow=1"; flake = false; };
     modelfold = { url = "git+https://github.com/webfold-ai/modelfold?rev=a546c524e0bd148d52cc50e319a33c974d756d90&shallow=1"; flake = false; };
-    pii-svc = { url = "git+https://github.com/webfold-ai/pii-svc?rev=834a647fbd5d7ebac9561b65872562a011ae8a9b&shallow=1"; flake = false; };
+    pii-svc = { url = "git+https://github.com/webfold-ai/terredactal?rev=834a647fbd5d7ebac9561b65872562a011ae8a9b&shallow=1"; flake = false; };
     relayfold = { url = "git+https://github.com/webfold-ai/relayfold?rev=84169b1a5720828eb0d4925fb840c1afd88f9df8&shallow=1"; flake = false; };
     iotadb = { url = "git+https://github.com/webfold-ai/iotadb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20&shallow=1"; flake = false; };
     sangsec = { url = "git+https://github.com/webfold-ai/sangsec?rev=d2bdcb87da36a8ae296d58b37e92303a320316d4&shallow=1"; flake = false; };
@@ -149,7 +149,7 @@
           "https://github.com/webfold-ai/guardfold" = guardfold;
           "https://github.com/webfold-ai/kleis" = kleis;
           "https://github.com/webfold-ai/modelfold" = modelfold;
-          "https://github.com/webfold-ai/pii-svc" = pii-svc;
+          "https://github.com/webfold-ai/terredactal" = pii-svc;
           "https://github.com/webfold-ai/relayfold" = relayfold;
           "https://github.com/webfold-ai/iotadb" = iotadb;
           "https://github.com/webfold-ai/sangsec" = sangsec;

@@ -1,9 +1,0 @@
-[package]
-name = "sangdb-bench-crdt"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-publish = false
-
-[dependencies]
-sangdb.workspace = true

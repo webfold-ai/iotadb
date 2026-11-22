@@ -1109,7 +1109,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "pii-core"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/pii-svc#834a647fbd5d7ebac9561b65872562a011ae8a9b"
+source = "git+https://github.com/webfold-ai/terredactal#834a647fbd5d7ebac9561b65872562a011ae8a9b"
 dependencies = [
  "anyhow",
  "serde",

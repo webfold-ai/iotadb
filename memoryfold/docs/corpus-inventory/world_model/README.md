@@ -33,7 +33,7 @@ The substrate's actual world model is in `Webfold/au-opendata-ontology/` (12 ent
 
 ## Provenance (the substrate's `x-provenance-columns` convention)
 
-Every non-key field has a `<_io.TextIOWrapper name='/home/user/projects/.agent-work/memoryfold-inventory/docs/corpus-inventory/world_model/event.ndjson' mode='w' encoding='UTF-8'>_source` and `<_io.TextIOWrapper name='/home/user/projects/.agent-work/memoryfold-inventory/docs/corpus-inventory/world_model/event.ndjson' mode='w' encoding='UTF-8'>_as_of` companion:
+Every non-key field has a `<field>_source` and a `<field>_as_of` companion:
 
 - `name_source` / `name_as_of` — the publisher org name
 - `is_government_source` / `is_government_as_of` — the boolean

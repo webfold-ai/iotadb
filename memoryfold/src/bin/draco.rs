@@ -13,7 +13,7 @@
 //!
 //! Build / run:
 //!     cargo build -p memoryfold --bin draco
-//!     draco --draco-repo /home/user-admin/agent-bench-repos/draco --task <name> --limit 1
+//!     draco --draco-repo ./agent-bench-repos/draco --task <name> --limit 1
 
 use memoryfold::json_compat::{parse_json, TermExt, Value};
 use std::env;
@@ -32,7 +32,7 @@ struct Metrics {
 
 fn main() {
     let draco_repo = arg_value("--draco-repo").unwrap_or_else(|| {
-        "/home/user-admin/agent-bench-repos/draco".to_string()
+        "./agent-bench-repos/draco".to_string()
     });
     let task = arg_value("--task").unwrap_or_default();
     let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
@@ -88,7 +88,7 @@ fn parse_draco_output(stdout: &str, m: &mut Metrics) {
             }
         }
     }
-    if let Ok(s) = std::fs::read_to_string("/home/user-admin/draco-runs/scores.jsonl") {
+    if let Ok(s) = std::fs::read_to_string("./draco-runs/scores.jsonl") {
         for line in s.lines() {
             if line.starts_with('{') {
                 if let Ok(v) = parse_json::<Value>(line) {

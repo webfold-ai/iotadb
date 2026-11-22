@@ -10,7 +10,7 @@
 | Report commit | `git rev-parse HEAD` on this branch (this file is the only thing after it) |
 | `git status --porcelain` | 0 lines — clean |
 | Pushed | No |
-| Binary | `/home/user/.cache/cargo-target-consolidation/w47-landscape/release/landscape_mcp` |
+| Binary | `target/release/landscape_mcp` |
 
 ## Tests, per crate
 

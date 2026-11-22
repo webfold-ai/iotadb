@@ -14,7 +14,7 @@ if [ ! -f "$QUEUE" ]; then
     echo "queue file not found: $QUEUE" >&2
     exit 1
 fi
-WEBFOLD="${WEBFOLD:-/home/user/.cache/cargo-target/release/webfold}"
+WEBFOLD="${WEBFOLD:-webfold}"
 
 # Filter to fetch tasks only (extract/resolve/write are DAG-managed)
 FETCHES=$(grep '"type":"fetch"' "$QUEUE" | head ${LIMIT:-999999} | jq -r '.url + " " + .id')

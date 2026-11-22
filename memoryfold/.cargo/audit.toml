@@ -19,12 +19,8 @@ ignore = [
     "RUSTSEC-2024-0436",
 ]
 
-# Database source: the official RustSec advisory database.
-# The `git-fetch-with-cli = true` setting in ~/.cargo/config.toml means cargo-audit
-# uses the git CLI to fetch this repo, which authenticates over HTTPS to
-# GitHub. Without it, libgit2 fails to authenticate to gitlab.example.invalid
-# (the private mirror we use for some substrate crates) and the audit step
-# fails with "authentication required" instead of producing a result.
+# Database source: the official RustSec advisory database. `git-fetch-with-cli = true` in
+# ~/.cargo/config.toml makes cargo-audit fetch it with the git CLI, which authenticates over HTTPS.
 database.source = "https://github.com/rustsec/advisory-db.git"
 database.fetch_delay = "time::duration::hours=12"
 

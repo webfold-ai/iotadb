@@ -1,14 +1,14 @@
 //! memfold — a local, O(1) disk-streaming memoryfold retrieval CLI on the iotadb-spec store.
 //!
 //! The store is kleis — the iotadb `.kvlog` AOF twin (`Iotadb.lean §3`), so the files memfold
-//! writes are byte-identical to what `sang db kv` reads and writes:
+//! writes are byte-identical to what `reference-cli db kv` reads and writes:
 //!
 //!   * PERSIST — the `memory` collection (`<dir>/memory.kvlog`): each record is one AOF line
 //!     `S\t rec:{turn} \t {hex(msgpack(record))}` (last-write-wins). `add` reads a tiny `count`
 //!     file for the next id and APPENDS the line directly (never replaying the log), so resident
 //!     memory is flat regardless of corpus size — O(1) append straight to disk. Records are
 //!     encoded with hashtrinity's own codec (`codec::syntax::SyntaxTerm` → `codec::msgpack`, hex),
-//!     never serde_json. `sang db kv get memory rec:{turn}` reads the same value.
+//!     never serde_json. `reference-cli db kv get memory rec:{turn}` reads the same value.
 //!   * RELATE — the `rel` collection (`<dir>/rel.kvlog`): the spicedb/authzed graph face. Each
 //!     record's entities are written as `S\t memory:rec:{turn}#mentions \t entity:E1 entity:E2`
 //!     — one write per unique object, so it is O(1) and byte-identical to `kleis::rel::write`.
@@ -495,7 +495,7 @@ mod tests {
         append_line(NS, &format!("S\trec:0\t{value}\n")).unwrap();
         append_line("rel", &format!("S\t{NS}:rec:0#mentions\tentity:Cloudflare entity:AWS\n")).unwrap();
 
-        // The file is a real iotadb AOF (S-tab lines), readable by kleis::Kvlog (== sang db kv).
+        // The file is a real iotadb AOF (S-tab lines), readable by kleis::Kvlog (== reference-cli db kv).
         let aof = std::fs::read_to_string(dir.join("memory.kvlog")).unwrap();
         assert!(aof.starts_with("S\trec:0\t"), "AOF must be S\\t lines: {aof:?}");
 

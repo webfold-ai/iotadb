@@ -1,6 +1,6 @@
 //! ontology_reflect — the reflective ontology face.
 //!
-//! The ontology IS the structs: `sangorm_onto`'s registry holds every registered
+//! The ontology IS the structs: `model_onto`'s registry holds every registered
 //! model's `TableSchema` (name + columns + `parent`/`space` annotations). This
 //! module turns that registry into `ObjectType`s and overlays them on top of the
 //! static core JSON, so adding a `register(...)` call makes a model appear in the
@@ -20,7 +20,7 @@
 
 use crate::ontology::{lift_ontology, OntologyStore};
 use crate::ontology::{FieldType, ObjectType, Ontology as OntologyModel, PropertyType, ValueType};
-use crate::sangorm_onto::{self, ColumnSchema};
+use crate::model_onto::{self, ColumnSchema};
 use wirefold::codec::syntax::{parse_surface, Surface};
 use wirefold::{FoldExt, Table};
 
@@ -77,14 +77,14 @@ fn ft_name(ft: &FieldType) -> &'static str {
     }
 }
 
-/// Walk the sangorm registry and build one `ObjectType` per registered table.
+/// Walk the iotadb registry and build one `ObjectType` per registered table.
 ///
 /// `object_type_id = table name`, properties = columns, `extends` = the model's
 /// `parent` annotation, `space_id` = its `space` annotation (empty when unset).
 /// Links/actions/datasets/models are unknown to structs — the static JSON owns
 /// those faces, so they start empty.
 pub fn reflect_object_types() -> Vec<ObjectType> {
-    crate::sangorm_onto::tables()
+    crate::model_onto::tables()
         .into_iter()
         .map(|t| {
             let property_types: Vec<PropertyType> = t
@@ -95,7 +95,7 @@ pub fn reflect_object_types() -> Vec<ObjectType> {
             ObjectType {
                 object_type_id: t.name.to_string(),
                 name: t.name.to_string(),
-                description: format!("Reflected from sangorm table `{}`", t.name),
+                description: format!("Reflected from iotadb table `{}`", t.name),
                 space_id: t.space.map(str::to_string).unwrap_or_default(),
                 extends: t.parent.map(str::to_string),
                 property_types,
@@ -377,13 +377,13 @@ mod tests {
         "/assets/ontologies/UNIVERSAL_ONTOLOGY.json"
     );
 
-    /// The proof test: a dummy model registered into the sangorm registry shows up as a
+    /// The proof test: a dummy model registered into the iotadb registry shows up as a
     /// queryable `object_type` with `extends` resolved — no JSON edit needed. A second
     /// dummy stands in for the real registered models (opsfold registers `grc_findings`
     /// & co. in its own process; bedrock's process registers none of them).
     #[test]
     fn reflect_proof_dummy_model_becomes_object_type_with_extends() {
-        crate::sangorm_onto::register(crate::sangorm_onto::TableSchema {
+        crate::model_onto::register(crate::model_onto::TableSchema {
             name: "reflect_proof",
             columns: &[
                 ColumnSchema {
@@ -408,7 +408,7 @@ mod tests {
             parent: Some("asset"),
             space: Some("inventory"),
         });
-        crate::sangorm_onto::register(crate::sangorm_onto::TableSchema {
+        crate::model_onto::register(crate::model_onto::TableSchema {
             name: "reflect_proof_2",
             columns: &[ColumnSchema {
                 name: "id",
@@ -420,7 +420,7 @@ mod tests {
             space: None,
         });
         // A dummy that collides with a core type — the static core must win.
-        crate::sangorm_onto::register(crate::sangorm_onto::TableSchema {
+        crate::model_onto::register(crate::model_onto::TableSchema {
             name: "entity",
             columns: &[ColumnSchema {
                 name: "id",

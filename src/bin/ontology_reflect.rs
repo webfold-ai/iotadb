@@ -135,10 +135,10 @@ fn run(args: &[String], tmp: &mut TempCore) -> Result<(), String> {
         return Ok(());
     }
 
-    let registered = iotadb::sangorm_onto::tables().len();
+    let registered = iotadb::model_onto::tables().len();
     if registered == 0 {
         eprintln!(
-            "note: no sangorm models are registered in this process; this binary reflects nothing beyond the static core"
+            "note: no iotadb models are registered in this process; this binary reflects nothing beyond the static core"
         );
     }
 
@@ -169,7 +169,7 @@ fn run(args: &[String], tmp: &mut TempCore) -> Result<(), String> {
         onto.link_types.len()
     );
     let reflected = reflect_object_types();
-    println!("registered sangorm models: {registered}");
+    println!("registered iotadb models: {registered}");
     for ot in &reflected {
         let owned = store
             .rows

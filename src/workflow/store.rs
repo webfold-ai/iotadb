@@ -27,7 +27,7 @@
 //! As of this branch the `.kvlog` file is **a [`iotadb_log`] framed log** under the same path:
 //! every record carries a `[len: u32 BE][crc32: u32 BE][payload]` header, and the payload is a
 //! raw `.kvlog` line WITHOUT the trailing newline (the frame header handles byte separation).
-//! A reader that wants the legacy `.kvlog` line layout (e.g. `sang db kv`) calls
+//! A reader that wants the legacy `.kvlog` line layout (e.g. `reference-cli db kv`) calls
 //! [`DurableStore::export_kvlog_lines`] to dump the same lines back out.
 //!
 //! The Lean-spec byte format (`Iotadb.lean §3`) is **preserved** for an `S\t{key}\t{value}\n` line —
@@ -63,7 +63,7 @@
 //! Documented here, not in a separate header, so the choice is in the same file the policy is
 //! enforced. The full contract is on [`iotadb_log::FsyncPolicy::GroupCommit`].
 //!
-//! Binds to the *real* format: `sang db kv` reads this store's `.kvlog` via
+//! Binds to the *real* format: `reference-cli db kv` reads this store's `.kvlog` via
 //! [`DurableStore::export_kvlog_lines`] and vice versa.
 
 use super::replay::{replay, Event, EventType, MutableState};
@@ -272,7 +272,7 @@ impl DurableStore {
     /// **Export the framed log back to legacy `.kvlog` line format.**
     ///
     /// Walks every record (via the in-memory log), writes its payload + a trailing `\n` to
-    /// `out_path`. This is the read path for `sang db kv` against this store's `.kvlog`:
+    /// `out_path`. This is the read path for `reference-cli db kv` against this store's `.kvlog`:
     /// the on-disk format is framed, the export is plain.
     ///
     /// Lines that already end in `\n` are written as-is (with a `\n` appended if missing) —
@@ -680,7 +680,7 @@ fn legacy_kvlog_migrates_to_framed() {
     std::fs::remove_file(&path).ok();
 }
 
-    /// **Export back to legacy `.kvlog` line format** — `sang db kv` compat is preserved via
+    /// **Export back to legacy `.kvlog` line format** — `reference-cli db kv` compat is preserved via
     /// [`DurableStore::export_kvlog_lines`].
     #[test]
     fn export_kvlog_lines_round_trips() {

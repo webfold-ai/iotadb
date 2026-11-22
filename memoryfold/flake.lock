@@ -194,13 +194,13 @@
         "rev": "834a647fbd5d7ebac9561b65872562a011ae8a9b",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/webfold-ai/pii-svc"
+        "url": "https://github.com/webfold-ai/terredactal"
       },
       "original": {
         "rev": "834a647fbd5d7ebac9561b65872562a011ae8a9b",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/webfold-ai/pii-svc"
+        "url": "https://github.com/webfold-ai/terredactal"
       }
     },
     "relayfold": {

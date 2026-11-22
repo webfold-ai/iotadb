@@ -20,7 +20,7 @@
 //! support a batch `build` (there's no incremental insert), so `POST /<table>/vector/ingest` just appends to that table's raw `(id, vector)` corpus,
 //! and `GET /<table>/search`/`search_prefix` and `POST /<table>/nearest`/`k_nearest` rebuild the
 //! real index fresh from the accumulated corpus on every request. That's an honest, deliberate
-//! choice for this wire surface specifically: `sangorm::Db::search`/`nearest` already demonstrate
+//! choice for this wire surface specifically: `iotadb::Db::search`/`nearest` already demonstrate
 //! the cached-and-invalidated-on-write design (see its module doc) for the case where that matters;
 //! repeating it a second time here would be drag, not a second real deliverable. A production
 //! deployment serving high query volume against a large corpus would want the same caching this

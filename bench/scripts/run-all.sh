@@ -24,19 +24,19 @@ BENCHES="crdt_correctness store_throughput ontology_merge replication_latency"
 
 for arg in "$@"; do
     case "$arg" in
-        dev)      PROFILE=dev;       TARGET="/home/user/projects/.agent-work/cargo-target-sangdb-bench" ;;
-        release)  PROFILE=release;   TARGET="/home/user/projects/.agent-work/cargo-target-sangdb-bench" ;;
+        dev)      PROFILE=dev;       TARGET="${CARGO_TARGET_DIR:-target}" ;;
+        release)  PROFILE=release;   TARGET="${CARGO_TARGET_DIR:-target}" ;;
         bench=*)  BENCHES="${arg#bench=}" ;;
         *)        echo "unknown arg: $arg" >&2; exit 1 ;;
     esac
 done
 
-TARGET=${TARGET:-/home/user/projects/.agent-work/cargo-target-sangdb-bench}
+TARGET=${TARGET:-${CARGO_TARGET_DIR:-target}}
 mkdir -p "$TARGET"
 export CARGO_TARGET_DIR="$TARGET"
 
 DATE=$(date -u +%Y-%m-%d)
-echo "=== sangdb-bench: profile=$PROFILE benches=$BENCHES date=$DATE ==="
+echo "=== iotadb-bench: profile=$PROFILE benches=$BENCHES date=$DATE ==="
 echo
 
 cargo bench --profile "$PROFILE" --no-fail-fast $(echo "$BENCHES" | tr ',' ' ')
@@ -61,8 +61,8 @@ set -e
 
 echo
 if [[ $evals_rc -eq 0 ]]; then
-    echo "=== sangdb-bench: PASS ==="
+    echo "=== iotadb-bench: PASS ==="
 else
-    echo "=== sangdb-bench: FAIL (evals returned $evals_rc) ==="
+    echo "=== iotadb-bench: FAIL (evals returned $evals_rc) ==="
 fi
 exit $evals_rc

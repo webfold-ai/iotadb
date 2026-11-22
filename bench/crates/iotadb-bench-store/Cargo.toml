@@ -1,0 +1,9 @@
+[package]
+name = "iotadb-bench-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+wirefold.workspace = true

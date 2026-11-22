@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 const ALLOWED: &[(&str, &str)] = &[(
     "src/workflow/store.rs",
     "DurableStore: the iotadb-log-backed store. Its OpenOptions are the export_kvlog_lines output \
-     file (a plain-text dump for `sang db kv`, not a log) and tests that forge a torn tail / a \
+     file (a plain-text dump for `reference-cli db kv`, not a log) and tests that forge a torn tail / a \
      legacy file on purpose.",
 )];
 

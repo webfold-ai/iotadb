@@ -1,13 +1,13 @@
-# sangdb-bench — agent rules
+# iotadb-bench — agent rules
 
-This repo benchmarks **sangdb, the real store**. Read this before writing a line.
+This repo benchmarks **iotadb, the real store**. Read this before writing a line.
 
 ## THE rule (violated 2026-09-29 — do not repeat it)
 
 **You do not hand-wire storage.** Not a `HashMap<String, Vec<T>>`, not a `Vec<Value>` behind a
-Mutex, not "a small in-memory store for now". sangdb IS the store:
+Mutex, not "a small in-memory store for now". iotadb IS the store:
 
-| need | sangdb face / API | entry point (`sangdb` lib.rs) |
+| need | iotadb face / API | entry point (`iotadb` lib.rs) |
 |---|---|---|
 | KV / row | row face, `Table<K,V>` (`K: Eq + Coord`) | top of lib.rs, faces map |
 | GROUP BY / metrics aggregation | **column** face — `fold_group`, `group_sum` (51–517× vs DuckDB, measured) | lib.rs `// ── column · foldKey` |
@@ -15,13 +15,13 @@ Mutex, not "a small in-memory store for now". sangdb IS the store:
 | ANN | **vector** face — `lsh::LshIndex` | `src/lsh.rs` |
 | ACL / authz | **edge** face — RelGraph | `src/ontology/` |
 | durable versioned storage | **Lorelake** — `commit_indexed` / `append_indexed` / `artifact` / `seal_to_dir` / `load_from_dir` | lib.rs `pub struct Lorelake` |
-| streaming / append-only | `Log<T>` (+ `sangdb::otlp` decode arm, poison-is-friction Law) | lib.rs `pub struct Log` |
+| streaming / append-only | `Log<T>` (+ `iotadb::otlp` decode arm, poison-is-friction Law) | lib.rs `pub struct Log` |
 
-This is `rust-implementation-spec.md` **MIG-4** ("new storage MUST live in sangdb/lorelake —
+This is `rust-implementation-spec.md` **MIG-4** ("new storage MUST live in iotadb/lorelake —
 a new shell is a new prison") and **MIG-1** ("zero std maps", the Clippy denylist). A
 `HashMap`-as-database in a server is a violation, not a prototype.
 
-## Wire adapters (`crates/sangdb-telemetry-wire`)
+## Wire adapters (`crates/iotadb-telemetry-wire`)
 
 The Quickwit/VM wire adapters MUST embed the real store: serving structures may be in-RAM
 (caches over the substrate), but durability goes through `Lorelake`
@@ -55,8 +55,8 @@ editing prose.
 
 The check is `webfold-governance-check` (run from any repo root or `--repo PATH`).
 Wave 1 of the spbench/caretaker/faultbox meta-lift lands all of [a]–[e] green for
-`sangdb-bench` (proof/S3Chaos.lean is the aeneas artifact; S3ChaosProofs.lean the
-hand-written theorems; crates/sangdb-bench-s3chaos/ the lifted Antithesis workload).
+`iotadb-bench` (proof/S3Chaos.lean is the aeneas artifact; S3ChaosProofs.lean the
+hand-written theorems; crates/iotadb-bench-s3chaos/ the lifted Antithesis workload).
 
 ## Peer benchmarks
 
