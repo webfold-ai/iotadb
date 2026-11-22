@@ -18,7 +18,7 @@
 //!   Findings (rule, severity, line, message) and per-file metrics (coverage, duplication,
 //!   complexity) land as `issue` / `metric` object types under the same vocabulary. The
 //!   security half already has a home (sangsec, `threat`, `forge`).
-//! * `BenchSnapshot` → [`bench_snapshot_to_ontology`] — the sang-codespeed surface.
+//! * `BenchSnapshot` → [`bench_snapshot_to_ontology`] — the iota-codespeed surface.
 //!   Benchmark runs land as `benchmark` / `bench_run` object types.
 //!
 //! Both new faces reuse `dbx_ontology::graph_snapshot_to_ontology` — the shared bridge — so
@@ -532,10 +532,10 @@ fn files_in_quality_snapshot(snapshot: &QualitySnapshot) -> Vec<String> {
 }
 
 // ═══════════════════════════════════════════
-// Performance — the sang-codespeed surface
+// Performance — the iota-codespeed surface
 // ═══════════════════════════════════════════
 
-/// One benchmark run — the sang idiom: speed without the quality/bits column is not a result.
+/// One benchmark run — the iota idiom: speed without the quality/bits column is not a result.
 #[derive(Clone, Debug)]
 pub struct BenchRun {
     pub benchmark: String,
@@ -546,7 +546,7 @@ pub struct BenchRun {
     pub unit: String,
 }
 
-/// The benchmark corpus from one engine (song bench, sang codespeed, ...).
+/// The benchmark corpus from one engine (song bench, iota codespeed, ...).
 #[derive(Clone, Debug, Default)]
 pub struct BenchSnapshot {
     pub engine: String,
@@ -936,7 +936,7 @@ mod tests {
     #[test]
     fn bench_ontology_has_benchmark_and_run() {
         let o = bench_snapshot_to_ontology(&BenchSnapshot {
-            engine: "sang-codespeed".into(),
+            engine: "iota-codespeed".into(),
             runs: vec![],
         });
         let types: Vec<String> = o.object_types.iter().map(|t| t.name.clone()).collect();
@@ -949,7 +949,7 @@ mod tests {
     #[test]
     fn benchmark_instances_are_linked_in_the_shared_store() {
         let snapshot = BenchSnapshot {
-            engine: "sang-codespeed".into(),
+            engine: "iota-codespeed".into(),
             runs: vec![BenchRun {
                 benchmark: "fold_query".into(),
                 commit: "abc123".into(),

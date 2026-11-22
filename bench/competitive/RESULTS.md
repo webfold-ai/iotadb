@@ -51,7 +51,7 @@ Wasabi-backed variant runs — local-filesystem numbers must NOT be printed agai
 
 | Claim/state | iotadb edge face | OpenFGA v1.15.0 (same-box) |
 |---|---|---|
-| Write 2,003 tuples | UNMEASURED (native harness needs a compiled `sang` binary — not a missing face, see CONTRACTS.md C4) | 1.442s wall (raw: `results/authz-check/openfga-20260929T154702Z.json`) |
+| Write 2,003 tuples | UNMEASURED (native harness needs a compiled `iota` binary — not a missing face, see CONTRACTS.md C4) | 1.442s wall (raw: `results/authz-check/openfga-20260929T154702Z.json`) |
 | Direct grant check (`needle_direct` → `needle_doc_direct`) | UNMEASURED | **allowed=true** ✓ (matches planted ground truth) |
 | Group-transitive check (`needle_indirect` → `needle_doc_group` via `needle_group`) | UNMEASURED | **allowed=true** ✓ |
 | Negative check (`needle_direct` → `needle_doc_group`) | UNMEASURED | **allowed=false** ✓ |
@@ -63,7 +63,7 @@ returned the expected boolean on the first real run — OpenFGA's userset-rewrit
 for a `group:X#member` subject on a direct relation work exactly as documented. The gap
 to close for a real comparison is native, not wire: iotadb's own `Check`/`Write`/
 `objects_of` API (`src/client.rs`, `src/ontology/relationships.rs`) already exists; a
-`sang` binary just isn't built in this harness environment yet.
+`iota` binary just isn't built in this harness environment yet.
 
 ## C5 — catalog-ops (Lakekeeper) — peer-only, not a parity claim
 

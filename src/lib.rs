@@ -6,7 +6,7 @@
 //! ## The collapse (sanguine-datastores `INDEX.md`, MEASURED)
 //!
 //! The 18 subsumed stores are not 18 engines — they are **5 primitives = `x = B/U` at 5 applicatives
-//! over the one `Term`**. `sang adapt web` reads the 17 store/scan/search systems as ONE kind
+//! over the one `Term`**. `iota adapt web` reads the 17 store/scan/search systems as ONE kind
 //! (~1.07 b/sym) and spicedb as the one off-axis 2nd kind. So the whole data plane is `x = B/U` +
 //! `fromTerm` + the syscall cut — five faces, one `Table`, one `.seed`, no engine zoo:
 //!
@@ -1103,16 +1103,16 @@ pub fn reachable(edges: &[(u64, u64)], subject: u64, object: u64) -> bool {
     subject == object
 }
 
-// ── seed : `.seed` persistence — the one on-disk format (sang clone/unclone, lossless) ────────────
+// ── seed : `.seed` persistence — the one on-disk format (iota clone/unclone, lossless) ────────────
 
 /// Seal a table directory into one lossless `.seed` — the native directory walk plus
 /// [`seal_bytes`] for the format itself.
 ///
-/// This used to be two functions. The `&str` pair here shelled out to `sang clone`/`sang unclone`
+/// This used to be two functions. The `&str` pair here shelled out to `iota clone`/`iota unclone`
 /// for exactly what the iotadb half of this same module already did in-process, and its own doc
 /// comment said so ("the same artifact iotadb's `seal` ... uses"). Once iotadb was absorbed the
 /// duplication was inside one file, and the subprocess version was strictly worse: it needed
-/// `sang` on `PATH`, it returned an `ExitStatus` every caller had to check by hand, and every
+/// `iota` on `PATH`, it returned an `ExitStatus` every caller had to check by hand, and every
 /// caller held a `Path` it flattened with `.to_string_lossy()` so the subprocess could parse it
 /// back into a path. One pair, native, `Path` in and `io::Result` out.
 pub fn seal(dir: &Path, seed: &Path) -> io::Result<()> {
@@ -1288,7 +1288,7 @@ pub mod http;
 /// The dual-mode client (`IotadbClient` trait + `EmbeddedIotadb`) — lifted from
 /// syndesi's `src/iotadb.rs` (2026-08-05) so every fold consumer shares one
 /// client: check/write/delete rel tuples (Zanzibar-compatible), KV, session
-/// ledger appends, group ACL helpers. The `sang` binary is the embedded mode;
+/// ledger appends, group ACL helpers. The `iota` binary is the embedded mode;
 /// the trait is the seam for remote/pg-wire modes.
 pub mod client;
 
@@ -3051,7 +3051,7 @@ mod column_fold_tests {
 //
 // Persistence today is whatever `crate::iotadb`'s own `Store` gives — an in-memory `Table`,
 // durable via `crate::seal`/`open_seed`'s whole-directory `.seed` snapshot (shelling to
-// `sang clone`/`unclone`). This module adds no NEW disk format; it adds the content-addressed
+// `iota clone`/`unclone`). This module adds no NEW disk format; it adds the content-addressed
 // chunking + version/diff layer iotadb doesn't have, on top of the persistence iotadb already
 // does.
 
@@ -8254,7 +8254,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// **Posting/vector are native-target only** (`#[cfg(not(target_arch = "wasm32"))]`): they reuse
 /// `iotadb`'s real `PostingIndex`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
 /// second time in this crate, and `iotadb` pulls in `bedrock`/`tokio`/`std::process::Command` (its HTTP
-/// face and `sang`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
+/// face and `iota`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
 /// see `Cargo.toml`'s `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` comment. `Db<M>`
 /// has no wasm-bindgen surface of its own to begin with (same reasoning [`seal`]/[`open_seed`]
 /// already state for staying native-only), so this doesn't remove anything the browser build used.
@@ -8262,16 +8262,16 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// the next [`Db::create`]/[`Db::delete`] on that model invalidates it — repeated queries against an
 /// unchanged table reuse the built structure instead of rescanning every row.
 ///
-/// ## Persistence rides the `sang` `.seed` pipeline — natively, no shell-out
+/// ## Persistence rides the `iota` `.seed` pipeline — natively, no shell-out
 ///
-/// On disk the tables are one lossless `.seed`, the same raw archive format `sang clone`/`sang
+/// On disk the tables are one lossless `.seed`, the same raw archive format `iota clone`/`iota
 /// unclone` (`proof/Runtime/SangClone.lean`'s `cloneEntry`/`uncloneEntry`, tag=0 path) produce and
 /// consume: `[tag=0][varint file_count][per file: varint relpath_len, relpath_utf8, varint size]`
 /// (the manifest) followed by every file's raw bytes concatenated in manifest order. [`seal`]/
-/// [`open_seed`] write/read that exact byte layout directly — no `sang` binary on `PATH`, no Lean
-/// at runtime. (`sang clone`'s `--compress`/`--ctx`/`--encrypt` flags produce other tag values via
+/// [`open_seed`] write/read that exact byte layout directly — no `iota` binary on `PATH`, no Lean
+/// at runtime. (`iota clone`'s `--compress`/`--ctx`/`--encrypt` flags produce other tag values via
 /// RE-PAIR+rANS/context-mixing/OTP; iotadb never calls those, so only the raw tag=0 path is
-/// reimplemented here — the `.seed` files this crate produces are readable by `sang unclone`
+/// reimplemented here — the `.seed` files this crate produces are readable by `iota unclone`
 /// unmodified, and vice versa, since the byte format is identical either way.)
 ///
 /// ## Async
@@ -8282,7 +8282,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///
 /// ## Roadmap — more faces on the SAME `Db`, ported natively, never shelled out to
 ///
-/// **iotadb is a Rust client: all logic lives in Rust here, no `sang` subprocess.** An earlier
+/// **iotadb is a Rust client: all logic lives in Rust here, no `iota` subprocess.** An earlier
 /// version of this section (and this crate) called `reference-cli db sql`/`reference-cli db rel` as a subprocess —
 /// corrected: `iotadb`'s query/rel logic (`Iotadb`'s `sqlLex`/`planOfTokens`/
 /// `runQuery`, `relAddSubject`/`relRemoveSubject`/`reach`) is proven once in Lean and PORTED
@@ -8291,9 +8291,9 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///
 /// - **rel / Zanzibar** — **landed**: [`RelGraph`] (`relate`/`unrelate`/`check`), a faithful port
 ///   of `Iotadb:relAddSubject`/`relRemoveSubject`/`reach` (the transitive-closure worklist,
-///   ported node-for-node, not approximated). Cross-validated against the real `sang` binary as
-///   a test oracle (`rel_graph_matches_the_real_sang_binary_oracle`, `#[ignore]`d, needs
-///   `SANG_BIN`): the same grant/check/revoke sequence run through both, asserted identical at
+///   ported node-for-node, not approximated). Cross-validated against the real `iota` binary as
+///   a test oracle (`rel_graph_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs
+///   `IOTA_BIN`): the same grant/check/revoke sequence run through both, asserted identical at
 ///   every step — the strongest available proof the port is faithful, not just self-consistent.
 /// - **SQL** — **landed**: [`sql_lex`]/[`sql_plan`] (SQL text → tokens → a `SqlQuery` plan; "no
 ///   grammar, the lexer is the lift" — THE FIRST MOVE, not a hand-rolled recursive-descent
@@ -8306,8 +8306,8 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///   [KipData/KiteSQL](https://github.com/KipData/KiteSQL)'s own `User::id()`-style column
 ///   handles, is a real follow-on, not required for execution to work). [`Db::sql`] runs a
 ///   `SELECT` end to end (`WHERE` filter → `GROUP BY` fold → sort → `LIMIT`), cross-validated
-///   against the real `sang` binary as a test oracle
-///   (`sql_execution_matches_the_real_sang_binary_oracle`, `#[ignore]`d, needs `SANG_BIN`): the
+///   against the real `iota` binary as a test oracle
+///   (`sql_execution_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs `IOTA_BIN`): the
 ///   same grouped-sum query run through both `reference-cli db sql --tsv` and `Db::sql`, asserted
 ///   identical. One deliberate, stated divergence from the on-disk engine: `str`-column
 ///   ordering (`<`/`>`/`<=`/`>=` and the no-`LIMIT` group sort) uses real lexicographic order
@@ -8665,7 +8665,7 @@ fn collect_files(root: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// The archive FORMAT — `[0][varint file_count][per file: varint relpath_len, relpath_utf8,
 /// varint size]` then every file's bytes concatenated in that same order. Pure: no filesystem,
-/// only `(relpath, contents)` pairs in memory in, one blob out. Byte-identical to what `sang
+/// only `(relpath, contents)` pairs in memory in, one blob out. Byte-identical to what `iota
 /// clone <dir> -o <seed>` (no `--compress`/`--ctx`/`--encrypt`) produces. [`seal`] is this plus
 /// the native directory walk; a WASM/browser caller with its own bytes (read from OPFS,
 /// `<input type=file>`, a `fetch`, wherever) can call this directly and never touch
@@ -8691,7 +8691,7 @@ pub fn seal_bytes(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 
 /// The inverse of [`seal_bytes`] — parses an archive blob back to `(relpath, contents)` pairs.
 /// Pure: no filesystem. Only the raw tag=0 layout is understood (iotadb never writes the other
-/// tags); a `.seed` produced by `sang clone --compress`/`--ctx`/`--encrypt` is rejected rather
+/// tags); a `.seed` produced by `iota clone --compress`/`--ctx`/`--encrypt` is rejected rather
 /// than silently misread.
 pub fn open_seed_bytes(buf: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
     let tag = *buf.first().ok_or_else(|| io::Error::other("empty seed"))?;
@@ -8748,7 +8748,7 @@ pub fn orm_open_seed(seed: &Path, dir: &Path) -> io::Result<()> {
 // ═══════════════════════════════════════════════════════════════════
 // rel/Zanzibar graph — a native port, not a shell-out. iotadb is a Rust client: every face
 // runs here, ported logic-for-logic from the proven Lean source (`Iotadb`), never
-// invoked through a `sang` subprocess. This is why the port cites exact line numbers below —
+// invoked through a `iota` subprocess. This is why the port cites exact line numbers below —
 // each one is a faithfulness claim, checked against the Lean source directly, not a paraphrase.
 // ═══════════════════════════════════════════════════════════════════
 
@@ -9336,7 +9336,7 @@ mod iotadb_tests {
 
     #[test]
     fn dump_and_load_round_trip_the_rows() {
-        // The (de)serialization round-trip that the `.seed` seal preserves — no sang binary needed.
+        // The (de)serialization round-trip that the `.seed` seal preserves — no iota binary needed.
         let db = seed_users();
         let tmp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-dumpload");
         let _ = std::fs::remove_dir_all(&tmp);
@@ -9535,17 +9535,17 @@ mod iotadb_tests {
         assert_eq!(g.to_text(), "acl\u{1}doc:1#view\tuser:alice user:bob\nother-ns\u{1}doc:9#edit\tuser:carol");
     }
 
-    /// Cross-validated against the REAL `sang` binary as a test oracle, not mocked: the same
+    /// Cross-validated against the REAL `iota` binary as a test oracle, not mocked: the same
     /// grant/check/revoke sequence run through both the native `RelGraph` here and `reference-cli db rel
     /// {write,check,delete}` on a real, fresh iotadb directory, asserting IDENTICAL results at
     /// every step — the strongest available proof this port is faithful to `Iotadb`'s
     /// `relAddSubject`/`relRemoveSubject`/`reach`, not just internally self-consistent. Ignored
-    /// by default (needs a built `sang`); run with `SANG_BIN=/path/to/sang cargo test --
+    /// by default (needs a built `iota`); run with `IOTA_BIN=/path/to/iota cargo test --
     /// --ignored`.
     #[test]
     #[ignore]
-    fn rel_graph_matches_the_real_sang_binary_oracle() {
-        let Ok(sang_bin) = std::env::var("SANG_BIN") else { return };
+    fn rel_graph_matches_the_real_iota_binary_oracle() {
+        let Ok(sang_bin) = std::env::var("IOTA_BIN") else { return };
         let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-relmatch");
         let db_dir = base.join("db");
         let _ = std::fs::remove_dir_all(&base);
@@ -9769,18 +9769,18 @@ mod iotadb_tests {
         assert_eq!(rows, vec![vec!["2".to_string()]]);
     }
 
-    /// Cross-validated against the REAL `sang` binary as a test oracle, the same discipline
-    /// `rel_graph_matches_the_real_sang_binary_oracle` already established for rel: the SAME rows
+    /// Cross-validated against the REAL `iota` binary as a test oracle, the same discipline
+    /// `rel_graph_matches_the_real_iota_binary_oracle` already established for rel: the SAME rows
     /// loaded into both a real iotadb table (via `reference-cli db create` from a CSV) and this crate's own
     /// `Db`, the SAME `SELECT` run through both `reference-cli db sql --tsv` and `Db::sql`, asserting the
     /// grouped results agree (order-independent — this crate's own natural-order sort is a stated,
     /// deliberate divergence from the on-disk dictionary-index sort, not something to cross-check
     /// byte-for-byte; see `where_test`'s doc). Ignored by default; run with
-    /// `SANG_BIN=/path/to/sang cargo test -- --ignored`.
+    /// `IOTA_BIN=/path/to/iota cargo test -- --ignored`.
     #[test]
     #[ignore]
-    fn sql_execution_matches_the_real_sang_binary_oracle() {
-        let Ok(sang_bin) = std::env::var("SANG_BIN") else { return };
+    fn sql_execution_matches_the_real_iota_binary_oracle() {
+        let Ok(sang_bin) = std::env::var("IOTA_BIN") else { return };
         let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-sqlmatch");
         let db_dir = base.join("db");
         let _ = std::fs::remove_dir_all(&base);
@@ -9834,7 +9834,7 @@ mod iotadb_tests {
         let (_, mut native_rows) = now(db.sql::<Sale>("SELECT city, SUM(amount) FROM sales GROUP BY city")).unwrap();
         native_rows.sort();
 
-        assert_eq!(native_rows, oracle_rows, "native execution must agree with the real sang binary");
+        assert_eq!(native_rows, oracle_rows, "native execution must agree with the real iota binary");
         let _ = std::fs::remove_dir_all(&base);
     }
 

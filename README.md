@@ -23,7 +23,7 @@ the credential plane and the episodic-memory crate. Each file exists once.
 ## 1 · The collapse: five faces, not eighteen engines
 
 The engine's own header (`src/lib.rs:11-25`) states the model and quotes the measured
-comparison it is based on ("`sang adapt web` reads the 17 store/scan/search systems as
+comparison it is based on ("`iota adapt web` reads the 17 store/scan/search systems as
 ONE kind (~1.07 b/sym) and spicedb as the one off-axis 2nd kind"):
 
 | face | applicative | the `/` | systems subsumed | status quoted in the header |

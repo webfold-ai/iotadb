@@ -70,7 +70,7 @@ until `contract_checks/` passes both sides.
 
 C4 (OpenFGA) has a **different-shaped** gap from C1/C2: iotadb's own edge-face API
 (`Check`/`Write`/`LookupResources`) already exists in `src/client.rs` — what's missing is
-a compiled `sang` binary in the harness environment, not a missing native face. C5
+a compiled `iota` binary in the harness environment, not a missing native face. C5
 (Lakekeeper) has no gap to close at all in the C1/C2/C4 sense: there is no native catalog
 face, so C5 records peer-only measured behavior and says so explicitly — it will never
 say "wire-level" or "native-vs-peer" until a native face exists to compare against.

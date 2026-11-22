@@ -19,7 +19,7 @@
 3. **Provenance pairing** — ✅ **CLOSED 2026-09-29**: `scripts/verify-provenance.py`
    gates every raw result on a paired identity-carrying `.provenance.json`; current
    corpus passes. CI hook = run it after any results write.
-4. **C4 native harness (Pillar 1, grounding)**: a compiled `sang` binary, run against
+4. **C4 native harness (Pillar 1, grounding)**: a compiled `iota` binary, run against
    `fixtures/authz_tuples.ndjson` via `Embeddediotadb`'s `reference-cli db rel write|check`, to
    produce the iotadb-side numbers RESULTS.md's C4 table currently marks UNMEASURED.
    Unlike item 2 above, this is not a wire-adapter gap — iotadb's native Check/Write/

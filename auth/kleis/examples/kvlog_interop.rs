@@ -8,6 +8,6 @@ fn main() {
     let nk = s.create("acme", "acme", "ci", None, 1000).unwrap();
     s.grant("acme", &nk.id, "deploy:write").unwrap();
     println!("id={}", nk.id);
-    println!("rel key=acme:key:{}#perm  (sang should read 'deploy:write')", nk.id);
+    println!("rel key=acme:key:{}#perm  (iota should read 'deploy:write')", nk.id);
     println!("dir={dir}  (db=.scratch/credb, colls: keys/rel/rl)");
 }

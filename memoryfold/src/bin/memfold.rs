@@ -289,7 +289,7 @@ fn cmd_stats() -> Result<(), String> {
             ("rel_kvlog_bytes", jnum(rel_bytes)),
             (
                 "backend",
-                jstr("kleis iotadb .kvlog AOF (S/D lines) — O(1) append, sang-db-kv readable"),
+                jstr("kleis iotadb .kvlog AOF (S/D lines) — O(1) append, iota db kv readable"),
             ),
         ]))
     );
