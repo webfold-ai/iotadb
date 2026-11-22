@@ -1,30 +1,8 @@
-# cargo-audit configuration for webfold-coding-agent.
+# cargo-audit configuration for iotadb. cargo-audit reads `.cargo/audit.toml`, not a root-level file.
 #
-# Path matters: cargo-audit reads `.cargo/audit.toml`, not a root-level
-# `audit.toml`. A file at the repo root is silently ignored.
-#
-# The `supply-chain` job in .github/workflows/supply-chain.yml is a BLOCKING
-# gate. It runs on every PR touching Rust and nightly on the schedule.
-#
-# Anything ignored here must be listed explicitly, with a reason. Hidden
-# ignore lists let CVEs sit in green CI runs (RUSTSEC-2026-0258 in h2
-# sat green until the explicit ignore policy was introduced elsewhere).
-
-[advisories]
-ignore = [
-    # `paste` is unmaintained — an advisory of project status, not a
-    # vulnerability; there is no patched version to move to. It is
-    # transitive and unavoidable at our layer. Re-evaluate when tokenizers
-    # moves to `pastey` (the maintained drop-in fork).
-    "RUSTSEC-2024-0436",
-]
-
-# The advisory database defaults to the official RustSec repo, fetched through the
-# git CLI (`git-fetch-with-cli = true` in the cargo config), so no source is set here.
-#
-# Schema note (2026-11-19): `database.source`, `database.fetch_delay` and `dataflow`
-# are not part of cargo-audit 0.22's schema. cargo-audit rejects unknown keys and
-# aborts with a TOML parse error *before* auditing anything, so the supply-chain job
-# was failing on this file, not on an advisory. Removed; `informational_warnings` is
-# the supported way to keep unmaintained/notice advisories non-fatal.
-informational_warnings = ["unmanaged", "notice"]
+# The yanked-crate lookup is off here because the nix audit gate runs in a sandbox with no network:
+# cargo-audit cannot query the crates.io index and, under `--deny warnings`, fails every crate with
+# "couldn't check if the package is yanked". Advisories still come from the pinned advisory
+# database. Check for yanked releases where the network exists, with `cargo audit` on a laptop or in CI.
+[yanked]
+enabled = false

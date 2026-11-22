@@ -16,30 +16,50 @@
     # the tree from the signed cache by narHash.
     tas-nix.url = "git+https://github.com/Tasmanian-Cloud/hosting-runtime?dir=nix&rev=b42be0f2381f77a09e6cc86bb42f6d398b2e7b7a&shallow=1";
 
-    # Git dependencies named by Cargo.lock (flake = false, pinned by the same rev as the lock). One apeiron and one
-    # wirefold for the whole graph.
+    # Git dependencies named by Cargo.lock (flake = false). The nix layer takes exactly ONE rev per git URL and
+    # refuses an unpinned source, so Cargo.lock holds one rev of each: one apeiron and one wirefold for the whole graph.
     apeiron = {
-      url = "git+https://github.com/webfold-ai/apeiron?rev=1c3d4a1da565cde409f6f3cb343086aa6853eb9c&shallow=1";
+      url = "git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc&shallow=1";
       flake = false;
     };
     wirefold = {
-      url = "git+https://github.com/webfold-ai/wirefold?rev=98df8bfb8051fb24ca43ce3ddc446641684ef8f9&shallow=1";
+      url = "git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0&shallow=1";
       flake = false;
     };
     aim = {
-      url = "git+https://github.com/webfold-ai/aim?rev=d84f376525fc338755eec8ea0beb4fb0c226bb42&shallow=1";
+      url = "git+https://github.com/webfold-ai/aim?rev=03eba1cb099acf98674986cbb5f840c4dfbdbb8a&shallow=1";
       flake = false;
     };
-    relayfold = {
-      url = "git+https://github.com/webfold-ai/relayfold?rev=afed0355a5b51777b085473a29720d35ecdf671d&shallow=1";
+    modelfold = {
+      url = "git+https://github.com/webfold-ai/modelfold?rev=1c19cc8c98b48834e72b325c8a172543190d6ad6&shallow=1";
+      flake = false;
+    };
+    guardfold = {
+      url = "git+https://github.com/webfold-ai/guardfold?rev=1c40b98fd1cceae7b94696feb56eda70c29ee365&shallow=1";
+      flake = false;
+    };
+    verdict = {
+      url = "git+https://github.com/webfold-ai/verdict?rev=d343b2985edc5c9c0f0191c555f32fb6551f9d23&shallow=1";
+      flake = false;
+    };
+    sangsec = {
+      url = "git+https://github.com/webfold-ai/sangsec?rev=ae98bc4d9846c4c0f7c0f1fd0f1e5575c87786f8&shallow=1";
+      flake = false;
+    };
+    terredactal = {
+      url = "git+https://github.com/webfold-ai/terredactal?rev=506e619a169b16d1c404ab60cc84a95d84e66136&shallow=1";
+      flake = false;
+    };
+    transcode = {
+      url = "git+https://github.com/webfold-ai/transcode?rev=f855e4217105863354f58c1d1c840685fff6e44b&shallow=1";
       flake = false;
     };
     servelet = {
-      url = "git+https://github.com/webfold-ai/servelet?rev=fbaaaadc2d64236f8f2f3079bd9fde2dbd4a52bb&shallow=1";
+      url = "git+https://github.com/webfold-ai/servelet?rev=47cc623e1b86eb1e1c45f988dda98e81aeae86e2&shallow=1";
       flake = false;
     };
     transport = {
-      url = "git+https://github.com/webfold-ai/transport?rev=c8a6e7822ded9a24e30ffc9deac2427eac084076&shallow=1";
+      url = "git+https://github.com/webfold-ai/transport?rev=b3eb34c3ea8d4eda93543ec645f86d3b275b2eb0&shallow=1";
       flake = false;
     };
   };
@@ -65,12 +85,17 @@
         # The repository's deny.toml is not valid TOML; nix/deny.toml is it, repaired (see its header).
         denyConfig = ./nix/deny.toml;
         # src/lib.rs include_str!s assets/ontologies/*.json: keep them in the build input.
-        extraSourceFilter = path: _type: builtins.match ".*/assets/.*" path != null;
+        extraSourceFilter = path: _type: builtins.match ".*/(assets/.*|\\.cargo/audit\\.toml)" path != null;
         gitInputs = {
           "https://github.com/webfold-ai/apeiron" = inputs.apeiron;
           "https://github.com/webfold-ai/wirefold" = inputs.wirefold;
           "https://github.com/webfold-ai/aim" = inputs.aim;
-          "https://github.com/webfold-ai/relayfold" = inputs.relayfold;
+          "https://github.com/webfold-ai/modelfold" = inputs.modelfold;
+          "https://github.com/webfold-ai/guardfold" = inputs.guardfold;
+          "https://github.com/webfold-ai/verdict" = inputs.verdict;
+          "https://github.com/webfold-ai/sangsec" = inputs.sangsec;
+          "https://github.com/webfold-ai/terredactal" = inputs.terredactal;
+          "https://github.com/webfold-ai/transcode" = inputs.transcode;
           "https://github.com/webfold-ai/servelet" = inputs.servelet;
           "https://github.com/webfold-ai/transport" = inputs.transport;
         };
@@ -93,6 +118,11 @@
           testSkip = [
             "lorelake_persist_tests::"
             "vector::tests::save_and_load_round_trips_via_file"
+            # The S3 client builds a TLS stack that needs system CA certificates ("No CA certificates were
+            # loaded from the system"), and the sandbox has none. Stays in cargo CI.
+            "s3::tests::object_store_round_trips_put_get_range_list_with_delimiter_and_multipart"
+            # Runs `git init`; the sandbox has no git binary on PATH. Stays in cargo CI.
+            "git_history::tests::checkpoint_round_trips_and_blame_finds_session"
           ];
         }
       );
