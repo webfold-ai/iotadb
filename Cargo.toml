@@ -37,12 +37,12 @@ wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", 
 # The two-slot algebra R[x]/(x^2 - sigma) and its Table. The planner's scores are cells and its merges are the algebra's
 # order-free fold; already in the graph through wirefold, at this one rev.
 apeiron = { version = "0.1.0", git = "https://github.com/webfold-ai/apeiron", rev = "85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc" }
-transport = { version = "0.4.0", git = "https://github.com/webfold-ai/transport", rev = "b3eb34c3ea8d4eda93543ec645f86d3b275b2eb0", features = ["syncfold"] }
+transport = { version = "0.4.0", git = "https://github.com/webfold-ai/transport", rev = "52d413a66305ca17d81061c67e8acb85e87df059", features = ["syncfold"] }
 # The HTTP stack the wire modules (http/s3/meili/crud/client) serve and fetch with; re-exported through `http_stack`.
-servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "47cc623e1b86eb1e1c45f988dda98e81aeae86e2" }
-servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "47cc623e1b86eb1e1c45f988dda98e81aeae86e2" }
-servelet-h1 = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "47cc623e1b86eb1e1c45f988dda98e81aeae86e2" }
-servelet-client = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "47cc623e1b86eb1e1c45f988dda98e81aeae86e2" }
+servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "88747089a97960e953e4135eec1518843c83b997" }
+servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "88747089a97960e953e4135eec1518843c83b997" }
+servelet-h1 = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "88747089a97960e953e4135eec1518843c83b997" }
+servelet-client = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "88747089a97960e953e4135eec1518843c83b997" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"
