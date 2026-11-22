@@ -32,6 +32,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use wirefold::Table;
 
 use crate::Lorelake;
 
@@ -232,11 +233,13 @@ impl DurableRel {
     /// the chunk store as it is reached.
     pub fn check(&self, ns: &str, object: &str, relation: &str, subject: &str) -> bool {
         let mut worklist = VecDeque::from([format!("{object}#{relation}")]);
-        let mut seen: BTreeSet<String> = BTreeSet::new();
+        // The set merge face: a node is expanded once.
+        let mut seen: Table<String, ()> = Table::new();
         while let Some(node) = worklist.pop_front() {
-            if !seen.insert(node.clone()) {
+            if seen.get(&node).is_some() {
                 continue;
             }
+            seen.put(node.clone(), ());
             let members = self.load(ns, &node).map(|s| s.members).unwrap_or_default();
             if members.iter().any(|m| m == subject) {
                 return true;
