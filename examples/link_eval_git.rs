@@ -7,7 +7,7 @@
 //!               time = commit time. Dependency names come from a small hand parser for the `[dependencies]`-style tables.
 //! * `authors` : `(author, edited, path)`, one triple per file a commit touches, time = commit time.
 //!
-//! Evaluation uses `memoryfold::claims`: the existing `evaluate` (every test triple, novel subset) and the first-seen
+//! Evaluation uses `iotadb::memory::claims`: the existing `evaluate` (every test triple, novel subset) and the first-seen
 //! protocol `evaluate_protocol` / `evaluate_windows`, at frozen cutoffs.
 //!
 //! ```text
@@ -17,7 +17,7 @@
 //! ```
 
 use wirefold::Table;
-use memoryfold::claims::{evaluate, evaluate_protocol, evaluate_windows, Arm, ProtoEval, Triple};
+use iotadb::memory::claims::{evaluate, evaluate_protocol, evaluate_windows, Arm, ProtoEval, Triple};
 use std::process::Command;
 
 fn git(repo: &str, args: &[&str]) -> Option<String> {
