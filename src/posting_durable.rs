@@ -354,7 +354,7 @@ impl PostingStore {
         let hits = planned
             .hits
             .into_iter()
-            .map(|(id, score)| Hit { id, score, payload: t.docs.get(&id).map(|(_, p)| p.clone()).unwrap_or_default() })
+            .map(|(id, q)| Hit { id, score: crate::query_plan::score::to_f64(q) as f32, payload: t.docs.get(&id).map(|(_, p)| p.clone()).unwrap_or_default() })
             .collect();
         Some(Ok((hits, planned.report)))
     }

@@ -806,6 +806,12 @@ impl<'a> Bm25Searcher<'a> {
         self.n_total
     }
 
+    /// Total tokens across segments: the other half of `avgdl`, which a sharded search sums exactly.
+    #[must_use]
+    pub fn total_tokens(&self) -> u64 {
+        self.segments.iter().map(|s| s.total_tokens()).sum()
+    }
+
     /// Mean document length (the BM25 `avgdl`).
     #[must_use]
     pub fn avg_doc_len(&self) -> f32 {

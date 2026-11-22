@@ -24,13 +24,23 @@
 //! (Apache-2.0, <https://github.com/SeekStorm/SeekStorm>). The code here is written from the
 //! algorithms, not copied from it.
 //!
+//! # The basis: scores are cells
+//!
+//! The planner is built on apeiron's two-slot algebra `R[x]/(x^2 - sigma)`, not beside it. A document's
+//! score is a [`Cell<i64>`](apeiron::Cell) on the hyperbolic face ([`score`]): the lower channel is the
+//! exact score so far, the upper channel adds a bound on what is not scored yet. Cell addition is
+//! commutative and associative, so accumulation is **order-free** and per-shard partials **merge
+//! exactly**; pruning is the algebra's **discard**. Scores are fixed-point integers because an `f32`
+//! sum is an `OrderedMonoid` in `apeiron::map::merge` (it cannot be split and recombined).
+//!
 //! # Exactness
 //!
-//! Pruning never changes the answer. The top-k, the scores (bit for bit) and the order, including ties
-//! (higher score, then lower doc id), are those of the exhaustive scorer. Tests compare the two
-//! over generated corpora. A candidate's final score is summed in the same term order the exhaustive scorer
-//! uses, and the upper bounds carry a margin larger than f32 rounding, so a bound can only be too
-//! loose, never too tight.
+//! Pruning never changes the answer. The top-k, the scores and the order (higher score, then lower
+//! doc id) are exactly those of summing every posting's fixed-point score, in any order and over any
+//! split of the corpus into shards. Tests check that against an independent integer oracle, over
+//! shuffled term orders, and over random splits into 1 to 7 shards. The fixed-point ranking is not
+//! bit-identical to the `f32` scorer in `lex_bm25` (per-posting rounding before the sum); the tests
+//! measure how often the two top-ks differ.
 //!
 //! # What it does not do
 //!
@@ -107,8 +117,9 @@ pub struct Report {
 /// The answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Planned {
-    /// `(doc_id, score)`, best first; ties by doc id ascending. Empty for `Count`.
-    pub hits: Vec<(u64, f32)>,
+    /// `(doc_id, score)`, best first; ties by doc id ascending. The score is fixed-point, in units of
+    /// `2^-SCALE_BITS` (see [`score::to_f64`]). Empty for `Count`.
+    pub hits: Vec<(u64, i64)>,
     /// Present for `Count` and `TopkCount`.
     pub count: Option<usize>,
     pub report: Report,
@@ -117,10 +128,11 @@ pub struct Planned {
 mod exec;
 mod list;
 mod parse;
+pub mod score;
 #[cfg(test)]
 mod tests;
 mod topk;
 
-pub use exec::{execute, search};
+pub use exec::{execute, execute_sharded, search, search_sharded};
 pub use list::PostingSource;
 pub use parse::{parse, Clause, Occur, ParsedQuery};
