@@ -3801,10 +3801,31 @@ impl Lorelake {
 
     /// One index segment's bytes, by TOC position — the read a query performs AFTER pruning has
     /// decided the segment is worth touching.
+    ///
+    /// **Resident chunks only.** A lake that was loaded from disk keeps its chunks *backed* (the
+    /// bytes live in the chunk files, not in RAM), and this accessor hands back a reference into
+    /// RAM, so it cannot serve them. Use [`read_segment_bytes`](Self::read_segment_bytes) for the
+    /// durable path — it reads a backed chunk from its file.
     #[must_use]
     pub fn read_segment(&self, version_hash: &str, at: usize) -> Option<&Vec<u8>> {
         let seg = self.manifests.get(&version_hash.to_string())?.toc.get(at)?;
         self.chunks.get_chunk(&seg.hash)
+    }
+
+    /// One index segment's bytes, by TOC position, **from wherever the bytes are**.
+    ///
+    /// The durable counterpart of [`read_segment`](Self::read_segment): a resident chunk is
+    /// copied out of RAM, a backed chunk is read from its file and re-hashed on the way (the same
+    /// guarantee the chunk store gives everywhere else). A query that must work after a restart
+    /// reads its pruned segments through this.
+    #[must_use]
+    pub fn read_segment_bytes(&self, version_hash: &str, at: usize) -> Option<Vec<u8>> {
+        let seg = self.manifests.get(&version_hash.to_string())?.toc.get(at)?;
+        let mut buf = Vec::new();
+        if !self.chunks.read_chunk_into(&seg.hash, &mut buf) {
+            return None;
+        }
+        Some(buf)
     }
 
     /// Which [`IndexKind::Time`] segments of `version_hash` could hold an item in `[from, to]` —
