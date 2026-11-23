@@ -3,15 +3,15 @@
 //! The in-crate unit tests can pass while the public surface is still missing whatever an
 //! external caller needs — a type that is `pub(crate)`, a method the crate keeps private, an
 //! awkward gap between two modules that only shows up when you try to compose them from
-//! outside. Everything below goes through `memoryfold::…` paths only, exactly as a downstream
+//! outside. Everything below goes through `iotadb::memory::…` paths only, exactly as a downstream
 //! ask endpoint would.
 //!
 //! The flow under test is the one the product wants: index a document, answer a question from
 //! it, and hand back an exact, independently verifiable citation.
 
-use memoryfold::citation::{is_valid, quote_digest, verify, ArchiveRef, SourceInfo};
-use memoryfold::doctree::{DocTree, WalkParams};
-use memoryfold::qa::answer_span_in_passage;
+use iotadb::memory::citation::{is_valid, quote_digest, verify, ArchiveRef, SourceInfo};
+use iotadb::memory::doctree::{DocTree, WalkParams};
+use iotadb::memory::qa::answer_span_in_passage;
 
 /// SYNTHETIC marked document — three pages, nested headings.
 const DOC: &str = "\
@@ -69,7 +69,7 @@ fn a_downstream_caller_can_answer_a_question_and_cite_it() {
         payload_digest: "0badf00d".into(),
     });
     let citation =
-        memoryfold::citation::cite_from_tree_hit(&tree, hit, &source, Some(span.byte_range))
+        iotadb::memory::citation::cite_from_tree_hit(&tree, hit, &source, Some(span.byte_range))
             .expect("a clean range cites");
 
     assert_eq!(citation.quote, span.answer, "the quote IS the answer");
@@ -109,7 +109,7 @@ fn a_downstream_caller_can_answer_a_question_and_cite_it() {
 fn a_downstream_caller_can_answer_from_memory_and_cite_the_record() {
     const SOURCE: &str =
         "Alice leads the payments team in Berlin. The ledger reconciles nightly. Bob audits it.";
-    let record = memoryfold::MemoryRecord::from_text_with_raw(
+    let record = iotadb::memory::MemoryRecord::from_text_with_raw(
         0,
         1,
         4,
@@ -119,24 +119,24 @@ fn a_downstream_caller_can_answer_from_memory_and_cite_the_record() {
         SOURCE,
     )
     .with_metadata("source", "loader-a");
-    let store = memoryfold::MemoryStore::from_records(vec![record]);
+    let store = iotadb::memory::MemoryStore::from_records(vec![record]);
 
     let question = "Who leads the payments team?";
-    let hits = store.search(question, 1, 3, &memoryfold::FusionModel::default());
+    let hits = store.search(question, 1, 3, &iotadb::memory::FusionModel::default());
     let hit = &hits[0];
     // Provenance rides the hit — no store.record(hit.id) needed just to name the source.
     assert_eq!(hit.source_id.as_deref(), Some("D3:4"));
     assert_eq!(hit.metadata_get("source"), Some("loader-a"));
 
-    let span = memoryfold::qa::answer_span(question, &hits, &store).expect("an answer");
+    let span = iotadb::memory::qa::answer_span(question, &hits, &store).expect("an answer");
     let raw = store
         .record(span.record_id.expect("record id"))
-        .and_then(memoryfold::MemoryRecord::raw_payload)
+        .and_then(iotadb::memory::MemoryRecord::raw_payload)
         .expect("raw payload");
     assert_eq!(&raw[span.byte_range.0..span.byte_range.1], span.answer);
 
     let source = SourceInfo::new(hit.source_id.clone().expect("source id from the hit"));
-    let citation = memoryfold::citation::cite_range(raw, &source, span.byte_range, Vec::new())
+    let citation = iotadb::memory::citation::cite_range(raw, &source, span.byte_range, Vec::new())
         .expect("a clean range cites");
     assert_eq!(citation.quote, span.answer);
     assert_eq!(verify(&citation, raw), Ok(()));

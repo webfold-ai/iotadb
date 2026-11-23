@@ -1,4 +1,4 @@
-//! `trace_sink` — the iotadb half of T19. Persists `memoryfold::trace_ontology::TraceNode`
+//! `trace_sink` — the iotadb half of T19. Persists `crate::memory::trace_ontology::TraceNode`
 //! into a [`Lorelake`] with [`Lorelake::commit_indexed_onto`], the same one-artifact
 //! "data + co-located indexes" commit the rest of the crate uses.
 //!
@@ -15,7 +15,7 @@
 //!
 //! - the **data** is the node as a hashtrinity `SyntaxTerm`, rendered on the JSON surface
 //!   (`codec::syntax::render_surface`, never `serde_json` — the same wire contract as
-//!   `memoryfold::citation`);
+//!   `crate::memory::citation`);
 //! - the **Lex segment** is a [`PostingIndex`] over four pseudo-documents, one per indexed field
 //!   (`kind` = 0, `actor` = 1, `status` = 2, `confidence` = 3), so "which field holds this token"
 //!   is the posting list — a typed query reads the segment, not the chunk;
@@ -45,7 +45,7 @@
 //! - It does **not** depend on `memoryfold`: [`TraceNodeRecord`] is the wire shape, field for
 //!   field, so iotadb stays free of a path dep on a sibling Webfold repo.
 //! - It does **not** reject causal-link cycles; that lives in
-//!   `memoryfold::trace_ontology::TraceStore::insert`. This sink trusts the producer.
+//!   `crate::memory::trace_ontology::TraceStore::insert`. This sink trusts the producer.
 //! - It does **not** index pre-1970 timestamps: the zone map is [`crate::PartitionStats`]
 //!   (`u64`), so a negative `temporal_range` is refused with [`TraceSinkError::NegativeTime`]
 //!   rather than wrapped.
@@ -65,7 +65,7 @@ use wirefold::Term;
 use crate::{tokenize, IndexInput, IndexKind, LexSegment, Lorelake, PostingIndex};
 
 /// The minimum wire shape of a `TraceNode` the iotadb sink needs. Matches the
-/// `memoryfold::trace_ontology::TraceNode` field-for-field (as documented there; not compared
+/// `crate::memory::trace_ontology::TraceNode` field-for-field (as documented there; not compared
 /// against memoryfold's source in this crate), so a record renders the same bytes every time.
 #[derive(Clone, Debug, PartialEq, Eq, Term)]
 pub struct TraceNodeRecord {
@@ -103,8 +103,8 @@ pub struct TraceNodeRecord {
     pub provenance_hash: String,
 }
 
-/// `SourceInfo` from `memoryfold::citation`, reduced to its wire fields. Matches
-/// `memoryfold::citation::SourceInfo` field-for-field.
+/// `SourceInfo` from `crate::memory::citation`, reduced to its wire fields. Matches
+/// `crate::memory::citation::SourceInfo` field-for-field.
 #[derive(Clone, Debug, PartialEq, Eq, Term)]
 pub struct SourceRefRecord {
     pub source_id: String,

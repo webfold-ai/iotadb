@@ -6,8 +6,8 @@
 //!
 //! Output: `store\t<query#>\t<rank>\t<id>\t<lexical_f32_bits_hex>` and
 //!         `tree\t<query#>\t<rank>\t<file#>:<node_id>\t<score_f64_bits_hex>`.
-use memoryfold::doctree::{DocTree, WalkParams};
-use memoryfold::{FusionModel, MemoryRecord, MemoryStore};
+use iotadb::memory::doctree::{DocTree, WalkParams};
+use iotadb::memory::{FusionModel, MemoryRecord, MemoryStore};
 
 fn files(dir: &str) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();

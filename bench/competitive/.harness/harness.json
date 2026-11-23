@@ -1,6 +1,6 @@
 {
-  "task": "Add OpenFGA and Lakekeeper as full competitive-benchmark peer tracks in sangdb-bench/bench/competitive: C4 authz-check parity (sangdb edge face vs OpenFGA) and C5 lakehouse-catalog peer reference (Lakekeeper, sangdb has no native catalog face yet) — contracts, fixtures, adapter scripts, docs, matching the existing Quickwit/VictoriaMetrics pattern",
-  "repo_root": "/home/user/projects/sangdb-bench/bench/competitive",
+  "task": "Add OpenFGA and Lakekeeper as full competitive-benchmark peer tracks in iotadb-bench/bench/competitive: C4 authz-check parity (iotadb edge face vs OpenFGA) and C5 lakehouse-catalog peer reference (Lakekeeper, iotadb has no native catalog face yet) — contracts, fixtures, adapter scripts, docs, matching the existing Quickwit/VictoriaMetrics pattern",
+  "repo_root": "/home/user/projects/iotadb-bench/bench/competitive",
   "created_by": "syndesi harness",
   "phase": "Planning",
   "constraints": [

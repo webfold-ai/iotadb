@@ -2,7 +2,7 @@
 """C2 contract check — BOTH SIDES (CONTRACTS.md C2).
 
 Runs the pinned metrics query set against VictoriaMetrics (peer, :8428) and the
-sangdb-telemetry-wire adapter (:8096) at the fixture-end timestamp, compares
+iotadb-telemetry-wire adapter (:8096) at the fixture-end timestamp, compares
 group counts and per-group values (exact for max/count; documented tolerance for
 rate — VM's extrapolation rule details are the residual), and prints the parity
 verdict per query.
@@ -51,7 +51,7 @@ def main():
         if set(nvm) != set(nsg):
             only_vm = set(nvm) - set(nsg)
             only_sg = set(nsg) - set(nvm)
-            fails.append(f"{query}: group sets differ (vm-only={len(only_vm)}, sangdb-only={len(only_sg)})")
+            fails.append(f"{query}: group sets differ (vm-only={len(only_vm)}, iotadb-only={len(only_sg)})")
             continue
         worst = 0.0
         for k in nvm:
@@ -62,7 +62,7 @@ def main():
         if not ok:
             fails.append(f"{query}: worst rel diff {worst:.2e} > tolerance {tol:.0e}")
         verdict = "EXACT" if worst == 0.0 else (f"OK (worst {worst:.2e})" if ok else "DIVERGE")
-        print(f"{query:45s} groups vm={len(vm)} sangdb={len(sg)}  worst_rel={worst:.2e}  tol={tol:.0e}  {verdict}")
+        print(f"{query:45s} groups vm={len(vm)} iotadb={len(sg)}  worst_rel={worst:.2e}  tol={tol:.0e}  {verdict}")
 
     if fails:
         print("\nC2 PARITY FAIL:")

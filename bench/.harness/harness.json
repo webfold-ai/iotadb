@@ -1,6 +1,6 @@
 {
-  "task": "Build sangdb-telemetry-wire crate for the sandbox suite",
-  "repo_root": "/home/user/projects/sangdb-bench",
+  "task": "Build iotadb-telemetry-wire crate for the sandbox suite",
+  "repo_root": "/home/user/projects/iotadb-bench",
   "created_by": "syndesi harness",
   "phase": "Planning",
   "constraints": [

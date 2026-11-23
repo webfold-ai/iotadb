@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 N=${1:-50}
 IMG=$(python3 -c "import json;print(json.load(open('upstreams.json'))['lakekeeper']['image'])")
-SANGDB_SHA=$(cd ../../.. && git rev-parse HEAD 2>/dev/null || echo unknown)
+IOTADB_SHA=$(cd ../../.. && git rev-parse HEAD 2>/dev/null || echo unknown)
 PEER_SHA="pinned-image:${IMG}"
 
 [ -f fixtures/catalog_ops.ndjson ] || python3 scripts/gen_catalog_ops.py --n "$N" --out fixtures/catalog_ops.ndjson
@@ -78,7 +78,7 @@ CONFLICT_STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0
 }')
 echo "stale-commit retry status: $CONFLICT_STATUS (expect 409)"
 
-python3 - "$OUT" "$N" "$FIX_SHA" "$SANGDB_SHA" "$PEER_SHA" "$CREATE_WALL" "$LOAD_OK" "$CONFLICT_STATUS" << 'PY'
+python3 - "$OUT" "$N" "$FIX_SHA" "$IOTADB_SHA" "$PEER_SHA" "$CREATE_WALL" "$LOAD_OK" "$CONFLICT_STATUS" << 'PY'
 import json, sys
 out, n, fix, sha, peer, create_wall, load_ok, conflict_status = sys.argv[1:9]
 json.dump({
@@ -88,7 +88,7 @@ json.dump({
   "load_table_round_trip_ok": load_ok == "True",
   "r6_stale_commit_conflict_status": int(conflict_status),
   "r6_expected_status": 409,
-  "_status": "MEASURED-PEER-ONLY (no sangdb native catalog face exists — see CONTRACTS.md C5 and lib.rs's row-face 'iceberg' entry, which is aspirational/unimplemented; this is a capability-gap reference contract, not a parity claim)",
+  "_status": "MEASURED-PEER-ONLY (no iotadb native catalog face exists — see CONTRACTS.md C5 and lib.rs's row-face 'iceberg' entry, which is aspirational/unimplemented; this is a capability-gap reference contract, not a parity claim)",
 }, open(out, "w"), indent=1)
 json.dump({"git_sha": sha, "peer_image": peer, "method": "docker compose: postgres 17 + localstack:3.0 S3 + lakekeeper v0.13.6"}, open(out.replace(".json", ".provenance.json"), "w"), indent=1)
 print("wrote", out)

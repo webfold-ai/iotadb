@@ -88,7 +88,7 @@ def main(argv):
     print(f"manifest.csv → {csv_path}")
 
     # Write summary.md
-    md = ["# sangdb-bench summary", ""]
+    md = ["# iotadb-bench summary", ""]
     by_bench = defaultdict(list)
     for r in rows:
         by_bench[r["bench"]].append(r)

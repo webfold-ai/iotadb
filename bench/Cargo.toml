@@ -1,15 +1,15 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/sangdb-bench-core",
-    "crates/sangdb-bench-crdt",
-    "crates/sangdb-bench-store",
-    "crates/sangdb-bench-replication",
-    "crates/sangdb-bench-eval",
-    "crates/sangdb-bench-analytical",
-    "crates/sangdb-bench-bin",
-    "crates/sangdb-bench-s3chaos",
-    "crates/sangdb-telemetry-wire",
+    "crates/iotadb-bench-core",
+    "crates/iotadb-bench-crdt",
+    "crates/iotadb-bench-store",
+    "crates/iotadb-bench-replication",
+    "crates/iotadb-bench-eval",
+    "crates/iotadb-bench-analytical",
+    "crates/iotadb-bench-bin",
+    "crates/iotadb-bench-s3chaos",
+    "crates/iotadb-telemetry-wire",
 ]
 
 [workspace.package]
@@ -23,9 +23,9 @@ publish = false
 # The store this bench measures. It is the parent repo of this bench now, so the pin
 # names that repo's canonical GitHub home at a fixed revision (the one that was main
 # when the bench moved in) instead of tracking an unpinned branch -- every result then
-# names the exact engine revision it measured. The package was renamed `sangdb` ->
-# `iotadb` in that repo; `package =` keeps the crate name `sangdb` for the bench code.
-sangdb = { git = "https://github.com/webfold-ai/iotadb", rev = "c9cb2e28ed68ea476ad886edab8a1fc9f1bc293d", package = "iotadb" }
+# names the exact engine revision it measured. The package was renamed `iotadb` ->
+# `iotadb` in that repo; `package =` keeps the crate name `iotadb` for the bench code.
+iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "c9cb2e28ed68ea476ad886edab8a1fc9f1bc293d", package = "iotadb" }
 # hashtrinity = the underlying Table (the K::Coord fold carrier).
 # Pinned to the same rev the workspace uses; bumping needs the lockfile
 # resnapshot via scripts/lock-deps.sh.

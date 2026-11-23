@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 HOURS=${1:-24}
 IMG=$(python3 -c "import json;print(json.load(open('upstreams.json'))['victoriametrics']['image'])")
-SANGDB_SHA=$(cd ../../.. && git rev-parse HEAD 2>/dev/null || echo unknown)
+IOTADB_SHA=$(cd ../../.. && git rev-parse HEAD 2>/dev/null || echo unknown)
 
 [ -f fixtures/metrics.prom ] || python3 scripts/gen_metrics.py --hours "$HOURS" --out fixtures/metrics.prom
 FIX_SHA=$(sha256sum fixtures/metrics.prom | cut -d' ' -f1)
@@ -28,7 +28,7 @@ python3 -c "print('import wall_s:', round($T1-$T0, 3))"
 # mean query-visible — in-memory parts flush on a tick (default 5s). Poll until the
 # first series is visible and RECORD the visibility delay; this delay is exactly the
 # durability difference CONTRACTS.md C3 predicts between VM's throughput design and
-# sangdb's per-record Log ACK.
+# iotadb's per-record Log ACK.
 VIS_T0=$(date +%s.%N)
 for i in $(seq 100); do
   N=$(curl -s "http://127.0.0.1:8428/api/v1/series?match%5B%5D=%7Bservice%3D%22api%22%7D&start=1727600000&end=1727700000" | python3 -c "import json,sys;print(len(json.load(sys.stdin).get('data',[])))" 2>/dev/null || echo 0)
@@ -66,7 +66,7 @@ print(json.dumps({'groups': len(r), 'values_sample': [x.get('value') for x in r[
   RESULTS=$(python3 -c "import json,sys;r=json.loads('''$RESULTS''');r['''$Q''']=json.loads('''$R''');print(json.dumps(r))")
 done
 
-python3 - "$OUT" "$HOURS" "$FIX_SHA" "$SANGDB_SHA" "$IMG" "$RESULTS" "$VIS_DELAY" "$QVIS_DELAY" << 'PY'
+python3 - "$OUT" "$HOURS" "$FIX_SHA" "$IOTADB_SHA" "$IMG" "$RESULTS" "$VIS_DELAY" "$QVIS_DELAY" << 'PY'
 import json, sys
 out, hours, fix, sha, img, results, vis_delay, qvis_delay = sys.argv[1:9]
 json.dump({
@@ -75,7 +75,7 @@ json.dump({
   "ack_visibility_delay_s": float(vis_delay),
   "instant_query_visibility_delay_s": float(qvis_delay),
   "queries": json.loads(results),
-  "_status": "MEASURED-PEER (sangdb side pending wire adapter + column-face time-bucket fold harness)",
+  "_status": "MEASURED-PEER (iotadb side pending wire adapter + column-face time-bucket fold harness)",
 }, open(out, "w"), indent=1)
 json.dump({"git_sha": sha, "peer_image": img, "method": "same-box docker, line-protocol import"}, open(out.replace(".json", ".provenance.json"), "w"), indent=1)
 print("wrote", out)

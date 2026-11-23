@@ -42,6 +42,11 @@ pub mod writer;
 #[cfg(test)]
 mod tests;
 
+/// The earlier in-memory experiment store (runs, attempts, artifact refs). The durable record schema below replaces it for
+/// anything that must survive a restart; the review layer still reads its `ArtifactRef`.
+pub mod store;
+pub use store::ArtifactRef;
+
 pub use schema::{
     ArtifactRecord, AttemptRecord, Fingerprint, Identity, MetricRecord, Record, RecordKind, RunRecord, ShardRecord,
     SCHEMA_VERSION, UNKNOWN,

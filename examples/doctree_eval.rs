@@ -1,4 +1,4 @@
-//! `doctree_eval` — benchmark arm for [`memoryfold::doctree`]: build a `DocTree` per document and
+//! `doctree_eval` — benchmark arm for [`iotadb::memory::doctree`]: build a `DocTree` per document and
 //! walk it for each question, emitting one JSON object per question for the agent-evals
 //! evaluator to score.
 //!
@@ -10,7 +10,7 @@
 //!
 //! **Structure source.** With `--trees <trees.jsonl>` (one line per document,
 //! `{"doc_id": "...", "tree": [ ...PageIndex nodes... ]}`) that document's structure is
-//! imported by [`memoryfold::doctree::DocTree::from_pageindex_json`] instead of being
+//! imported by [`iotadb::memory::doctree::DocTree::from_pageindex_json`] instead of being
 //! detected — PageIndex's sections, our walk. That is what separates STRUCTURE quality from
 //! WALK quality. Documents with no line in that file fall back to the detector path and are
 //! counted as `tree_fallbacks` in the stderr summary, so a run can never silently mix the two
@@ -42,14 +42,14 @@
 //! cached when the first question for that document ran). One summary line goes to **stderr**:
 //! `doctree_eval docs=N questions=N index_ms_total=… retrieve_us_p50=… retrieve_us_p95=…`.
 //!
-//! JSON in and out goes through `memoryfold::json_compat` / `wirefold::codec::syntax`, never
+//! JSON in and out goes through `iotadb::memory::json_compat` / `wirefold::codec::syntax`, never
 //! `serde_json`. No network, no model, no vector store.
 
 use wirefold::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
-use memoryfold::doctree::{
+use iotadb::memory::doctree::{
     DocTree, HeadingDetector, NumberedOutline, TitleCaseOutline, WalkParams,
 };
-use memoryfold::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::json_compat::{parse_json, TermExt, Value};
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::Instant;
@@ -410,7 +410,7 @@ mod tests {
         );
         // The markers are what doctree's PageIndex reads back.
         assert_eq!(
-            memoryfold::doctree::page_markers(&joined)
+            iotadb::memory::doctree::page_markers(&joined)
                 .iter()
                 .map(|m| m.page)
                 .collect::<Vec<_>>(),
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(tree.len(), 3, "root plus the two imported sections");
         let hits = tree.search(
             "reset the headset",
-            memoryfold::doctree::WalkParams::default(),
+            iotadb::memory::doctree::WalkParams::default(),
         );
         assert_eq!(
             hits.first().map(|h| h.title.as_str()),

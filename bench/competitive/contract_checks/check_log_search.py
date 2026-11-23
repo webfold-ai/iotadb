@@ -2,7 +2,7 @@
 """C1 contract check — BOTH SIDES (CONTRACTS.md C1).
 
 Runs the pinned log-search query set against Quickwit (peer, :7280) and the
-sangdb-telemetry-wire adapter (:8096), compares hit counts exactly, and prints
+iotadb-telemetry-wire adapter (:8096), compares hit counts exactly, and prints
 the parity verdict per query. Latencies are collected on both sides.
 
 Usage: python3 contract_checks/check_log_search.py [--peer-url URL] [--wire-url URL]
@@ -35,7 +35,7 @@ def main():
     a = p.parse_args()
 
     fails = []
-    print(f"{'query':45s} {'expected':>8s} {'quickwit':>8s} {'sangdb':>8s}  qw_ms    wire_ms")
+    print(f"{'query':45s} {'expected':>8s} {'quickwit':>8s} {'iotadb':>8s}  qw_ms    wire_ms")
     for query, expected in PINNED:
         qw, qw_ms = search(a.peer_url, a.index, query)
         sg, sg_ms = search(a.wire_url, a.index, query)

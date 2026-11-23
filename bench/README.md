@@ -1,4 +1,4 @@
-# sangdb-bench — the benchmark harness, in-tree under `iotadb/bench/`
+# iotadb-bench — the benchmark harness, in-tree under `iotadb/bench/`
 
 This harness lives **inside the iotadb repo**, under `bench/`. It was imported from
 the standalone `iotaDB-bench` repo with its git history preserved (the import is a
@@ -14,8 +14,8 @@ against.
 ---
 
 Empirical evaluation, micro-benchmarks, integration tests, and reproducible
-results for the **sangdb + hashtrinity + ontology / cell-CRDT** stack
-(sangdb::ontology::conflicts::resolve_by_max is the cell-level CRDT
+results for the **iotadb + hashtrinity + ontology / cell-CRDT** stack
+(iotadb::ontology::conflicts::resolve_by_max is the cell-level CRDT
 primitive — `merge_max_converges` in `sanguine/proof/Closures/Applied/OntologyClosure.lean`
 proves `max` over any `LinearOrder` is CRDT).
 
@@ -23,12 +23,12 @@ proves `max` over any `LinearOrder` is CRDT).
 
 | dir | purpose |
 |---|---|
-| `crates/sangdb-bench-analytical/examples/` | **analytical DB incumbent-comparison examples** — the four worked examples cited in `by-project/sangdb.md`: `cold_scan_clickhouse` (clickbench SUM(val) GROUP BY region), `groupby_clickhouse` (clickbench GROUP BY vs hashbrown + ClickHouse binary), `join_hash` (hash JOIN vs hashbrown), `graph_face_classifier` (Tabular.lean Web.sweep graph face) |
-| `crates/sangdb-bench-bin/benches/` | sangdb-specific Criterion benches: crdt_correctness, store_throughput, ontology_merge, replication_latency |
-| `crates/sangdb-bench-crdt/` | direct resolve_by_max micro-bench + property test helpers |
-| `crates/sangdb-bench-store/` | hashtrinity Table insert/fold/read micro-benches |
-| `crates/sangdb-bench-replication/` | raw_sync chunk-copy wire latency |
-| `crates/sangdb-bench-eval/` | EvalSpec runner |
+| `crates/iotadb-bench-analytical/examples/` | **analytical DB incumbent-comparison examples** — the four worked examples cited in `by-project/iotadb.md`: `cold_scan_clickhouse` (clickbench SUM(val) GROUP BY region), `groupby_clickhouse` (clickbench GROUP BY vs hashbrown + ClickHouse binary), `join_hash` (hash JOIN vs hashbrown), `graph_face_classifier` (Tabular.lean Web.sweep graph face) |
+| `crates/iotadb-bench-bin/benches/` | iotadb-specific Criterion benches: crdt_correctness, store_throughput, ontology_merge, replication_latency |
+| `crates/iotadb-bench-crdt/` | direct resolve_by_max micro-bench + property test helpers |
+| `crates/iotadb-bench-store/` | hashtrinity Table insert/fold/read micro-benches |
+| `crates/iotadb-bench-replication/` | raw_sync chunk-copy wire latency |
+| `crates/iotadb-bench-eval/` | EvalSpec runner |
 | `eval/`    | End-to-end eval YAML specs (cell_crdt, load_sustained) |
 | `tests/`   | Cross-crate integration tests |
 | `results/` | Per-run JSON outputs, CSVs, plots. Subdir per bench/eval |
@@ -42,12 +42,12 @@ proves `max` over any `LinearOrder` is CRDT).
   micromap, DashMap, Flurry, Papaya, Flashmap, entropy-map, hashbrown)
   + hashtrinity face probes. The analytical examples in THIS repo
   delegate to it for the underlying hashtrinity faces — the split is
-  by WHERE the number lives (substrate vs sangdb-product), not by
+  by WHERE the number lives (substrate vs iotadb-product), not by
   which library the code calls.
 
 ## The four analytical examples
 
-These are the actual incumbents sangdb has been measured against.
+These are the actual incumbents iotadb has been measured against.
 
 ### `cold_scan_clickhouse` — SUM(val) GROUP BY region (clickbench-shaped)
 
@@ -61,7 +61,7 @@ all three byte-exact (grand total 24975122180)
 The hash / coordinate single-thread delta (0.804s vs 0.059s, ~13.7×) is
 the structural margin: a coordinate GROUP BY does NO hash per tuple.
 The 0.804s vs 0.025s delta (32×) on top is the parallel + mmap lever.
-Per `by-project/sangdb.md` 2026-07-04: **5.1× faster than DuckDB,
+Per `by-project/iotadb.md` 2026-07-04: **5.1× faster than DuckDB,
 ~13× faster than ClickHouse**, byte-exact on 99,997,497 rows of
 ClickBench `hits.parquet`. ClickHouse version is run via the
 `scripts/groupby-clickhouse.sh` shell harness; the same dataset is
@@ -95,7 +95,7 @@ separate GNN.
 
 | crate | version | role |
 |---|---|---|
-| `sangdb` | 0.1.0 | ontology, conflicts, store, raw_sync, server |
+| `iotadb` | 0.1.0 | ontology, conflicts, store, raw_sync, server |
 | `hashtrinity` | latest | `Table`-backed store (the `K::Coord` generic + per-face fold) |
 | `biota-sheets` | 0.1.0 | spreadsheet benchmark host (cell CRDT endpoint, xlsx I/O) |
 | `ironcalc` | git | formula engine — embedded in biota-sheets |
@@ -112,8 +112,8 @@ separate GNN.
 ### Container runs (reproducible)
 
 ```bash
-docker build -f docker/alpine.Dockerfile -t sangdb-bench:alpine .
-docker run --rm -v $(pwd)/results:/bench/results sangdb-bench:alpine
+docker build -f docker/alpine.Dockerfile -t iotadb-bench:alpine .
+docker run --rm -v $(pwd)/results:/bench/results iotadb-bench:alpine
 ```
 
 ### Compare across base images
