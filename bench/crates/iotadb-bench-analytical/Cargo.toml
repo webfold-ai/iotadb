@@ -14,7 +14,7 @@ publish = false
 
 [dependencies]
 iotadb.workspace = true
-wirefold.workspace = true
+hashtrinity.workspace = true
 iotadb-bench-core = { path = "../iotadb-bench-core" }
 criterion.workspace = true
 

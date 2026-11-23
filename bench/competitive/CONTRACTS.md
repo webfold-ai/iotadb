@@ -73,7 +73,7 @@ C1's needle pattern). Deterministic generator: `scripts/gen_authz_tuples.py --se
 iotadb native API (the reference contract — `src/client.rs`, `src/ontology/relationships.rs`):
 
 ```rust
-client.write(ns, object, relation, subject) -> Result<(), IotaDbError>       // Zanzibar Write
+client.write(ns, object, relation, subject) -> Result<(), IotadbError>       // Zanzibar Write
 client.check(ns, object, relation, subject) -> Result<CheckResult, ..>       // Zanzibar Check
 relationships.objects_of(subject, relation) -> Vec<&str>                     // LookupResources
 relationships.expand(relation, object) -> Vec<&str>                          // LookupSubjects
@@ -96,7 +96,7 @@ VALIDATION-BACKLOG.md): (1) boolean parity on all 3 planted checks; (2) LookupRe
 set parity; (3) write-then-immediately-check consistency (no read-your-writes lag).
 
 Native-harness gap (distinct from C1/C2's wire-adapter gap): iotadb's own Check/Write/
-LookupResources API already exists — the missing piece is a compiled `iota` binary in the
+LookupResources API already exists — the missing piece is a compiled `sang` binary in the
 harness environment to drive it, not a missing native face. See RECORDING-STATUS.md.
 
 ## C5 — Catalog-ops (Lakekeeper) — capability-gap reference, NOT a parity check

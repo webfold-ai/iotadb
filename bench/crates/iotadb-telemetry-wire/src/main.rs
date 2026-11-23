@@ -28,8 +28,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use iotadb::http_stack::{Method, Request, Response, Router, StatusCode};
-use wirefold::Table;
+use biota_http_server::kernel::{Request, Response, Router, StatusCode};
+use hashtrinity::Table;
 use iotadb::{Lorelake, Log, PostingIndex};
 
 // Lorelake read-back: `artifact(&self, vh) -> Option<&Vec<u8>>` per iotadb lib.rs
@@ -628,20 +628,15 @@ impl MetricsStore {
 
 // ── the wire server ─────────────────────────────────────────────────────────
 
-/// A response with a text body (the servelet `Response` takes bytes).
-fn resp(status: StatusCode, body: impl Into<String>) -> Response {
-    Response::new(status, body.into().into_bytes())
-}
-
 fn err(status: StatusCode, msg: String) -> Response {
-    resp(status, json!({"error": msg}).to_string())
+    Response::new(status, json!({"error": msg}).to_string())
         .with_header("content-type", "application/json")
 }
 
 fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::sync::Arc<Mutex<MetricsStore>>) -> Router {
     let search_ingest = std::sync::Arc::clone(&search);
     Router::new()
-        .route(Method::POST, "/qw/api/v1/:index/ingest", move |req| {
+        .post("/qw/api/v1/:index/ingest", move |req| {
             let store = std::sync::Arc::clone(&search_ingest);
             async move {
                 let body = String::from_utf8_lossy(req.body()).to_string();
@@ -663,13 +658,13 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
                 // seal, not a lossy tick.) Seal cost is amortized: the lake
                 // dedups chunks by content hash.
                 store.seal_batch();
-                resp(
+                Response::new(
                     StatusCode::OK,
                     json!({"acked": acked}).to_string(),
                 )
             }
         })
-        .route(Method::POST, "/qw/api/v1/:index/search", {
+        .post("/qw/api/v1/:index/search", {
             let search = std::sync::Arc::clone(&search);
             move |req| {
             let store = std::sync::Arc::clone(&search);
@@ -680,12 +675,12 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
                 let query = body.get("query").and_then(|v| v.as_str()).unwrap_or("");
                 let max_hits = body.get("max_hits").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
                 match store.lock().unwrap().search(query, max_hits) {
-                    Ok(v) => resp(StatusCode::OK, v.to_string()),
+                    Ok(v) => Response::new(StatusCode::OK, v.to_string()),
                     Err(e) => err(StatusCode::BAD_REQUEST, e),
                 }
             }
         }})
-        .route(Method::POST, "/vm/api/v1/import/prometheus", {
+        .post("/vm/api/v1/import/prometheus", {
             let metrics = std::sync::Arc::clone(&metrics);
             move |req| {
             let store = std::sync::Arc::clone(&metrics);
@@ -704,10 +699,10 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
                     }
                 }
                 store.seal_batch();
-                resp(StatusCode::OK, json!({"imported": n}).to_string())
+                Response::new(StatusCode::OK, json!({"imported": n}).to_string())
             }
         }})
-        .route(Method::GET, "/vm/api/v1/query", {
+        .get("/vm/api/v1/query", {
             let metrics = std::sync::Arc::clone(&metrics);
             move |req| {
             let store = std::sync::Arc::clone(&metrics);
@@ -741,12 +736,12 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
                 let query = get_q("query").unwrap_or_default();
                 let time: i64 = get_q("time").and_then(|t| t.replace("%22", "").parse().ok()).unwrap_or(0);
                 match store.lock().unwrap().query(&query, time) {
-                    Ok(v) => resp(StatusCode::OK, v.to_string()),
+                    Ok(v) => Response::new(StatusCode::OK, v.to_string()),
                     Err(e) => err(StatusCode::BAD_REQUEST, e),
                 }
             }
         }})
-        .route(Method::GET, "/healthz", {
+        .get("/healthz", {
             let search = std::sync::Arc::clone(&search);
             let metrics = std::sync::Arc::clone(&metrics);
             move |_req: Request| {
@@ -763,7 +758,7 @@ fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::syn
                 let m_errs = metrics.lock().unwrap().persist.as_ref()
                     .map(|p| p.seal_errors).unwrap_or(0);
                 let degraded = seal_errors + m_errs > 0;
-                resp(
+                Response::new(
                     StatusCode::OK,
                     json!({"ok": true, "docs": docs, "seal_errors": seal_errors + m_errs,
                             "durability": if degraded {"degraded"} else {"ok"},
@@ -788,7 +783,7 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     eprintln!("iotadb-telemetry-wire on http://{bind}");
     rt.block_on(async move {
-        iotadb::http_stack::serve(
+        biota_http_server::serve(
             bind.parse::<std::net::SocketAddr>().unwrap(),
             build_router(search, metrics),
         )

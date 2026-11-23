@@ -70,7 +70,7 @@ until `contract_checks/` passes both sides.
 
 C4 (OpenFGA) has a **different-shaped** gap from C1/C2: iotadb's own edge-face API
 (`Check`/`Write`/`LookupResources`) already exists in `src/client.rs` — what's missing is
-a compiled `iota` binary in the harness environment, not a missing native face. C5
+a compiled `sang` binary in the harness environment, not a missing native face. C5
 (Lakekeeper) has no gap to close at all in the C1/C2/C4 sense: there is no native catalog
 face, so C5 records peer-only measured behavior and says so explicitly — it will never
 say "wire-level" or "native-vs-peer" until a native face exists to compare against.
@@ -79,7 +79,7 @@ say "wire-level" or "native-vs-peer" until a native face exists to compare again
 
 The algebraic kernels these benches exercise carry their proofs in `sanguine/proof/`
 (`Closures/Applied/OntologyClosure.lean` — `merge_max_converges` — proves the cell-CRDT
-this stack's merge semantics rest on; `proof/Runtime/iotadb` covers the faces). The
+this stack's merge semantics rest on; `proof/Runtime/Iotadb` covers the faces). The
 **new** kernel these peers introduce — the time-bucket fold used for metrics
 aggregation parity — must state its bound (O(N) scan, O(distinct buckets) memory,
 byte-exactness vs the incumbent's answer) as a Lean theorem in the sanguine proofs

@@ -1,6 +1,7 @@
 # docker/docker-compose.yml — bring up:
 #   - iotadb-server (HTTP 8080, RESP2 6379, Postgres 5432)
-#   - iotadb-bench (orchestrator)
+#   - biota-sheets (HTTP 8039) — pulled in via run-biota-live.sh
+#   - iotadb-bench (orchestrator) — depends on both
 #
 # Usage:
 #   docker compose -f docker/docker-compose.yml up --build
@@ -8,11 +9,11 @@
 
 services:
   iotadb:
-    image: ghcr.io/webfold-ai/iotadb-server:latest
+    image: webfold-ai/iotadb-server:latest
     # If you don't have a published image, build from
-    # iotadb-server/ instead:
+    # fold-worktrees/iotadb-server/ instead:
     # build:
-    #   context: ../../iotadb-server
+    #   context: ../../fold-worktrees/iotadb-server
     ports:
       - "8080:8080"   # HTTP
       - "6379:6379"   # RESP2
@@ -23,6 +24,15 @@ services:
     volumes:
       - iotadb-data:/data
 
+  biota:
+    # We don't publish biota-live yet; build it from the source tree.
+    build:
+      context: ../../
+      dockerfile: docker/biota-live.Dockerfile
+    ports:
+      - "8039:8039"
+    depends_on:
+      - iotadb
 
   bench:
     build:
@@ -31,11 +41,14 @@ services:
     environment:
       IOTADB_HOST: iotadb
       IOTADB_PORT: "8080"
+      BIOTA_LIVE_HOST: biota
+      BIOTA_LIVE_PORT: "8039"
       RUST_LOG: info
     volumes:
       - ./results:/bench/results
     depends_on:
       - iotadb
+      - biota
     entrypoint: ["/bench/scripts/run-all.sh", "release"]
     # Drop privileges for production. Useless inside Docker but the
     # convention is helpful.

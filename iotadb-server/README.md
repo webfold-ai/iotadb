@@ -99,6 +99,56 @@ write costs O(that table's corpus). Wire surface (NDJSON; `<t>` is the table):
 Limits: 1 MiB per text and per payload, 10 000 documents per request; ids are non-negative integers. A line that is not
 valid, or a journal write that fails, rejects the whole request (400 / 500) and applies none of it.
 
-**Not durable yet:** the column/fold, vector, stream, S3 (`/s3`) and Meilisearch (`/meili`) faces behind the HTTP port, the
-rel-graph and the SQL face; they are RAM-only and are lost on restart. Without `IOTADB_DATA_DIR` the server exits;
+The **relation face (`/rel/*`)** is durable: each `(namespace, object#relation)` set is a content-addressed chunk in
+`$IOTADB_DATA_DIR/rel` (a `Lorelake`), sealed to disk before the reply; a write that cannot be made durable is a 500 and is
+not visible afterwards. Its write cost grows with the number of sets (measured: 7 ms at 100 sets, 73 ms at 20 000).
+
+**Not durable yet:** the column/fold, vector, stream, S3 (`/s3`) and Meilisearch (`/meili`) faces behind the HTTP port and
+the SQL face; they are RAM-only and are lost on restart. Without `IOTADB_DATA_DIR` the server exits;
 `IOTADB_EPHEMERAL=1` opts in to a RAM-only run (and seeds the demo corpus).
+
+## Planner API (`/plan/v1/*`)
+
+The ontology planner over HTTP: store action specs and incident goals, plan an incident, have a named human approve the
+gated steps, then run the plan. It is **off unless configured**, and half a configuration is a startup error rather than
+an open endpoint.
+
+| variable | meaning |
+|---|---|
+| `IOTADB_KLEIS_DIR` | the kleis credential store that holds the API keys (single writer: one server per directory) |
+| `IOTADB_PLAN_TENANT` | the one kleis tenant this deployment serves; keys from any other tenant get 401 |
+| `IOTADB_PLAN_EXECUTORS` | path to a JSON table `{"<action_type_id>": {"url": "https://...", "token_env": "VAR"}}` |
+| `IOTADB_PLAN_STEP_TIMEOUT_SECS` | how long a step may take before it is recorded as failed (default 60) |
+| `IOTADB_DATA_DIR` | required; the store is sealed to `$IOTADB_DATA_DIR/ontology` after every change |
+
+Send `Authorization: Bearer <kleis key>`. Scopes: `plan:read` (GETs), `plan:write` (specs, goals, planning),
+`plan:approve` (approvals), `plan:run` (runs and abandoning one). A missing, unknown, revoked, expired or other-tenant
+key is a bare 401; a valid key without the scope is 403. The requester, approver and runner recorded in the store come
+from the key (`<tenant>:<owner>`), never from the request body, and **a principal cannot approve a plan it requested**.
+
+```
+POST /plan/v1/specs               an ActionSpec (preconditions, adds, retracts, approval)
+POST /plan/v1/goals               {"incident_kind", "goal": [facts]}
+POST /plan/v1/plans               {"incident_kind", "strict": true}  -> the recorded plan, with its plan_id
+POST /plan/v1/plans/:id/approve   {"action_type_id"}                 -> the grant
+POST /plan/v1/plans/:id/run       -> 202 {run_id}; carried out in the background
+GET  /plan/v1/runs/:id            the run and its step rows (poll this)
+POST /plan/v1/runs/:id/abandon    {"reason"}  for a run stuck after a crash
+```
+
+How a run behaves (all of it tested in `src/ontology/plan_exec.rs` and `iotadb-server/src/plan_api.rs`):
+
+- A run starts only if re-planning gives the **same plan id**, so a changed fact, spec or goal makes an approved plan
+  stale (409). A spent plan cannot be run twice.
+- Before each step its preconditions are re-checked against the current store and a gated action must still have its grant.
+- Intent is written before the action and the result after. A step is performed by POSTing the step to the URL configured
+  for its action, with an `Idempotency-Key` (`<run_id>#<step>`) and, if configured, a bearer token. Any 2xx is success;
+  anything else, a transport error or a timeout is failure. Redirects are not followed.
+- A failed step writes **no effects**, ends the run, and is not retried or rolled back. A timeout is recorded as "outcome
+  unknown", because the action may have run.
+- On success the spec's `retracts` then `adds` are written into the store. An effect that cannot be placed (for example an
+  `add` that replaces a property value without retracting the old one) fails the run and says the action did run.
+- If the process dies mid-step the run stays in flight and nothing continues it; `abandon` it and look at the step row.
+
+Not provided: rate limiting, a list-all-plans route, and executors for any particular system. The executor table is the
+seam: each target is a service that performs the action and answers 2xx.

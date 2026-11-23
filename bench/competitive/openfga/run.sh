@@ -84,7 +84,7 @@ json.dump({
     "negative": {"expect": False, "got": negative == "True"},
   },
   "list_objects_for_needle_indirect": json.loads(list_objects),
-  "_status": "MEASURED-PEER (iotadb side pending native harness — needs a `iota` binary build; iotadb's own edge-face Check/Write/Expand/objects_of API already exists in src/client.rs + src/ontology/relationships.rs, unlike C1/C2 this is a build gap, not a missing native face)",
+  "_status": "MEASURED-PEER (iotadb side pending native harness — needs a `sang` binary build; iotadb's own edge-face Check/Write/Expand/objects_of API already exists in src/client.rs + src/ontology/relationships.rs, unlike C1/C2 this is a build gap, not a missing native face)",
 }, open(out, "w"), indent=1)
 json.dump({"git_sha": sha, "peer_image": peer, "method": "same-box docker, datastore-engine=memory"}, open(out.replace(".json", ".provenance.json"), "w"), indent=1)
 print("wrote", out)

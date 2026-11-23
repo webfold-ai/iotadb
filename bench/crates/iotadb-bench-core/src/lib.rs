@@ -33,7 +33,7 @@ pub enum Surface {
     /// Direct iotadb::ontology::conflicts::resolve_by_max — the
     /// `merge_max_converges` primitive.
     OntologyResolveMax,
-    /// wirefold::Table fold/accumulate (NB face; the bytes-on-disk
+    /// hashtrinity::Table fold/accumulate (NB face; the bytes-on-disk
     /// index is built in iotadb-bench-store).
     HashtrinityTable,
     /// biota-sheets cell CRDT end-to-end through HTTP.

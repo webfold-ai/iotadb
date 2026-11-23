@@ -5,7 +5,7 @@
 //! property empirically.
 
 use criterion::{criterion_group, criterion_main, Criterion};
-use wirefold::Table;
+use hashtrinity::Table;
 use iotadb::ontology::Conflict;
 use iotadb_bench_crdt::{conflict_with_divergence, order_key_by_ts_source};
 

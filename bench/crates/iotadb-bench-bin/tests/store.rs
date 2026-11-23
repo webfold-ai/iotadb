@@ -1,6 +1,6 @@
 //! tests/store.rs — hashtrinity Table round-trip + insert throughput.
 
-use wirefold::Table;
+use hashtrinity::Table;
 use iotadb_bench_store::{insert_rows, sum_numeric};
 
 #[test]

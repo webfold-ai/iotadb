@@ -111,6 +111,11 @@ mod infra;
 pub use infra::*;
 mod trust_safety;
 pub use trust_safety::*;
+// PDDL planning over action specs (ferroplan). Not glob re-exported: `Plan`, `Fact` and
+// `Approval` would collide with names re-exported at the crate root.
+pub mod plan;
+pub mod plan_exec;
+pub mod plan_store;
 
 /// The digital-twin projection loop — moved to `domain-ontologies` (`domain_ontologies::twin`),
 /// the same as the other domain clients of the union machinery below.
