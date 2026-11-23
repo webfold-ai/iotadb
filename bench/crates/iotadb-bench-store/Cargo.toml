@@ -6,4 +6,4 @@ license.workspace = true
 publish = false
 
 [dependencies]
-hashtrinity.workspace = true
+wirefold.workspace = true

@@ -1,5 +1,5 @@
 //! **The masquerade** — speak Unkey's and Vault/OpenBao's wire APIs so unmodified clients connect,
-//! exactly as `sang db pg`/`db redis` masquerade the Postgres/RESP wires. The engine is `kleis`; this
+//! exactly as `reference-cli db pg`/`db redis` masquerade the Postgres/RESP wires. The engine is `kleis`; this
 //! is the thin translation, the "slim binding." Logic is `handle(store, req) -> Response` (testable
 //! without a socket); `main.rs` wraps it in a TCP loop.
 //!

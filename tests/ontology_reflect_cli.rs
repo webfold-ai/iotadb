@@ -31,7 +31,7 @@ fn list_mode_loads_the_shipped_core_by_default() {
     );
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("static core:"), "got: {text}");
-    assert!(text.contains("registered sangorm models:"), "got: {text}");
+    assert!(text.contains("registered iotadb models:"), "got: {text}");
 }
 
 #[test]

@@ -7,7 +7,7 @@
 //!
 //! Build / run:
 //!     cargo build -p memoryfold --bin browsecomp
-//!     browsecomp --search-evals-repo /home/user-admin/agent-bench-repos/search_evals \
+//!     browsecomp --search-evals-repo ./agent-bench-repos/search_evals \
 //!                 --system openai --limit 5
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
@@ -20,7 +20,7 @@ struct Metrics { cases: usize, correct: usize }
 
 fn main() {
     let search_evals_repo = arg_value("--search-evals-repo").unwrap_or_else(||
-        "/home/user-admin/agent-bench-repos/search_evals".to_string());
+        "./agent-bench-repos/search_evals".to_string());
     let system = arg_value("--system").unwrap_or_else(|| "openai".to_string());
     let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
@@ -43,7 +43,7 @@ fn main() {
         "python", "-m", "search_evals", "run",
         "--system", &system,
         "--suite", "browsecomp",
-        "--runs-dir", "/home/user-admin/search-evals-runs",
+        "--runs-dir", "./search-evals-runs",
     ]);
     if limit > 0 { cmd.args(["--limit", &limit.to_string()]); }
     if let Ok(k) = env::var("OPENAI_API_KEY") { cmd.env("OPENAI_API_KEY", k); }

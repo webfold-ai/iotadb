@@ -4,7 +4,7 @@
 //!   * row     — typed records (ObjectType, Object, LinkType, ActionType, Function, ...)
 //!   * column  — foldKey groupings (objects by space, properties by object type)
 //!   * posting — name/token membership index
-//!   * vector  — resonance embeddings for semantic lookup (placeholder; feed into qwalk/sangorm)
+//!   * vector  — resonance embeddings for semantic lookup (placeholder; feed into qwalk/iotadb)
 //!   * edge    — link predicates between object instances
 //!   * stream  — `Log` + `ConsumerGroup` for action events and workflow triggers
 //!

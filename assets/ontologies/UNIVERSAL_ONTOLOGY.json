@@ -67,7 +67,7 @@
     {
       "space_id": "software",
       "name": "Software",
-      "description": "Source code structure \u2014 files, directories, definitions, imports \u2014 and how they call, extend, test, and depend on each other. Grounded in orbit's DuckDB code graph and codebase-memory-mcp's SQLite code graph, both real, both live on 192.0.2.63."
+      "description": "Source code structure \u2014 files, directories, definitions, imports \u2014 and how they call, extend, test, and depend on each other. Grounded in orbit's DuckDB code graph and codebase-memory-mcp's SQLite code graph, both real, both running on a single LAN host."
     }
   ],
   "value_types": [
@@ -9219,7 +9219,7 @@
     {
       "action_type_id": "reflect",
       "name": "Reflect",
-      "description": "Regenerate the ontology: overlay the registered sangorm models onto the static core.",
+      "description": "Regenerate the ontology: overlay the registered iotadb models onto the static core.",
       "parameters": [
         {
           "name": "ontology_id",

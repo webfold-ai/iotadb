@@ -73,7 +73,7 @@ pub use dbx::*;
 mod relationships;
 pub use relationships::*;
 
-/// The reflective face: object types generated from registered sangorm models
+/// The reflective face: object types generated from registered iotadb models
 /// (`reflect_object_types`), overlaid onto the static core (`overlay_reflected`), emitted as
 /// merged JSON (`emit_merged`) — this is how `UNIVERSAL_ONTOLOGY_REFLECTED.json` stays in sync
 /// with the Rust models instead of drifting. Was the top-level `ontology_reflect.rs`. **Use this

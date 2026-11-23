@@ -1,4 +1,4 @@
-# G14 — bound the GroupCommit fsync delay
+# Bounding the GroupCommit fsync delay
 
 **Problem.** `FsyncPolicy::GroupCommit { max_records, max_bytes }` closes a group only when a
 count or byte threshold is reached. On a quiet log the last acknowledged records stay un-synced
@@ -43,7 +43,7 @@ dispatched, closure-free, Aeneas-extractable core. A thread would force `Arc<Mut
 that, and add shutdown/ordering surface. The guarantee holds on an idle log iff the owner drives
 `flush_due` (one line in any event loop; `due_in()` says how long it may sleep). Not needed ⇒ not built.
 
-## Quality — tests (box-run, debug)
+## Quality — tests (build box, debug)
 
 | suite | before (clean `origin/main`) | after |
 |---|---|---|
@@ -79,7 +79,7 @@ the clock never read for `None`/`EveryRecord`/`Manual`, an explicit `sync()` cle
 a failed fsync leaving the group pending, and the `DurableStore` policy bound + a real-clock
 `flush_due` test.
 
-## Speed — SYNTHETIC, box-run `--release`, 100k × 128 B, 3 runs, final `sync()` for equal durable end state
+## Speed — SYNTHETIC, build box, `--release`, 100k × 128 B, 3 runs, final `sync()` for equal durable end state
 
 | row | append/s mean | min – max | spread | baseline-relative | quality: worst-case un-synced window |
 |---|---|---|---|---|---|
@@ -120,7 +120,7 @@ Real-clock cross-check (`SystemClock`, 300 appends 2 ms apart, 3 runs): old peak
   clock in `DurableStore`; pinned at the `Log` level with `ManualClock`, store test asserts only
   sleep-then-sync).
 * `syndesi harness verify` locally (V1–V3 are bare `cargo` commands; local cargo is banned);
-  V3 equivalent run via box-run (above); clippy clean for `iotadb-log`; rustfmt was only run (check mode) on the two new files, where it
+  V3 equivalent run on the build box (above); clippy clean for `iotadb-log`; rustfmt was only run (check mode) on the two new files, where it
   reports only line-wrapping diffs (the tree uses a compact style); nothing was reformatted.
 
 ## Follow-ups (not in this PR)

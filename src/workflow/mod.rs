@@ -1,6 +1,6 @@
 //! IotaDB workflow matching and replay, re-derived from Temporal's `.s`.
 //!
-//! Reading Temporal's `.s` (via `sang adapt`): the matcher is ~83% Go ceremony (locking, receivers,
+//! Reading Temporal's `.s` (via `iota adapt`): the matcher is ~83% Go ceremony (locking, receivers,
 //! error plumbing); the irreducible essence is the match itself. And that essence collapses:
 //! `matcher_data.go::findMatch` is **O(d·n)** — `tree.Scan` over every backlog task × the poller
 //! heap, with the devs' own `TODO(pri): optimize so it's not O(d*n) worst case`. The match

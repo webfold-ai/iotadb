@@ -36,7 +36,7 @@
 //! ```
 //!
 //! `r` is `Router`, `db` is `SharedSqlDb`, the third argument is the collection name
-//! (a `SharedSqlDb` table key — see `monolith::iotadb::sangorm_onto::tables()` for the
+//! (a `SharedSqlDb` table key — see `monolith::iotadb::model_onto::tables()` for the
 //! canonical registry). The macro registers:
 //! - `GET    /<coll-path>`             — list every row
 //! - `GET    /<coll-path>/:id`          — fetch one row by primary key
@@ -55,7 +55,7 @@
 //! gone. The rows are `Vec<Vec<SqlValue>>` from `sql_exec`'s `SqlExec::Rows { columns,
 //! rows }`. Type-safety for the JSON body of POST/PATCH is per-cell at the boundary
 //! (`json_get_str` / `json_get_num` in `monolith::http_helpers`). The universal ontology
-//! already has the column names and types registered via `sangorm_onto::register`.
+//! already has the column names and types registered via `model_onto::register`.
 
 use crate::http_stack::{Method, Request, Response, Router, StatusCode};
 use crate::{SharedSqlDb, sql_exec, SqlExec, SqlValue};

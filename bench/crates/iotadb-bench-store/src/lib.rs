@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use hashtrinity::Table;
+use wirefold::Table;
 use std::time::Instant;
 
 /// Insert N rows into a Table. Reports elapsed nanos.

@@ -122,9 +122,9 @@ pub struct TreeConfig {
 impl Default for TreeConfig {
     fn default() -> Self {
         Self {
-            root: PathBuf::from("/home/user/projects"),
+            root: PathBuf::from("."),
             memory_dir: Some(PathBuf::from(
-                "/home/user/.claude/projects/-home-user-projects/memory",
+                ".landscape/memory",
             )),
             max_file_bytes: 512 * 1024,
             max_depth: 3,

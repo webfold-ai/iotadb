@@ -14,7 +14,7 @@
 //!   backend ∈ { par (parallel two-level, the face), coord (keystore-free 1T), ours (Stored 1T), hb, hbid }
 
 use hashbrown::HashMap as HbMap;
-use hashtrinity::{CoordMap, FreqMap, Table};
+use wirefold::{CoordMap, FreqMap, Table};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::hint::black_box;
 use std::time::Instant;

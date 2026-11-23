@@ -1024,7 +1024,7 @@ pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>) -> io::Resul
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 // THE PG WIRE — PostgreSQL protocol v3, real bytes, unmodified psql/libpq clients connect. Native
 // Rust port of `Sang.lean`'s `Sanguine.Cli.Wire` namespace (`origin/sang-data`,
-// `proof/Runtime/Sang.lean`), verified live this session via a real `lake build sang`: `sang db
+// `proof/Runtime/Sang.lean`), verified live this session via a real `lake build sang`: `reference-cli db
 // pg <port>` genuinely speaks this to a real `psql`. Same file as RESP above on purpose — the
 // Lean reference puts both protocols in ONE `Wire` namespace ("one codec, two applicatives"; the
 // engine underneath is the SQL face, the wire adds none), and `bedrock::iotadb` follows that

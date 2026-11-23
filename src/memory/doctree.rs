@@ -2145,7 +2145,7 @@ The beta body.
     // ── real document ───────────────────────────────────────────────────────────────────────
 
     /// Builds a tree from the real 151-page Sony help-guide tree in
-    /// `/home/user/projects/.pageindex/docs/pi-7c48ef6a16c8437eb121cee98cf5abbf/pages.json`,
+    /// `.pageindex/docs/pi-7c48ef6a16c8437eb121cee98cf5abbf/pages.json`,
     /// joining the per-page markdown with the `<!-- page N -->` markers the input contract
     /// expects.
     ///
@@ -2159,7 +2159,7 @@ The beta body.
     #[ignore = "needs the read-only PageIndex PDF fixture (151 pages) from the local .pageindex store"]
     fn real_pdf_text_tree_builds_and_retrieves() {
         let fixture = std::path::Path::new(
-            "/home/user/projects/.pageindex/docs/pi-7c48ef6a16c8437eb121cee98cf5abbf/pages.json",
+            ".pageindex/docs/pi-7c48ef6a16c8437eb121cee98cf5abbf/pages.json",
         );
         assert!(
             fixture.exists(),
@@ -2200,7 +2200,7 @@ The beta body.
         assert!(trace.nodes_visited <= trace.nodes_total);
         // Cross-check the export against the reference tree that PageIndex wrote for it.
         let ref_path = std::path::Path::new(
-            "/home/user/projects/.pageindex/docs/pi-7c48ef6a16c8437eb121cee98cf5abbf/tree.json",
+            ".pageindex/docs/pi-7c48ef6a16c8437eb121cee98cf5abbf/tree.json",
         );
         if ref_path.exists() {
             let ref_json = std::fs::read_to_string(ref_path).expect("read tree.json");

@@ -25,3 +25,8 @@ Cargo.lock
 
 # kleis tests write their stores here; they were committed by mistake and rewritten by every test run
 /auth/kleis/.scratch/
+
+# Per-machine agent state and build-box scratch
+.harness/
+.boxrun/
+.box/

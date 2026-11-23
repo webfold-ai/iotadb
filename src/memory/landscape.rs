@@ -62,7 +62,7 @@ pub const DOC_NAMES: &[&str] = &["readme.md", "agents.md", "claude.md", "index.m
 
 /// Default markdown-note corpus: the Claude project memory that is currently
 /// the only knowledge of what exists.
-pub const DEFAULT_MEMORY_DIR: &str = "/home/user/.claude/projects/-home-user-projects/memory";
+pub const DEFAULT_MEMORY_DIR: &str = ".landscape/memory";
 
 #[derive(Clone, Debug)]
 pub struct LandscapeConfig {
@@ -82,7 +82,7 @@ pub struct LandscapeConfig {
 impl Default for LandscapeConfig {
     fn default() -> Self {
         Self {
-            root: PathBuf::from("/home/user/projects"),
+            root: PathBuf::from("."),
             memory_dir: Some(PathBuf::from(DEFAULT_MEMORY_DIR)),
             max_file_bytes: 512 * 1024,
             max_depth: 3,

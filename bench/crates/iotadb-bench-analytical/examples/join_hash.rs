@@ -18,7 +18,7 @@
 //! Regen probe (the miss filter) and the parallel two-level join.
 
 use hashbrown::HashMap as HbMap;
-use hashtrinity::FreqMap;
+use wirefold::FreqMap;
 use std::hint::black_box;
 use std::time::Instant;
 

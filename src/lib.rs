@@ -1,12 +1,12 @@
-//! bedrock::iotadb — the runtime engine under sangorm: the 18-lifted data plane as **five faces
-//! of one hashtrinity `Table`**, all `.seed`. This is the ENGINE; sangorm is the ORM API on top.
-//! (2026-07-10: merged in from the standalone `iotadb` crate, per Lucas's directive to consolidate
-//! webtrainer/lorelake/iotadb/iroh/sangorm into `bedrock` as one dependency.)
+//! iotadb: the runtime engine, the 18-lifted data plane as **five faces of one `wirefold::Table`**,
+//! all `.seed`. This is the ENGINE; the typed ORM API (`Model`, `Db`) lives in this same crate.
+//! (Earlier standalone crates for the ORM, the lake and the engine were merged here as one
+//! dependency.)
 //!
 //! ## The collapse (sanguine-datastores `INDEX.md`, MEASURED)
 //!
 //! The 18 subsumed stores are not 18 engines — they are **5 primitives = `x = B/U` at 5 applicatives
-//! over the one `Term`**. `sang adapt web` reads the 17 store/scan/search systems as ONE kind
+//! over the one `Term`**. `iota adapt web` reads the 17 store/scan/search systems as ONE kind
 //! (~1.07 b/sym) and spicedb as the one off-axis 2nd kind. So the whole data plane is `x = B/U` +
 //! `fromTerm` + the syscall cut — five faces, one `Table`, one `.seed`, no engine zoo:
 //!
@@ -26,8 +26,8 @@
 
 use wirefold::codec;
 use wirefold::Table;
-// Re-exported: kleis's `use sangorm::{Coord, Db, Model}` (sangorm = this crate, package-renamed
-// in kleis's Cargo.toml) needs `Coord` reachable at the crate root, not just used internally.
+// Re-exported: kleis's `use iotadb::{Coord, Db, Model}` (kleis depends on this crate by path)
+// needs `Coord` reachable at the crate root, not just used internally.
 pub use wirefold::Coord;
 use std::process::Command;
 use std::sync::Arc;
@@ -132,7 +132,7 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
 pub mod durable_fs;
 pub mod trace_sink;
 pub mod ontology;
-// Flattened to the crate root: this crate's own pre-existing catalogue/sangorm_onto code
+// Flattened to the crate root: this crate's own pre-existing catalogue/model_onto code
 // (below) references FieldType/ObjectType/foundry/etc bare (crate::X), not crate::ontology::X.
 pub use ontology::*;
 pub mod experiment;
@@ -954,7 +954,7 @@ enum KdNode {
 }
 
 /// A k-d tree ANN index: exact nearest/k-nearest-neighbor search, sub-linear for repeated queries
-/// against the same fixed point set, provably exact because every prune is safe. `sangorm::Db`'s
+/// against the same fixed point set, provably exact because every prune is safe. `iotadb::Db`'s
 /// vector face now defaults to [`lsh::LshIndex`] instead (this tree's own pruning advantage
 /// collapses well before real embedding dimensions, e.g. `mem`'s 768-dim BGE/E5-base — see
 /// `lsh`'s module doc) — kept as the exact alternative for low-dimensional point sets where an
@@ -1106,16 +1106,16 @@ pub fn reachable(edges: &[(u64, u64)], subject: u64, object: u64) -> bool {
     subject == object
 }
 
-// ── seed : `.seed` persistence — the one on-disk format (sang clone/unclone, lossless) ────────────
+// ── seed : `.seed` persistence — the one on-disk format (iota clone/unclone, lossless) ────────────
 
 /// Seal a table directory into one lossless `.seed` — the native directory walk plus
 /// [`seal_bytes`] for the format itself.
 ///
-/// This used to be two functions. The `&str` pair here shelled out to `sang clone`/`sang unclone`
-/// for exactly what the sangorm half of this same module already did in-process, and its own doc
-/// comment said so ("the same artifact sangorm's `seal` ... uses"). Once sangorm was absorbed the
+/// This used to be two functions. The `&str` pair here shelled out to `iota clone`/`iota unclone`
+/// for exactly what the iotadb half of this same module already did in-process, and its own doc
+/// comment said so ("the same artifact iotadb's `seal` ... uses"). Once iotadb was absorbed the
 /// duplication was inside one file, and the subprocess version was strictly worse: it needed
-/// `sang` on `PATH`, it returned an `ExitStatus` every caller had to check by hand, and every
+/// `iota` on `PATH`, it returned an `ExitStatus` every caller had to check by hand, and every
 /// caller held a `Path` it flattened with `.to_string_lossy()` so the subprocess could parse it
 /// back into a path. One pair, native, `Path` in and `io::Result` out.
 pub fn seal(dir: &Path, seed: &Path) -> io::Result<()> {
@@ -1282,7 +1282,7 @@ mod versioned_tests {
 // ── serve · cluster : the wires + clustering mount on bedrock (service/cluster/daemon) ────────────
 //
 // (2026-07-10: this module WAS the standalone `iotadb` crate, depending on `bedrock` for its wire.
-// Consolidated in-crate per Lucas's directive -- "iotadb keeps the faces, bedrock keeps the wire"
+// Consolidated in-crate by owner decision -- "iotadb keeps the faces, bedrock keeps the wire"
 // is now literally one crate, not a path dependency between two.)
 
 /// The real wire: `crate::http_stack::Router` over the column/fold, posting, vector and stream faces (merged in from
@@ -1291,12 +1291,12 @@ pub mod http;
 /// The dual-mode client (`IotadbClient` trait + `EmbeddedIotadb`) — lifted from
 /// syndesi's `src/iotadb.rs` (2026-08-05) so every fold consumer shares one
 /// client: check/write/delete rel tuples (Zanzibar-compatible), KV, session
-/// ledger appends, group ACL helpers. The `sang` binary is the embedded mode;
+/// ledger appends, group ACL helpers. The `iota` binary is the embedded mode;
 /// the trait is the seam for remote/pg-wire modes.
 pub mod client;
 
 // ── SQL — the query LIFTED, folded, no CFG (`Iotadb.lean`'s SQL section, rung 2, ported not
-// re-derived — verified live this session via a real `lake build sang`: `sang db pg`/`sang db
+// re-derived — verified live this session via a real `lake build sang`: `reference-cli db pg`/`reference-cli db
 // serve` really speak Postgres/RESP wire). This is rung 3, native, not a subprocess shim to the
 // Lean binary (`client::EmbeddedIotadb` shells out for the rel/graph face today; SQL does not).
 // Rides the SAME `fold_group` the `column` face already proves (51-517x vs DuckDB) — a lexer +
@@ -1441,7 +1441,7 @@ impl SqlOp {
 
 /// Mirrors `Iotadb`'s `Where` (line 249-252).
 ///
-/// `PartialEq`/`Eq` come from sangorm's port of the same Lean type, which was a byte-identical
+/// `PartialEq`/`Eq` come from iotadb's port of the same Lean type, which was a byte-identical
 /// second definition of this struct. One type survived the merge; both test suites did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlWhere {
@@ -3031,8 +3031,8 @@ mod column_fold_tests {
 // bedrock::lorelake — DVC/Oxen-style dataset & model versioning, backed by `crate::iotadb` (the
 // row/KV face of `wirefold::Table`) and `hashtrinity-crypto`'s real BLAKE3 for
 // content-addressed, deduplicated chunk storage. (2026-07-10: merged in from the standalone
-// `lorelake` crate, per Lucas's directive to consolidate webtrainer/lorelake/iotadb/iroh/sangorm
-// into `bedrock` as one dependency.)
+// `lorelake` crate, consolidated with the other standalone crates
+// into one dependency.)
 //
 // Every mechanism here is grounded in an existing proof rather than invented:
 //
@@ -3054,7 +3054,7 @@ mod column_fold_tests {
 //
 // Persistence today is whatever `crate::iotadb`'s own `Store` gives — an in-memory `Table`,
 // durable via `crate::seal`/`open_seed`'s whole-directory `.seed` snapshot (shelling to
-// `sang clone`/`unclone`). This module adds no NEW disk format; it adds the content-addressed
+// `iota clone`/`unclone`). This module adds no NEW disk format; it adds the content-addressed
 // chunking + version/diff layer iotadb doesn't have, on top of the persistence iotadb already
 // does.
 
@@ -8121,12 +8121,10 @@ mod lorelake_persist_tests {
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
 // The typed ORM face: `Model` trait + `Db<M>` async store over `wirefold::Table`.
 //
-// Migrated from the standalone `sangorm` crate on 2026-08-18 per Lucas's directive that
-// `sangorm`, `iotadb`, and `lorelake` are the same data plane over `wirefold::Table` (one
-// idea, one place). The canonical home is `bedrock::iotadb` — no `bedrock::iotadb::orm`
-// submodule, no standalone `sangorm` crate, no third name. The content below was the
-// standalone crate's `lib.rs` after the duplicate SQL types (which lived alongside this
-// module's already-canonical `SqlTable`/`SqlValue`/`sql_run`/`sql_exec` face) were stripped.
+// The typed ORM face lives in this crate: one data plane over `wirefold::Table`, one place. There
+// is no separate ORM crate and no third name. The content below was the standalone crate's
+// `lib.rs` after the duplicate SQL types (which lived alongside this module's already-canonical
+// `SqlTable`/`SqlValue`/`sql_run`/`sql_exec` face) were stripped.
 //
 // The five faces this crate exposes:
 //   * **STORE / point lookup** — `Db::get` (B: `Table::get`).
@@ -8138,7 +8136,7 @@ mod lorelake_persist_tests {
 // faces the analytical `sql_run`/`sql_exec` pair exposes, so the typed ORM and the untyped SQL
 // face agree on the same primitive.
 
-// Imports for the typed ORM section (sourced from the migrated standalone `sangorm`
+// Imports for the typed ORM section (sourced from the migrated standalone `iotadb`
 // crate; mod.rs already re-exports `wirefold::Table as Store` and
 // `pub use wirefold::Coord` at the top, so the ORM uses the absolute paths to
 // avoid colliding with those re-exports).
@@ -8244,7 +8242,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
     }
 }
 
-// sangorm — a Toasty-shaped async ORM over iotadb, on the hashtrinity `Table`.
+// iotadb — a Toasty-shaped async ORM over iotadb, on the hashtrinity `Table`.
 ///
 /// ## The collapse: an ORM is the three faces of one `Table`
 ///
@@ -8270,7 +8268,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// `proof/Substrate/Algebra/Neural/{CosineRecall,LSHRecall}.lean` on `origin/main` (`a314479`,
 /// 2026-08-07 — `lucas/work-sanguine` fast-forwarded into `main`, checked directly).
 /// Likewise `trinity_ab`, the A/B harness the timings below come from: it was
-/// `sangorm/examples/trinity_ab.rs`   CITATION-EXEMPT: deleted by `d84bda3`, 25 crates → 12
+/// `iotadb/examples/trinity_ab.rs`   CITATION-EXEMPT: deleted by `d84bda3`, 25 crates → 12
 /// — so the numbers stand as a record and are not re-runnable from this tree.
 ///
 /// The primary key is its own coordinate (`Coord`), so `get` is a single probe — the "next face"
@@ -8280,7 +8278,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// **Posting/vector are native-target only** (`#[cfg(not(target_arch = "wasm32"))]`): they reuse
 /// `iotadb`'s real `PostingIndex`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
 /// second time in this crate, and `iotadb` pulls in `bedrock`/`tokio`/`std::process::Command` (its HTTP
-/// face and `sang`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
+/// face and `iota`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
 /// see `Cargo.toml`'s `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` comment. `Db<M>`
 /// has no wasm-bindgen surface of its own to begin with (same reasoning [`seal`]/[`open_seed`]
 /// already state for staying native-only), so this doesn't remove anything the browser build used.
@@ -8288,16 +8286,16 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// the next [`Db::create`]/[`Db::delete`] on that model invalidates it — repeated queries against an
 /// unchanged table reuse the built structure instead of rescanning every row.
 ///
-/// ## Persistence rides the `sang` `.seed` pipeline — natively, no shell-out
+/// ## Persistence rides the `iota` `.seed` pipeline — natively, no shell-out
 ///
-/// On disk the tables are one lossless `.seed`, the same raw archive format `sang clone`/`sang
+/// On disk the tables are one lossless `.seed`, the same raw archive format `iota clone`/`iota
 /// unclone` (`proof/Runtime/SangClone.lean`'s `cloneEntry`/`uncloneEntry`, tag=0 path) produce and
 /// consume: `[tag=0][varint file_count][per file: varint relpath_len, relpath_utf8, varint size]`
 /// (the manifest) followed by every file's raw bytes concatenated in manifest order. [`seal`]/
-/// [`open_seed`] write/read that exact byte layout directly — no `sang` binary on `PATH`, no Lean
-/// at runtime. (`sang clone`'s `--compress`/`--ctx`/`--encrypt` flags produce other tag values via
-/// RE-PAIR+rANS/context-mixing/OTP; sangorm never calls those, so only the raw tag=0 path is
-/// reimplemented here — the `.seed` files this crate produces are readable by `sang unclone`
+/// [`open_seed`] write/read that exact byte layout directly — no `iota` binary on `PATH`, no Lean
+/// at runtime. (`iota clone`'s `--compress`/`--ctx`/`--encrypt` flags produce other tag values via
+/// RE-PAIR+rANS/context-mixing/OTP; iotadb never calls those, so only the raw tag=0 path is
+/// reimplemented here — the `.seed` files this crate produces are readable by `iota unclone`
 /// unmodified, and vice versa, since the byte format is identical either way.)
 ///
 /// ## Async
@@ -8308,8 +8306,8 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///
 /// ## Roadmap — more faces on the SAME `Db`, ported natively, never shelled out to
 ///
-/// **iotadb is a Rust client: all logic lives in Rust here, no `sang` subprocess.** An earlier
-/// version of this section (and this crate) called `sang db sql`/`sang db rel` as a subprocess —
+/// **iotadb is a Rust client: all logic lives in Rust here, no `iota` subprocess.** An earlier
+/// version of this section (and this crate) called `reference-cli db sql`/`reference-cli db rel` as a subprocess —
 /// corrected: `iotadb`'s query/rel logic (`Iotadb`'s `sqlLex`/`planOfTokens`/
 /// `runQuery`, `relAddSubject`/`relRemoveSubject`/`reach`) is proven once in Lean and PORTED
 /// here logic-for-logic, the same move [`seal`]/[`open_seed`] already made for the `.seed` byte
@@ -8317,9 +8315,9 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///
 /// - **rel / Zanzibar** — **landed**: [`RelGraph`] (`relate`/`unrelate`/`check`), a faithful port
 ///   of `Iotadb:relAddSubject`/`relRemoveSubject`/`reach` (the transitive-closure worklist,
-///   ported node-for-node, not approximated). Cross-validated against the real `sang` binary as
-///   a test oracle (`rel_graph_matches_the_real_sang_binary_oracle`, `#[ignore]`d, needs
-///   `SANG_BIN`): the same grant/check/revoke sequence run through both, asserted identical at
+///   ported node-for-node, not approximated). Cross-validated against the real `iota` binary as
+///   a test oracle (`rel_graph_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs
+///   `IOTA_BIN`): the same grant/check/revoke sequence run through both, asserted identical at
 ///   every step — the strongest available proof the port is faithful, not just self-consistent.
 /// - **SQL** — **landed**: [`sql_lex`]/[`sql_plan`] (SQL text → tokens → a `SqlQuery` plan; "no
 ///   grammar, the lexer is the lift" — THE FIRST MOVE, not a hand-rolled recursive-descent
@@ -8332,9 +8330,9 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///   [KipData/KiteSQL](https://github.com/KipData/KiteSQL)'s own `User::id()`-style column
 ///   handles, is a real follow-on, not required for execution to work). [`Db::sql`] runs a
 ///   `SELECT` end to end (`WHERE` filter → `GROUP BY` fold → sort → `LIMIT`), cross-validated
-///   against the real `sang` binary as a test oracle
-///   (`sql_execution_matches_the_real_sang_binary_oracle`, `#[ignore]`d, needs `SANG_BIN`): the
-///   same grouped-sum query run through both `sang db sql --tsv` and `Db::sql`, asserted
+///   against the real `iota` binary as a test oracle
+///   (`sql_execution_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs `IOTA_BIN`): the
+///   same grouped-sum query run through both `reference-cli db sql --tsv` and `Db::sql`, asserted
 ///   identical. One deliberate, stated divergence from the on-disk engine: `str`-column
 ///   ordering (`<`/`>`/`<=`/`>=` and the no-`LIMIT` group sort) uses real lexicographic order
 ///   here, not the on-disk dictionary-insertion-index quirk `Iotadb`'s `Op.test`/
@@ -8356,7 +8354,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///   [KipData/kitesql-web](https://kipdata.github.io/kitesql-web/) remains the reference shape
 ///   this now matches.
 ///
-///   **Browser persistence — landed, and it's NOT sangorm reaching into OPFS/IndexedDB itself.**
+///   **Browser persistence — landed, and it's NOT iotadb reaching into OPFS/IndexedDB itself.**
 ///   [`RelGraph::to_text`]/[`RelGraph::from_text`] and [`WasmTable::to_csv`] round-trip both
 ///   structures through plain text — no new binary format (`WasmTable`'s is literally the same
 ///   CSV `from_csv` already reads), so ANY browser storage the embedding app already uses (OPFS,
@@ -8366,7 +8364,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///   (`navigator.storage.getDirectory()` → `createWritable()`/`write()`/`close()`), then reading
 ///   them back fresh (`getFile()`/`.text()`) into brand-new instances and re-running the same
 ///   `SELECT`/transitive `check` — identical results before and after the real write+read round
-///   trip. `seal`/`open_seed` (the OTHER persistence path — sangorm's typed `Db` dumped to a
+///   trip. `seal`/`open_seed` (the OTHER persistence path — iotadb's typed `Db` dumped to a
 ///   directory of per-table `.seed` files, then archived) is now the SAME shape: the archive
 ///   FORMAT was split out as [`seal_bytes`]/[`open_seed_bytes`] — pure `(relpath, contents) ↔
 ///   bytes` functions, zero `std::fs`, verified byte-identical to `seal`'s own disk output
@@ -8384,7 +8382,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 
 // `pub use`, not a private import: `Model::Key` is bounded by `Coord` (below), a public trait
 // requirement — any downstream crate implementing `Model` (e.g. sauthy's `kleis_store`, another repo) must be
-// able to name the trait too, so it needs to resolve through `sangorm::Coord`, not just internally.
+// able to name the trait too, so it needs to resolve through `iotadb::Coord`, not just internally.
 
 /// A stored record. The key is its own coordinate (an O(1) `Table` address); (de)serialization is
 /// hashtrinity's own columnar codec — the type `#[derive(Collapse)]`s, giving a batch a zero-copy
@@ -8691,7 +8689,7 @@ fn collect_files(root: &Path) -> io::Result<Vec<PathBuf>> {
 
 /// The archive FORMAT — `[0][varint file_count][per file: varint relpath_len, relpath_utf8,
 /// varint size]` then every file's bytes concatenated in that same order. Pure: no filesystem,
-/// only `(relpath, contents)` pairs in memory in, one blob out. Byte-identical to what `sang
+/// only `(relpath, contents)` pairs in memory in, one blob out. Byte-identical to what `iota
 /// clone <dir> -o <seed>` (no `--compress`/`--ctx`/`--encrypt`) produces. [`seal`] is this plus
 /// the native directory walk; a WASM/browser caller with its own bytes (read from OPFS,
 /// `<input type=file>`, a `fetch`, wherever) can call this directly and never touch
@@ -8716,14 +8714,14 @@ pub fn seal_bytes(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// The inverse of [`seal_bytes`] — parses an archive blob back to `(relpath, contents)` pairs.
-/// Pure: no filesystem. Only the raw tag=0 layout is understood (sangorm never writes the other
-/// tags); a `.seed` produced by `sang clone --compress`/`--ctx`/`--encrypt` is rejected rather
+/// Pure: no filesystem. Only the raw tag=0 layout is understood (iotadb never writes the other
+/// tags); a `.seed` produced by `iota clone --compress`/`--ctx`/`--encrypt` is rejected rather
 /// than silently misread.
 pub fn open_seed_bytes(buf: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
     let tag = *buf.first().ok_or_else(|| io::Error::other("empty seed"))?;
     if tag != 0 {
         return Err(io::Error::other(format!(
-            "unsupported .seed tag {tag} — sangorm only produces/reads the raw (tag=0) archive"
+            "unsupported .seed tag {tag} — iotadb only produces/reads the raw (tag=0) archive"
         )));
     }
     let (n, mut p) = get_varint(buf, 1);
@@ -8774,7 +8772,7 @@ pub fn orm_open_seed(seed: &Path, dir: &Path) -> io::Result<()> {
 // ═══════════════════════════════════════════════════════════════════
 // rel/Zanzibar graph — a native port, not a shell-out. iotadb is a Rust client: every face
 // runs here, ported logic-for-logic from the proven Lean source (`Iotadb`), never
-// invoked through a `sang` subprocess. This is why the port cites exact line numbers below —
+// invoked through a `iota` subprocess. This is why the port cites exact line numbers below —
 // each one is a faithfulness claim, checked against the Lean source directly, not a paraphrase.
 // ═══════════════════════════════════════════════════════════════════
 
@@ -9233,7 +9231,7 @@ impl WasmTable {
     /// [`Db::sql`] uses, over dynamic rows instead of a typed `Model` (so, unlike `Db::sql`, the
     /// query's `FROM <name>` isn't checked against anything — a `WasmTable` has no fixed name of
     /// its own, only the one set of rows it was constructed with). Returns TSV text (header row,
-    /// then data rows) — the same shape `sang db sql --tsv` returns, trivially parseable in JS
+    /// then data rows) — the same shape `reference-cli db sql --tsv` returns, trivially parseable in JS
     /// (`text.split('\n').map(r => r.split('\t'))`).
     pub fn sql(&self, query: &str) -> Result<String, JsValue> {
         let toks = sql_lex(query);
@@ -9253,7 +9251,7 @@ impl WasmTable {
 }
 
 #[cfg(test)]
-mod sangorm_tests {
+mod iotadb_tests {
     use super::*;
 
     use wirefold::Collapse;
@@ -9362,7 +9360,7 @@ mod sangorm_tests {
 
     #[test]
     fn dump_and_load_round_trip_the_rows() {
-        // The (de)serialization round-trip that the `.seed` seal preserves — no sang binary needed.
+        // The (de)serialization round-trip that the `.seed` seal preserves — no iota binary needed.
         let db = seed_users();
         let tmp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-dumpload");
         let _ = std::fs::remove_dir_all(&tmp);
@@ -9561,17 +9559,17 @@ mod sangorm_tests {
         assert_eq!(g.to_text(), "acl\u{1}doc:1#view\tuser:alice user:bob\nother-ns\u{1}doc:9#edit\tuser:carol");
     }
 
-    /// Cross-validated against the REAL `sang` binary as a test oracle, not mocked: the same
-    /// grant/check/revoke sequence run through both the native `RelGraph` here and `sang db rel
+    /// Cross-validated against the REAL `iota` binary as a test oracle, not mocked: the same
+    /// grant/check/revoke sequence run through both the native `RelGraph` here and `reference-cli db rel
     /// {write,check,delete}` on a real, fresh iotadb directory, asserting IDENTICAL results at
     /// every step — the strongest available proof this port is faithful to `Iotadb`'s
     /// `relAddSubject`/`relRemoveSubject`/`reach`, not just internally self-consistent. Ignored
-    /// by default (needs a built `sang`); run with `SANG_BIN=/path/to/sang cargo test --
+    /// by default (needs a built `iota`); run with `IOTA_BIN=/path/to/iota cargo test --
     /// --ignored`.
     #[test]
     #[ignore]
-    fn rel_graph_matches_the_real_sang_binary_oracle() {
-        let Ok(sang_bin) = std::env::var("SANG_BIN") else { return };
+    fn rel_graph_matches_the_real_iota_binary_oracle() {
+        let Ok(sang_bin) = std::env::var("IOTA_BIN") else { return };
         let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-relmatch");
         let db_dir = base.join("db");
         let _ = std::fs::remove_dir_all(&base);
@@ -9795,18 +9793,18 @@ mod sangorm_tests {
         assert_eq!(rows, vec![vec!["2".to_string()]]);
     }
 
-    /// Cross-validated against the REAL `sang` binary as a test oracle, the same discipline
-    /// `rel_graph_matches_the_real_sang_binary_oracle` already established for rel: the SAME rows
-    /// loaded into both a real iotadb table (via `sang db create` from a CSV) and this crate's own
-    /// `Db`, the SAME `SELECT` run through both `sang db sql --tsv` and `Db::sql`, asserting the
+    /// Cross-validated against the REAL `iota` binary as a test oracle, the same discipline
+    /// `rel_graph_matches_the_real_iota_binary_oracle` already established for rel: the SAME rows
+    /// loaded into both a real iotadb table (via `reference-cli db create` from a CSV) and this crate's own
+    /// `Db`, the SAME `SELECT` run through both `reference-cli db sql --tsv` and `Db::sql`, asserting the
     /// grouped results agree (order-independent — this crate's own natural-order sort is a stated,
     /// deliberate divergence from the on-disk dictionary-index sort, not something to cross-check
     /// byte-for-byte; see `where_test`'s doc). Ignored by default; run with
-    /// `SANG_BIN=/path/to/sang cargo test -- --ignored`.
+    /// `IOTA_BIN=/path/to/iota cargo test -- --ignored`.
     #[test]
     #[ignore]
-    fn sql_execution_matches_the_real_sang_binary_oracle() {
-        let Ok(sang_bin) = std::env::var("SANG_BIN") else { return };
+    fn sql_execution_matches_the_real_iota_binary_oracle() {
+        let Ok(sang_bin) = std::env::var("IOTA_BIN") else { return };
         let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-sqlmatch");
         let db_dir = base.join("db");
         let _ = std::fs::remove_dir_all(&base);
@@ -9860,7 +9858,7 @@ mod sangorm_tests {
         let (_, mut native_rows) = now(db.sql::<Sale>("SELECT city, SUM(amount) FROM sales GROUP BY city")).unwrap();
         native_rows.sort();
 
-        assert_eq!(native_rows, oracle_rows, "native execution must agree with the real sang binary");
+        assert_eq!(native_rows, oracle_rows, "native execution must agree with the real iota binary");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -10077,8 +10075,8 @@ mod sangorm_tests {
     }
 }
 
-pub mod sangorm_onto {
-//! sangorm_onto — schema registry for sangorm models.
+pub mod model_onto {
+//! model_onto — schema registry for iotadb models.
 //!
 //! One registration call per model type at init. dbx::TABLES is replaced
 //! by `tables()`. Column metadata comes from the registry, not a const.
@@ -10155,7 +10153,7 @@ pub fn columns(name: &str) -> Option<Vec<String>> {
 
 }
 
-/// catalogue — the registry of ONTOLOGIES, one level up from [`sangorm_onto`]'s registry of tables.
+/// catalogue — the registry of ONTOLOGIES, one level up from [`model_onto`]'s registry of tables.
 ///
 /// # Why this exists
 ///
@@ -10164,7 +10162,7 @@ pub fn columns(name: &str) -> Option<Vec<String>> {
 ///
 /// - **as data** — `MEDICAL_ONTOLOGY.json` and friends, parsed through `lift_ontology`
 /// - **as code** — `civic_ontology()`, `board_ontology()`, functions that BUILD an `Ontology`
-/// - **by reflection** — [`sangorm_onto::tables`] walked into `ObjectType`s
+/// - **by reflection** — [`model_onto::tables`] walked into `ObjectType`s
 ///
 /// Finding them meant knowing each one's name, its shape, and (measured) its re-export status:
 /// three of the four code-shaped catalogues were reachable as `ontology::x_ontology()` while
@@ -10178,7 +10176,7 @@ pub fn columns(name: &str) -> Option<Vec<String>> {
 /// ```ignore
 /// catalogue::register("medical", || lift_json(MEDICAL_JSON));   // data
 /// catalogue::register("board",   board_ontology);               // code
-/// catalogue::register("sangorm", reflected_ontology);           // reflection
+/// catalogue::register("iotadb", reflected_ontology);           // reflection
 /// ```
 ///
 /// Then [`all`] IS the global ontology and [`get`] is one catalogue by id.
@@ -10209,7 +10207,7 @@ pub mod catalogue {
         pub build: fn() -> Ontology,
     }
 
-    // Mirrors `sangorm_onto::REGISTRY` exactly: a Vec because registration is an ordered list of
+    // Mirrors `model_onto::REGISTRY` exactly: a Vec because registration is an ordered list of
     // declarations, not a keyed lookup — the four faces do not cover "append in declaration
     // order", and `get` is a scan over single-digit N.
     static REGISTRY: std::sync::Mutex<Vec<Catalogue>> = std::sync::Mutex::new(Vec::new());
@@ -10280,12 +10278,12 @@ pub mod catalogue {
             .unwrap_or_else(|| empty(id, id, "unparseable catalogue"))
     }
 
-    /// The reflection-shaped catalogue: whatever `sangorm` registered in **this** process.
+    /// The reflection-shaped catalogue: whatever `iotadb` registered in **this** process.
     fn reflected_catalogue() -> Ontology {
         let mut o = empty(
-            "sangorm",
+            "iotadb",
             "Reflected",
-            "Every model registered with sangorm in this process.",
+            "Every model registered with iotadb in this process.",
         );
         o.object_types = crate::ontology::reflect_object_types();
         o
@@ -10360,7 +10358,7 @@ pub mod catalogue {
 
             // reflection-shaped — deployment-dependent, which is why a catalogue is a builder
             // and not a value.
-            insert("sangorm", reflected_catalogue);
+            insert("iotadb", reflected_catalogue);
         });
     }
 
@@ -10451,7 +10449,7 @@ pub mod catalogue {
                 "agent_sessions",
                 "geopolity",
                 "trust_safety",
-                "sangorm",
+                "iotadb",
             ] {
                 assert!(ids.contains(&want), "{want} missing from {ids:?}");
             }

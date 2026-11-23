@@ -7,25 +7,23 @@ that versions, indexes, transfers and reads them.
 This repository is the **single home** of the engine, its wire surfaces, the journal,
 the credential plane and the episodic-memory crate. Each file exists once.
 
-- Crate: `iotadb` 0.1.0 · SPDX `Apache-2.0` · private repository.
+- Crate: `iotadb` 0.1.0 · SPDX `Apache-2.0`.
 - Workspace members: `.` (engine), `iotadb-log`, `iotadb-server`, `auth/kleis`,
   `memoryfold`, `bm25` (crate `iotadb-bm25`).
-- The engine crate's own header calls it `bedrock::iotadb`: "the runtime engine under
-  sangorm … the 18-lifted data plane as **five faces of one `Table`**, all `.seed`"
-  (`src/lib.rs:1-9`).
+- The engine crate header (`src/lib.rs`) describes the model: the 18-lifted data plane as
+  **five faces of one `wirefold::Table`**, all `.seed`. The engine also carries a
+  *stream/event-log* face (`src/event_log.rs`, `src/gossip.rs`). This README documents what
+  the code actually does.
 
-> **Doc drift to know about.** The crate header still says "hashtrinity `Table`"; the
-> code now imports `wirefold::Table` (`src/lib.rs:28`, `use wirefold::Table;`). The
-> header also says "five faces of one `Table`, all `.seed`" while the engine carries a
-> *stream/event-log* face as well (`src/event_log.rs`, `src/gossip.rs`). This README
-> documents what the code actually does.
+> `bench/` is a separate Cargo workspace (it is not a member of the root workspace); see
+> `bench/README.md`.
 
 ---
 
 ## 1 · The collapse: five faces, not eighteen engines
 
 The engine's own header (`src/lib.rs:11-25`) states the model and quotes the measured
-comparison it is based on ("`sang adapt web` reads the 17 store/scan/search systems as
+comparison it is based on ("`iota adapt web` reads the 17 store/scan/search systems as
 ONE kind (~1.07 b/sym) and spicedb as the one off-axis 2nd kind"):
 
 | face | applicative | the `/` | systems subsumed | status quoted in the header |

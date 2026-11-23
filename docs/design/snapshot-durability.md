@@ -1,7 +1,6 @@
-# G16 — iotadb snapshot durability
+# iotadb snapshot durability
 
-Branch `yokoszn/g16-snapshot-durability`, from `origin/main` @ `519738f`. Every build and test ran on
-the build box via `box-run`; nothing was compiled locally.
+Every build and test ran on a dedicated build box; nothing was compiled on the author laptop.
 
 ## What was wrong (and how it was shown, before any fix)
 
@@ -155,7 +154,7 @@ benchmarked.
 * A chunk that already exists with the right length is skipped. If an older build wrote it without
   `fsync`, it is not re-synced.
 * `syndesi harness verify` was not run: its steps (V1–V3) are plain local `cargo` commands, and cargo
-  is not allowed locally here. The equivalent was run through `box-run` (see counts above).
+  is not allowed locally here. The equivalent was run on the build box (see counts above).
 
 ## Same class, not touched (out of scope)
 

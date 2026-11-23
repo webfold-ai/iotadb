@@ -1,13 +1,11 @@
 # Retrieval lane report — lexical, dense (MRL), hybrid (RRF), ontology
 
-> Status: **MEASURED** on the 8-core / 72 GB box (`user@192.0.2.63`, cargo 1.97.0),
+> Status: **MEASURED** on the 8-core / 72 GB box (`the build box`, cargo 1.97.0),
 > 2026-11-17. Corpus: `lane_bench_v1`, 5,000 documents, 200 queries, 768 dimensions.
-> Raw output: [`bench-results/lanes_bench.json`](bench-results/lanes_bench.json).
-> Reproduce: `sh .boxrun/lanes.sh` on the box (the script builds and runs the example;
-> the build is cached in the box's target dir).
+> Raw output: [`data/lanes_bench.json`](data/lanes_bench.json).
+> Reproduce: build and run the lane example in release mode (`cargo run --release --example lanes_bench`).
 >
-> Operately: `search-roadmap-the-gap-is-EYhMyDSafe27CGo7PlTmGg` (Webfold space) —
-> step P4 of `docs/SEARCH-ROADMAP.md`.
+> Step P4 of `docs/SEARCH-ROADMAP.md`.
 
 ## What this measures, and why the corpus looks the way it does
 
@@ -102,5 +100,4 @@ reach 1.0000 unless it really was interleaving the two.
 
 * `examples/lanes_bench.rs` — the bench (one file, no new dependencies; the crate's own
   JSON discipline is respected — no `serde_json`).
-* `bench-results/lanes_bench.json` — the raw output of the recorded run.
-* `.boxrun/lanes.sh` — the box script.
+* `data/lanes_bench.json` — the raw output of the recorded run.

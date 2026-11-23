@@ -1,4 +1,4 @@
-//! The civic/open-data ontology, ported from `sanguinehost/ontology` (Place, Org, Person,
+//! The civic/open-data ontology, ported from the earlier ontology crate (Place, Org, Person,
 //! Document, Observation, Dataset — the 6 of that repo's 12 documented entity types that
 //! actually have a JSON-Schema definition; the other 6 — Event, Index, Hazard, LandUse,
 //! Asset, Scheme — are named in `ONTOLOGY.md` but were never implemented there, so there

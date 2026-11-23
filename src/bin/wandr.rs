@@ -14,9 +14,9 @@
 //!
 //! Build / run:
 //!     cargo build -p memoryfold --bin wandr
-//!     wandr --wandr-repo /home/user-admin/agent-bench-repos/wandr \
+//!     wandr --wandr-repo ./agent-bench-repos/wandr \
 //!           --task abm_provider_commercial_provenance \
-//!           --runs-dir /home/user-admin/wandr-runs/ \
+//!           --runs-dir ./wandr-runs/ \
 //!           --binary wandr-abm --limit 1
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
@@ -42,10 +42,10 @@ struct Metrics {
 
 fn main() {
     let wandr_repo = arg_value("--wandr-repo").unwrap_or_else(|| {
-        "/home/user-admin/agent-bench-repos/wandr".to_string()
+        "./agent-bench-repos/wandr".to_string()
     });
     let task = arg_value("--task").unwrap_or_else(|| "abm_provider_commercial_provenance".to_string());
-    let runs_dir = arg_value("--runs-dir").unwrap_or_else(|| "/home/user-admin/wandr-runs".to_string());
+    let runs_dir = arg_value("--runs-dir").unwrap_or_else(|| "./wandr-runs".to_string());
     let binary = arg_value("--binary").unwrap_or_else(|| "wandr-adapter".to_string());
     let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
@@ -56,7 +56,7 @@ fn main() {
     let mut cmd = Command::new("uv");
     cmd.args([
         "run",
-        "--project", "/home/user-admin/agent-bench-repos/search_evals",
+        "--project", "./agent-bench-repos/search_evals",
         "python", "-m", "search_evals", "run",
         "--system", "wandr",
         "--suite", "wandr",
@@ -123,7 +123,7 @@ fn parse_wandr_output(stdout: &str, stderr: &str, m: &mut Metrics) {
     // Fallback to scanning result files if stdout doesn't have JSON
     let metric_files = ["wandr_metrics.json", "result.json"];
     for f in metric_files {
-        if let Ok(s) = std::fs::read_to_string(format!("/home/user-admin/wandr-runs/{f}")) {
+        if let Ok(s) = std::fs::read_to_string(format!("./wandr-runs/{f}")) {
             if let Ok(v) = parse_json::<Value>(&s) {
                 accumulate(m, &v);
                 m.runs += 1;

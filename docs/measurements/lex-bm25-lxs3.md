@@ -1,6 +1,6 @@
 # G2b-1 measurement report — `iotadb::lex_bm25` (LXS3 / BM25)
 
-> Status: **MEASURED** on the 8-core / 71 GB box at `user@192.0.2.63`
+> Status: **MEASURED** on the 8-core / 71 GB box at `the build box`
 > (cold in-process invocations of both the new `lexbench` binary and the
 > `tantivy_lexbench` re-run of the g2a baseline). All numbers below are
 > measured in this session, on the same slice and the same query set.
@@ -60,7 +60,7 @@ rule: `hashtrinity` does JSON).
 
 | Field | Value |
 |---|---|
-| Box | `user@192.0.2.63` |
+| Box | `the build box` |
 | CPU | 8 cores (x86_64) |
 | RAM | 71 GB |
 | Free disk during the run | 41–47 GB (gates: 12 GB floor, OK) |
@@ -169,7 +169,7 @@ their duration is not included in the latency percentiles.
 | bytes per document        | **476 B** (47.7 MB / 100,000) | **424 B** (40.5 MB / 100,000) | **≤ 540 B (1.2× tantivy 0.45 KB)** | **PASS** (0.94× tantivy) |
 | build time (median, 10 runs) | 2.07 s (wall, 4-thread writer) | **6 s** (median, 10 runs) | — | — |
 
-**Note on the tantivy size.** The g2a-bench-lane vendor (Webfold/web-search-bench
+**Note on the tantivy size.** The g2a-bench-lane vendor (web-search-bench
 PR 1) reports Tantivy's index as **45 MB** (45,000,000 B), measured
 upstream on a 95,400-article slice. This session re-built Tantivy on
 100,000 articles and saw **47.7 MB** (476 B/doc). The +2.7 MB delta is
@@ -320,62 +320,27 @@ real path to closing the quality gap; this is outside the G2b-1 scope.
   content; counts WILL diverge from Tantivy/Lucene more sharply on
   non-English corpora.
 * **Lucene baseline.** Tantivy was re-built and re-run on the box; the
-  Lucene lane (g2a-bench-lane/engines/lucene-10.4.0) is also on the box
+  Lucene lane (Lucene 10.4.0) is also on the box
   but was not run this session because the g2a task reports that lane
-  *compiled* but was not measured (`.box/results.json` was empty, and
+  *compiled* but was not measured (its results file was empty, and
   rebuilding the JDK on this box was out of scope). The brief's recorded
   Lucene 41 MB number is referenced; we do not produce a fresh number.
 
-## How to reproduce (on the box)
+## How to reproduce
+
+Build and run the in-process benchmark (it prints the JSON this report parses):
 
 ```
-# 0. gate
-ssh -A user@192.0.2.63 'df -m /'    # must be >= 12000
-
-# 1. build the lexbench binary (mirror syncs everything under .box/ — corpus and queries
-#    come from g2a-run, which is read-only on the box)
-~/.claude/bin/box-run /home/user/orca/workspaces/iotadb/g2b1-bm25-lexsegment -- \
-    cargo build --release --example lexbench
-
-# 2. run the BM25 lexbench (10 invocations for the median; the lexbench
-#    already does 10×962 timings per invocation; the report uses the
-#    median-of-10 invocations)
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  ssh -A user@192.0.2.63 \
-    "cd /home/user-admin/factory/g2b1-bm25-lexsegment && \
-     /home/user-admin/factory/.target/g2b1-bm25-lexsegment/release/examples/lexbench \
-        /home/user-admin/factory/g2a-run/.box/corpus.json \
-        /home/user-admin/factory/g2a-run/lanes/search-benchmark-game/queries.txt \
-        > /home/user-admin/factory/g2b1-bm25-lexsegment/.box/lexbench-r\${i}.json 2>/dev/null"
-done
-
-# 3. build the tantivy index (already done on the box, in
-#    /home/user-admin/factory/g2a-bench-lane/lanes/search-benchmark-game/engines/tantivy-0.26/idx)
-#    and run the tantivy_lexbench binary
-for i in 1 2 3 4 5 6 7 8 9 10; do
-  ssh -A user@192.0.2.63 \
-    "cd /home/user-admin/factory/g2a-bench-lane/lanes/search-benchmark-game/engines/tantivy-0.26 && \
-     ./target/release/tantivy_lexbench \
-        idx \
-        /home/user-admin/factory/g2a-run/lanes/search-benchmark-game/queries.txt \
-        /home/user-admin/factory/g2b1-bm25-lexsegment/.box/tantivy-lexbench-r\${i}.json"
-done
-
-# 4. quality comparison (top-10 doc IDs and counts from both engines on the same queries)
-#    tantivy_top10 reads the same tantivy index and emits {top10, counts} in a single JSON
-ssh -A user@192.0.2.63 \
-  "cd /home/user-admin/factory/g2a-bench-lane/lanes/search-benchmark-game/engines/tantivy-0.26 && \
-   ./target/release/tantivy_top10 idx \
-     /home/user-admin/factory/g2a-run/lanes/search-benchmark-game/queries.txt \
-     /home/user-admin/factory/g2a-bench-lane/.box/tantivy-top10.json"
-
-# 5. the per-query top-10 doc IDs are also in the lexbench JSON under "top10_doc_ids"
-#    (added to examples/lexbench.rs in this task)
+cargo build --release --example lexbench
+./target/release/examples/lexbench <corpus.json> <queries.txt>
 ```
 
-The corpus, queries, and tantivy index are read through `box-run`'s
-mirror; the laptop never copies them. The lexbench result JSONs are
-fetched back with `--fetch .box/...` or `rsync` (no secrets in them).
+The report uses the median of 10 invocations; each invocation already times 10 x 962
+queries. The corpus slice and query set used here were not published with the repository, so
+the absolute numbers are not reproducible from this tree alone. The comparison against Tantivy
+was run with a separate harness (the `tantivy_lexbench` and `tantivy_top10` binaries) kept
+outside this repository, so only the iotadb side is reproducible here. The per-query top-10
+doc IDs are in the lexbench JSON under `top10_doc_ids`.
 
 ## Files changed in this commit
 
@@ -384,7 +349,7 @@ fetched back with `--fetch .box/...` or `rsync` (no secrets in them).
   emits the JSON this report parses.
 * `src/lib.rs` — 10 lines: `pub mod lex_bm25;` plus the comment block
   explaining the LXS3 addition.
-* `G2B1_REPORT.md` — this file.
+* `docs/measurements/lex-bm25-lxs3.md` — this file.
 * `Cargo.lock` — locked for reproducible builds.
 
 ## Test and clippy counts

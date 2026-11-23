@@ -97,8 +97,6 @@ separate GNN.
 |---|---|---|
 | `iotadb` | 0.1.0 | ontology, conflicts, store, raw_sync, server |
 | `hashtrinity` | latest | `Table`-backed store (the `K::Coord` generic + per-face fold) |
-| `biota-sheets` | 0.1.0 | spreadsheet benchmark host (cell CRDT endpoint, xlsx I/O) |
-| `ironcalc` | git | formula engine — embedded in biota-sheets |
 | `modelfold` | 0.1.0 | regression / ridge / SSE-Fold (used in some regression evals) |
 
 ## Running
@@ -126,11 +124,7 @@ docker run --rm -v $(pwd)/results:/bench/results iotadb-bench:alpine
 - `scripts/lock-deps.sh` writes a Cargo.lock snapshot + env hash
 - `results/<bench>/<date>/manifest.json` is what you cite in a paper
 
-## Migrated from
 
-- `biota/sheets/benches/edit_roundtrip.sh` — biota-side end-to-end + delta timing
-- `biota/plant/bench.rs` — fold-train dispatcher (moved out-of-tree so biota stays a small lib)
-- `biota/cast/bench.rs` — architecture sweep (kept in cast for compatibility)
 
 This repo is **read-only benchmark artefact**: results/ are write-once
 files per run, benches/eval/tests are the only mutable surface.
