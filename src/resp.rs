@@ -1142,7 +1142,14 @@ async fn pg_reply(db: &crate::SharedSqlDb, sql: &str) -> Vec<u8> {
                             out.extend(command_complete(&format!("SELECT {}", rows.len())));
                         }
                         crate::sqlexec::ExecOut::RowCount(n) => {
-                            out.extend(command_complete(&format!("{verb} {n}")));
+                            // Postgres tags DML as `INSERT 0 <n>` / `UPDATE <n>` / `DELETE <n>`;
+                            // a bare `INSERT <n>` makes libpq fail to parse the completion.
+                            let tag = if verb == "INSERT" {
+                                format!("INSERT 0 {n}")
+                            } else {
+                                format!("{verb} {n}")
+                            };
+                            out.extend(command_complete(&tag));
                         }
                         crate::sqlexec::ExecOut::Ok => out.extend(command_complete(&verb)),
                     }
