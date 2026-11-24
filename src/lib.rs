@@ -180,6 +180,11 @@ pub mod sqlite;
 /// `lib.rs`. See `crate::s3_loop` for the protocol, the wire format, the conditional-verb
 /// machinery, and the integration-test scaffolding the benchmarks exercise.
 pub mod s3_loop;
+/// P1 — the placement engine's model and the location index: where a blob lives, how sure we
+/// are about each copy, and whether the policy is satisfied. Read-only; the write path is
+/// not touched. See `crate::placement` for the model, the `stat` contract, and the
+/// ZEN/Cedar boundary.
+pub mod placement;
 /// OTLP/JSON → Log bridge — the span telemetry decoder (derived-invariants-otel.md gap).
 pub mod otlp;
 /// Native MQTT v3.1.1 client — the protocol itself lives here (no third-party MQTT crate),
