@@ -1,10 +1,31 @@
 # Building iotadb with Nix (tas-nix-build)
 
-`flake.nix` builds this repository on the Tasmanian Cloud build layer
-(`Tasmanian-Cloud/hosting-runtime`, `nix/`; design `docs/tas-nix-build.md` there): the same compiler, the same
-six gates, the same SBOM and the same reproducibility check as every other platform repository.
+`flake.nix` uses the canonical caretaker build layer, pinned by revision.
+Git dependencies are derived from this repository's Cargo.lock, including multiple
+revisions and legacy URLs: no hand-maintained pin may drift from the lock.
+The previously separate engine, server, log, credential and memory repositories
+have consolidated here (see AGENTS.md); the historical layout notes below are
+not the current repository topology.
 
-## This repository and its siblings
+## Canonical standalone server (2026-11-23)
+
+```sh
+nix build .#iotadb-server
+nix build .#iotadb-server-oci
+nix build .#iotadb-server-oci-layout
+```
+
+These package the existing `iotadb-server`, not an embedded replacement. The
+OCI image runs as10001, owns /data, sets IOTADB_DATA_DIR=/data and has no
+published host ports. Deployment must attach persistent storage and restrict
+the unauthenticated listeners to the API. Native image build passes on the box
+with Rust1.99 after repairing the stale workspace lock. Locked metadata also
+passes; no new library-wide gate or SIGKILL durability result is claimed.
+The library's existing sandbox exclusions remain unchanged.
+
+Operately: recover-and-coordinate-EJEk5DkyKYIfFfAk7EsdBq.
+
+## Historical pre-consolidation layout (not current)
 
 | Repository | What | Nix |
 |---|---|---|

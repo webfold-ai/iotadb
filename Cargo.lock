@@ -1086,25 +1086,36 @@ dependencies = [
 name = "iotadb"
 version = "0.1.0"
 dependencies = [
+ "aim-core",
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
  "async-trait",
  "bytes",
+ "chrono",
  "ferroplan",
+ "guardfold",
  "iotadb-bm25",
  "iotadb-log",
+ "kleis",
+ "modelfold 0.1.0 (git+https://github.com/webfold-ai/modelfold?rev=1c19cc8c98b48834e72b325c8a172543190d6ad6)",
  "object_store",
+ "pii-core",
+ "regex",
  "reqwest 0.12.28",
  "rustls",
  "rustls-native-certs",
+ "sangsec",
  "serde",
  "serde_json",
  "servelet-client",
  "servelet-core",
  "servelet-h1",
  "servelet-router",
+ "sha2 0.10.9",
  "tempfile",
+ "thiserror",
  "tokio",
  "tokio-rustls",
+ "tracing",
  "transport",
  "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
 ]
@@ -1264,7 +1275,6 @@ version = "0.1.0"
 dependencies = [
  "aim-core",
  "base64 0.22.1",
- "iotadb",
  "jsonwebtoken 9.3.1",
  "p256",
  "serde",
@@ -1341,30 +1351,6 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "memoryfold"
-version = "0.1.0"
-dependencies = [
- "aim-core",
- "chrono",
- "guardfold",
- "iotadb",
- "iotadb-bm25",
- "kleis",
- "modelfold 0.1.0 (git+https://github.com/webfold-ai/modelfold?rev=1c19cc8c98b48834e72b325c8a172543190d6ad6)",
- "pii-core",
- "regex",
- "reqwest 0.12.28",
- "sangsec",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror",
- "tracing",
- "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
-]
 
 [[package]]
 name = "miniz_oxide"
