@@ -111,9 +111,10 @@ pub enum LocationState {
 /// One copy of a blob: where it is, in what state, and when it was last verified.
 ///
 /// `key` is the object key the copy sits under. The rule that makes a copy meaningful is
-/// that **the key carries the hash**: its last path segment is the copy's own hash
-/// (`chunks/<hash>` on the wire, `chunks/<hash[..2]>/<hash>` on disk). A key that names
-/// some other object is refused, not counted.
+/// that **the key carries the hash**: the key names this blob and no other. Two shapes
+/// carry a hash in this repo — the wire's `chunks/<hash>` (`crate::s3_loop`, where the chunk
+/// hash *is* the object key) and the lake's on-disk `chunks/<hash[..2]>/<hash[2..]>`
+/// (`crate::chunk_path`). A key that names some other object is refused, not counted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
     /// The hash of the blob this copy holds.
@@ -798,13 +799,37 @@ impl LocationIndex {
 
 /// Does this object key carry this hash?
 ///
-/// The rule is prefix-agnostic on purpose: the wire writes `chunks/<hash>` and the
-/// on-disk layout is `chunks/<hash[..2]>/<hash>`, so the check is on the key's **last path
-/// segment**. Anything else — a key under another blob's hash, a temporary name, an empty
+/// The rule is prefix-agnostic and shape-agnostic on purpose, because the repo has **two**
+/// shapes that carry a hash:
+///
+/// - the **wire** shape, `chunks/<hash>` — the object key the S3 loop publishes under
+///   (`crate::s3_loop`: the chunk hash *is* the object key);
+/// - the **on-disk** shape, `chunks/<hash[..2]>/<hash[2..]>` — the lake's own chunk path
+///   (`crate::chunk_path`, `src/lib.rs`), the layout `load_from_dir` indexes and the one
+///   `seal_to_dir` writes.
+///
+/// So a key carries the hash when its **last segment is the hash** (the wire shape, and a
+/// bare hash), or when its **last two segments concatenate to the hash** (the on-disk
+/// shape). Anything else — a key under another blob's hash, a temporary name, an empty
 /// key — does not carry the hash.
 #[must_use]
 pub fn key_carries_hash(key: &str, hash: &str) -> bool {
-    key.rsplit('/').next() == Some(hash)
+    let mut segments = key.rsplit('/');
+    let last = segments.next().unwrap_or_default();
+    if last == hash {
+        return true;
+    }
+    // The on-disk shape: `chunks/<hash[..2]>/<hash[2..]>` — the last two segments together
+    // are the hash, split by the bucket directory.
+    match segments.next() {
+        Some(bucket) => {
+            !bucket.is_empty()
+                && hash.len() == bucket.len() + last.len()
+                && hash.starts_with(bucket)
+                && &hash[bucket.len()..] == last
+        }
+        None => false,
+    }
 }
 
 /// The wall clock, in unix seconds.
@@ -1326,20 +1351,67 @@ mod tests {
 
     // ── the rules around them ──────────────────────────────────────────────────
 
-    /// A key carries its hash when its last path segment is that hash. Both house shapes
-    /// hold; a key under another blob does not.
+    /// A key carries its hash in **either house shape** — the wire's `chunks/<hash>` and the
+    /// lake's on-disk `chunks/<hash[..2]>/<hash[2..]>` — and in no other shape.
+    ///
+    /// The on-disk key is built by the repo's own `crate::chunk_path`, so this test cannot
+    /// drift away from the layout the lake actually writes and reads back.
+    ///
+    /// NEGATIVE CONTROL: drop the two-segment rule in `key_carries_hash` (keep only the
+    /// last-segment rule), and this test fails: the lake's own on-disk chunk key is
+    /// refused, and a legitimate local copy would protect nothing.
     #[test]
-    fn a_key_carries_its_hash_when_its_last_segment_is_that_hash() {
+    fn a_key_carries_its_hash_in_either_house_shape() {
+        // The wire shape: the chunk hash IS the object key.
         assert!(key_carries_hash(&format!("chunks/{HASH_A}"), HASH_A));
-        assert!(key_carries_hash(
-            &format!("chunks/{}/{HASH_A}", &HASH_A[..2]),
+        // The on-disk shape, built by the lake's own path function.
+        let on_disk = crate::chunk_path(std::path::Path::new(""), HASH_A);
+        let on_disk = on_disk.to_string_lossy().to_string();
+        assert_eq!(
+            on_disk,
+            format!("chunks/{}/{}", &HASH_A[..2], &HASH_A[2..]),
+            "the lake's on-disk layout is chunks/<hash[..2]>/<hash[2..]>"
+        );
+        assert!(
+            key_carries_hash(&on_disk, HASH_A),
+            "the lake's own on-disk chunk path must carry its hash"
+        );
+        // A key under another blob does not.
+        assert!(!key_carries_hash(&format!("chunks/{HASH_B}"), HASH_A));
+        // And neither does the on-disk shape with a foreign hash in its last segment.
+        assert!(!key_carries_hash(
+            &format!("chunks/{}/{}", &HASH_A[..2], &HASH_B[2..]),
             HASH_A
         ));
-        assert!(!key_carries_hash(&format!("chunks/{HASH_B}"), HASH_A));
         assert!(!key_carries_hash(&format!("chunks/{HASH_A}.tmp"), HASH_A));
         assert!(!key_carries_hash("", HASH_A));
         // The rule is about the last segment, so a bare hash carries itself.
         assert!(key_carries_hash(HASH_A, HASH_A));
+    }
+
+    /// A copy stored under the lake's **own on-disk chunk path** is a good copy: the key
+    /// carries its hash, so the record can be trusted to be a copy of this blob.
+    ///
+    /// NEGATIVE CONTROL: drop the two-segment rule in `key_carries_hash`, and this test
+    /// fails: a legitimate local copy is refused and protects nothing.
+    #[test]
+    fn a_copy_under_the_lakes_own_on_disk_path_is_good() {
+        let mut index = index();
+        let key = crate::chunk_path(std::path::Path::new(""), HASH_A)
+            .to_string_lossy()
+            .to_string();
+        index.insert_location(copy(HASH_A, "b1", &key, Some(NOW)));
+
+        let stat = index.stat_at(HASH_A, NOW);
+        assert_eq!(
+            stat.locations[0].verdict,
+            CopyVerdict::Good,
+            "the lake's own chunk path names this blob, so the copy is good"
+        );
+        assert!(matches!(
+            stat.protection,
+            ProtectionStatus::Insufficient { good_copies: 1, .. }
+        ));
     }
 
     /// A copy that was never verified is not good: we do not know that it is there.
