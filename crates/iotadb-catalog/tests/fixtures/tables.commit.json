@@ -1,0 +1,86 @@
+{
+  "contract": "tables.commit",
+  "method": "POST",
+  "path": "/v1/wh/namespaces/main/tables/t1",
+  "request": {
+    "requirements": [
+      {
+        "current-schema-id": 0,
+        "type": "assert-current-schema-id"
+      }
+    ],
+    "updates": [
+      {
+        "action": "set-properties",
+        "updates": {
+          "comment": "hello"
+        }
+      }
+    ]
+  },
+  "response": {
+    "body": {
+      "config": null,
+      "metadata": {
+        "current-schema-id": 0,
+        "default-sort-order-id": 0,
+        "default-spec-id": 0,
+        "format-version": 2,
+        "last-column-id": 2,
+        "last-partition-id": 999,
+        "last-sequence-number": 0,
+        "last-updated-ms": 1700000000000,
+        "location": "s3://warehouse/lake/wh/main/t1",
+        "metadata-log": [
+          {
+            "metadata-file": "s3://warehouse/lake/wh/main/t1/metadata/00000-e586076e-51dd-5eca-a044-a405f8c467ad.metadata.json",
+            "timestamp-ms": 1700000000000
+          }
+        ],
+        "partition-specs": [
+          {
+            "fields": [],
+            "spec-id": 0
+          }
+        ],
+        "properties": {
+          "comment": "hello"
+        },
+        "refs": {},
+        "schemas": [
+          {
+            "fields": [
+              {
+                "id": 1,
+                "name": "id",
+                "required": true,
+                "type": "long"
+              },
+              {
+                "id": 2,
+                "name": "data",
+                "required": false,
+                "type": "string"
+              }
+            ],
+            "schema-id": 0,
+            "type": "struct"
+          }
+        ],
+        "sort-orders": [
+          {
+            "fields": [],
+            "order-id": 0
+          }
+        ],
+        "table-uuid": "01a2122a-d2d9-7585-9ff0-725cdd41221d"
+      },
+      "metadata-location": "s3://warehouse/lake/wh/main/t1/metadata/00001-8f954b5b-d7bf-5668-8d9f-bcc7faf85ae9.metadata.json"
+    },
+    "status": 200,
+    "volatile": [
+      "/metadata/table-uuid"
+    ]
+  },
+  "route": "tables.commit"
+}

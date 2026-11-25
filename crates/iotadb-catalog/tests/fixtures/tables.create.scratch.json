@@ -1,0 +1,81 @@
+{
+  "contract": "tables.create",
+  "method": "POST",
+  "path": "/v1/wh/namespaces/main/tables",
+  "request": {
+    "name": "scratch",
+    "schema": {
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "required": true,
+          "type": "long"
+        },
+        {
+          "id": 2,
+          "name": "data",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "schema-id": 0,
+      "type": "struct"
+    }
+  },
+  "response": {
+    "body": {
+      "metadata": {
+        "current-schema-id": 0,
+        "default-sort-order-id": 0,
+        "default-spec-id": 0,
+        "format-version": 2,
+        "last-column-id": 2,
+        "last-partition-id": 999,
+        "last-sequence-number": 0,
+        "last-updated-ms": 1700000000000,
+        "location": "s3://warehouse/lake/wh/main/scratch",
+        "partition-specs": [
+          {
+            "fields": [],
+            "spec-id": 0
+          }
+        ],
+        "refs": {},
+        "schemas": [
+          {
+            "fields": [
+              {
+                "id": 1,
+                "name": "id",
+                "required": true,
+                "type": "long"
+              },
+              {
+                "id": 2,
+                "name": "data",
+                "required": false,
+                "type": "string"
+              }
+            ],
+            "schema-id": 0,
+            "type": "struct"
+          }
+        ],
+        "sort-orders": [
+          {
+            "fields": [],
+            "order-id": 0
+          }
+        ],
+        "table-uuid": "01a2122a-d2fa-754c-8f54-0b56c6b7d3ca"
+      },
+      "metadata-location": "s3://warehouse/lake/wh/main/scratch/metadata/00000-b8d9ca36-d01f-5c8c-986e-c5103a7449c7.metadata.json"
+    },
+    "status": 200,
+    "volatile": [
+      "/metadata/table-uuid"
+    ]
+  },
+  "route": "tables.create.scratch"
+}

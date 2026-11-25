@@ -1,0 +1,25 @@
+{
+  "contract": "namespaces.create",
+  "method": "POST",
+  "path": "/v1/wh/namespaces",
+  "request": {
+    "namespace": [
+      "main"
+    ],
+    "properties": {
+      "owner": "ann"
+    }
+  },
+  "response": {
+    "body": {
+      "namespace": [
+        "main"
+      ],
+      "properties": {
+        "owner": "ann"
+      }
+    },
+    "status": 200
+  },
+  "route": "namespaces.create"
+}

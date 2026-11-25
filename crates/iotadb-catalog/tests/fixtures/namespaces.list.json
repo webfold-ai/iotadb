@@ -1,0 +1,22 @@
+{
+  "contract": "namespaces.list",
+  "method": "GET",
+  "path": "/v1/wh/namespaces",
+  "response": {
+    "body": {
+      "namespaces": [
+        [
+          "copy"
+        ],
+        [
+          "empty"
+        ],
+        [
+          "main"
+        ]
+      ]
+    },
+    "status": 200
+  },
+  "route": "namespaces.list"
+}
