@@ -149,6 +149,10 @@ pub mod vector;
 pub mod matryoshka; // Matryoshka Representation Learning — variable-dim embeddings on the vector face
 pub mod mrl; // MRL truncation + quantised coarse store; `examples/mrl_bench.rs` already imports `iotadb::mrl`, but nothing declared it
 pub mod partition;
+/// The write side of the SQL face: CREATE/ALTER/DROP/INSERT/UPDATE/DELETE over the same
+/// `Table<String, SqlTable>` store the PG wire reads. Declared here because it was never
+/// referenced by `mod` at all — the file existed while the compiled binary had no write path.
+pub mod sqlexec;
 pub mod resp;
 pub mod raw_sync;
 

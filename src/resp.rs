@@ -1112,40 +1112,55 @@ fn data_row(vals: &[String]) -> Vec<u8> {
     pmsg(b'D', &body)
 }
 
-/// Run one `Query` message's SQL text against `db`, dressed as PG bytes — `Sang.lean`'s `.pg` reply
-/// arm: `SELECT` gets real rows, everything else is a no-op `CommandComplete` (`SET`/`BEGIN`/
-/// `COMMIT`/…), matching a real client's simple-query handshake chatter.
+/// Run one `Query` message's SQL text against `db`, dressed as PG bytes.
+///
+/// Every statement goes through [`crate::sqlexec::exec_batch`] — the same executor the SQL
+/// face's tests exercise — so CREATE/ALTER/DROP/INSERT/UPDATE/DELETE actually mutate the
+/// table store instead of answering a `CommandComplete` tag over nothing. A simple-query
+/// batch (`create …; insert …; select …`) is executed statement by statement, each with its
+/// own tag, which is what a real client expects from one `Q` message.
 async fn pg_reply(db: &crate::SharedSqlDb, sql: &str) -> Vec<u8> {
-    let trimmed = sql.trim().trim_end_matches(';');
-    if trimmed.is_empty() {
+    if sql.trim().trim_end_matches(';').trim().is_empty() {
         let mut out = empty_query();
         out.extend(ready_for_query());
         return out;
     }
-    let verb = trimmed.split_whitespace().next().unwrap_or("").to_uppercase();
-    let mut out = if verb == "SELECT" {
-        let toks = crate::sql_lex(trimmed);
-        match crate::sql_plan_of_tokens(&toks) {
-            Some((table_name, q)) => {
-                let tables = db.lock().await;
-                match tables.get(&table_name) {
-                    Some(table) => {
-                        let (cols, rows) = crate::sql_query_rows(table, &q);
-                        let mut b = row_description(&cols);
-                        for r in &rows {
-                            b.extend(data_row(r));
+
+    let mut out = Vec::new();
+    let mut tables = db.lock().await;
+    for stmt in crate::sqlexec::split_statements(sql) {
+        let verb = stmt.split_whitespace().next().unwrap_or("").to_uppercase();
+        match crate::sqlexec::exec_batch(&mut tables, &stmt) {
+            Ok(outs) => {
+                for o in outs {
+                    match o {
+                        crate::sqlexec::ExecOut::Rows { cols, rows } => {
+                            out.extend(row_description(&cols));
+                            for r in &rows {
+                                out.extend(data_row(r));
+                            }
+                            out.extend(command_complete(&format!("SELECT {}", rows.len())));
                         }
-                        b.extend(command_complete(&format!("SELECT {}", rows.len())));
-                        b
+                        crate::sqlexec::ExecOut::RowCount(n) => {
+                            // Postgres tags DML as `INSERT 0 <n>` / `UPDATE <n>` / `DELETE <n>`;
+                            // a bare `INSERT <n>` makes libpq fail to parse the completion.
+                            let tag = if verb == "INSERT" {
+                                format!("INSERT 0 {n}")
+                            } else {
+                                format!("{verb} {n}")
+                            };
+                            out.extend(command_complete(&tag));
+                        }
+                        crate::sqlexec::ExecOut::Ok => out.extend(command_complete(&verb)),
                     }
-                    None => error_response(&format!("relation \"{table_name}\" does not exist")),
                 }
             }
-            None => error_response("parse failed (need SELECT … FROM <table>)"),
+            Err(e) => {
+                out.extend(error_response(&e));
+                break;
+            }
         }
-    } else {
-        command_complete(&verb)
-    };
+    }
     out.extend(ready_for_query());
     out
 }
