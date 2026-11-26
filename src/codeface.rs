@@ -645,6 +645,92 @@ pub fn merge_branches(
     Ok(MergeOutcome { version: Some(version), tree: merged, conflicts })
 }
 
+/// One text match in one file, as a search view returns it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextHit {
+    pub path: String,
+    /// The blob the match was found in — what `GET /blobs/<blob>` serves.
+    pub blob: String,
+    /// BM25 score for the file, from the same retrieval the web corpus uses.
+    pub score: f32,
+    /// 1-based line of the first occurrence of the first query term.
+    pub line: usize,
+    /// That line, trimmed of indentation and capped, for a result list.
+    pub snippet: String,
+}
+
+/// Search a version's **text** files by BM25, the same `memory` retrieval the web corpus scores
+/// with — one engine for code and pages, rather than a second search path that drifts.
+///
+/// Files that are not UTF-8 are skipped rather than lossily decoded: a match inside a mangled
+/// binary is a wrong answer, not a partial one. Ranking is per file; [`TextHit::line`] points at
+/// the first line containing the first query term so a result is usable without re-reading the
+/// file.
+pub fn search_text(
+    lake: &Lorelake,
+    version: &str,
+    query: &str,
+    k: usize,
+) -> Result<Vec<TextHit>, CodeError> {
+    let tree = tree_at(lake, version)?;
+    let mut records = Vec::new();
+    let mut blobs: Vec<(String, String)> = Vec::new(); // (path, blob hash)
+    for entry in tree.entries() {
+        let Ok(bytes) = read_blob(lake, &entry.blob) else { continue };
+        let Ok(text) = String::from_utf8(bytes) else { continue };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let id = records.len();
+        records.push(crate::memory::MemoryRecord::from_text(
+            id,
+            0,
+            0,
+            Some(entry.path.clone()),
+            false,
+            text,
+        ));
+        blobs.push((entry.path.clone(), entry.blob.clone()));
+    }
+    if records.is_empty() || k == 0 {
+        return Ok(Vec::new());
+    }
+    let store = crate::memory::MemoryStore::from_records(records);
+    let needle = query
+        .split_whitespace()
+        .next()
+        .unwrap_or(query)
+        .to_ascii_lowercase();
+    let mut out = Vec::new();
+    if let crate::memory::RetrieveResult::Hits(hits) =
+        store.retrieve(crate::memory::Methodology::Bm25, query, k)
+    {
+        for hit in hits {
+            // BM25 answers with every record it holds when nothing matches, scored zero — a zero
+            // lexical score is "no term matched", not "matched weakly".
+            if hit.lexical <= 0.0 {
+                continue;
+            }
+            let Some(path) = hit.source_id.clone() else { continue };
+            let Some((_, blob)) = blobs.iter().find(|(p, _)| *p == path) else { continue };
+            let Some(record) = store.record(hit.id) else { continue };
+            let (line, snippet) = record
+                .text
+                .lines()
+                .enumerate()
+                .find(|(_, l)| l.to_ascii_lowercase().contains(&needle))
+                .map(|(i, l)| (i + 1, l.trim().chars().take(200).collect::<String>()))
+                .unwrap_or((0, String::new()));
+            if line == 0 {
+                // Ranked in but no line carries the term: nothing to show, so nothing to return.
+                continue;
+            }
+            out.push(TextHit { path, blob: blob.clone(), score: hit.score, line, snippet });
+        }
+    }
+    Ok(out)
+}
+
 /// Reject any path the encoder or a consumer could misinterpret.
 ///
 /// The threat is not a corrupt tree — the store's chunk hashes make that detectable — but a path

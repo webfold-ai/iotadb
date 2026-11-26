@@ -408,6 +408,103 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
     }
 }
 
+/// `GET /code/<repo>/grep?ref=&q=&limit=` — BM25 over the version's text files, through the same
+/// `memory` retrieval the web corpus uses, so code search and page search are one engine.
+async fn search_text(state: SharedLake, req: Request) -> Response {
+    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(query) = query_param(&req, "q") else {
+        return bad_request("missing query parameter \"q\"");
+    };
+    let branch = match require(&req, "ref") {
+        Ok(b) => b,
+        Err(msg) => return bad_request(&msg),
+    };
+    let limit = match query_param(&req, "limit") {
+        None => DEFAULT_LIMIT,
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(n) if n >= 1 => n.min(MAX_LIMIT),
+            _ => return bad_request("\"limit\" must be a positive integer"),
+        },
+    };
+    let lake = state.pin().await;
+    let name = ref_of(&repo, &branch);
+    let Some(version) = lake.resolve_ref(&name) else { return fail(CodeError::NoSuchRef(name)) };
+    match codeface::search_text(&lake, &version, &query, limit) {
+        Err(e) => fail(e),
+        Ok(hits) => {
+            let mut body = String::new();
+            for hit in hits {
+                body.push_str(&format!(
+                    "{{\"path\":{},\"blob\":{},\"score\":{},\"line\":{},\"snippet\":{}}}\n",
+                    json_str(&hit.path),
+                    json_str(&hit.blob),
+                    hit.score,
+                    hit.line,
+                    json_str(&hit.snippet)
+                ));
+            }
+            ndjson(StatusCode::OK, body)
+        }
+    }
+}
+
+/// `GET /code/<repo>/why?ref=&path=&line=` — which commit last changed this path, and who wrote it.
+///
+/// The store answers `git log --follow`'s question without following anything: the path's blob is
+/// compared against its first parent's at every version (`codeface::blame_path`), and the note on
+/// the version that changed it carries the author and the message. `line` is echoed with that
+/// line's text at the version, because a review question is about a line even when the attribution
+/// is per path.
+async fn why_line(state: SharedLake, req: Request) -> Response {
+    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(path) = query_param(&req, "path") else {
+        return bad_request("missing query parameter \"path\"");
+    };
+    let branch = match require(&req, "ref") {
+        Ok(b) => b,
+        Err(msg) => return bad_request(&msg),
+    };
+    let line = match query_param(&req, "line") {
+        None => 0usize,
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => return bad_request("\"line\" must be a positive integer"),
+        },
+    };
+    let lake = state.pin().await;
+    let name = ref_of(&repo, &branch);
+    match codeface::blame_path(&lake, &name, &path) {
+        Err(e) => fail(e),
+        Ok(entries) => {
+            let Some(first) = entries.first() else {
+                return fail(CodeError::NoSuchPath(path));
+            };
+            let text = if line > 0 {
+                codeface::checkout_path(&lake, &first.version, &path)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .and_then(|text| text.lines().nth(line.saturating_sub(1)).map(str::to_string))
+            } else {
+                None
+            };
+            json(
+                StatusCode::OK,
+                format!(
+                    "{{\"path\":{},\"version\":{},\"author\":{},\"message\":{},\"time\":{},\"line\":{},\"line_text\":{},\"history\":{}}}",
+                    json_str(&path),
+                    json_str(&first.version),
+                    json_str(&first.author),
+                    json_str(&first.message),
+                    first.timestamp,
+                    line,
+                    text.as_deref().map_or("null".to_string(), json_str),
+                    entries.len()
+                ),
+            )
+        }
+    }
+}
+
 // ── git's dumb HTTP protocol ────────────────────────────────────────────────────────────────
 //
 // `git clone http://host/code/<repo>` sends exactly three kinds of request: `info/refs`, `HEAD`,
@@ -504,6 +601,8 @@ pub fn router(state: SharedLake) -> Router {
         .get("/:repo/file", bind!(read_file))
         .get("/:repo/blame", bind!(read_blame))
         .get("/:repo/diff", bind!(read_diff))
+        .get("/:repo/grep", bind!(search_text))
+        .get("/:repo/why", bind!(why_line))
         // git's dumb protocol, so a real `git clone http://host/code/<repo>` works.
         .get("/:repo/info/refs", bind!(git_info_refs))
         .get("/:repo/HEAD", bind!(git_head))

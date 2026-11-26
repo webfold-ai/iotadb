@@ -143,6 +143,26 @@ async fn commit_then_read_every_route() {
     let old = call(&mut router, Method::GET, "/code/acme/file?ref=main&path=", "").await;
     assert_eq!(old.status(), StatusCode::NOT_FOUND, "an empty path is not a 500");
 
+    // 8b. grep: BM25 over the version's text files, the same retrieval the web corpus uses.
+    let grep = call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=echo", "").await;
+    assert_eq!(grep.status(), StatusCode::OK, "{}", text(&grep));
+    let grep_body = text(&grep);
+    assert!(grep_body.contains("\"path\":\"run.sh\""), "the match must name its file: {grep_body}");
+    assert!(grep_body.contains("\"snippet\":\"echo hi"), "{grep_body}");
+    assert!(grep_body.contains("\"line\":1"), "{grep_body}");
+    let miss = text(&call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=zzznothere", "").await);
+    assert!(miss.is_empty(), "a term in no file returns no hits: {miss:?}");
+
+    // 8c. why: which commit last changed this path, and who wrote it.
+    let why = call(&mut router, Method::GET, "/code/acme/why?ref=main&path=README.md&line=1", "").await;
+    assert_eq!(why.status(), StatusCode::OK, "{}", text(&why));
+    let why_body = text(&why);
+    assert_eq!(field(&why_body, "version"), v2, "{why_body}");
+    assert_eq!(field(&why_body, "author"), "agent:lucas", "{why_body}");
+    assert_eq!(field(&why_body, "message"), "rename and edit", "{why_body}");
+    assert_eq!(field(&why_body, "line_text"), "api v2", "{why_body}");
+    assert!(why_body.contains("\"history\":2"), "{why_body}");
+
     // 9. The same commit, sent twice, is refused as empty rather than pretending to have committed.
     let again = call(
         &mut router,
