@@ -140,6 +140,10 @@ pub mod experiment;
 // schema (run, attempt, shard, artifact, metric) with review records — same store, same
 // faces, no second store (rust-implementation-spec MIG-1/MIG-4).
 pub mod review;
+// The code face: git's tree layer (blob/tree/commit-with-paths) on Lorelake's existing object
+// store, so `checkout <ref> -- <path>`, `blame <path>` and a file tree have something to read.
+// Lorelake carries the graph; this adds the paths and re-implements no history.
+pub mod codeface;
 pub mod bom;
 pub mod codebook;
 pub mod gossip;
