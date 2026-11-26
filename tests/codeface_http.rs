@@ -175,6 +175,68 @@ async fn commit_then_read_every_route() {
     assert!(text(&again).contains("\"version\":null"), "{}", text(&again));
 }
 
+/// A router built with no index must say so, not quietly serve a second-best one.
+#[tokio::test]
+async fn grep_without_a_wired_index_is_503_and_names_the_engine() {
+    let state = store();
+    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), None));
+    // A commit still works — only grep needs an index.
+    let created = call(
+        &mut router,
+        Method::POST,
+        "/code/acme/commits",
+        r#"{"ref":"main","put":{"a.txt":"needle in a haystack\n"}}"#,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED, "{}", text(&created));
+    let grep = call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=needle", "").await;
+    assert_eq!(grep.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(text(&grep).contains("folder_ix"), "the 503 must name the engine: {}", text(&grep));
+}
+
+/// The seam itself: any `TextIndex` is used, and its hits are what the route returns.
+#[tokio::test]
+async fn an_injected_index_is_the_one_that_answers() {
+    use iotadb::codeface::{FileText, TextHit, TextIndex};
+
+    struct Fixed;
+    impl TextIndex for Fixed {
+        fn grep(&self, files: &[FileText<'_>], _query: &str, _k: usize) -> Vec<TextHit> {
+            // Rank the files it was given, in reverse order, with a marker score: if this answers,
+            // the route is going through the injected index and not through BM25.
+            files
+                .iter()
+                .rev()
+                .map(|f| TextHit {
+                    path: f.path.to_string(),
+                    blob: f.blob.to_string(),
+                    score: 99.0,
+                    line: 1,
+                    snippet: "from the injected index".to_string(),
+                })
+                .collect()
+        }
+    }
+
+    let state = store();
+    let mut router = Router::new().nest(
+        "/code",
+        codeface_http::router_with(state.clone(), Some(std::sync::Arc::new(Fixed))),
+    );
+    call(
+        &mut router,
+        Method::POST,
+        "/code/acme/commits",
+        r#"{"ref":"main","put":{"a.txt":"one\n","b.txt":"two\n"}}"#,
+    )
+    .await;
+    let body = text(&call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=anything", "").await);
+    let lines: Vec<&str> = body.lines().collect();
+    assert_eq!(lines.len(), 2, "{body}");
+    assert!(body.contains("from the injected index"), "{body}");
+    assert!(body.contains("\"score\":99"), "{body}");
+}
+
 #[tokio::test]
 async fn bad_input_is_refused_and_never_written() {
     let state = store();

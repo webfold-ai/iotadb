@@ -46,9 +46,10 @@ use super::s3::SharedLake;
 use super::{
     bad_request, json_str, ndjson, query_param, Method, PathParams, Request, Response, Router, StatusCode,
 };
-use crate::codeface::{self, Change, CodeError, MODE_FILE};
+use crate::codeface::{self, Bm25Fallback, Change, CodeError, TextIndex, MODE_FILE};
 use crate::codeface_git;
 use crate::Lorelake;
+use std::sync::Arc;
 use crate::Note;
 
 const DEFAULT_LIMIT: usize = 100;
@@ -413,7 +414,23 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
 /// A fallback, not the portfolio's engine: the measured one is `webfold::folder_ix::Engine`, and
 /// `codeface::search_text`'s doc records why it cannot be called from here yet (dependency
 /// direction) and why this must not become a second index.
-async fn search_text(state: SharedLake, req: Request) -> Response {
+async fn search_text(
+    state: SharedLake,
+    index: Option<Arc<dyn TextIndex>>,
+    req: Request,
+) -> Response {
+    let Some(index) = index else {
+        return ndjson(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "{{\"error\":{}}}\n",
+                json_str(
+                    "no text index is wired to this server: the measured engine is \
+                     webfold::folder_ix::Engine, passed to codeface_http::router_with"
+                )
+            ),
+        );
+    };
     let Some(repo) = repo_of(&req) else { return missing_repo() };
     let Some(query) = query_param(&req, "q") else {
         return bad_request("missing query parameter \"q\"");
@@ -432,7 +449,7 @@ async fn search_text(state: SharedLake, req: Request) -> Response {
     let lake = state.pin().await;
     let name = ref_of(&repo, &branch);
     let Some(version) = lake.resolve_ref(&name) else { return fail(CodeError::NoSuchRef(name)) };
-    match codeface::search_text(&lake, &version, &query, limit) {
+    match codeface::search_text_with(&lake, &version, index.as_ref(), &query, limit) {
         Err(e) => fail(e),
         Ok(hits) => {
             let mut body = String::new();
@@ -584,12 +601,31 @@ async fn git_object(state: SharedLake, req: Request) -> Response {
 
 /// The routes, bound to one shared store. Mounted by [`crate::http::router`] at `/code`.
 pub fn router(state: SharedLake) -> Router {
+    // The dependency-free fallback; a server that holds the measured engine (`webfold`'s
+    // `folder_ix`) calls `router_with` instead and `grep` stops being a fallback.
+    router_with(state, Some(Arc::new(Bm25Fallback)))
+}
+
+/// The routes with an explicit [`TextIndex`]. `None` makes `GET /grep` answer `503` and name the
+/// engine it wants, rather than quietly serving a second-best index.
+pub fn router_with(state: SharedLake, index: Option<Arc<dyn TextIndex>>) -> Router {
     macro_rules! bind {
         ($handler:path) => {{
             let state = state.clone();
             move |req: Request| {
                 let state = state.clone();
                 async move { $handler(state, req).await }
+            }
+        }};
+    }
+    macro_rules! bind_index {
+        ($handler:path) => {{
+            let state = state.clone();
+            let index = index.clone();
+            move |req: Request| {
+                let state = state.clone();
+                let index = index.clone();
+                async move { $handler(state, index, req).await }
             }
         }};
     }
@@ -604,7 +640,7 @@ pub fn router(state: SharedLake) -> Router {
         .get("/:repo/file", bind!(read_file))
         .get("/:repo/blame", bind!(read_blame))
         .get("/:repo/diff", bind!(read_diff))
-        .get("/:repo/grep", bind!(search_text))
+        .get("/:repo/grep", bind_index!(search_text))
         .get("/:repo/why", bind!(why_line))
         // git's dumb protocol, so a real `git clone http://host/code/<repo>` works.
         .get("/:repo/info/refs", bind!(git_info_refs))
