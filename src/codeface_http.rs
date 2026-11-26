@@ -46,10 +46,10 @@ use super::s3::SharedLake;
 use super::{
     bad_request, json_str, ndjson, query_param, Method, PathParams, Request, Response, Router, StatusCode,
 };
-use crate::codeface::{self, Bm25Fallback, Change, CodeError, TextIndex, MODE_FILE};
+use crate::codeface::{self, Change, CodeError, MODE_FILE};
 use crate::codeface_git;
 use crate::Lorelake;
-use std::sync::Arc;
+use std::path::PathBuf;
 use crate::Note;
 
 const DEFAULT_LIMIT: usize = 100;
@@ -409,24 +409,30 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
     }
 }
 
-/// `GET /code/<repo>/grep?ref=&q=&limit=` — BM25 over the version's text files.
+/// `GET /code/<repo>/grep?ref=&q=&limit=` — forwarded to the portfolio's measured search engine.
 ///
-/// A fallback, not the portfolio's engine: the measured one is `webfold::folder_ix::Engine`, and
-/// `codeface::search_text`'s doc records why it cannot be called from here yet (dependency
-/// direction) and why this must not become a second index.
-async fn search_text(
-    state: SharedLake,
-    index: Option<Arc<dyn TextIndex>>,
-    req: Request,
-) -> Response {
-    let Some(index) = index else {
+/// The engine is `webfold folder-search serve --socket <path>` (`webfold`
+/// `src/folder_ix/serve.rs`: one JSON request line in, one JSON answer line out, mmap'd index with
+/// term positions). Its numbers, from `webfold`'s own benches: **4.63 ms** warm p50 against aise's
+/// 102.32 ms on the same 80-query job, and hit@1 0.946 / hit@5 1.000 / MRR 0.971 against xerj's
+/// 0.808 / 0.950 / 0.875.
+///
+/// It is *forwarded*, not reimplemented: `iotadb` cannot depend on `webfold` (webfold depends on
+/// `iotadb-bm25`), and a second index here would be a second ranking that drifts from the measured
+/// one. The engine indexes a directory, so the served repository is a worktree the code host
+/// materialised — the same directory an agent edits.
+///
+/// With no socket configured the route answers `503` and names the server to start, rather than
+/// quietly falling back to something slower.
+async fn search_text(state: SharedLake, socket: Option<PathBuf>, req: Request) -> Response {
+    let Some(socket) = socket else {
         return ndjson(
             StatusCode::SERVICE_UNAVAILABLE,
             format!(
                 "{{\"error\":{}}}\n",
                 json_str(
-                    "no text index is wired to this server: the measured engine is \
-                     webfold::folder_ix::Engine, passed to codeface_http::router_with"
+                    "no search engine is configured: run `webfold folder-search serve --socket \
+                     <path>` and start this server with IOTADB_FOLDER_SEARCH_SOCKET=<path>"
                 )
             ),
         );
@@ -435,6 +441,8 @@ async fn search_text(
     let Some(query) = query_param(&req, "q") else {
         return bad_request("missing query parameter \"q\"");
     };
+    // The ref is still validated against the store, so a query cannot be aimed at a repo whose
+    // tree this server does not have — the forward is for the answer, not for the question.
     let branch = match require(&req, "ref") {
         Ok(b) => b,
         Err(msg) => return bad_request(&msg),
@@ -446,25 +454,53 @@ async fn search_text(
             _ => return bad_request("\"limit\" must be a positive integer"),
         },
     };
-    let lake = state.pin().await;
-    let name = ref_of(&repo, &branch);
-    let Some(version) = lake.resolve_ref(&name) else { return fail(CodeError::NoSuchRef(name)) };
-    match codeface::search_text_with(&lake, &version, index.as_ref(), &query, limit) {
-        Err(e) => fail(e),
-        Ok(hits) => {
-            let mut body = String::new();
-            for hit in hits {
-                body.push_str(&format!(
-                    "{{\"path\":{},\"blob\":{},\"score\":{},\"line\":{},\"snippet\":{}}}\n",
-                    json_str(&hit.path),
-                    json_str(&hit.blob),
-                    hit.score,
-                    hit.line,
-                    json_str(&hit.snippet)
-                ));
-            }
-            ndjson(StatusCode::OK, body)
+    {
+        let lake = state.pin().await;
+        let name = ref_of(&repo, &branch);
+        if lake.resolve_ref(&name).is_none() {
+            return fail(CodeError::NoSuchRef(name));
         }
+    }
+    let line = format!("{{\"q\":{},\"n\":{}}}\n", json_str(&query), limit);
+    match tokio::task::spawn_blocking(move || ask_search_socket(&socket, &line)).await {
+        Ok(Ok(answer)) => Response::new(StatusCode::OK, format!("{answer}\n"))
+            .with_header("content-type", "application/json"),
+        Ok(Err(e)) => ndjson(
+            StatusCode::BAD_GATEWAY,
+            format!("{{\"error\":{}}}\n", json_str(&format!("the search engine did not answer: {e}"))),
+        ),
+        Err(e) => ndjson(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{{\"error\":{}}}\n", json_str(&format!("joining the search task: {e}"))),
+        ),
+    }
+}
+
+/// One request line to `folder-search serve`, one answer line back. Bounded by timeouts: a search
+/// server that has stopped reading must not hold a request open indefinitely.
+fn ask_search_socket(socket: &std::path::Path, line: &str) -> Result<String, String> {
+    use std::io::{BufRead, BufReader, Write};
+    #[cfg(unix)]
+    {
+        let stream = std::os::unix::net::UnixStream::connect(socket)
+            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        let timeout = Some(std::time::Duration::from_secs(10));
+        stream.set_read_timeout(timeout).ok();
+        stream.set_write_timeout(timeout).ok();
+        let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
+        writer.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        BufReader::new(stream).read_line(&mut answer).map_err(|e| e.to_string())?;
+        if answer.trim().is_empty() {
+            return Err("the search server closed the connection without an answer".to_string());
+        }
+        Ok(answer.trim_end().to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (socket, line);
+        Err("the search socket transport is Unix-only".to_string())
     }
 }
 
@@ -601,14 +637,13 @@ async fn git_object(state: SharedLake, req: Request) -> Response {
 
 /// The routes, bound to one shared store. Mounted by [`crate::http::router`] at `/code`.
 pub fn router(state: SharedLake) -> Router {
-    // The dependency-free fallback; a server that holds the measured engine (`webfold`'s
-    // `folder_ix`) calls `router_with` instead and `grep` stops being a fallback.
-    router_with(state, Some(Arc::new(Bm25Fallback)))
+    // `IOTADB_FOLDER_SEARCH_SOCKET` is the `--socket` path of `webfold folder-search serve`.
+    router_with(state, std::env::var_os("IOTADB_FOLDER_SEARCH_SOCKET").map(PathBuf::from))
 }
 
-/// The routes with an explicit [`TextIndex`]. `None` makes `GET /grep` answer `503` and name the
-/// engine it wants, rather than quietly serving a second-best index.
-pub fn router_with(state: SharedLake, index: Option<Arc<dyn TextIndex>>) -> Router {
+/// The routes with an explicit search socket. `None` makes `GET /grep` answer `503` and name the
+/// server to start, rather than quietly serving a second-best index.
+pub fn router_with(state: SharedLake, socket: Option<PathBuf>) -> Router {
     macro_rules! bind {
         ($handler:path) => {{
             let state = state.clone();
@@ -618,14 +653,14 @@ pub fn router_with(state: SharedLake, index: Option<Arc<dyn TextIndex>>) -> Rout
             }
         }};
     }
-    macro_rules! bind_index {
+    macro_rules! bind_socket {
         ($handler:path) => {{
             let state = state.clone();
-            let index = index.clone();
+            let socket = socket.clone();
             move |req: Request| {
                 let state = state.clone();
-                let index = index.clone();
-                async move { $handler(state, index, req).await }
+                let socket = socket.clone();
+                async move { $handler(state, socket, req).await }
             }
         }};
     }
@@ -640,7 +675,7 @@ pub fn router_with(state: SharedLake, index: Option<Arc<dyn TextIndex>>) -> Rout
         .get("/:repo/file", bind!(read_file))
         .get("/:repo/blame", bind!(read_blame))
         .get("/:repo/diff", bind!(read_diff))
-        .get("/:repo/grep", bind_index!(search_text))
+        .get("/:repo/grep", bind_socket!(search_text))
         .get("/:repo/why", bind!(why_line))
         // git's dumb protocol, so a real `git clone http://host/code/<repo>` works.
         .get("/:repo/info/refs", bind!(git_info_refs))

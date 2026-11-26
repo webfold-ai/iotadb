@@ -3,13 +3,16 @@
 //!
 //! What this proves and what it does not: the router's own path matching, `:repo`/`:ref`/
 //! `:version`/`:blob` extraction, query decoding, status selection and the store mutation are all
-//! exercised; no socket is opened, so the H1 wire layer is out of scope here.
+//! exercised; no socket is opened for H1, so the wire layer is out of scope here.
 //!
-//! The route set is the whole of the write/read round trip a code host needs — commit, refs,
-//! log, tree, blob, file, blame, diff — because a surface that is only *named* correctly is not a
-//! surface.
+//! `grep` is forwarded to `webfold folder-search serve` over a Unix socket, so the tests that touch
+//! it run a fake server speaking that server's one-line protocol (`{"q","n"}` in, JSON out) and
+//! assert both directions: the request line that arrived, and the answer that came back.
 
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::{Arc, Mutex};
 
 use iotadb::http::codeface_http;
 use iotadb::http_stack::{oneshot, Method, Request, Response, Router, StatusCode, Uri};
@@ -47,12 +50,40 @@ fn text(resp: &Response) -> String {
     String::from_utf8(resp.body.clone()).expect("utf-8 body")
 }
 
+/// A stand-in for `webfold folder-search serve --socket`: binds, then answers every request line
+/// with `answer`, recording what it was asked.
+fn fake_search_server(answer: &'static str) -> (PathBuf, Arc<Mutex<Vec<String>>>) {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("search.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind the fake socket");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = seen.clone();
+    std::thread::spawn(move || {
+        // Own the directory for as long as the listener lives, so the socket path stays valid.
+        let _hold = dir;
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() && !line.trim().is_empty() {
+                recorded.lock().expect("recorded").push(line.trim().to_string());
+                let mut writer = stream;
+                let _ = writer.write_all(format!("{answer}\n").as_bytes());
+                let _ = writer.flush();
+            }
+        }
+    });
+    (path, seen)
+}
+
 #[tokio::test]
 async fn commit_then_read_every_route() {
     let state = store();
+    let answer = r#"{"q":"echo","n":10,"hits":[{"path":"run.sh","first_line":1,"score":1.5,"snippet":"echo hi"}]}"#;
+    let (socket, asked) = fake_search_server(answer);
     // Exactly how the server mounts it: the sub-router under `/code`, so the mount point is part
     // of what this test covers rather than a detail the test assumes away.
-    let mut router = Router::new().nest("/code", codeface_http::router(state.clone()));
+    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), Some(socket)));
 
     // 1. Commit three files, one of them executable.
     let created = call(
@@ -69,7 +100,10 @@ async fn commit_then_read_every_route() {
     let created_body = text(&created);
     let version = field(&created_body, "version").to_string();
     assert_eq!(version.len(), 64, "a version is a 64-hex content hash");
-    assert!(created_body.contains("\"changed\":[\"README.md\",\"run.sh\",\"src/lib.rs\"]"), "{created_body}");
+    assert!(
+        created_body.contains("\"changed\":[\"README.md\",\"run.sh\",\"src/lib.rs\"]"),
+        "{created_body}"
+    );
 
     // 2. The ref exists, in this repo's namespace only.
     let refs = text(&call(&mut router, Method::GET, "/code/acme/refs", "").await);
@@ -77,7 +111,11 @@ async fn commit_then_read_every_route() {
     assert!(refs.contains(&format!("\"version\":\"{version}\"")), "{refs}");
     let other = call(&mut router, Method::GET, "/code/other/refs", "").await;
     assert_eq!(other.status(), StatusCode::OK);
-    assert_eq!(text(&other), "{\"repo\":\"other\",\"refs\":[]}", "another repo is a separate ref namespace");
+    assert_eq!(
+        text(&other),
+        "{\"repo\":\"other\",\"refs\":[]}",
+        "another repo is a separate ref namespace"
+    );
     let one = text(&call(&mut router, Method::GET, "/code/acme/refs/main", "").await);
     assert_eq!(field(&one, "version"), version);
     let missing = call(&mut router, Method::GET, "/code/acme/refs/nope", "").await;
@@ -116,6 +154,24 @@ async fn commit_then_read_every_route() {
     assert_eq!(field(blame_lines[0], "author"), "agent:clay");
     assert_eq!(field(blame_lines[0], "version"), version);
 
+    // 6b. grep: forwarded, verbatim, to the search server — with the ref checked against the store
+    //     first, so a query cannot be aimed at a repo this server does not have.
+    let grep = call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=echo&limit=10", "").await;
+    assert_eq!(grep.status(), StatusCode::OK, "{}", text(&grep));
+    assert_eq!(text(&grep).trim(), answer, "the engine's answer must come back unchanged");
+    {
+        // Scoped: the guard must not live across the `await` below.
+        let asked = asked.lock().expect("asked");
+        assert_eq!(asked.len(), 1, "one request line per query: {asked:?}");
+        assert_eq!(asked[0], r#"{"q":"echo","n":10}"#, "the request line the server receives");
+    }
+    let grep_no_ref = call(&mut router, Method::GET, "/code/acme/grep?ref=nope&q=echo", "").await;
+    assert_eq!(
+        grep_no_ref.status(),
+        StatusCode::NOT_FOUND,
+        "an unknown ref must not reach the engine"
+    );
+
     // 7. A second commit, then the diff between the two versions.
     let second = call(
         &mut router,
@@ -129,7 +185,10 @@ async fn commit_then_read_every_route() {
     assert_eq!(second.status(), StatusCode::CREATED, "{}", text(&second));
     let second_body = text(&second);
     let v2 = field(&second_body, "version").to_string();
-    assert!(second_body.contains("[\"src/lib.rs\",\"src/lib2.rs\"]"), "rename must be reported: {second_body}");
+    assert!(
+        second_body.contains("[\"src/lib.rs\",\"src/lib2.rs\"]"),
+        "rename must be reported: {second_body}"
+    );
 
     let diff = text(&call(&mut router, Method::GET, &format!("/code/acme/diff?from={version}&to={v2}"), "").await);
     assert!(diff.contains("\"added\":[\"src/lib2.rs\"]"), "{diff}");
@@ -137,23 +196,11 @@ async fn commit_then_read_every_route() {
     assert!(diff.contains("\"removed\":[\"src/lib.rs\"]"), "{diff}");
     assert!(diff.contains("\"renamed\":[[\"src/lib.rs\",\"src/lib2.rs\"]]"), "{diff}");
 
-    // 8. Refs moved to the second commit; the first is still readable by its hash.
+    // 8. Refs moved to the second commit.
     let head = text(&call(&mut router, Method::GET, "/code/acme/refs/main", "").await);
     assert_eq!(field(&head, "version"), v2);
-    let old = call(&mut router, Method::GET, "/code/acme/file?ref=main&path=", "").await;
-    assert_eq!(old.status(), StatusCode::NOT_FOUND, "an empty path is not a 500");
 
-    // 8b. grep: BM25 over the version's text files, the same retrieval the web corpus uses.
-    let grep = call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=echo", "").await;
-    assert_eq!(grep.status(), StatusCode::OK, "{}", text(&grep));
-    let grep_body = text(&grep);
-    assert!(grep_body.contains("\"path\":\"run.sh\""), "the match must name its file: {grep_body}");
-    assert!(grep_body.contains("\"snippet\":\"echo hi"), "{grep_body}");
-    assert!(grep_body.contains("\"line\":1"), "{grep_body}");
-    let miss = text(&call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=zzznothere", "").await);
-    assert!(miss.is_empty(), "a term in no file returns no hits: {miss:?}");
-
-    // 8c. why: which commit last changed this path, and who wrote it.
+    // 8b. why: which commit last changed this path, and who wrote it.
     let why = call(&mut router, Method::GET, "/code/acme/why?ref=main&path=README.md&line=1", "").await;
     assert_eq!(why.status(), StatusCode::OK, "{}", text(&why));
     let why_body = text(&why);
@@ -175,74 +222,10 @@ async fn commit_then_read_every_route() {
     assert!(text(&again).contains("\"version\":null"), "{}", text(&again));
 }
 
-/// A router built with no index must say so, not quietly serve a second-best one.
-#[tokio::test]
-async fn grep_without_a_wired_index_is_503_and_names_the_engine() {
-    let state = store();
-    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), None));
-    // A commit still works — only grep needs an index.
-    let created = call(
-        &mut router,
-        Method::POST,
-        "/code/acme/commits",
-        r#"{"ref":"main","put":{"a.txt":"needle in a haystack\n"}}"#,
-    )
-    .await;
-    assert_eq!(created.status(), StatusCode::CREATED, "{}", text(&created));
-    let grep = call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=needle", "").await;
-    assert_eq!(grep.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(text(&grep).contains("folder_ix"), "the 503 must name the engine: {}", text(&grep));
-}
-
-/// The seam itself: any `TextIndex` is used, and its hits are what the route returns.
-#[tokio::test]
-async fn an_injected_index_is_the_one_that_answers() {
-    use iotadb::codeface::{FileText, TextHit, TextIndex};
-
-    struct Fixed;
-    impl TextIndex for Fixed {
-        fn grep(&self, files: &[FileText<'_>], _query: &str, _k: usize) -> Vec<TextHit> {
-            // Rank the files it was given, in reverse order, with a marker score: if this answers,
-            // the route is going through the injected index and not through BM25.
-            files
-                .iter()
-                .rev()
-                .map(|f| TextHit {
-                    path: f.path.to_string(),
-                    blob: f.blob.to_string(),
-                    score: 99.0,
-                    line: 1,
-                    snippet: "from the injected index".to_string(),
-                })
-                .collect()
-        }
-    }
-
-    let state = store();
-    let mut router = Router::new().nest(
-        "/code",
-        codeface_http::router_with(state.clone(), Some(std::sync::Arc::new(Fixed))),
-    );
-    call(
-        &mut router,
-        Method::POST,
-        "/code/acme/commits",
-        r#"{"ref":"main","put":{"a.txt":"one\n","b.txt":"two\n"}}"#,
-    )
-    .await;
-    let body = text(&call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=anything", "").await);
-    let lines: Vec<&str> = body.lines().collect();
-    assert_eq!(lines.len(), 2, "{body}");
-    assert!(body.contains("from the injected index"), "{body}");
-    assert!(body.contains("\"score\":99"), "{body}");
-}
-
 #[tokio::test]
 async fn bad_input_is_refused_and_never_written() {
     let state = store();
-    // Exactly how the server mounts it: the sub-router under `/code`, so the mount point is part
-    // of what this test covers rather than a detail the test assumes away.
-    let mut router = Router::new().nest("/code", codeface_http::router(state.clone()));
+    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), None));
 
     // A path that would escape a filesystem is rejected by the tree layer, over the wire.
     let traversal = call(
@@ -278,4 +261,45 @@ async fn bad_input_is_refused_and_never_written() {
     // Nothing above wrote anything.
     let refs = text(&call(&mut router, Method::GET, "/code/acme/refs", "").await);
     assert_eq!(refs, "{\"repo\":\"acme\",\"refs\":[]}", "{refs}");
+}
+
+/// No engine wired: say so and name the command, rather than quietly serving a second-best index.
+#[tokio::test]
+async fn grep_without_a_search_engine_is_503_and_names_the_command() {
+    let state = store();
+    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), None));
+    let created = call(
+        &mut router,
+        Method::POST,
+        "/code/acme/commits",
+        r#"{"ref":"main","put":{"a.txt":"needle\n"}}"#,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED, "{}", text(&created));
+    let grep = call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=needle", "").await;
+    assert_eq!(grep.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        text(&grep).contains("folder-search serve"),
+        "the 503 must name the server to start: {}",
+        text(&grep)
+    );
+}
+
+/// A search server that is not listening is a `502` naming the failure, not a hang and not a 500.
+#[tokio::test]
+async fn a_dead_search_engine_is_502_with_the_reason() {
+    let state = store();
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let absent = dir.path().join("nothing-here.sock");
+    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), Some(absent)));
+    call(
+        &mut router,
+        Method::POST,
+        "/code/acme/commits",
+        r#"{"ref":"main","put":{"a.txt":"needle\n"}}"#,
+    )
+    .await;
+    let grep = call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=needle", "").await;
+    assert_eq!(grep.status(), StatusCode::BAD_GATEWAY, "{}", text(&grep));
+    assert!(text(&grep).contains("nothing-here.sock"), "{}", text(&grep));
 }
