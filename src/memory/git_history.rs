@@ -729,6 +729,194 @@ pub fn install_post_commit_hook(path: &Path, executable: &Path) -> Result<PathBu
     Ok(hook)
 }
 
+/// Roll the worktree back to a previously captured checkpoint state.
+///
+/// Cline calls this "restore to any step" and it is the feature that made an
+/// autonomous agent trustworthy in the IDE. webfold could snapshot and search
+/// but could not roll back — that asymmetry is what this closes.
+///
+/// Behaviour, deliberately conservative:
+/// - `commit` must be a real commit that carries a checkpoint (verified via
+///   [`read_checkpoint`]), so restore always references a captured state, not
+///   an arbitrary commit.
+/// - Refuses when the worktree has uncommitted changes: restoring over dirty
+///   state would destroy work.
+/// - The restore is applied as a plain `git reset --hard <commit>`, reported
+///   with the old and new head so callers can audit. It does not create a
+///   safety checkpoint of the pre-restore state implicitly.
+/// - `--files` mode restores only the checkpoint's `changed_files` instead of
+///   the whole tree.
+pub fn restore(
+    path: &Path,
+    commitish: &str,
+    files_only: bool,
+) -> Result<RestoreReport, String> {
+    let repo = repo_root(path)?;
+    // The commitish must carry a checkpoint — restoring to a commit with no
+    // captured sessions is not a checkpoint restore.
+    let checkpoint = read_checkpoint(&repo, commitish)?;
+
+    // Refuse on dirty worktree: hard error, not a warning.
+    let status = git(
+        &repo,
+        &["status", "--porcelain", "--untracked-files=no"],
+    )?;
+    if !status.trim().is_empty() {
+        return Err(
+            "worktree has uncommitted changes; commit or checkpoint before restore".into(),
+        );
+    }
+
+    let old_head = git(&repo, &["rev-parse", "HEAD"])?.trim().to_owned();
+    if files_only {
+        if checkpoint.changed_files.is_empty() {
+            return Err("checkpoint records no changed files; nothing to restore".into());
+        }
+        let mut argv: Vec<&str> = vec!["checkout", checkpoint.commit.as_str(), "--"];
+        for f in &checkpoint.changed_files {
+            argv.push(f);
+        }
+        git(&repo, &argv)?;
+    } else {
+        git(&repo, &["reset", "--hard", checkpoint.commit.as_str()])?;
+    }
+    let new_head = git(&repo, &["rev-parse", "HEAD"])?.trim().to_owned();
+    Ok(RestoreReport {
+        restored_to: checkpoint.commit,
+        previous_head: old_head,
+        head_after: new_head,
+        files_only,
+        restored_files: if files_only { checkpoint.changed_files.len() } else { 0 },
+    })
+}
+
+/// What [`restore`] did, rendered to the caller for evidence.
+#[derive(Clone, Debug, Term)]
+pub struct RestoreReport {
+    pub restored_to: String,
+    pub previous_head: String,
+    pub head_after: String,
+    pub files_only: bool,
+    pub restored_files: usize,
+}
+
+const BENCH_REF_PREFIX: &str = "refs/memoryfold/bench";
+
+/// Snapshot the current worktree state for the bench revert-loop CLI.
+///
+/// pi-autoresearch's edit → measure → keep/revert pattern, implemented against
+/// pure Git refs (no Zoetrope session dependency — bench loops have no agent
+/// session to attach). The snapshot captures both HEAD and a `git stash create`
+/// tree of any dirty tracked changes, stored under `refs/memoryfold/bench/<head>`
+/// so the same commit can be re-snapshotted without colliding on the ref.
+///
+/// Conservative by construction:
+/// - Refuses if the index has unmerged entries (mid-merge is never a clean
+///   baseline).
+/// - Allows a clean tree (`stash` is empty); the snapshot is then a HEAD-only
+///   marker so the bench loop's "revert" is a no-op rather than a destructive
+///   `reset --hard` against an unknown starting state.
+/// - Refuses if a snapshot for this HEAD already exists with a different dirty
+///   state (overwriting would silently lose the previous loop's baseline).
+pub fn bench_snapshot(path: &Path) -> Result<BenchSnapshot, String> {
+    let repo = repo_root(path)?;
+    if !git(&repo, &["ls-files", "-u", "-z"])?.is_empty() {
+        return Err("bench snapshot: unmerged index entries".into());
+    }
+    let head = git(&repo, &["rev-parse", "--verify", "--end-of-options", "HEAD"])?
+        .trim()
+        .to_owned();
+    if head.is_empty() {
+        return Err("bench snapshot: HEAD has no commit yet".into());
+    }
+    let stash = git(&repo, &["stash", "create"])?.trim().to_owned();
+    let ref_name = format!("{BENCH_REF_PREFIX}/{head}");
+    if let Ok(existing) = git(&repo, &["rev-parse", "--verify", ref_name.as_str()]) {
+        let existing = existing.trim();
+        // Refuse to clobber a previously captured DIRTY snapshot with a
+        // different dirty tree. A clean baseline (existing == HEAD) is the
+        // no-op placeholder and may be silently upgraded when the loop moves
+        // to a real dirty tree; an identical re-snapshot is also idempotent.
+        let existing_is_dirty = !existing.is_empty() && existing != head;
+        if existing_is_dirty && existing != stash && !stash.is_empty() {
+            return Err(format!(
+                "bench snapshot: a different snapshot for {head} already exists at {ref_name}; \
+                 restore or list first"
+            ));
+        }
+    }
+    let workdir_clean = stash.is_empty();
+    if !stash.is_empty() {
+        git(&repo, &["update-ref", ref_name.as_str(), stash.as_str()])?;
+    } else {
+        // Clean worktree: record HEAD as the ref so subsequent restore has a
+        // stable handle.
+        git(&repo, &["update-ref", ref_name.as_str(), head.as_str()])?;
+    }
+    Ok(BenchSnapshot {
+        ref_name,
+        head,
+        stash,
+        workdir_clean,
+    })
+}
+
+/// Revert a worktree to a [`BenchSnapshot`].
+///
+/// `Files` mode checks out only the dirty-state tree, leaving HEAD alone.
+/// `Full` mode resets HEAD to the snapshot and then checks the tree out, so
+/// committed state added during the loop is also undone.
+pub fn bench_restore(
+    path: &Path,
+    snapshot: &BenchSnapshot,
+    mode: BenchRestoreMode,
+) -> Result<(), String> {
+    let repo = repo_root(path)?;
+    if !git(&repo, &["ls-files", "-u", "-z"])?.is_empty() {
+        return Err("bench restore: unmerged index entries; resolve the merge first".into());
+    }
+    let stash_oid = git(&repo, &["rev-parse", "--verify", &snapshot.ref_name])?
+        .trim()
+        .to_owned();
+    match mode {
+        BenchRestoreMode::Files => {
+            if !snapshot.stash.is_empty() {
+                git(&repo, &["checkout", &stash_oid, "--", "."])?;
+            }
+        }
+        BenchRestoreMode::Full => {
+            git(&repo, &["reset", "--hard", &snapshot.head])?;
+            if !snapshot.stash.is_empty() {
+                git(&repo, &["checkout", &stash_oid, "--", "."])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Discard a [`BenchSnapshot`] ref. The CLI does this only after the loop
+/// decided to keep the change (otherwise the snapshot stays for the next
+/// attempt at the same HEAD).
+pub fn bench_drop(path: &Path, snapshot: &BenchSnapshot) -> Result<(), String> {
+    let repo = repo_root(path)?;
+    let _ = git(&repo, &["update-ref", "-d", &snapshot.ref_name]);
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchSnapshot {
+    pub ref_name: String,
+    pub head: String,
+    pub stash: String,
+    pub workdir_clean: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BenchRestoreMode {
+    Files,
+    Full,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,5 +991,74 @@ mod tests {
         assert_eq!(Some(prefix_digest), digest);
         assert_eq!(hits, vec![(1, "first turn".into())]);
         fs::remove_file(path).unwrap();
+    }
+
+    fn bench_repo() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "memoryfold-bench-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]).unwrap();
+        git(&dir, &["config", "user.name", "Bench"]).unwrap();
+        git(&dir, &["config", "user.email", "bench@example.invalid"]).unwrap();
+        fs::write(dir.join("metric.txt"), "0.50\n").unwrap();
+        git(&dir, &["add", "metric.txt"]).unwrap();
+        git(&dir, &["commit", "-qm", "base"]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn bench_snapshot_captures_dirty_state_and_full_restore_reverts_it() {
+        let dir = bench_repo();
+        // Snapshot a clean worktree — allowed; ref points at HEAD.
+        let clean = bench_snapshot(&dir).unwrap();
+        assert!(clean.workdir_clean);
+        assert_eq!(clean.stash, "");
+        // Make the loop's "change" dirty the worktree, then snapshot again.
+        fs::write(dir.join("metric.txt"), "0.10\n").unwrap();
+        let dirty = bench_snapshot(&dir).unwrap();
+        assert!(!dirty.workdir_clean);
+        assert_ne!(dirty.stash, "");
+        // Pretend the loop committed a regression on top of the dirty change.
+        fs::write(dir.join("metric.txt"), "0.99\n").unwrap();
+        git(&dir, &["add", "metric.txt"]).unwrap();
+        git(&dir, &["commit", "-qm", "worse"]).unwrap();
+        // Full restore rolls HEAD back and reapplies the pre-loop dirty state.
+        bench_restore(&dir, &dirty, BenchRestoreMode::Full).unwrap();
+        let restored = fs::read_to_string(dir.join("metric.txt")).unwrap();
+        assert_eq!(restored, "0.10\n");
+        let head_after = git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(head_after.trim(), dirty.head);
+        // Re-snapshotting the same dirty tree is idempotent.
+        bench_drop(&dir, &dirty).unwrap();
+        fs::write(dir.join("metric.txt"), "0.10\n").unwrap();
+        let again = bench_snapshot(&dir).unwrap();
+        bench_drop(&dir, &again).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bench_snapshot_refuses_to_clobber_a_different_dirty_tree_at_the_same_head() {
+        let dir = bench_repo();
+        // Capture a clean HEAD-marker baseline (no dirty changes yet).
+        let clean = bench_snapshot(&dir).unwrap();
+        assert!(clean.workdir_clean);
+        // First dirty tree snapshot — allowed (upgrades the clean marker).
+        fs::write(dir.join("metric.txt"), "0.05\n").unwrap();
+        let dirty_one = bench_snapshot(&dir).unwrap();
+        assert!(!dirty_one.workdir_clean);
+        // Replace the working tree with a SECOND different dirty tree at the
+        // same HEAD. The existing ref still points at the first dirty tree,
+        // so the upgrade must refuse.
+        fs::write(dir.join("metric.txt"), "0.07\n").unwrap();
+        let err = bench_snapshot(&dir).unwrap_err();
+        assert!(err.contains("a different snapshot"), "got: {err}");
+        bench_drop(&dir, &clean).ok();
+        bench_drop(&dir, &dirty_one).ok();
+        fs::remove_dir_all(dir).unwrap();
     }
 }
