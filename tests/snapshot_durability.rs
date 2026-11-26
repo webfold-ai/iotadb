@@ -30,7 +30,8 @@
 //!   * **R — reopen**: it loads, every table is the old or the new table, and every row's chunk
 //!     is readable.
 //!   * **D — restart compares every table**: after `Ok`, the reloaded lake's dump equals the
-//!     sealed lake's dump table by table.
+//!     sealed lake's dump table by table — plus the objects the SEAL itself committed (the
+//!     ontology manifest's version and its chunk), which the seal's report names.
 //!
 //! Mutants are `Defect` values handed to the same real code; the same checker is run on
 //! `Defect::None` (must be `Ok`) and on each defect (must be `Err`).
@@ -47,7 +48,7 @@ use iotadb::s3_loop::seal_to_dir_local_with;
 use iotadb::vector::{Metric, VectorCollection};
 use iotadb::{
     load_from_dir, seal_to_dir, seal_to_dir_with, table_dumps, CountStat, Lorelake, Note,
-    OntologyEvent, Property, PropertyValue, Relationship,
+    OntologyEvent, Property, PropertyValue, Relationship, SealReport,
 };
 
 const CHUNK: (usize, usize, usize) = (64, 256, 1024);
@@ -309,6 +310,11 @@ struct Recorded {
     new: BTreeMap<String, Vec<u8>>,
     trace: Vec<Op>,
     model0: Model,
+    /// What the writer returned. A writer that refuses to write a file it cannot write has
+    /// FAILED, and that failure is the point: the checker records it instead of panicking on it,
+    /// so the mutation that makes a seal refuse can be told apart from the mutation that makes it
+    /// lie.
+    outcome: Result<(), String>,
 }
 
 /// Run `run` against `root` (already holding whatever the OLD state is) under the recorder.
@@ -324,7 +330,7 @@ fn record(root: &Path, run: impl FnOnce(&mut Rec) -> io::Result<()>) -> Recorded
         model0.seed_file(&root.join(rel), bytes);
     }
     let mut rec = Rec::default();
-    run(&mut rec).expect("the writer must succeed on a healthy filesystem");
+    let outcome = run(&mut rec).map_err(|e| e.to_string());
     let new = read_tree(root);
     Recorded {
         root: root.to_path_buf(),
@@ -332,6 +338,7 @@ fn record(root: &Path, run: impl FnOnce(&mut Rec) -> io::Result<()>) -> Recorded
         new,
         trace: rec.trace,
         model0,
+        outcome,
     }
 }
 
@@ -768,6 +775,34 @@ enum Subject {
     SealToDir { seeded: bool },
 }
 
+/// The objects a seal adds to a directory on top of the lake it sealed: the ontology manifest's
+/// version (one line in the `manifests` table) and the chunk that holds the manifest's content
+/// (one line in the `chunks` table).
+///
+/// The reopened lake therefore holds exactly ONE more version and ONE more chunk than the lake
+/// that was sealed — and the seal's report names both, so the comparison stays exact instead of
+/// being loosened.
+fn add_derived(dump: &mut Dump, reports: &[&SealReport]) {
+    for report in reports {
+        let Some(committed) = &report.ontology else {
+            continue;
+        };
+        for (name, lines) in dump.iter_mut() {
+            match *name {
+                "manifests" => {
+                    lines.push(committed.manifests_line());
+                    lines.sort();
+                }
+                "chunks" => {
+                    lines.push(committed.chunks_line());
+                    lines.sort();
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Run the checker's recorded run for `subject` with `defect`, then the sweep.
 fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, String> {
     let case = format!("{subject:?}-{defect:?}").replace([' ', '{', '}', ':', '"', '(', ')'], "");
@@ -811,21 +846,47 @@ fn check(subject: Subject, defect: Defect, with_reopen: bool) -> Result<usize, S
         }
         Subject::SealToDir { seeded } => {
             let (old, new) = lakes();
+            // Every seal commits the ontology manifest — the version it names and the chunk that
+            // holds it — so the reopened lake holds one more version and one more chunk than the
+            // lake that was sealed. The reports name them.
+            let mut reports: Vec<SealReport> = Vec::new();
             if seeded {
-                seal_to_dir(&old, &root).unwrap();
+                reports.push(seal_to_dir(&old, &root).unwrap());
             }
+            let mut sealed: Option<SealReport> = None;
             let rec = record(&root, |fs| {
-                seal_to_dir_with(fs, &new, &root, defect).map(|_| ())
+                let report = seal_to_dir_with(fs, &new, &root, defect)?;
+                sealed = Some(report);
+                Ok(())
             });
+            if let Some(report) = &sealed {
+                reports.push(report.clone());
+            }
+            let mut old_dump = table_dumps(&old);
+            let mut new_dump = table_dumps(&new);
+            let old_report = reports.first();
+            if let Some(r) = old_report {
+                add_derived(&mut old_dump, &[r]);
+            }
+            let all: Vec<&SealReport> = reports.iter().collect();
+            add_derived(&mut new_dump, &all);
             let spec = Reopen {
-                old: seeded.then(|| table_dumps(&old)),
-                new: table_dumps(&new),
+                old: seeded.then_some(old_dump),
+                new: new_dump,
                 only: None,
             };
             sweep(
                 &rec,
-                &["manifests", "refs", "notes"],
-                with_reopen.then_some(&spec),
+                &["manifests", "refs", "notes", "ontology-manifest"],
+                // A seal that REFUSED (it could not write a file) leaves a directory the caller
+                // must not trust — so the reopen clauses, which ask "is this a lake?", do not
+                // apply to it. The atomicity and commit-order clauses still do: a refused seal
+                // must not leave a torn file behind either.
+                if rec.outcome.is_ok() {
+                    with_reopen.then_some(&spec)
+                } else {
+                    None
+                },
             )
         }
     }
@@ -885,11 +946,15 @@ fn seal_to_dir_is_atomic_durable_and_reopens_on_an_existing_lake() {
 fn seal_then_restart_preserves_every_table() {
     let (_, lake) = lakes();
     let dir = scratch("tables");
-    seal_to_dir(&lake, &dir.join("lake")).unwrap();
+    let report = seal_to_dir(&lake, &dir.join("lake")).unwrap();
     let back = load_from_dir(CHUNK.0, CHUNK.1, CHUNK.2, &dir.join("lake"))
         .unwrap()
         .expect("a lake");
-    let lost = differing_tables(&table_dumps(&lake), &table_dumps(&back));
+    // The reopened lake holds the seal's own manifest as well — one more version in `manifests`
+    // and one more chunk in `chunks` — so the comparison names them rather than ignoring them.
+    let mut want = table_dumps(&lake);
+    add_derived(&mut want, &[&report]);
+    let lost = differing_tables(&want, &table_dumps(&back));
     assert!(
         lost.is_empty(),
         "tables lost across seal -> restart: {}",
@@ -955,8 +1020,14 @@ fn mutant_no_directory_fsync_is_caught_only_by_the_durability_clause() {
     }
 }
 
+/// A seal that cannot write one of its tables now REFUSES, and the error names the table.
+///
+/// Before the fix the write was skipped and the seal reported success: the caller was told the
+/// lake was persisted when it was not — and the directory was left with the faces but no index.
+/// The refusal is the fix; the error names which file did not make it, so the caller knows what
+/// is missing.
 #[test]
-fn mutant_one_table_omitted_from_seal_is_caught_by_the_restart_comparison() {
+fn a_seal_that_cannot_write_one_of_its_tables_refuses_and_names_it() {
     for table in [
         "rows",
         "edges",
@@ -966,39 +1037,21 @@ fn mutant_one_table_omitted_from_seal_is_caught_by_the_restart_comparison() {
         "manifests",
         "refs",
         "notes",
+        "ontology-manifest",
     ] {
         for seeded in [false, true] {
-            let s = Subject::SealToDir { seeded };
-            let err = check(s, Defect::OmitTable(table), true).expect_err(&format!(
-                "{s:?} omitting `{table}` slipped past the checker"
-            ));
-            // B: the file the real seal writes is missing. D: the reopened table differs. R: with
-            // no `manifests` at all the lake is not found.
+            let (old, new) = lakes();
+            let dir = scratch(&format!("omit-{table}-{seeded}")).join("snap");
+            if seeded {
+                seal_to_dir(&old, &dir).unwrap();
+            }
+            let err = seal_to_dir_with(&mut RealFs, &new, &dir, Defect::OmitTable(table))
+                .expect_err(&format!("a seal that cannot write `{table}` must fail"));
             assert!(
-                err.contains("B (durable")
-                    || err.contains("D (restart")
-                    || err.contains("R (reopen)"),
-                "{s:?} omitting `{table}`: expected B, D or R, got:\n{err}"
+                err.to_string().contains(table),
+                "the error must name `{table}`: {err}"
             );
         }
-    }
-    // The restart comparison names the omitted table specifically (fresh directory, so the
-    // manifests / refs / notes files cannot mask it).
-    for table in ["rows", "edges", "posting", "counts", "log"] {
-        let err = check(
-            Subject::SealToDir { seeded: false },
-            Defect::OmitTable(table),
-            true,
-        )
-        .unwrap_err();
-        let d = err
-            .lines()
-            .find(|l| l.contains("D (restart"))
-            .expect("D must fire");
-        assert!(
-            d.contains(&format!("{table} (")),
-            "D must name `{table}`: {d}"
-        );
     }
 }
 
@@ -1068,12 +1121,15 @@ fn a_diverged_event_log_is_reported_and_the_disk_one_kept() {
 fn a_directory_without_ontology_files_still_loads() {
     let (old, _) = lakes();
     let dir = scratch("legacy").join("lake");
-    seal_to_dir(&old, &dir).unwrap();
+    let report = seal_to_dir(&old, &dir).unwrap();
     for f in ["rows", "edges", "posting", "counts", "log"] {
         std::fs::remove_file(dir.join(f)).unwrap();
     }
     let back = table_dumps(&reopen(&dir));
-    let want = table_dumps(&old);
+    // The reopened lake holds the seal's manifest as well, so the comparison is against the
+    // sealed lake's tables plus the seal's own objects.
+    let mut want = table_dumps(&old);
+    add_derived(&mut want, &[&report]);
     for name in ["chunks", "manifests", "refs", "notes"] {
         assert_eq!(
             table(&back, name),
@@ -1171,8 +1227,8 @@ fn a_malformed_face_line_is_an_error_not_a_silent_skip() {
 fn a_deleted_entry_is_not_resurrected_by_the_next_seal() {
     let (old, new) = lakes();
     let dir = scratch("delete").join("lake");
-    seal_to_dir(&old, &dir).unwrap();
-    seal_to_dir(&new, &dir).unwrap();
+    let first = seal_to_dir(&old, &dir).unwrap();
+    let second = seal_to_dir(&new, &dir).unwrap();
     let back = reopen(&dir);
     assert!(back
         .rows
@@ -1187,8 +1243,11 @@ fn a_deleted_entry_is_not_resurrected_by_the_next_seal() {
         .counts
         .get(&("dim\tx".to_string(), "k1".to_string()))
         .is_none());
+    // Both seals committed a manifest, so the directory holds both versions and both chunks.
+    let mut want = table_dumps(&new);
+    add_derived(&mut want, &[&first, &second]);
     assert_eq!(
-        differing_tables(&table_dumps(&new), &table_dumps(&back)),
+        differing_tables(&want, &table_dumps(&back)),
         Vec::<String>::new()
     );
 }

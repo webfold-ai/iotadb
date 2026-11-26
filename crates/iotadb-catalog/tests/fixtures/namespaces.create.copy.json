@@ -1,0 +1,20 @@
+{
+  "contract": "namespaces.create",
+  "method": "POST",
+  "path": "/v1/wh/namespaces",
+  "request": {
+    "namespace": [
+      "copy"
+    ]
+  },
+  "response": {
+    "body": {
+      "namespace": [
+        "copy"
+      ],
+      "properties": {}
+    },
+    "status": 200
+  },
+  "route": "namespaces.create.copy"
+}

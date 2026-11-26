@@ -1,0 +1,19 @@
+{
+  "contract": "tables.list",
+  "method": "GET",
+  "path": "/v1/wh/namespaces/main/tables",
+  "response": {
+    "body": {
+      "identifiers": [
+        {
+          "name": "t1",
+          "namespace": [
+            "main"
+          ]
+        }
+      ]
+    },
+    "status": 200
+  },
+  "route": "tables.list"
+}

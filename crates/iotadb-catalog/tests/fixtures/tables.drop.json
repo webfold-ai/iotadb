@@ -1,0 +1,10 @@
+{
+  "contract": "tables.drop",
+  "method": "DELETE",
+  "path": "/v1/wh/namespaces/main/tables/scratch",
+  "response": {
+    "body": null,
+    "status": 204
+  },
+  "route": "tables.drop"
+}

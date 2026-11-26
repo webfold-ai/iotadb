@@ -1,0 +1,65 @@
+[package]
+name = "iotadb-catalog"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The Iceberg REST catalog for iotadb: the REST surface over servelet, catalog metadata in the store, authorization on the edge face, storage credentials vended per table"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+default = []
+# Cross-check our REST envelope against lakekeeper's own pinned payload types
+# (`iceberg-ext` -> `tests/pinned_contract.rs`).
+#
+# OFF by default on purpose: lakekeeper's `iceberg-ext` carries a
+# `#[cfg(not(tracing_unstable))] compile_error!`, so building it requires
+# `RUSTFLAGS="--cfg tracing_unstable"` for the whole invocation. That flag is a
+# workspace-wide build variable, and this crate does not own the workspace's
+# `.cargo/config.toml`; keeping the dependency behind a feature keeps the plain
+# `cargo test -p iotadb-catalog` gate buildable while still letting the strong
+# gate exist:
+#
+#   RUSTFLAGS="--cfg tracing_unstable" \
+#     cargo test -p iotadb-catalog --features pinned-contract
+pinned-contract = ["dep:iceberg-ext", "dep:lakekeeper-io"]
+
+[dependencies]
+# ── the pinned contract ──────────────────────────────────────────────────────
+# lakekeeper's fork of iceberg-rust, at the exact revision lakekeeper pins. The
+# deep half of the REST contract lives here: `TableMetadata`, `TableUpdate`,
+# `TableRequirement`, `Schema`, `SortOrder`, `NamespaceIdent`, `TableIdent`.
+iceberg = { git = "https://github.com/lakekeeper/iceberg-rust.git", rev = "42cab5d673f796fd4888fd1fec1fc89dccfbb2db", default-features = false }
+# lakekeeper's REST payload types — the other half of the contract. Optional: see
+# the `pinned-contract` feature above.
+iceberg-ext = { git = "https://github.com/lakekeeper/lakekeeper.git", rev = "d1cffa24c7de33ea757e0bd03329689408236f82", package = "iceberg-ext", default-features = false, optional = true }
+# Named directly only to turn on ONE storage feature of lakekeeper's own IO crate, which
+# `iceberg-ext` depends on with `default-features = false`. At the pinned revision that crate does
+# not compile with no storage backend at all: `StorageBackend` is an enum whose every variant is
+# `#[cfg(feature = "storage-*")]`, so the no-feature build matches on an empty enum and 20
+# `non-exhaustive patterns` errors follow. `storage-in-memory` gives it one variant, and feature
+# unification makes `iceberg-ext`'s dependency see it. Dev-only, behind `pinned-contract`.
+lakekeeper-io = { git = "https://github.com/lakekeeper/lakekeeper.git", rev = "d1cffa24c7de33ea757e0bd03329689408236f82", package = "lakekeeper-io", default-features = false, features = ["storage-in-memory"], optional = true }
+
+# ── our four substrates ──────────────────────────────────────────────────────
+# 1. servelet is the HTTP surface; `servelet-router` is the axum face.
+servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "88747089a97960e953e4135eec1518843c83b997", default-features = false }
+servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "88747089a97960e953e4135eec1518843c83b997", default-features = false }
+# 2 + 4. the store (`Lorelake`), the relation face (`DurableRel`), and the SQL
+# face over the pg wire. 3. the edge face is the same `DurableRel`.
+iotadb = { path = "../..", default-features = false }
+
+# `Term` for the row types the store keeps (same rev as iotadb's own pin).
+wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "28d875794d4541eb952d23984be411348dc3f1c0", default-features = false, features = ["derive"] }
+
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
+percent-encoding = "2.3"
+sha2 = "0.10"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }

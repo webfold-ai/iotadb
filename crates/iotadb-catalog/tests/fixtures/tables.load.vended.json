@@ -1,0 +1,86 @@
+{
+  "contract": "tables.load",
+  "headers": {
+    "x-iceberg-access-delegation": "vended-credentials"
+  },
+  "method": "GET",
+  "path": "/v1/wh/namespaces/main/tables/t1",
+  "response": {
+    "body": {
+      "metadata": {
+        "current-schema-id": 0,
+        "default-sort-order-id": 0,
+        "default-spec-id": 0,
+        "format-version": 2,
+        "last-column-id": 2,
+        "last-partition-id": 999,
+        "last-sequence-number": 0,
+        "last-updated-ms": 1700000000000,
+        "location": "s3://warehouse/lake/wh/main/t1",
+        "metadata-log": [
+          {
+            "metadata-file": "s3://warehouse/lake/wh/main/t1/metadata/00000-e586076e-51dd-5eca-a044-a405f8c467ad.metadata.json",
+            "timestamp-ms": 1700000000000
+          }
+        ],
+        "partition-specs": [
+          {
+            "fields": [],
+            "spec-id": 0
+          }
+        ],
+        "properties": {
+          "comment": "hello"
+        },
+        "refs": {},
+        "schemas": [
+          {
+            "fields": [
+              {
+                "id": 1,
+                "name": "id",
+                "required": true,
+                "type": "long"
+              },
+              {
+                "id": 2,
+                "name": "data",
+                "required": false,
+                "type": "string"
+              }
+            ],
+            "schema-id": 0,
+            "type": "struct"
+          }
+        ],
+        "sort-orders": [
+          {
+            "fields": [],
+            "order-id": 0
+          }
+        ],
+        "table-uuid": "01a2122a-d2de-7645-aa1b-3503a20c5db7"
+      },
+      "metadata-location": "s3://warehouse/lake/wh/main/t1/metadata/00001-8f954b5b-d7bf-5668-8d9f-bcc7faf85ae9.metadata.json",
+      "storage-credentials": [
+        {
+          "config": {
+            "s3.access-key-id": "<vended-capability>",
+            "s3.endpoint": "http://minio.internal:9000",
+            "s3.path-style-access": "true",
+            "s3.region": "us-east-1",
+            "s3.secret-access-key": "<vended-capability>"
+          },
+          "prefix": "s3://warehouse/lake/wh/main/t1"
+        }
+      ]
+    },
+    "status": 200,
+    "volatile": [
+      "/metadata/table-uuid",
+      "/storage-credentials/0/config/s3.access-key-id",
+      "/storage-credentials/0/config/s3.secret-access-key"
+    ]
+  },
+  "route": "tables.load.vended"
+}
