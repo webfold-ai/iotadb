@@ -198,6 +198,10 @@ pub mod crud;
 /// `history_of_path` on [`Lorelake`].
 pub mod tree;
 
+/// The wire face for [`tree`]: git-shaped read routes (`refs`, `commits`, `tree`, `blob`,
+/// `blame`, `diff`) over a repository committed into the lake.
+pub mod tree_http;
+
 /// Durable workflow matching and replay, owned by the IotaDB workflow
 /// workflow feature. The event log is persisted through this module's KV face.
 pub mod workflow;
