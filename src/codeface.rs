@@ -725,7 +725,7 @@ mod tests {
                 "paths are not strictly ascending",
             ),
             (
-                format!("codeface/1\na\tshort\t100644\n").into_bytes(),
+                "codeface/1\na\tshort\t100644\n".as_bytes().to_vec(),
                 "blob is not 64 hex characters",
             ),
             (
