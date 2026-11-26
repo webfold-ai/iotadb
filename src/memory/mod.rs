@@ -13,6 +13,7 @@ use pyramid::PyramidStore;
 pub mod auto;
 pub mod checkpoint;
 pub mod citation;
+pub mod claim_book;
 pub mod claims;
 pub mod claims_published;
 pub mod codegraph_index;
