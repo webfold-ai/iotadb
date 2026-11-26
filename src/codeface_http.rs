@@ -35,6 +35,19 @@
 //! path against it. That limit is stated rather than hidden, because base64 in JSON would double
 //! the bytes and add an encoding nothing else in the route set needs.
 //!
+//! # The loop, by configuration alone
+//!
+//! ```text
+//! IOTADB_CODE_WORKTREES=/srv/worktrees        # a commit writes <root>/<repo>/<branch> here
+//! IOTADB_FOLDER_SEARCH_SOCKET=/run/fs.sock    # webfold folder-search serve --socket
+//! ```
+//!
+//! A commit materialises its branch into the directory the indexer watches (`codeface::materialise_ref`,
+//! which uses `codeface::checkout_to`), the indexer's next refresh reads it, and `GET /grep`
+//! forwards to that engine. Nothing else is needed between the three, and no index is built here.
+//! A materialisation that fails does not fail the commit — the commit is durable, and the body
+//! reports the failure instead of pretending otherwise.
+//!
 //! # Not here
 //!
 //! No authentication and no per-repo ACL: this is the wire shape, and the store's ACL/tenancy
@@ -315,7 +328,7 @@ async fn read_diff(state: SharedLake, req: Request) -> Response {
     )
 }
 
-async fn post_commit(state: SharedLake, req: Request) -> Response {
+async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request) -> Response {
     let Some(repo) = repo_of(&req) else { return missing_repo() };
     let Ok(body) = std::str::from_utf8(req.body()) else {
         return bad_request("the body is not valid UTF-8");
@@ -389,6 +402,24 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
             "{\"version\":null,\"changed\":[],\"renames\":[],\"note\":\"nothing to commit\"}".to_string(),
         ),
         Ok(Some(commit)) => {
+            // Materialise the branch the commit just moved, so the folder indexer's next refresh
+            // reads the new tree. A failure here does NOT fail the commit: the commit is durable
+            // and saying otherwise would be a lie. It is reported in the body instead.
+            let worktree = match &worktrees {
+                None => "null".to_string(),
+                Some(root) => {
+                    let lake = state.pin().await;
+                    match codeface::materialise_ref(&lake, &name, root, true) {
+                        Ok(done) => format!(
+                            "{{\"dir\":{},\"files\":{},\"bytes\":{}}}",
+                            json_str(&done.dir.display().to_string()),
+                            done.files,
+                            done.bytes
+                        ),
+                        Err(e) => format!("{{\"error\":{}}}", json_str(&e.to_string())),
+                    }
+                }
+            };
             let changed: Vec<String> = commit.changed.iter().map(|p| json_str(p)).collect();
             let renames: Vec<String> = commit
                 .renames
@@ -398,12 +429,13 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
             json(
                 StatusCode::CREATED,
                 format!(
-                    "{{\"ref\":{},\"version\":{},\"parent\":{},\"changed\":[{}],\"renames\":[{}]}}",
+                    "{{\"ref\":{},\"version\":{},\"parent\":{},\"changed\":[{}],\"renames\":[{}],\"worktree\":{}}}",
                     json_str(&name),
                     json_str(&commit.version),
                     commit.parent.as_deref().map_or("null".to_string(), json_str),
                     changed.join(","),
-                    renames.join(",")
+                    renames.join(","),
+                    worktree
                 ),
             )
         }
@@ -638,19 +670,53 @@ async fn git_object(state: SharedLake, req: Request) -> Response {
 
 /// The routes, bound to one shared store. Mounted by [`crate::http::router`] at `/code`.
 pub fn router(state: SharedLake) -> Router {
-    // `IOTADB_FOLDER_SEARCH_SOCKET` is the `--socket` path of `webfold folder-search serve`.
-    router_with(state, std::env::var_os("IOTADB_FOLDER_SEARCH_SOCKET").map(PathBuf::from))
+    router_with(
+        state,
+        CodeConfig {
+            search_socket: std::env::var_os("IOTADB_FOLDER_SEARCH_SOCKET").map(PathBuf::from),
+            worktrees: std::env::var_os("IOTADB_CODE_WORKTREES").map(PathBuf::from),
+        },
+    )
 }
 
-/// The routes with an explicit search socket. `None` makes `GET /grep` answer `503` and name the
-/// server to start, rather than quietly serving a second-best index.
-pub fn router_with(state: SharedLake, socket: Option<PathBuf>) -> Router {
+/// What the code face needs from its host.
+///
+/// * `search_socket` — the `--socket` path of `webfold folder-search serve`. `None` makes
+///   `GET /grep` answer `503` and name the server to start, never a second-best index.
+/// * `worktrees` — a directory the code host materialises each written branch into
+///   (`<root>/<repo>/<branch>`, `codeface::materialise_ref`), which is the directory that search
+///   server indexes. `None` means commits are durable and nothing is written to disk.
+///
+/// With both set the loop is closed by configuration alone: a commit writes its tree into the
+/// watched directory, the indexer's next refresh sees it, and `/grep` answers from the measured
+/// engine — with the index itself stored content-addressed inside the version's TOC.
+#[derive(Debug, Clone, Default)]
+pub struct CodeConfig {
+    pub search_socket: Option<PathBuf>,
+    pub worktrees: Option<PathBuf>,
+}
+
+/// The routes with an explicit configuration.
+pub fn router_with(state: SharedLake, config: CodeConfig) -> Router {
+    let socket = config.search_socket.clone();
+    let worktrees = config.worktrees.clone();
     macro_rules! bind {
         ($handler:path) => {{
             let state = state.clone();
             move |req: Request| {
                 let state = state.clone();
                 async move { $handler(state, req).await }
+            }
+        }};
+    }
+    macro_rules! bind_worktrees {
+        ($handler:path) => {{
+            let state = state.clone();
+            let worktrees = worktrees.clone();
+            move |req: Request| {
+                let state = state.clone();
+                let worktrees = worktrees.clone();
+                async move { $handler(state, worktrees, req).await }
             }
         }};
     }
@@ -669,7 +735,7 @@ pub fn router_with(state: SharedLake, socket: Option<PathBuf>) -> Router {
         .get("/:repo/refs", bind!(list_refs))
         .get("/:repo/refs/:ref", bind!(read_ref))
         .get("/:repo/commits", bind!(list_commits))
-        .post("/:repo/commits", bind!(post_commit))
+        .post("/:repo/commits", bind_worktrees!(post_commit))
         .get("/:repo/commits/:version", bind!(read_commit))
         .get("/:repo/trees/:version", bind!(read_tree))
         .get("/:repo/blobs/:blob", bind!(read_blob))

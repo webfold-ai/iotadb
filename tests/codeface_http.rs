@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
-use iotadb::http::codeface_http;
+use iotadb::http::codeface_http::{self, CodeConfig};
 use iotadb::http_stack::{oneshot, Method, Request, Response, Router, StatusCode, Uri};
 use iotadb::{Lorelake, Versioned};
 
@@ -83,7 +83,10 @@ async fn commit_then_read_every_route() {
     let (socket, asked) = fake_search_server(answer);
     // Exactly how the server mounts it: the sub-router under `/code`, so the mount point is part
     // of what this test covers rather than a detail the test assumes away.
-    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), Some(socket)));
+    let mut router = Router::new().nest("/code", codeface_http::router_with(
+        state.clone(),
+        CodeConfig { search_socket: Some(socket), worktrees: None },
+    ));
 
     // 1. Commit three files, one of them executable.
     let created = call(
@@ -225,7 +228,7 @@ async fn commit_then_read_every_route() {
 #[tokio::test]
 async fn bad_input_is_refused_and_never_written() {
     let state = store();
-    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), None));
+    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), CodeConfig::default()));
 
     // A path that would escape a filesystem is rejected by the tree layer, over the wire.
     let traversal = call(
@@ -263,11 +266,69 @@ async fn bad_input_is_refused_and_never_written() {
     assert_eq!(refs, "{\"repo\":\"acme\",\"refs\":[]}", "{refs}");
 }
 
+/// The loop, closed: a commit writes the branch into the directory the indexer watches, the same
+/// server+directory pair answers `/grep`, and a second commit updates that one directory.
+#[tokio::test]
+async fn a_commit_materialises_the_worktree_the_indexer_reads() {
+    let state = store();
+    let root = tempfile::tempdir().expect("a worktree root");
+    let answer = r#"{"q":"needle","n":10,"hits":[]}"#;
+    let (socket, asked) = fake_search_server(answer);
+    let mut router = Router::new().nest(
+        "/code",
+        codeface_http::router_with(
+            state.clone(),
+            CodeConfig { search_socket: Some(socket), worktrees: Some(root.path().to_path_buf()) },
+        ),
+    );
+
+    let created = call(
+        &mut router,
+        Method::POST,
+        "/code/acme/commits",
+        r#"{"ref":"main","message":"first","put":{"README.md":"needle one\n","src/a.rs":"fn a() {}\n"}}"#,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED, "{}", text(&created));
+    let body = text(&created);
+    let version = field(&body, "version").to_string();
+    assert!(body.contains(r#""worktree":{"dir":"#), "the commit must report where it landed: {body}");
+
+    let dir = root.path().join("acme").join("main");
+    assert_eq!(std::fs::read_to_string(dir.join("README.md")).unwrap(), "needle one\n");
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "fn a() {}\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(iotadb::codeface::MARKER)).unwrap().trim(),
+        version,
+        "the worktree records the version it holds"
+    );
+
+    // The same configuration answers grep, so the directory and the engine are one wiring.
+    let grep = call(&mut router, Method::GET, "/code/acme/grep?ref=main&q=needle", "").await;
+    assert_eq!(grep.status(), StatusCode::OK, "{}", text(&grep));
+    assert_eq!(text(&grep).trim(), answer);
+
+    // A second commit updates the same directory in place, and the branch's other files survive.
+    let second = call(
+        &mut router,
+        Method::POST,
+        "/code/acme/commits",
+        r#"{"ref":"main","message":"second","put":{"README.md":"needle two\n"}}"#,
+    )
+    .await;
+    assert_eq!(second.status(), StatusCode::CREATED, "{}", text(&second));
+    assert_eq!(std::fs::read_to_string(dir.join("README.md")).unwrap(), "needle two\n");
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.rs")).unwrap(), "fn a() {}\n");
+    let asked = asked.lock().expect("asked");
+    assert_eq!(asked.len(), 1, "one grep reached the engine: {asked:?}");
+    assert_eq!(asked[0], r#"{"q":"needle","n":100}"#);
+}
+
 /// No engine wired: say so and name the command, rather than quietly serving a second-best index.
 #[tokio::test]
 async fn grep_without_a_search_engine_is_503_and_names_the_command() {
     let state = store();
-    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), None));
+    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), CodeConfig::default()));
     let created = call(
         &mut router,
         Method::POST,
@@ -291,7 +352,10 @@ async fn a_dead_search_engine_is_502_with_the_reason() {
     let state = store();
     let dir = tempfile::tempdir().expect("a temp dir");
     let absent = dir.path().join("nothing-here.sock");
-    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), Some(absent)));
+    let mut router = Router::new().nest("/code", codeface_http::router_with(
+        state.clone(),
+        CodeConfig { search_socket: Some(absent), worktrees: None },
+    ));
     call(
         &mut router,
         Method::POST,
