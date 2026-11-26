@@ -57,7 +57,7 @@ your harness sets against this list before blaming the server.
   exist under `.github/`; they are not the gate and their status is not evidence. `docs/NIX.md` records the gates that
   were red when it was written (fmt, doc, audit configuration, an example that does not compile); re-run before relying
   on that table.
-- **`cargo build --locked` fails on current main.** Checked 2026-11-22 at 5b4b587: from a clean worktree,
+- **`cargo build --locked` no longer fails (checked 2026-11-26 at f669b79).** `box-run <dir> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin cargo metadata --locked --format-version 1` exited 0 from a worktree of `origin/main`, so the lock is current. The finding below was true on 2026-11-22 and is kept for the history; re-run the command before relying on either state. Checked 2026-11-22 at 5b4b587: from a clean worktree,
   `box-run <dir> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin cargo metadata --locked --format-version 1`
   exited 101 with `cannot update the lock file ... because --locked was passed to prevent this`. PR #29 had fixed an
   earlier instance of the same problem (merged 2026-11-17); main went stale again afterwards. To see whether it is still
@@ -77,6 +77,11 @@ your harness sets against this list before blaming the server.
   it through `box-run`. Rebuild from current main rather than trusting that binary.
 - The low-footprint cargo settings for the box are `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_INCREMENTAL=0`. Do not run
   `cargo test -p memoryfold` without `--lib`: it builds about 90 bench binaries (about 8 GB).
+- **`cargo test --test <name>` has the same effect, and it filled the box disk on 2026-11-26.** An integration test makes cargo build
+  every `[[bin]]` of the package first, and `src/bin/` holds about 90 bench binaries. In a fresh worktree on the box that is a new
+  target directory under `/home/user-admin/factory/.target/<worktree>` of about 31 GB; the box went from 31.6 GB free to 0 MB and
+  `box-run` then refused every build (it needs 6000 MB). Use `--lib` for unit tests, reuse one warm worktree for integration tests
+  instead of creating a new worktree (a new worktree is a new target directory), and delete a finished worktree's target directory.
 
 ## Naming and history (internal note)
 
