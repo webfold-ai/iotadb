@@ -88,7 +88,8 @@ fn fail(e: CodeError) -> Response {
     let status = match &e {
         CodeError::NoSuchRef(_) | CodeError::NoSuchVersion(_) | CodeError::NoSuchPath(_) => StatusCode::NOT_FOUND,
         CodeError::BadPath(_) | CodeError::BadMode(_) => StatusCode::BAD_REQUEST,
-        CodeError::Malformed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        // A malformed stored tree or a worktree write is ours to fix, not the caller's.
+        CodeError::Malformed(_) | CodeError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     ndjson(status, format!("{{\"error\":{}}}\n", json_str(&e.to_string())))
 }
