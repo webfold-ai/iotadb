@@ -408,8 +408,11 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
     }
 }
 
-/// `GET /code/<repo>/grep?ref=&q=&limit=` — BM25 over the version's text files, through the same
-/// `memory` retrieval the web corpus uses, so code search and page search are one engine.
+/// `GET /code/<repo>/grep?ref=&q=&limit=` — BM25 over the version's text files.
+///
+/// A fallback, not the portfolio's engine: the measured one is `webfold::folder_ix::Engine`, and
+/// `codeface::search_text`'s doc records why it cannot be called from here yet (dependency
+/// direction) and why this must not become a second index.
 async fn search_text(state: SharedLake, req: Request) -> Response {
     let Some(repo) = repo_of(&req) else { return missing_repo() };
     let Some(query) = query_param(&req, "q") else {

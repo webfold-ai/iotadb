@@ -659,8 +659,18 @@ pub struct TextHit {
     pub snippet: String,
 }
 
-/// Search a version's **text** files by BM25, the same `memory` retrieval the web corpus scores
-/// with — one engine for code and pages, rather than a second search path that drifts.
+/// Search a version's **text** files by BM25.
+///
+/// **This is a fallback, not the portfolio's grep.** The measured engine is
+/// `webfold::folder_ix::Engine` (`webfold` `src/folder_ix/mod.rs`, `src/folder_ix/serve.rs`): an
+/// mmap'd inverted index with term positions, a saved index of 372,552 bytes, 4.63 ms warm p50
+/// against aise's 102.32 ms on the same 80-query job (`webfold` `bench/aise-h2h/README.md`), and
+/// hit@1 0.946 / hit@5 1.000 / MRR 0.971 against xerj's 0.808 / 0.950 / 0.875
+/// (`bench/xerj-h2h/README.md`). It walks a *directory*, which is why it cannot be called from
+/// here: `webfold` depends on this crate (`iotadb-bm25` in its `Cargo.toml`), so the reverse
+/// dependency is not available. Until the seam exists — a `TextIndex` trait here, implemented by
+/// `folder_ix` in `webfold` — this function must not grow into a second index: it exists so the
+/// route is not a 501, and its whole construction is one `MemoryStore` per call.
 ///
 /// Files that are not UTF-8 are skipped rather than lossily decoded: a match inside a mangled
 /// binary is a wrong answer, not a partial one. Ranking is per file; [`TextHit::line`] points at
