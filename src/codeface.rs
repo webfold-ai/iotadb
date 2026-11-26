@@ -41,6 +41,7 @@
 //! * No working tree. Nothing is written to disk: [`checkout_path`] returns bytes.
 
 use crate::{Lorelake, Note};
+use std::path::{Path, PathBuf};
 
 /// The tree manifest's format marker. Part of the encoded bytes, therefore part of a commit id.
 pub const FORMAT: &str = "codeface/1";
@@ -74,6 +75,8 @@ pub enum CodeError {
     BadPath(String),
     /// The mode is not one of [`MODE_FILE`], [`MODE_EXEC`], [`MODE_LINK`].
     BadMode(u32),
+    /// A worktree could not be written or read.
+    Io(String),
 }
 
 impl std::fmt::Display for CodeError {
@@ -85,6 +88,7 @@ impl std::fmt::Display for CodeError {
             Self::Malformed(why) => write!(f, "malformed tree: {why}"),
             Self::BadPath(p) => write!(f, "bad path: {p}"),
             Self::BadMode(m) => write!(f, "bad mode: {m:o}"),
+            Self::Io(why) => write!(f, "worktree: {why}"),
         }
     }
 }
@@ -382,17 +386,18 @@ pub fn head(lake: &Lorelake, ref_name: &str) -> Result<(String, Tree), CodeError
     Ok((version, tree))
 }
 
-/// Apply `changes` to the ref's current tree and commit the result.
-///
-/// `Ok(None)` means the ref already holds exactly these bytes — the store's
-/// `commit_if_changed` declines an empty commit, and so does this, rather than recording a
-/// version that differs from its parent in nothing but its hash.
-pub fn commit_changes(
-    lake: &mut Lorelake,
-    ref_name: &str,
-    changes: &[Change<'_>],
-    note: Note,
-) -> Result<Option<Commit>, CodeError> {
+/// The staged result of applying changes to a ref's tree: the new tree, what changed, and the
+/// renames the change set implies. `None` when nothing changed.
+struct Staged {
+    tree: Tree,
+    parent: Option<String>,
+    changed: Vec<String>,
+    renames: Vec<(String, String)>,
+}
+
+/// Apply `changes` to a ref's current tree, without committing. Shared by the plain and the
+/// indexed commit so the two cannot drift in what they stage.
+fn stage(lake: &mut Lorelake, ref_name: &str, changes: &[Change<'_>]) -> Result<Option<Staged>, CodeError> {
     let parent = lake.resolve_ref(ref_name);
     let mut tree = match &parent {
         Some(version) => tree_at(lake, version)?,
@@ -451,15 +456,107 @@ pub fn commit_changes(
         }
     }
     renames.sort();
-
     changed.sort();
     changed.dedup();
+    Ok(Some(Staged { tree, parent, changed, renames }))
+}
 
-    let bytes = tree.encode();
+/// Apply `changes` to the ref's current tree and commit the result.
+///
+/// `Ok(None)` means the ref already holds exactly these bytes — the store's
+/// `commit_if_changed` declines an empty commit, and so does this, rather than recording a
+/// version that differs from its parent in nothing but its hash.
+pub fn commit_changes(
+    lake: &mut Lorelake,
+    ref_name: &str,
+    changes: &[Change<'_>],
+    note: Note,
+) -> Result<Option<Commit>, CodeError> {
+    let Some(staged) = stage(lake, ref_name, changes)? else {
+        return Ok(None);
+    };
+    let bytes = staged.tree.encode();
     let Some(version) = lake.commit_if_changed(ref_name, &bytes, note) else {
         return Ok(None);
     };
+    Ok(Some(Commit {
+        version,
+        parent: staged.parent,
+        changed: staged.changed,
+        renames: staged.renames,
+    }))
+}
+
+/// Commit the same change set **with co-located index segments**, so the search index ships with
+/// the version it belongs to instead of beside it.
+///
+/// This is the store's own `toc` doing what it was built for: `Lorelake::commit_indexed` stores
+/// each segment's bytes content-addressed (a segment is a chunk like any other) and folds its
+/// address into `Version::content_hash`. Three consequences, all of them the point:
+///
+/// * **the same files indexed two ways are two different versions** — a re-tuned index is a new
+///   artifact, not a silent overwrite of the old one;
+/// * **the same files with the same index resolve to the same version hash** and store nothing
+///   new, so re-running an unchanged build is free;
+/// * the index is `Lorelake::read_segment`-able from the version, byte for byte, with no second
+///   mapping from a version to "its" index to keep in sync.
+pub fn commit_with_index(
+    lake: &mut Lorelake,
+    ref_name: &str,
+    changes: &[Change<'_>],
+    indexes: &[crate::IndexInput<'_>],
+    note: Note,
+) -> Result<Option<Commit>, CodeError> {
+    let parent = lake.resolve_ref(ref_name);
+    let staged = stage(lake, ref_name, changes)?;
+    let (tree, changed, renames) = match staged {
+        Some(staged) => (staged.tree, staged.changed, staged.renames),
+        None => {
+            // No file changed — but an index can still have. The tree being the parent's is not
+            // enough to decline; a re-tuned index is a new artifact (see the doc above).
+            let tree = match &parent {
+                Some(head) => tree_at(lake, head)?,
+                None => Tree::new(),
+            };
+            (tree, Vec::new(), Vec::new())
+        }
+    };
+    let bytes = tree.encode();
+    // Address the segments exactly as `commit_indexed` will, without committing yet, so an
+    // unchanged tree *and* unchanged index can be declined like any other empty commit.
+    let seg_hashes: Vec<String> = indexes.iter().map(|i| lake.put_chunk(i.bytes)).collect();
+    if let Some(head) = &parent {
+        let same_tree = lake.checkout(head).is_some_and(|current| current == bytes);
+        let same_index = lake.get_version(head).is_some_and(|v| {
+            v.toc.len() == indexes.len()
+                && v.toc
+                    .iter()
+                    .zip(&seg_hashes)
+                    .all(|(segment, hash)| segment.hash == *hash)
+                && v.toc
+                    .iter()
+                    .zip(indexes)
+                    .all(|(segment, input)| segment.kind == input.kind && segment.len == input.bytes.len())
+        });
+        if same_tree && same_index {
+            return Ok(None);
+        }
+    }
+    let version = lake.commit_indexed(ref_name, &bytes, indexes);
+    lake.annotate(&version, note);
     Ok(Some(Commit { version, parent, changed, renames }))
+}
+
+/// [`commit_with_index`] for the common case: files written, nothing deleted.
+pub fn commit_paths_indexed(
+    lake: &mut Lorelake,
+    ref_name: &str,
+    files: &[(&str, &[u8])],
+    indexes: &[crate::IndexInput<'_>],
+    note: Note,
+) -> Result<Option<Commit>, CodeError> {
+    let changes: Vec<Change<'_>> = files.iter().map(|(p, b)| Change::put(p, b)).collect();
+    commit_with_index(lake, ref_name, &changes, indexes, note)
 }
 
 /// [`commit_changes`] for the common case: files written, nothing deleted.
@@ -496,6 +593,116 @@ pub fn checkout_from(lake: &Lorelake, tree: &Tree, path: &str) -> Result<Vec<u8>
 /// The blob bytes a tree entry names.
 pub fn read_entry(lake: &Lorelake, entry: &TreeEntry) -> Result<Vec<u8>, CodeError> {
     read_blob(lake, &entry.blob)
+}
+
+/// The file a materialised worktree carries to say which version it holds.
+///
+/// It is a plain file rather than a directory name so the worktree can be moved, and it is checked
+/// before anything is written: re-materialising a version that is already on disk is a stat, not a
+/// copy of the tree.
+pub const MARKER: &str = ".codeface-version";
+
+/// What [`checkout_to`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Materialised {
+    pub dir: PathBuf,
+    pub version: String,
+    pub files: usize,
+    pub bytes: usize,
+    /// The directory already held this version and nothing was written.
+    pub skipped: bool,
+}
+
+/// Write `version`'s tree under `dir` — the worktree a search server indexes and an agent edits.
+///
+/// **Files the tree does not name are left alone.** A materialised worktree is not a disposable
+/// copy: an agent may be mid-edit in it, and deleting what it wrote because a commit does not
+/// mention it would be data loss dressed up as a checkout. Replacing a path the tree *does* name is
+/// what a checkout does, and `overwrite` is the switch for that — with `overwrite == false` a
+/// directory that already carries [`MARKER`] for this version is returned untouched
+/// (`skipped == true`), so the common case costs one file read.
+///
+/// Paths are the ones [`commit_changes`] already validated (no `..`, no absolute, no control
+/// characters), and the join is checked again here: a tree that somehow holds a path escaping `dir`
+/// is refused rather than written.
+pub fn checkout_to(
+    lake: &Lorelake,
+    version: &str,
+    dir: &Path,
+    overwrite: bool,
+) -> Result<Materialised, CodeError> {
+    let tree = tree_at(lake, version)?;
+    let marker = dir.join(MARKER);
+    if !overwrite {
+        if let Ok(existing) = std::fs::read_to_string(&marker) {
+            if existing.trim() == version {
+                return Ok(Materialised {
+                    dir: dir.to_path_buf(),
+                    version: version.to_string(),
+                    files: tree.len(),
+                    bytes: tree.entries().iter().map(|e| e.blob.len()).sum(),
+                    skipped: true,
+                });
+            }
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|e| CodeError::Io(format!("{}: {e}", dir.display())))?;
+    let mut bytes_written = 0usize;
+    for entry in tree.entries() {
+        validate_path(&entry.path)?;
+        let full = dir.join(&entry.path);
+        if !full.starts_with(dir) {
+            return Err(CodeError::BadPath(entry.path.clone()));
+        }
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| CodeError::Io(format!("{}: {e}", parent.display())))?;
+        }
+        let content = read_blob(lake, &entry.blob)?;
+        bytes_written += content.len();
+        // A previous materialisation may have left a file where a symlink (or vice versa) belongs;
+        // an overwrite is entitled to replace it, and on Unix `symlink` refuses an existing path.
+        if overwrite && full.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&full);
+        }
+        match entry.mode {
+            MODE_LINK => {
+                #[cfg(unix)]
+                {
+                    let target = String::from_utf8(content.clone())
+                        .map_err(|_| CodeError::Malformed("a symlink blob is not UTF-8"))?;
+                    std::os::unix::fs::symlink(&target, &full)
+                        .map_err(|e| CodeError::Io(format!("{}: {e}", full.display())))?;
+                }
+                #[cfg(not(unix))]
+                return Err(CodeError::Io("symlinks are Unix-only here".to_string()));
+            }
+            mode => {
+                std::fs::write(&full, &content)
+                    .map_err(|e| CodeError::Io(format!("{}: {e}", full.display())))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let perms = if mode == MODE_EXEC { 0o755 } else { 0o644 };
+                    std::fs::set_permissions(&full, std::fs::Permissions::from_mode(perms))
+                        .map_err(|e| CodeError::Io(format!("{}: {e}", full.display())))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = mode;
+                }
+            }
+        }
+    }
+    std::fs::write(&marker, format!("{version}\n"))
+        .map_err(|e| CodeError::Io(format!("{}: {e}", marker.display())))?;
+    Ok(Materialised {
+        dir: dir.to_path_buf(),
+        version: version.to_string(),
+        files: tree.len(),
+        bytes: bytes_written,
+        skipped: false,
+    })
 }
 
 /// Every entry at `version` under `prefix`, sorted. `""` lists the whole tree.

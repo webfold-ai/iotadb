@@ -12,8 +12,8 @@
 //! 4. **Reconciliation.** Two branches merged at path granularity, with conflicts refused rather
 //!    than resolved by discarding one side's work.
 
-use iotadb::codeface::{self, Change, CodeError, MODE_EXEC};
-use iotadb::{Lorelake, Note};
+use iotadb::codeface::{self, Change, CodeError, MARKER, MODE_EXEC, MODE_LINK};
+use iotadb::{IndexInput, IndexKind, Lorelake, Note};
 
 /// A store whose chunker is coarse enough that a tree manifest is a single object and a file is a
 /// single object. The chunk sizes are not the point of these tests — object *identity* is — and a
@@ -400,5 +400,172 @@ fn a_thousand_file_tree_round_trips_and_the_numbers_are_reported() {
         lake.chunk_count(),
         manifest_chunks,
         lake.log("main").len()
+    );
+}
+
+#[test]
+fn an_index_ships_with_the_version_and_is_content_addressed() {
+    let mut lake = new_lake();
+    let files: [(&str, &[u8]); 2] = [("a.txt", b"alpha\n"), ("b.txt", b"beta\n")];
+    let lex = b"lex-segment-v1";
+    let committed = codeface::commit_paths_indexed(
+        &mut lake,
+        "main",
+        &files,
+        &[IndexInput::new(IndexKind::Lex, lex, 0, 0, 2)],
+        note("indexed", "a", 1),
+    )
+    .unwrap()
+    .unwrap();
+
+    // The index is IN the version: its address, its length and its bytes are all reachable from
+    // the version hash, with no second mapping from a version to "its" index.
+    let version = lake.get_version(&committed.version).unwrap();
+    assert_eq!(version.toc.len(), 1, "one co-located segment");
+    assert_eq!(version.toc[0].kind, IndexKind::Lex);
+    assert_eq!(version.toc[0].len, lex.len());
+    assert_eq!(lake.read_segment(&committed.version, 0).unwrap().as_slice(), lex);
+    assert!(lake.has_chunk(&version.toc[0].hash), "a segment is a chunk like any other");
+    assert_eq!(version.artifact_len(), version.total_bytes + lex.len());
+    assert_eq!(lake.artifact(&committed.version).unwrap().len(), version.artifact_len());
+
+    // Re-committing the same artifact stores nothing new: same tree bytes, same segment bytes, so
+    // every chunk already exists and the content address resolves to the same version.
+    let tree_bytes = codeface::tree_at(&lake, &committed.version).unwrap().encode();
+    let before = lake.chunk_count();
+    let x = lake.commit_indexed_onto(
+        "x",
+        &tree_bytes,
+        &[IndexInput::new(IndexKind::Lex, lex, 0, 0, 2)],
+        Vec::new(),
+    );
+    let y = lake.commit_indexed_onto(
+        "y",
+        &tree_bytes,
+        &[IndexInput::new(IndexKind::Lex, lex, 0, 0, 2)],
+        Vec::new(),
+    );
+    assert_eq!(x, y, "same content, same parents, same index => one version hash");
+    assert_eq!(lake.chunk_count(), before, "and nothing new is stored");
+
+    // Tree unchanged *and* index unchanged is an empty commit; the index alone still moves it.
+    assert_eq!(
+        codeface::commit_paths_indexed(
+            &mut lake,
+            "main",
+            &files,
+            &[IndexInput::new(IndexKind::Lex, lex, 0, 0, 2)],
+            note("same everything", "a", 9),
+        )
+        .unwrap(),
+        None,
+        "same tree and same index: nothing to commit"
+    );
+
+    // The same files indexed differently are a different artifact, not an overwrite.
+    let reindexed = b"lex-segment-v2";
+    let v2 = codeface::commit_paths_indexed(
+        &mut lake,
+        "main",
+        &files,
+        &[IndexInput::new(IndexKind::Lex, reindexed, 0, 0, 2)],
+        note("re-indexed", "a", 2),
+    )
+    .unwrap()
+    .unwrap();
+    assert_ne!(v2.version, committed.version, "a re-tuned index is a new version");
+    assert_eq!(lake.read_segment(&v2.version, 0).unwrap().as_slice(), reindexed);
+    assert_eq!(
+        lake.read_segment(&committed.version, 0).unwrap().as_slice(),
+        lex,
+        "the old version keeps its own index"
+    );
+
+    // The tree is unaffected by carrying an index.
+    assert_eq!(
+        codeface::checkout_path(&lake, &committed.version, "a.txt").unwrap(),
+        b"alpha\n"
+    );
+}
+
+#[test]
+fn checkout_to_materialises_a_worktree_and_skips_when_the_marker_matches() {
+    let mut lake = new_lake();
+    let committed = codeface::commit_changes(
+        &mut lake,
+        "main",
+        &[
+            Change::put("README.md", b"readme\n"),
+            Change::put_mode("run.sh", b"echo hi\n", MODE_EXEC),
+            Change::put("src/nested/deep.txt", b"deep\n"),
+            Change::put_mode("link.txt", b"README.md", MODE_LINK),
+        ],
+        note("tree", "a", 1),
+    )
+    .unwrap()
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = codeface::checkout_to(&lake, &committed.version, dir.path(), false).unwrap();
+    assert!(!first.skipped);
+    assert_eq!(first.files, 4);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).unwrap(),
+        "readme\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("src/nested/deep.txt")).unwrap(),
+        "deep\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.path().join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755, "the exec bit is part of the tree");
+        assert!(std::fs::symlink_metadata(dir.path().join("link.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_link(dir.path().join("link.txt")).unwrap(),
+            std::path::PathBuf::from("README.md")
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(MARKER)).unwrap().trim(),
+        committed.version
+    );
+
+    // A second call is a stat, not a copy of the tree.
+    assert!(codeface::checkout_to(&lake, &committed.version, dir.path(), false)
+        .unwrap()
+        .skipped);
+
+    // An agent may be mid-edit: without overwrite, a drifted worktree is left exactly as it is.
+    std::fs::write(dir.path().join("README.md"), "edited by an agent\n").unwrap();
+    assert!(codeface::checkout_to(&lake, &committed.version, dir.path(), false)
+        .unwrap()
+        .skipped);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).unwrap(),
+        "edited by an agent\n"
+    );
+
+    // An overwrite restores the paths the tree names, and leaves the ones it does not.
+    std::fs::write(dir.path().join("agent-notes.md"), "keep me\n").unwrap();
+    let forced = codeface::checkout_to(&lake, &committed.version, dir.path(), true).unwrap();
+    assert!(!forced.skipped);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).unwrap(),
+        "readme\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("agent-notes.md")).unwrap(),
+        "keep me\n",
+        "a checkout must not delete work the tree does not name"
     );
 }
