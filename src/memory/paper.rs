@@ -16,6 +16,8 @@
 //!   are refused;
 //! * controlled prose is marked, and a controlled sentence over 20 words is refused (LANG-005, LANG-016);
 //! * a draft with no non-empty limitations section is refused (CREATE-008);
+//! * a citation `[@key]` in prose must name a reference in the draft, and the references are written as BibTeX
+//!   (CREATE-009); an unused reference is a warning;
 //! * every refusal is reported, not only the first.
 //!
 //! What it does not do: it does not decide a claim's status, check that wording is true, or fetch evidence.
@@ -41,14 +43,16 @@ pub struct ClaimRecord {
 }
 
 /// Which approved wording to write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Audience {
     Technical,
     Public,
 }
 
 /// One section of a draft.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Section {
     /// Explanation and argument. Any length (LANG-014).
     Narrative(String),
@@ -60,11 +64,27 @@ pub enum Section {
     Limitations(Vec<String>),
 }
 
+/// A work the paper cites. Written as one BibTeX `@misc` entry.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Reference {
+    /// The citation key, used as `[@key]` in prose. Letters, digits and `_ : . -` only.
+    pub key: String,
+    pub title: String,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub year: Option<u16>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
 /// A paper draft.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     pub title: String,
     pub sections: Vec<Section>,
+    #[serde(default)]
+    pub references: Vec<Reference>,
 }
 
 /// Why a draft was not compiled. All of them are reported together.
@@ -96,12 +116,23 @@ pub enum Refusal {
     },
     /// The draft has no limitations section, or its limitations are empty.
     NoLimitations,
+    /// Prose cites `[@key]` and no reference has that key.
+    UnknownReference(String),
+    /// Two references share a key.
+    DuplicateReference(String),
+    /// A reference cannot be written as BibTeX.
+    BadReference {
+        key: String,
+        why: &'static str,
+    },
 }
 
 /// The compiled paper.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Compiled {
     pub markdown: String,
+    /// The references as BibTeX, in draft order. Empty when the draft has none.
+    pub bibtex: String,
     /// Things worth a person's eye that are not refusals.
     pub warnings: Vec<String>,
     /// The ids of the claims that were rendered, in order.
@@ -173,6 +204,110 @@ fn render_claim(
     Some(out)
 }
 
+/// The keys cited as `[@key]` in `text`.
+fn citations(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("[@") {
+        let after = &rest[at + 2..];
+        match after.find(']') {
+            Some(end) => {
+                out.push(after[..end].trim());
+                rest = &after[end + 1..];
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+/// `text` without its `[@key]` markers, so a key such as `heuer1999` is not read as a number.
+fn strip_citations(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("[@") {
+        out.push_str(&rest[..at]);
+        match rest[at..].find(']') {
+            Some(end) => rest = &rest[at + end + 1..],
+            None => {
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn key_ok(k: &str) -> bool {
+    !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
+}
+
+/// Escapes the characters BibTeX treats specially inside a braced field. Braces and backslashes are refused
+/// by the caller, so what is left is `& % $ # _`.
+fn bib_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '&' | '%' | '$' | '#' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn bad_field(s: &str) -> bool {
+    s.contains(['{', '}', '\\'])
+}
+
+fn render_bibtex(refs: &[Reference], refusals: &mut Vec<Refusal>) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = String::new();
+    for r in refs {
+        let bad = |why: &'static str| Refusal::BadReference {
+            key: r.key.clone(),
+            why,
+        };
+        if seen.contains(&r.key.as_str()) {
+            refusals.push(Refusal::DuplicateReference(r.key.clone()));
+            continue;
+        }
+        seen.push(&r.key);
+        if !key_ok(&r.key) {
+            refusals.push(bad(
+                "the key is empty or has a character outside letters, digits and _ : . -",
+            ));
+            continue;
+        }
+        if r.title.trim().is_empty() {
+            refusals.push(bad("the title is empty"));
+            continue;
+        }
+        let fields = std::iter::once(&r.title)
+            .chain(r.authors.iter())
+            .chain(r.url.iter());
+        if fields.clone().any(|f| bad_field(f)) {
+            refusals.push(bad("a field contains a brace or a backslash"));
+            continue;
+        }
+        out.push_str(&format!("@misc{{{},\n", r.key));
+        out.push_str(&format!("  title = {{{}}},\n", bib_escape(r.title.trim())));
+        if !r.authors.is_empty() {
+            let a: Vec<String> = r.authors.iter().map(|a| bib_escape(a.trim())).collect();
+            out.push_str(&format!("  author = {{{}}},\n", a.join(" and ")));
+        }
+        if let Some(y) = r.year {
+            out.push_str(&format!("  year = {{{y}}},\n"));
+        }
+        if let Some(u) = &r.url {
+            out.push_str(&format!("  url = {{{}}},\n", bib_escape(u.trim())));
+        }
+        out.push_str("}\n\n");
+    }
+    out
+}
+
 /// Compiles `draft`. `claims` holds the latest record of each claim chain.
 ///
 /// # Errors
@@ -188,19 +323,22 @@ pub fn compile(
     let mut claims_used = Vec::new();
     let mut body = format!("# {}\n", draft.title);
     let mut has_limitations = false;
+    let mut cited: Vec<String> = Vec::new();
 
     for section in &draft.sections {
         match section {
             Section::Narrative(text) => {
-                if text.chars().any(|c| c.is_ascii_digit()) {
+                if strip_citations(text).chars().any(|c| c.is_ascii_digit()) {
                     warnings.push(format!(
                         "narrative states a digit; check it against a claim record (CREATE-007): {}",
                         text.lines().next().unwrap_or("")
                     ));
                 }
+                cited.extend(citations(text).into_iter().map(str::to_string));
                 body.push_str(&format!("\n{text}\n"));
             }
             Section::Controlled(text) => {
+                cited.extend(citations(text).into_iter().map(str::to_string));
                 for s in sentences(text) {
                     let words = s.split_whitespace().count();
                     if words > CONTROLLED_MAX_WORDS {
@@ -243,9 +381,21 @@ pub fn compile(
     if !has_limitations {
         refusals.push(Refusal::NoLimitations);
     }
+    let bibtex = render_bibtex(&draft.references, &mut refusals);
+    for key in &cited {
+        if !draft.references.iter().any(|r| &r.key == key) {
+            refusals.push(Refusal::UnknownReference(key.clone()));
+        }
+    }
+    for r in &draft.references {
+        if !cited.contains(&r.key) {
+            warnings.push(format!("reference {} is never cited", r.key));
+        }
+    }
     if refusals.is_empty() {
         Ok(Compiled {
             markdown: body,
+            bibtex,
             warnings,
             claims_used,
         })
@@ -291,6 +441,7 @@ mod tests {
         Draft {
             title: "A paper".into(),
             sections,
+            references: Vec::new(),
         }
     }
 
@@ -456,6 +607,126 @@ mod tests {
         s[0] = Section::Narrative("We reached 99% accuracy.".into());
         let out = compile(&draft(s), &[c], Audience::Technical).unwrap();
         assert_eq!(out.warnings.len(), 1);
+    }
+
+    fn reference(key: &str) -> Reference {
+        Reference {
+            key: key.into(),
+            title: "Psychology of Intelligence Analysis".into(),
+            authors: vec!["Heuer, Richards J.".into()],
+            year: Some(1999),
+            url: Some("https://example.org/a_b".into()),
+        }
+    }
+
+    fn cited_draft(refs: Vec<Reference>, text: &str) -> Draft {
+        Draft {
+            title: "A paper".into(),
+            sections: vec![
+                Section::Narrative(text.into()),
+                Section::Limitations(vec!["one".into()]),
+            ],
+            references: refs,
+        }
+    }
+
+    #[test]
+    fn a_cited_reference_is_written_as_bibtex_with_special_characters_escaped() {
+        let out = compile(
+            &cited_draft(
+                vec![reference("heuer1999")],
+                "ACH is described by Heuer [@heuer1999].",
+            ),
+            &[],
+            Audience::Technical,
+        )
+        .unwrap();
+        assert!(
+            out.bibtex.starts_with("@misc{heuer1999,\n"),
+            "{}",
+            out.bibtex
+        );
+        assert!(out
+            .bibtex
+            .contains("title = {Psychology of Intelligence Analysis},"));
+        assert!(out.bibtex.contains("author = {Heuer, Richards J.},"));
+        assert!(out.bibtex.contains("year = {1999},"));
+        assert!(
+            out.bibtex.contains("url = {https://example.org/a\\_b},"),
+            "{}",
+            out.bibtex
+        );
+        assert!(out.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_digit_inside_a_citation_key_is_not_a_digit_in_the_narrative() {
+        assert_eq!(strip_citations("See [@heuer1999] and [@b2]."), "See  and .");
+        assert_eq!(strip_citations("An unclosed [@a1 marker"), "An unclosed ");
+    }
+
+    #[test]
+    fn a_citation_with_no_reference_is_refused() {
+        let e = compile(
+            &cited_draft(vec![], "See [@nobody]."),
+            &[],
+            Audience::Technical,
+        )
+        .unwrap_err();
+        assert_eq!(e, vec![Refusal::UnknownReference("nobody".into())]);
+    }
+
+    #[test]
+    fn duplicate_and_unwritable_references_are_refused() {
+        let e = compile(
+            &cited_draft(vec![reference("a"), reference("a")], "[@a]"),
+            &[],
+            Audience::Technical,
+        )
+        .unwrap_err();
+        assert!(e.contains(&Refusal::DuplicateReference("a".into())));
+
+        let mut bad = reference("b c");
+        let e = compile(
+            &cited_draft(vec![bad.clone()], "[@b c]"),
+            &[],
+            Audience::Technical,
+        )
+        .unwrap_err();
+        assert!(matches!(e[0], Refusal::BadReference { .. }), "{e:?}");
+
+        bad.key = "b".into();
+        bad.title = "has {braces}".into();
+        let e = compile(&cited_draft(vec![bad], "[@b]"), &[], Audience::Technical).unwrap_err();
+        assert!(matches!(e[0], Refusal::BadReference { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn an_uncited_reference_is_a_warning_and_still_written() {
+        let out = compile(
+            &cited_draft(vec![reference("unused")], "No citation here."),
+            &[],
+            Audience::Technical,
+        )
+        .unwrap();
+        assert_eq!(
+            out.warnings,
+            vec!["reference unused is never cited".to_string()]
+        );
+        assert!(out.bibtex.contains("@misc{unused,"));
+    }
+
+    #[test]
+    fn a_draft_round_trips_through_json() {
+        let d = cited_draft(vec![reference("k")], "x [@k]");
+        let j = serde_json::to_string(&d).unwrap();
+        assert_eq!(serde_json::from_str::<Draft>(&j).unwrap(), d);
+        // a draft with no `references` key still parses
+        let minimal = r#"{"title":"t","sections":[{"limitations":["x"]}]}"#;
+        assert!(serde_json::from_str::<Draft>(minimal)
+            .unwrap()
+            .references
+            .is_empty());
     }
 
     #[test]
