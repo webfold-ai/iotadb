@@ -28,6 +28,9 @@ pub mod keys {
     pub const WORDING_PUBLIC: &str = "claim.approved_wording.public";
     /// The conditions the claim was observed under. Never dropped from a conclusion.
     pub const CONDITIONS: &str = "claim.conditions";
+    /// Present on a superseding record that withdraws the claim; its value is the reason.
+    /// A withdrawal is a record, never a deletion: the journal keeps what was withdrawn and why.
+    pub const WITHDRAWN: &str = "claim.withdrawn";
 }
 
 /// How sound the evidence and method are. A Webfold scale; ICD 203 requires the basis, not these words.
@@ -226,6 +229,21 @@ pub enum PublishedError {
 
 fn get<'a>(md: &'a [(String, String)], key: &str) -> Option<&'a str> {
     md.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+/// The reason a claim was withdrawn, when this record withdraws it. A blank reason is not a withdrawal
+/// reason: it returns `None`, so a withdrawal without a reason is not honoured silently.
+#[must_use]
+pub fn withdrawal_reason(md: &[(String, String)]) -> Option<&str> {
+    get(md, keys::WITHDRAWN)
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+}
+
+/// True when the record carries the withdrawal key at all, with or without a reason.
+#[must_use]
+pub fn is_withdrawal(md: &[(String, String)]) -> bool {
+    get(md, keys::WITHDRAWN).is_some()
 }
 
 /// Reads and checks the published-claim fields from a record's metadata.
@@ -556,6 +574,21 @@ mod tests {
         ] {
             assert!(super::super::claims::is_claim_key(k), "{k}");
         }
+    }
+
+    #[test]
+    fn a_withdrawal_carries_its_reason_and_a_blank_reason_is_not_one() {
+        let w = md(&[(keys::WITHDRAWN, "  the split leaked training rows ")]);
+        assert!(is_withdrawal(&w));
+        assert_eq!(
+            withdrawal_reason(&w),
+            Some("the split leaked training rows")
+        );
+        let blank = md(&[(keys::WITHDRAWN, "   ")]);
+        assert!(is_withdrawal(&blank));
+        assert_eq!(withdrawal_reason(&blank), None);
+        assert!(!is_withdrawal(&clean()));
+        assert!(super::super::claims::is_claim_key(keys::WITHDRAWN));
     }
 
     #[test]

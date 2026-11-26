@@ -23,6 +23,7 @@ pub mod json_compat;
 pub mod landscape;
 pub mod landscape_tree;
 pub mod memos;
+pub mod paper;
 pub mod pyramid;
 pub mod qa;
 pub mod room;
