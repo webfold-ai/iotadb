@@ -24,11 +24,8 @@
 //! different convention changes one place and the routes follow.
 
 use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
-use crate::lex_trigram::TrigramIndex;
 use crate::s3::SharedLake;
 use crate::{IndexKind, Lorelake};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 
 /// Status for "this version exists but is not a tree".
 ///
@@ -54,24 +51,15 @@ pub fn ref_for(repo: &str, reference: &str) -> String {
     format!("refs/heads/{repo}/{reference}")
 }
 
-/// A trigram index per version, keyed by the version hash.
-///
-/// The key is a content address, so a cached index can never be stale: a new tree is a new hash.
-/// Building one is O(corpus) — 2.3 s for 8 MiB — so it is built on the first substring query
-/// against a version and reused after that, instead of on every request.
-pub type TrigramCache = Arc<Mutex<HashMap<String, Arc<TrigramIndex>>>>;
-
 /// Build the router. Mount it under `/code/` (or anywhere) — the paths are relative.
 #[must_use]
-pub fn router(state: SharedLake, cache: TrigramCache) -> Router {
+pub fn router(state: SharedLake) -> Router {
     macro_rules! bind {
         ($handler:expr) => {{
             let s = state.clone();
-            let c = cache.clone();
             move |req: Request| {
                 let s = s.clone();
-                let c = c.clone();
-                async move { $handler(s, c, req).await }
+                async move { $handler(s, req).await }
             }
         }};
     }
@@ -82,7 +70,6 @@ pub fn router(state: SharedLake, cache: TrigramCache) -> Router {
         .get("/:repo/blob/*path", bind!(blob))
         .get("/:repo/blame/*path", bind!(blame))
         .get("/:repo/diff", bind!(diff))
-        .get("/:repo/search", bind!(search))
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
@@ -190,7 +177,7 @@ fn resolve(lake: &Lorelake, req: &Request) -> Result<(String, String, String), R
 // ── routes ──────────────────────────────────────────────────────────────────────────────────────
 
 /// `GET /:repo/refs` — every ref in the namespace, with its version.
-async fn refs(state: SharedLake, _cache: TrigramCache, req: Request) -> Response {
+async fn refs(state: SharedLake, req: Request) -> Response {
     let lake = state.pin().await;
     let Some(repo) = param(&req, "repo") else {
         return error(
@@ -219,7 +206,7 @@ async fn refs(state: SharedLake, _cache: TrigramCache, req: Request) -> Response
 }
 
 /// `GET /:repo/commits?ref=` — the first-parent log, newest first.
-async fn commits(state: SharedLake, _cache: TrigramCache, req: Request) -> Response {
+async fn commits(state: SharedLake, req: Request) -> Response {
     let lake = state.pin().await;
     let (_, ref_name, _) = match resolve(&lake, &req) {
         Ok(r) => r,
@@ -242,7 +229,7 @@ async fn commits(state: SharedLake, _cache: TrigramCache, req: Request) -> Respo
 }
 
 /// `GET /:repo/tree/*path?ref=` — the listing under a directory, one entry a line.
-async fn tree(state: SharedLake, _cache: TrigramCache, req: Request) -> Response {
+async fn tree(state: SharedLake, req: Request) -> Response {
     let lake = state.pin().await;
     let (_, _, version) = match resolve(&lake, &req) {
         Ok(r) => r,
@@ -276,7 +263,7 @@ async fn tree(state: SharedLake, _cache: TrigramCache, req: Request) -> Response
 }
 
 /// `GET /:repo/blob/*path?ref=` — one path's bytes.
-async fn blob(state: SharedLake, _cache: TrigramCache, req: Request) -> Response {
+async fn blob(state: SharedLake, req: Request) -> Response {
     let lake = state.pin().await;
     let (_, _, version) = match resolve(&lake, &req) {
         Ok(r) => r,
@@ -323,7 +310,7 @@ async fn blob(state: SharedLake, _cache: TrigramCache, req: Request) -> Response
 }
 
 /// `GET /:repo/blame/*path?ref=` — `(version, blob or null)` per version, newest first.
-async fn blame(state: SharedLake, _cache: TrigramCache, req: Request) -> Response {
+async fn blame(state: SharedLake, req: Request) -> Response {
     let lake = state.pin().await;
     let (_, _, version) = match resolve(&lake, &req) {
         Ok(r) => r,
@@ -358,7 +345,7 @@ async fn blame(state: SharedLake, _cache: TrigramCache, req: Request) -> Respons
 }
 
 /// `GET /:repo/diff?from=…&to=…` — the chunk-level delta between two versions of the repo.
-async fn diff(state: SharedLake, _cache: TrigramCache, req: Request) -> Response {
+async fn diff(state: SharedLake, req: Request) -> Response {
     let lake = state.pin().await;
     let (Some(from), Some(to)) = (query(&req, "from"), query(&req, "to")) else {
         return error(
@@ -383,81 +370,6 @@ async fn diff(state: SharedLake, _cache: TrigramCache, req: Request) -> Response
             "a version in the range does not exist",
         ),
     }
-}
-
-/// `GET /:repo/search?q=…&ref=…` — exact substring search over every blob in a version.
-///
-/// This is the arm BM25 cannot be: the needle is a BYTE string, not a token, so `stingInd` finds
-/// `PostingIndex` and `fn main` finds a signature. Candidates come from the trigram index (a
-/// superset), the answer is the verified matches, and each carries the line number it occurs on.
-async fn search(state: SharedLake, cache: TrigramCache, req: Request) -> Response {
-    let lake = state.pin().await;
-    let (_, _, version) = match resolve(&lake, &req) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let Some(needle) = query(&req, "q") else {
-        return error(StatusCode::BAD_REQUEST, "query_missing", "search needs ?q=<text>");
-    };
-    let Some(tree) = lake.tree_at(&version) else {
-        return error(NOT_A_TREE, "not_a_tree", "this version is not a tree commit");
-    };
-    let index = {
-        let cached = cache.lock().expect("trigram cache poisoned").get(&version).cloned();
-        match cached {
-            Some(idx) => idx,
-            None => {
-                let mut texts: Vec<(String, String)> = Vec::with_capacity(tree.entries().len());
-                for entry in tree.entries() {
-                    let body = lake.checkout_path(&version, &entry.path).unwrap_or_default();
-                    texts.push((entry.path.clone(), String::from_utf8_lossy(&body).to_string()));
-                }
-                let idx = Arc::new(TrigramIndex::build(
-                    texts.iter().enumerate().map(|(i, (_, t))| (i as u64, t.as_str())),
-                ));
-                cache
-                    .lock()
-                    .expect("trigram cache poisoned")
-                    .insert(version.clone(), idx.clone());
-                // The corpus is rebuilt from the tree on a miss; keep it for the line lookup.
-                let rows: Vec<String> = idx
-                    .matches(&needle, |id| texts.get(id as usize).map(|(_, t)| t.clone()))
-                    .into_iter()
-                    .filter_map(|id| {
-                        let (path, text) = texts.get(id as usize)?;
-                        let line = text
-                            .lines()
-                            .position(|l| l.contains(needle.as_str()))
-                            .map(|i| i + 1)
-                            .unwrap_or(1);
-                        Some(format!(
-                            "{{\"path\":{},\"line\":{line}}}",
-                            crate::http::json_escape(path)
-                        ))
-                    })
-                    .collect();
-                return ndjson(rows, StatusCode::OK);
-            }
-        }
-    };
-    // Cache hit: the corpus must be re-read for the line number (the index stores postings, not
-    // text — deliberately: it is a ranker, not a second copy of the sources).
-    let rows: Vec<String> = tree
-        .entries()
-        .iter()
-        .filter(|e| {
-            lake.checkout_path(&version, &e.path)
-                .is_some_and(|b| String::from_utf8_lossy(&b).contains(needle.as_str()))
-        })
-        .filter(|e| index.might_contain(&needle))
-        .map(|e| {
-            let body = lake.checkout_path(&version, &e.path).unwrap_or_default();
-            let text = String::from_utf8_lossy(&body);
-            let line = text.lines().position(|l| l.contains(needle.as_str())).map(|i| i + 1).unwrap_or(1);
-            format!("{{\"path\":{},\"line\":{line}}}", crate::http::json_escape(&e.path))
-        })
-        .collect();
-    ndjson(rows, StatusCode::OK)
 }
 
 /// The kinds of segment a tree commit may carry — exported so a caller that indexes a checkout can
@@ -531,7 +443,7 @@ mod tests {
     #[tokio::test]
     async fn a_tree_listing_and_a_blob_come_back_from_the_wire() {
         let (state, _v1) = lake_with_a_repo();
-        let router = router(state, TrigramCache::default());
+        let router = router(state);
 
         let listing = router
             .handle(req(Method::GET, "http://x/acme/tree/src"))
@@ -559,7 +471,7 @@ mod tests {
     #[tokio::test]
     async fn a_missing_path_and_a_non_tree_version_say_which() {
         let (state, _) = lake_with_a_repo();
-        let router = router(state, TrigramCache::default());
+        let router = router(state);
         let missing = router
             .handle(req(Method::GET, "http://x/acme/blob/nope.rs"))
             .await;
@@ -588,7 +500,7 @@ mod tests {
     #[tokio::test]
     async fn blame_and_diff_answer_over_the_wire() {
         let (state, v1) = lake_with_a_repo();
-        let router = router(state, TrigramCache::default());
+        let router = router(state);
         let blame = router
             .handle(req(Method::GET, "http://x/acme/blame/src/lib.rs"))
             .await;
@@ -624,32 +536,6 @@ mod tests {
         assert!(body.contains("\"added\":1"), "{body}");
         assert!(body.contains("\"removed\":1"), "{body}");
         assert!(body.contains("\"shared\":0"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn a_substring_that_is_not_a_token_is_found_over_the_wire() {
-        let (state, _) = lake_with_a_repo();
-        let router = router(state, TrigramCache::default());
-
-        // `adme` is inside `readme` and is not a token any word tokenizer can produce.
-        let hit = router.handle(req(Method::GET, "http://x/acme/search?q=adme")).await;
-        assert_eq!(hit.status(), StatusCode::OK);
-        let body = String::from_utf8(hit.body.clone()).expect("utf8");
-        assert!(body.contains("README.md"), "{body}");
-        assert!(body.contains("\"line\":1"), "{body}");
-
-        // A second query reuses the cached index for the same version (content-addressed, so it
-        // cannot be stale) and answers from it.
-        let again = router.handle(req(Method::GET, "http://x/acme/search?q=readme")).await;
-        assert!(String::from_utf8(again.body.clone()).expect("utf8").contains("README.md"));
-
-        // Nothing, when nothing contains the needle.
-        let none = router.handle(req(Method::GET, "http://x/acme/search?q=zzzzzz")).await;
-        assert_eq!(String::from_utf8(none.body.clone()).expect("utf8").trim(), "");
-
-        // And a missing query is a typed refusal, not an empty success.
-        let missing = router.handle(req(Method::GET, "http://x/acme/search")).await;
-        assert!(String::from_utf8(missing.body.clone()).expect("utf8").contains("query_missing"));
     }
 
     #[test]
