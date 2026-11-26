@@ -144,6 +144,10 @@ pub mod review;
 // store, so `checkout <ref> -- <path>`, `blame <path>` and a file tree have something to read.
 // Lorelake carries the graph; this adds the paths and re-implements no history.
 pub mod codeface;
+// The git projection of the code face: git-format objects (SHA-1, loose zlib) derived from a
+// version on demand, so a real `git clone` works over the dumb HTTP protocol without a packfile
+// writer and without a second object store.
+pub mod codeface_git;
 pub mod bom;
 pub mod codebook;
 pub mod gossip;

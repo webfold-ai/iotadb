@@ -47,6 +47,8 @@ use super::{
     bad_request, json_str, ndjson, query_param, Method, PathParams, Request, Response, Router, StatusCode,
 };
 use crate::codeface::{self, Change, CodeError, MODE_FILE};
+use crate::codeface_git;
+use crate::Lorelake;
 use crate::Note;
 
 const DEFAULT_LIMIT: usize = 100;
@@ -406,6 +408,80 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
     }
 }
 
+// ── git's dumb HTTP protocol ────────────────────────────────────────────────────────────────
+//
+// `git clone http://host/code/<repo>` sends exactly three kinds of request: `info/refs`, `HEAD`,
+// and `objects/<2>/<38>` (plus `objects/info/packs`, which it tolerates as an empty file). Every
+// object is *projected* from the store by `codeface_git` on demand — the git view is derived, so
+// it cannot drift from canonical state and costs no storage.
+
+/// The branches of a repo, sorted, from the one ref namespace.
+fn branches_of(lake: &Lorelake, repo: &str) -> Vec<String> {
+    let prefix = format!("{repo}/");
+    let mut out: Vec<String> = lake
+        .list_refs()
+        .into_iter()
+        .filter_map(|name| name.strip_prefix(&prefix).map(str::to_string))
+        .filter(|branch| !branch.is_empty() && !branch.contains('/'))
+        .collect();
+    out.sort();
+    out
+}
+
+/// `main` when it exists, otherwise the first branch — the branch `HEAD` should name.
+fn default_branch(branches: &[String]) -> Option<String> {
+    if branches.iter().any(|b| b == "main") {
+        Some("main".to_string())
+    } else {
+        branches.first().cloned()
+    }
+}
+
+async fn git_info_refs(state: SharedLake, req: Request) -> Response {
+    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let lake = state.pin().await;
+    let mut body = String::new();
+    for branch in branches_of(&lake, &repo) {
+        if let Ok(export) = codeface_git::export(&lake, &ref_of(&repo, &branch)) {
+            body.push_str(&export.info_refs());
+        }
+    }
+    Response::new(StatusCode::OK, body).with_header("content-type", "text/plain; charset=utf-8")
+}
+
+async fn git_head(state: SharedLake, req: Request) -> Response {
+    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let lake = state.pin().await;
+    match default_branch(&branches_of(&lake, &repo)) {
+        Some(branch) => Response::new(StatusCode::OK, format!("ref: refs/heads/{branch}\n"))
+            .with_header("content-type", "text/plain; charset=utf-8"),
+        None => fail(CodeError::NoSuchRef(repo)),
+    }
+}
+
+/// `objects/<2>/<38>` — the loose object, or `objects/info/<anything>` as an empty file, which is
+/// how a dumb client is told there are no packs and no alternates.
+async fn git_object(state: SharedLake, req: Request) -> Response {
+    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let (Some(dir), Some(rest)) = (param(&req, "dir"), param(&req, "file")) else {
+        return bad_request("missing object path");
+    };
+    if dir == "info" {
+        return Response::new(StatusCode::OK, Vec::new())
+            .with_header("content-type", "text/plain; charset=utf-8");
+    }
+    let id = format!("{dir}{rest}");
+    let lake = state.pin().await;
+    for branch in branches_of(&lake, &repo) {
+        let Ok(export) = codeface_git::export(&lake, &ref_of(&repo, &branch)) else { continue };
+        if let Some(object) = export.objects.get(&id) {
+            return Response::new(StatusCode::OK, object.loose())
+                .with_header("content-type", "application/x-git-loose-object");
+        }
+    }
+    fail(CodeError::NoSuchVersion(id))
+}
+
 /// The routes, bound to one shared store. Mounted by [`crate::http::router`] at `/code`.
 pub fn router(state: SharedLake) -> Router {
     macro_rules! bind {
@@ -428,5 +504,9 @@ pub fn router(state: SharedLake) -> Router {
         .get("/:repo/file", bind!(read_file))
         .get("/:repo/blame", bind!(read_blame))
         .get("/:repo/diff", bind!(read_diff))
+        // git's dumb protocol, so a real `git clone http://host/code/<repo>` works.
+        .get("/:repo/info/refs", bind!(git_info_refs))
+        .get("/:repo/HEAD", bind!(git_head))
+        .get("/:repo/objects/:dir/:file", bind!(git_object))
         .route(Method::GET, "/:repo", bind!(list_refs))
 }
