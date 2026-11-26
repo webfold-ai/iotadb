@@ -343,6 +343,35 @@ impl Lorelake {
         version_hash
     }
 
+    /// Commit a tree **with** its index segments — the tree and the index in one version's TOC.
+    ///
+    /// The listing is still the version's single data chunk; the segments go through
+    /// [`ChunkStore::put_chunk`](crate::ChunkStore) and are filed in `Version::toc` exactly as
+    /// [`commit_indexed`](Self::commit_indexed) files them for a byte commit. So a reader can find
+    /// the index that belongs to a tree by `version.segments(IndexKind::Lex)` — no sidecar
+    /// directory, no cache, no rebuild.
+    pub fn commit_tree_indexed(
+        &mut self,
+        ref_name: &str,
+        tree: &Tree,
+        indexes: &[crate::IndexInput<'_>],
+        parents: Vec<String>,
+    ) -> String {
+        let encoded = tree.encode();
+        let hash = self.chunks.put_chunk(&encoded);
+        let toc = self.file_segments(encoded.len(), indexes);
+        let version = Version {
+            chunk_hashes: vec![hash],
+            parents,
+            total_bytes: encoded.len(),
+            toc,
+        };
+        let version_hash = version.content_hash();
+        self.manifests.put(version_hash.clone(), version);
+        self.refs.put(ref_name.to_string(), version_hash.clone());
+        version_hash
+    }
+
     /// The tree a version names, if that version is a tree commit.
     #[must_use]
     pub fn tree_at(&self, version_hash: &str) -> Option<Tree> {

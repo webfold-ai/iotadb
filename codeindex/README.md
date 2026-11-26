@@ -46,6 +46,31 @@ The measured cost of NOT holding it: with the segment reopened on every call, a 
 **120–230 ms per query**, of which the query was under 1 ms. `CodeIndex::searcher()` exists for that
 reason, and `bench` measures the same shape a server would use.
 
+## A repository committed into the lake — one version, tree + index
+
+`commit_repo` (= `commit_repo_indexed`) writes the worktree as ONE version: the listing is the
+version's data chunk, and the lexical segment is filed in the **same version's TOC**
+(`commit_tree_indexed` → `version.segments(IndexKind::Lex)`). So the index travels with the content,
+cannot be stale, and a reader needs no sidecar directory, no cache and no `std` map:
+
+```sh
+codeindex lake <repo> [queries-file]
+```
+
+Measured on this repository, release, 960 files / 7.7 MiB of source:
+
+| | |
+|---|---|
+| chunks in the lake | 552 (content-addressed, deduped by hash) |
+| lexical segment (TOC) | **484.9 KiB — 6.4% of the source** |
+| commit (walk + hash + segment) | **1,202 ms** |
+| query, segment read from the store + candidates verified against blobs | **31–44 ms**, p50 36.8 ms |
+
+That last row is the honest cost of verification, not of ranking: 242–325 candidates are checked
+against their blobs, one chunk read each. The ranking itself is the engine's; the reads are the
+price of proving each hit rather than trusting a candidate set. Storing the per-file text with the
+segment (or a zone-filtered read) is the next knob if that number matters.
+
 ## In-memory vs. file: a chunk, not a file
 
 The first version indexed one document per FILE. It was wrong, and the number said so: precision@1

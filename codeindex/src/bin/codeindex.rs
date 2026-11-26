@@ -23,6 +23,7 @@ fn main() -> ExitCode {
         Some("search") => search(&args[1..]),
         Some("stats") => stats(&args[1..]),
         Some("bench") => bench(&args[1..]),
+        Some("lake") => lake(&args[1..]),
         _ => {
             eprintln!(
                 "usage:\n  codeindex build <repo> [-o <dir>] [--max-bytes N] [--max-files N]\n  codeindex search <dir> <query...> [-k N] [--json]\n  codeindex stats <dir>\n  codeindex bench <dir> <queries-file> [-k N] [--reps N]"
@@ -241,6 +242,73 @@ fn bench(args: &[String]) -> Result<(), String> {
         pick(0.99),
         micros[micros.len() - 1]
     );
+    Ok(())
+}
+
+/// `codeindex lake <repo> [queries-file]` — commit a worktree into an in-memory lake as ONE tree
+/// commit with its lexical segment in the TOC, then answer substring queries from that segment the
+/// way the `/search` route does: no rebuild, no cache, no `std` map.
+fn lake(args: &[String]) -> Result<(), String> {
+    let root = PathBuf::from(args.first().ok_or("lake needs a repository root")?);
+    let started = Instant::now();
+    let mut lake = iotadb::Lorelake::new(1, 4096, 16384);
+    let version = iotadb_codeindex::commit_repo(&mut lake, &root, &WalkConfig::default(), "refs/heads/main")
+        .map_err(|e| format!("commit: {e}"))?;
+    let commit_ms = started.elapsed().as_millis();
+    let tree = lake.tree_at(&version).ok_or("not a tree commit")?;
+    let seg = lake
+        .get_version(&version)
+        .and_then(|v| v.segments(iotadb::IndexKind::Lex).first().map(|(_, s)| s.clone()))
+        .ok_or("no lexical segment in the TOC")?;
+    let mut buf = Vec::new();
+    if !lake.read_chunk_into(&seg.hash, &mut buf) {
+        return Err("segment chunk missing".into());
+    }
+    let index = iotadb::PostingIndex::<u64>::from_segment(&buf).ok_or("segment does not reopen")?;
+    println!(
+        "files {}  chunks {}  segment {} ({})  commit {} ms",
+        tree.entries().len(),
+        lake.chunk_count(),
+        human(seg.len as u64),
+        format!("{:.1}% of source", 100.0 * seg.len as f64 / tree.entries().iter().map(|e| e.bytes as f64).sum::<f64>().max(1.0)),
+        commit_ms
+    );
+    let queries: Vec<String> = match args.get(1) {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| format!("read {path}: {e}"))?
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_string)
+            .collect(),
+        None => vec!["PostingIndex".into(), "gram".into(), "mrl".into()],
+    };
+    let mut micros: Vec<u128> = Vec::new();
+    for q in &queries {
+        let t = Instant::now();
+        let terms: Vec<String> = q
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_lowercase())
+            .collect();
+        let ids = terms.first().map(|t| index.search_prefix(t)).unwrap_or_default();
+        let verified = ids
+            .iter()
+            .filter_map(|id| tree.entries().get(*id as usize))
+            .filter(|e| {
+                let mut body = Vec::new();
+                lake.read_chunk_into(&e.blob, &mut body);
+                let lower = String::from_utf8_lossy(&body).to_lowercase();
+                terms.iter().all(|t| lower.contains(t.as_str()))
+            })
+            .count();
+        micros.push(t.elapsed().as_micros());
+        println!("{:>6} µs  candidates {:>5}  verified {:>4}  {q}", micros[micros.len() - 1], ids.len(), verified);
+    }
+    micros.sort_unstable();
+    if !micros.is_empty() {
+        println!("segment search p50 {} µs  max {} µs", micros[micros.len() / 2], micros[micros.len() - 1]);
+    }
     Ok(())
 }
 

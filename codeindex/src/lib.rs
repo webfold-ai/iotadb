@@ -814,16 +814,17 @@ impl CodeIndex {
     }
 }
 
-/// Commit a repository's files and its index into a [`Lorelake`] as ONE tree commit.
+/// Commit a repository as a tree **with its lexical index in the version's TOC** — the shape a
+/// search route reads without rebuilding anything.
 ///
-/// The tree object is the version's chunk (see `iotadb::tree`), so `ls`, `checkout_path` and
-/// `history_of_path` work on it, and the segment is stored beside it under `ref_name` — the two
-/// artifacts a code-search server needs: the paths, and the ranking over them.
+/// The index is built at FILE granularity over the tree's own entry order, so a posting id is the
+/// entry's position in the (canonical, path-sorted) listing: the reader resolves an id with
+/// `tree.entries()[id]` and needs no manifest, no cache and no `std` map. That invariant is
+/// asserted here.
 ///
 /// # Errors
-/// Walk or IO failure. A refused path (an absolute one cannot occur from a relative walk) is a
-/// [`TreeError`] surfaced as `InvalidData`.
-pub fn commit_repo(
+/// Walk or IO failure, or a tree the listing refuses.
+pub fn commit_repo_indexed(
     lake: &mut iotadb::Lorelake,
     root: &Path,
     cfg: &WalkConfig,
@@ -834,6 +835,7 @@ pub fn commit_repo(
     let report = walk(root, cfg)?;
     let mut seen: Vec<&str> = Vec::new();
     let mut entries: Vec<TreeEntry> = Vec::new();
+    let mut texts: Vec<(u64, String)> = Vec::new();
     for doc in &report.docs {
         if seen.contains(&doc.path.as_str()) {
             continue;
@@ -850,11 +852,37 @@ pub fn commit_repo(
     }
     let tree = Tree::new(entries)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {}", e.code(), e)))?;
-    let parents = lake
-        .resolve_ref(ref_name)
-        .into_iter()
-        .collect::<Vec<String>>();
-    Ok(lake.commit_tree(ref_name, &tree, parents))
+    // Ids are positions in the canonical listing: the reader's whole mapping.
+    for (i, entry) in tree.entries().iter().enumerate() {
+        let bytes = fs::read(root.join(&entry.path)).unwrap_or_default();
+        texts.push((i as u64, String::from_utf8_lossy(&bytes).to_string()));
+    }
+    let index = iotadb::PostingIndex::build(texts.iter().map(|(id, t)| (*id, t.as_str())));
+    let segment = index.segment_bytes();
+    // The zone is the segment's own document range, read back from the bytes that are about to be
+    // filed — never a second count that could disagree with them.
+    let zone = iotadb::LexSegment::open(&segment)
+        .map(|s| s.zone())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "segment does not reopen"))?;
+    let input = iotadb::IndexInput { kind: iotadb::IndexKind::Lex, bytes: &segment, zone };
+    let parents = lake.resolve_ref(ref_name).into_iter().collect::<Vec<String>>();
+    Ok(lake.commit_tree_indexed(ref_name, &tree, &[input], parents))
+}
+
+/// Commit a repository's files as one tree commit **with its lexical segment in the TOC**.
+///
+/// This is [`commit_repo_indexed`] under the shorter name; a repository committed any other way
+/// would have paths a search route cannot answer against.
+///
+/// # Errors
+/// Walk or IO failure.
+pub fn commit_repo(
+    lake: &mut iotadb::Lorelake,
+    root: &Path,
+    cfg: &WalkConfig,
+    ref_name: &str,
+) -> io::Result<String> {
+    commit_repo_indexed(lake, root, cfg, ref_name)
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
