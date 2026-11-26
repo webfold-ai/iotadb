@@ -23,6 +23,7 @@ fn main() -> ExitCode {
         Some("search") => search(&args[1..]),
         Some("stats") => stats(&args[1..]),
         Some("bench") => bench(&args[1..]),
+        Some("trigram") => trigram(&args[1..]),
         _ => {
             eprintln!(
                 "usage:\n  codeindex build <repo> [-o <dir>] [--max-bytes N] [--max-files N]\n  codeindex search <dir> <query...> [-k N] [--json]\n  codeindex stats <dir>\n  codeindex bench <dir> <queries-file> [-k N] [--reps N]"
@@ -241,6 +242,67 @@ fn bench(args: &[String]) -> Result<(), String> {
         pick(0.99),
         micros[micros.len() - 1]
     );
+    Ok(())
+}
+
+/// `codeindex trigram <repo> <queries-file>` — build the trigram face over a worktree and measure
+/// candidate generation per query. The candidates are a superset (see `iotadb::lex_trigram`), so
+/// the printed count is "documents to verify", not "documents that match".
+fn trigram(args: &[String]) -> Result<(), String> {
+    let root = PathBuf::from(args.first().ok_or("trigram needs a repository root")?);
+    let started = Instant::now();
+    let index = CodeIndex::build(&root, &WalkConfig::default()).map_err(|e| format!("walk: {e}"))?;
+    let texts: Vec<(u64, String)> = index
+        .docs()
+        .iter()
+        .map(|d| {
+            let body = std::fs::read_to_string(root.join(&d.path)).unwrap_or_default();
+            let start = d.start_line.saturating_sub(1) as usize;
+            let lines: Vec<&str> = body.lines().skip(start).take((d.end_line - d.start_line + 1) as usize).collect();
+            (d.id, lines.join("\n"))
+        })
+        .collect();
+    let grams = iotadb::lex_trigram::TrigramIndex::build(
+        texts.iter().map(|(id, t)| (*id, t.as_str())),
+    );
+    let build_ms = started.elapsed().as_millis();
+    println!(
+        "docs {}  terms {}  slots {}  build {} ms",
+        grams.docs(),
+        grams.terms(),
+        grams.slots(),
+        build_ms
+    );
+    let queries = match args.get(1) {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| format!("read {path}: {e}"))?
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        None => vec!["pub struct PostingIndex".to_string(), "impl MrlIndex".to_string()],
+    };
+    let mut micros: Vec<u128> = Vec::new();
+    for q in &queries {
+        let t = Instant::now();
+        let hits = grams.candidates(q);
+        micros.push(t.elapsed().as_micros());
+        let verified = hits
+            .iter()
+            .filter(|id| texts.iter().any(|(i, t)| i == *id && t.contains(q.as_str())))
+            .count();
+        println!("{:>6} µs  candidates {:>5}  verified {:>3}  {q}", micros[micros.len() - 1], hits.len(), verified);
+    }
+    if !micros.is_empty() {
+        micros.sort_unstable();
+        println!(
+            "candidates p50 {} µs  max {} µs  (k of {} queries)",
+            micros[micros.len() / 2],
+            micros[micros.len() - 1],
+            micros.len()
+        );
+    }
     Ok(())
 }
 

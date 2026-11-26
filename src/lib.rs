@@ -212,6 +212,10 @@ pub mod lex_bm25;
 /// `history_of_path` on [`Lorelake`].
 pub mod tree;
 
+/// Trigram postings on the posting face: exact-substring candidates (the capability BM25 cannot
+/// have), fused with the lexical arm through [`vector::rrf`].
+pub mod lex_trigram;
+
 /// The wire face for [`tree`]: git-shaped read routes (`refs`, `commits`, `tree`, `blob`,
 /// `blame`, `diff`) over a repository committed into the lake.
 pub mod tree_http;
