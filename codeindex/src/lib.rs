@@ -184,6 +184,27 @@ pub struct Hit {
     pub end_line: u32,
 }
 
+/// Rank a worktree through the **engine's own** repo chunker and BM25 ranker —
+/// [`iotadb::memory::codegraph_index::WebfoldCodeIndex`].
+///
+/// This crate does not re-rank: `memory::codegraph_index` is the one repository→chunks→BM25
+/// pipeline in the engine, and [`CodeIndex`] adds only the two faces it does not have — a durable
+/// `LXS3` segment (so a query does not need the sources) and a path tree (so a hit is a place, not
+/// a list index). [`the_two_faces_answer_the_same_question`] pins that the two agree.
+///
+/// # Errors
+/// The registration failure from the memory index (an unreadable root).
+pub fn memory_search(
+    root: &Path,
+    query: &str,
+    k: usize,
+) -> Result<Vec<iotadb::memory::codegraph_index::RetrievalHit>, String> {
+    use iotadb::memory::codegraph_index::{WebfoldCodeIndex, RepoRef, SearchConfig};
+    let index = WebfoldCodeIndex::new(SearchConfig::default());
+    index.register(&RepoRef { name: "repo".to_string(), path: root.to_path_buf() })?;
+    index.retrieve("repo", query, k)
+}
+
 /// A searcher over one index's segment — the low-latency path.
 ///
 /// The segment is opened and its BM25 statistics are computed **once**, here, not per query.

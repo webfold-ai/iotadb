@@ -286,3 +286,40 @@ fn a_repository_commits_as_a_tree_that_checkouts_by_path() {
     assert_eq!(history.len(), 2);
     assert!(history.iter().all(|(_, blob)| blob.is_some()));
 }
+
+/// The engine has ONE repository→chunks→BM25 pipeline (`iotadb::memory::codegraph_index`). The
+/// durable segment this crate writes is a second face of that same ranking, not a second ranker —
+/// so the two must locate the same file for the same query. They are allowed to disagree on order
+/// and on the chunk boundaries (they chunk differently); they are not allowed to disagree on
+/// whether the symbol is in `src/index.rs`.
+#[test]
+fn the_two_faces_answer_the_same_question() {
+    let root = repo("faces");
+    let index = CodeIndex::build(&root, &WalkConfig::default()).expect("build");
+    for query in ["PostingIndex", "gram matrix"] {
+        let durable = index.search(query, 3);
+        let memory = iotadb_codeindex::memory_search(&root, query, 3).expect("memory index");
+        assert!(!durable.is_empty(), "durable segment found nothing for {query}");
+        assert!(!memory.is_empty(), "memory index found nothing for {query}");
+        let durable_paths: Vec<&str> = durable.iter().map(|h| h.path.as_str()).collect();
+        // The memory index stores the path it was registered with (absolute here); the durable
+        // segment stores repository-relative paths. Compare the relative form.
+        let root_text = root.to_string_lossy().to_string();
+        let memory_paths: Vec<String> = memory
+            .iter()
+            .map(|h| {
+                h.path
+                    .strip_prefix(&root_text)
+                    .map(|p| p.trim_start_matches('/').to_string())
+                    .unwrap_or_else(|| h.path.clone())
+            })
+            .collect();
+        let shared = memory_paths
+            .iter()
+            .any(|p| durable_paths.contains(&p.as_str()));
+        assert!(
+            shared,
+            "the two faces must overlap for {query}: durable {durable_paths:?} vs memory {memory_paths:?}"
+        );
+    }
+}
