@@ -266,11 +266,15 @@ fn trigram(args: &[String]) -> Result<(), String> {
         texts.iter().map(|(id, t)| (*id, t.as_str())),
     );
     let build_ms = started.elapsed().as_millis();
+    let coded = grams.encode().len();
     println!(
-        "docs {}  terms {}  slots {}  build {} ms",
+        "docs {}  terms {}  slots {}  raw {}  coded {} ({:.1}% of raw)  build {} ms",
         grams.docs(),
         grams.terms(),
         grams.slots(),
+        human(grams.raw_bytes() as u64),
+        human(coded as u64),
+        100.0 * coded as f64 / grams.raw_bytes().max(1) as f64,
         build_ms
     );
     let queries = match args.get(1) {
