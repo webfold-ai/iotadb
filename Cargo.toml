@@ -97,5 +97,5 @@ tempfile = "3"
 object_store = { version = "0.14", default-features = false, features = ["aws"] }
 
 [workspace]
-members = [".", "iotadb-log", "iotadb-server", "auth/kleis", "bm25"]
+members = [".", "iotadb-log", "iotadb-server", "auth/kleis", "bm25", "codeindex"]
 resolver = "2"
