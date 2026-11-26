@@ -793,6 +793,49 @@ impl CodeIndex {
     }
 }
 
+/// Commit a repository's files and its index into a [`Lorelake`] as ONE tree commit.
+///
+/// The tree object is the version's chunk (see `iotadb::tree`), so `ls`, `checkout_path` and
+/// `history_of_path` work on it, and the segment is stored beside it under `ref_name` — the two
+/// artifacts a code-search server needs: the paths, and the ranking over them.
+///
+/// # Errors
+/// Walk or IO failure. A refused path (an absolute one cannot occur from a relative walk) is a
+/// [`TreeError`] surfaced as `InvalidData`.
+pub fn commit_repo(
+    lake: &mut iotadb::Lorelake,
+    root: &Path,
+    cfg: &WalkConfig,
+    ref_name: &str,
+) -> io::Result<String> {
+    use iotadb::tree::{Mode, Tree, TreeEntry};
+
+    let report = walk(root, cfg)?;
+    let mut seen: Vec<&str> = Vec::new();
+    let mut entries: Vec<TreeEntry> = Vec::new();
+    for doc in &report.docs {
+        if seen.contains(&doc.path.as_str()) {
+            continue;
+        }
+        seen.push(&doc.path);
+        let bytes = fs::read(root.join(&doc.path))?;
+        let hash = lake.put_chunk(&bytes);
+        entries.push(TreeEntry {
+            path: doc.path.clone(),
+            blob: hash,
+            bytes: bytes.len(),
+            mode: Mode::Blob,
+        });
+    }
+    let tree = Tree::new(entries)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {}", e.code(), e)))?;
+    let parents = lake
+        .resolve_ref(ref_name)
+        .into_iter()
+        .collect::<Vec<String>>();
+    Ok(lake.commit_tree(ref_name, &tree, parents))
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes)?;

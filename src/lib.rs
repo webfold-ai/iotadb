@@ -28,10 +28,10 @@ use wirefold::codec;
 use wirefold::Table;
 // Re-exported: kleis's `use iotadb::{Coord, Db, Model}` (kleis depends on this crate by path)
 // needs `Coord` reachable at the crate root, not just used internally.
-pub use wirefold::Coord;
 use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+pub use wirefold::Coord;
 
 /// The macro re-export bedrock's own `crate::async_trait` gave every module — kept under the
 /// same name so nothing under `src/` needed touching for this.
@@ -130,8 +130,8 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
 }
 
 pub mod durable_fs;
-pub mod trace_sink;
 pub mod ontology;
+pub mod trace_sink;
 // Flattened to the crate root: this crate's own pre-existing catalogue/model_onto code
 // (below) references FieldType/ObjectType/foundry/etc bare (crate::X), not crate::ontology::X.
 pub use ontology::*;
@@ -139,59 +139,64 @@ pub mod experiment;
 // The review layer: PRISMA 2020 as a regenerable artifact. Extends the experiment-tracking
 // schema (run, attempt, shard, artifact, metric) with review records — same store, same
 // faces, no second store (rust-implementation-spec MIG-1/MIG-4).
-pub mod review;
 pub mod bom;
 pub mod codebook;
 pub mod gossip;
-pub mod shuffle;
 pub mod lsh;
-pub mod vector;
 pub mod matryoshka; // Matryoshka Representation Learning — variable-dim embeddings on the vector face
 pub mod mrl; // MRL truncation + quantised coarse store; `examples/mrl_bench.rs` already imports `iotadb::mrl`, but nothing declared it
 pub mod partition;
+pub mod raw_sync;
+pub mod resp;
+pub mod review;
+pub mod shuffle;
 /// The write side of the SQL face: CREATE/ALTER/DROP/INSERT/UPDATE/DELETE over the same
 /// `Table<String, SqlTable>` store the PG wire reads. Declared here because it was never
 /// referenced by `mod` at all — the file existed while the compiled binary had no write path.
 pub mod sqlexec;
-pub mod resp;
-pub mod raw_sync;
+pub mod vector;
 
 // The wire/server modules below came from iotadb-core (one repo, one copy of each file): `http_stack` is the single
 // HTTP/ring-hash import surface (servelet + transport), `masq` the tracing/bytes shim, `meili`/`s3`/`crud`/`http` the
 // HTTP faces over the engine, `geo_embed` the geo index, `resp`/`resp_durable` the RESP2 row server + its journal.
-pub mod masq;
+pub mod event_log;
+pub mod geo_embed;
 pub mod http_stack;
+pub mod masq;
+pub mod meili;
+pub mod posting_durable;
 pub mod query_plan;
 pub mod rel_store;
-pub mod meili;
-pub mod s3;
-pub mod geo_embed;
 pub mod resp_durable;
-pub mod posting_durable;
-pub mod event_log;
+pub mod s3;
 
 /// Landing a Prisma/Neon/Upstash/Vercel SaaS app on iotadb: the shared 95% of that migration
 /// (field-name reconciliation, scalar coercion, per-table parity accounting), so a new app
 /// supplies only its table→struct mapping.
 pub mod prisma;
 
-/// Read-only SQLite file reader — the seam that makes an EXISTING garage store readable in place
-/// (its object→version→block mapping lives in `db.sqlite`), with no migration and no second copy.
-pub mod sqlite;
+/// Native MQTT v3.1.1 client — the protocol itself lives here (no third-party MQTT crate),
+/// used by the ThingsBoard/SCADA edge for gateway publish + edge-broker subscribe.
+pub mod mqtt;
+/// OTLP/JSON → Log bridge — the span telemetry decoder (derived-invariants-otel.md gap).
+pub mod otlp;
 /// G4 — manifest-driven S3 loop for an immutable-segment index: publish, replicate, cold start.
 /// Additive, sits on top of `Lorelake` and the hashtrinity S3 client without renaming anything in
 /// `lib.rs`. See `crate::s3_loop` for the protocol, the wire format, the conditional-verb
 /// machinery, and the integration-test scaffolding the benchmarks exercise.
 pub mod s3_loop;
-/// OTLP/JSON → Log bridge — the span telemetry decoder (derived-invariants-otel.md gap).
-pub mod otlp;
-/// Native MQTT v3.1.1 client — the protocol itself lives here (no third-party MQTT crate),
-/// used by the ThingsBoard/SCADA edge for gateway publish + edge-broker subscribe.
-pub mod mqtt;
+/// Read-only SQLite file reader — the seam that makes an EXISTING garage store readable in place
+/// (its object→version→block mapping lives in `db.sqlite`), with no migration and no second copy.
+pub mod sqlite;
 
 /// `crud` — `iotadb_crud_for_collection!` macro + the per-collection HTTP handler generator
 /// over a `SharedSqlDb`.
 pub mod crud;
+
+/// The path tree: a commit that is a repository, not a blob — a canonical directory listing
+/// stored through the same chunk store every other commit uses, with `checkout_path`, `ls` and
+/// `history_of_path` on [`Lorelake`].
+pub mod tree;
 
 /// Durable workflow matching and replay, owned by the IotaDB workflow
 /// workflow feature. The event log is persisted through this module's KV face.
@@ -258,7 +263,9 @@ pub struct Log<T> {
 impl<T> Log<T> {
     #[must_use]
     pub fn new() -> Self {
-        Log { records: Vec::new() }
+        Log {
+            records: Vec::new(),
+        }
     }
 
     pub fn push(&mut self, record: T) {
@@ -397,7 +404,10 @@ struct TrieNode<Id> {
 // onto every caller of `TrieNode`/`PostingIndex` for a bound the type never uses.
 impl<Id> Default for TrieNode<Id> {
     fn default() -> Self {
-        TrieNode { children: std::collections::HashMap::new(), ids: Vec::new() }
+        TrieNode {
+            children: std::collections::HashMap::new(),
+            ids: Vec::new(),
+        }
     }
 }
 
@@ -411,7 +421,10 @@ impl<Id: Clone + PartialEq> TrieNode<Id> {
             node.ids.push(id.clone());
         }
         for &b in token.as_bytes() {
-            node = &mut *node.children.entry(b).or_insert_with(|| Box::new(TrieNode::default()));
+            node = &mut *node
+                .children
+                .entry(b)
+                .or_insert_with(|| Box::new(TrieNode::default()));
             if !node.ids.contains(id) {
                 node.ids.push(id.clone());
             }
@@ -433,7 +446,10 @@ impl<Id: Clone + PartialEq> TrieNode<Id> {
 /// Whitespace/punctuation-delimited, lowercased tokens — the α=char lift for posting/prefix search
 /// (THE FIRST MOVE: no per-language grammar, just `char::is_alphanumeric` as the token boundary).
 fn tokenize(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(str::to_lowercase).collect()
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 /// The real posting/membership index (face 2), promoted from the linear-scan base case ([`matches`])
@@ -668,7 +684,17 @@ impl<'a> LexSegment<'a> {
         if bytes.len() < post_at.checked_add(post_off[terms])? {
             return None;
         }
-        Some(LexSegment { bytes, terms, postings, zone, text_at, post_at, text_off, n_ids, post_off })
+        Some(LexSegment {
+            bytes,
+            terms,
+            postings,
+            zone,
+            text_at,
+            post_at,
+            text_off,
+            n_ids,
+            post_off,
+        })
     }
 
     /// Distinct indexed tokens.
@@ -712,7 +738,8 @@ impl<'a> LexSegment<'a> {
         if i >= self.terms {
             return None;
         }
-        self.bytes.get(self.text_at + self.text_off[i]..self.text_at + self.text_off[i + 1])
+        self.bytes
+            .get(self.text_at + self.text_off[i]..self.text_at + self.text_off[i + 1])
     }
 
     /// Term `i`'s coded posting block — the other byte range a term owns. Its width is the width the
@@ -722,7 +749,8 @@ impl<'a> LexSegment<'a> {
         if i >= self.terms {
             return None;
         }
-        self.bytes.get(self.post_at + self.post_off[i]..self.post_at + self.post_off[i + 1])
+        self.bytes
+            .get(self.post_at + self.post_off[i]..self.post_at + self.post_off[i + 1])
     }
 
     /// Term `i`'s token. Zero-copy: borrowed straight out of the segment, never decoded.
@@ -762,7 +790,9 @@ impl<'a> LexSegment<'a> {
     /// [`PostingIndex::search`] gives, without rebuilding the index.
     #[must_use]
     pub fn search(&self, token: &str) -> Vec<u64> {
-        self.find(token).and_then(|i| self.postings_at(i)).unwrap_or_default()
+        self.find(token)
+            .and_then(|i| self.postings_at(i))
+            .unwrap_or_default()
     }
 
     /// The half-open directory range `[lo, hi)` whose tokens start with `prefix` — the contiguous
@@ -813,7 +843,11 @@ impl<'a> LexSegment<'a> {
     #[must_use]
     pub fn input(bytes: &'a [u8]) -> Option<IndexInput<'a>> {
         let seg = LexSegment::open(bytes)?;
-        Some(IndexInput { kind: IndexKind::Lex, bytes, zone: seg.zone })
+        Some(IndexInput {
+            kind: IndexKind::Lex,
+            bytes,
+            zone: seg.zone,
+        })
     }
 }
 
@@ -872,13 +906,22 @@ impl PostingIndex<u64> {
             .map(|(_, ids)| codec::bitpack_i64(&ids.iter().map(|i| *i as i64).collect::<Vec<_>>()))
             .collect();
         let dir = lex_pack_columns([
-            &terms.iter().map(|(t, _)| t.len() as i64).collect::<Vec<_>>(),
-            &terms.iter().map(|(_, ids)| ids.len() as i64).collect::<Vec<_>>(),
+            &terms
+                .iter()
+                .map(|(t, _)| t.len() as i64)
+                .collect::<Vec<_>>(),
+            &terms
+                .iter()
+                .map(|(_, ids)| ids.len() as i64)
+                .collect::<Vec<_>>(),
             &blocks.iter().map(|b| b.len() as i64).collect::<Vec<_>>(),
         ]);
 
         let mut out = Vec::with_capacity(
-            LEX_SEGMENT_HEADER + dir.len() + text_total + blocks.iter().map(Vec::len).sum::<usize>(),
+            LEX_SEGMENT_HEADER
+                + dir.len()
+                + text_total
+                + blocks.iter().map(Vec::len).sum::<usize>(),
         );
         out.extend_from_slice(LEX_SEGMENT_MAGIC);
         out.extend_from_slice(&LEX_SEGMENT_VERSION.to_le_bytes());
@@ -954,7 +997,12 @@ const LEAF_BRUTE_FORCE: usize = 8;
 
 enum KdNode {
     Leaf(Vec<usize>),
-    Split { idx: usize, axis: usize, left: Option<Box<KdNode>>, right: Option<Box<KdNode>> },
+    Split {
+        idx: usize,
+        axis: usize,
+        left: Option<Box<KdNode>>,
+        right: Option<Box<KdNode>>,
+    },
 }
 
 /// A k-d tree ANN index: exact nearest/k-nearest-neighbor search, sub-linear for repeated queries
@@ -977,10 +1025,19 @@ impl<Id: Clone> KdTree<Id> {
         let dims = pts.first().map_or(0, |(v, _)| v.len());
         let mut idxs: Vec<usize> = (0..pts.len()).collect();
         let root = Self::build_node(&pts, &mut idxs, 0, dims);
-        KdTree { points: pts, root, dims }
+        KdTree {
+            points: pts,
+            root,
+            dims,
+        }
     }
 
-    fn build_node(pts: &[(Vec<f32>, Id)], idxs: &mut [usize], depth: usize, dims: usize) -> Option<Box<KdNode>> {
+    fn build_node(
+        pts: &[(Vec<f32>, Id)],
+        idxs: &mut [usize],
+        depth: usize,
+        dims: usize,
+    ) -> Option<Box<KdNode>> {
         if idxs.is_empty() {
             return None;
         }
@@ -995,13 +1052,21 @@ impl<Id: Clone> KdTree<Id> {
         let right_idxs = &mut rest[1..];
         let left = Self::build_node(pts, left_idxs, depth + 1, dims);
         let right = Self::build_node(pts, right_idxs, depth + 1, dims);
-        Some(Box::new(KdNode::Split { idx, axis, left, right }))
+        Some(Box::new(KdNode::Split {
+            idx,
+            axis,
+            left,
+            right,
+        }))
     }
 
     /// The single nearest id to `query` — exact (a prune only ever discards a branch that provably
     /// can't beat the current best), matching [`nearest`]'s answer on the same points.
     pub fn nearest(&self, query: &[f32]) -> Option<Id> {
-        debug_assert!(self.dims == 0 || query.len() == self.dims, "query dimension must match the indexed points");
+        debug_assert!(
+            self.dims == 0 || query.len() == self.dims,
+            "query dimension must match the indexed points"
+        );
         let mut best: Option<(f32, usize)> = None;
         if let Some(root) = &self.root {
             Self::search_node(root, &self.points, query, &mut best);
@@ -1009,7 +1074,12 @@ impl<Id: Clone> KdTree<Id> {
         best.map(|(_, i)| self.points[i].1.clone())
     }
 
-    fn search_node(node: &KdNode, pts: &[(Vec<f32>, Id)], query: &[f32], best: &mut Option<(f32, usize)>) {
+    fn search_node(
+        node: &KdNode,
+        pts: &[(Vec<f32>, Id)],
+        query: &[f32],
+        best: &mut Option<(f32, usize)>,
+    ) {
         match node {
             KdNode::Leaf(idxs) => {
                 for &i in idxs {
@@ -1019,13 +1089,22 @@ impl<Id: Clone> KdTree<Id> {
                     }
                 }
             }
-            KdNode::Split { idx, axis, left, right } => {
+            KdNode::Split {
+                idx,
+                axis,
+                left,
+                right,
+            } => {
                 let d = dist2(query, &pts[*idx].0);
                 if best.is_none_or(|(bd, _)| d < bd) {
                     *best = Some((d, *idx));
                 }
                 let diff = query[*axis] - pts[*idx].0[*axis];
-                let (near, far) = if diff < 0.0 { (left, right) } else { (right, left) };
+                let (near, far) = if diff < 0.0 {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
                 if let Some(n) = near {
                     Self::search_node(n, pts, query, best);
                 }
@@ -1042,7 +1121,10 @@ impl<Id: Clone> KdTree<Id> {
     /// [`nearest`](Self::nearest), keeping a bounded sorted list of the `k` best seen so far instead
     /// of one running minimum.
     pub fn k_nearest(&self, query: &[f32], k: usize) -> Vec<Id> {
-        debug_assert!(self.dims == 0 || query.len() == self.dims, "query dimension must match the indexed points");
+        debug_assert!(
+            self.dims == 0 || query.len() == self.dims,
+            "query dimension must match the indexed points"
+        );
         if k == 0 {
             return Vec::new();
         }
@@ -1050,10 +1132,18 @@ impl<Id: Clone> KdTree<Id> {
         if let Some(root) = &self.root {
             Self::search_k(root, &self.points, query, k, &mut best);
         }
-        best.into_iter().map(|(_, i)| self.points[i].1.clone()).collect()
+        best.into_iter()
+            .map(|(_, i)| self.points[i].1.clone())
+            .collect()
     }
 
-    fn search_k(node: &KdNode, pts: &[(Vec<f32>, Id)], query: &[f32], k: usize, best: &mut Vec<(f32, usize)>) {
+    fn search_k(
+        node: &KdNode,
+        pts: &[(Vec<f32>, Id)],
+        query: &[f32],
+        k: usize,
+        best: &mut Vec<(f32, usize)>,
+    ) {
         fn consider(best: &mut Vec<(f32, usize)>, k: usize, d: f32, i: usize) {
             let pos = best.partition_point(|&(bd, _)| bd <= d);
             if best.len() < k {
@@ -1069,10 +1159,19 @@ impl<Id: Clone> KdTree<Id> {
                     consider(best, k, dist2(query, &pts[i].0), i);
                 }
             }
-            KdNode::Split { idx, axis, left, right } => {
+            KdNode::Split {
+                idx,
+                axis,
+                left,
+                right,
+            } => {
                 consider(best, k, dist2(query, &pts[*idx].0), *idx);
                 let diff = query[*axis] - pts[*idx].0[*axis];
-                let (near, far) = if diff < 0.0 { (left, right) } else { (right, left) };
+                let (near, far) = if diff < 0.0 {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
                 if let Some(n) = near {
                     Self::search_k(n, pts, query, k, best);
                 }
@@ -1126,7 +1225,11 @@ pub fn seal(dir: &Path, seed: &Path) -> io::Result<()> {
     let paths = collect_files(dir)?;
     let mut files = Vec::with_capacity(paths.len());
     for f in &paths {
-        let rel = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().into_owned();
+        let rel = f
+            .strip_prefix(dir)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .into_owned();
         files.push((rel, std::fs::read(f)?));
     }
     std::fs::write(seed, seal_bytes(&files))
@@ -1185,13 +1288,19 @@ pub struct Versioned<T> {
 
 impl<T> Clone for Versioned<T> {
     fn clone(&self) -> Self {
-        Versioned { current: Arc::clone(&self.current), serialize: Arc::clone(&self.serialize) }
+        Versioned {
+            current: Arc::clone(&self.current),
+            serialize: Arc::clone(&self.serialize),
+        }
     }
 }
 
 impl<T: Clone> Versioned<T> {
     pub fn new(value: T) -> Self {
-        Versioned { current: Arc::new(Mutex::new(Arc::new(value))), serialize: Arc::new(Mutex::new(())) }
+        Versioned {
+            current: Arc::new(Mutex::new(Arc::new(value))),
+            serialize: Arc::new(Mutex::new(())),
+        }
     }
 
     /// Pin the current snapshot: an `Arc` clone taken under the lock and released immediately —
@@ -1246,7 +1355,11 @@ mod versioned_tests {
         for t in tasks {
             t.await.unwrap();
         }
-        assert_eq!(*v.pin().await, 50, "every writer's increment must land, none silently dropped");
+        assert_eq!(
+            *v.pin().await,
+            50,
+            "every writer's increment must land, none silently dropped"
+        );
     }
 
     /// The literal "never blocks on a concurrent writer" claim, demonstrated with real wall-clock
@@ -1289,15 +1402,15 @@ mod versioned_tests {
 // Consolidated in-crate by owner decision -- "iotadb keeps the faces, bedrock keeps the wire"
 // is now literally one crate, not a path dependency between two.)
 
-/// The real wire: `crate::http_stack::Router` over the column/fold, posting, vector and stream faces (merged in from
-/// iotadb-core, where it lived with the servelet HTTP stack). Owns `json_escape`, the one copy in the crate.
-pub mod http;
 /// The dual-mode client (`IotadbClient` trait + `EmbeddedIotadb`) — lifted from
 /// syndesi's `src/iotadb.rs` (2026-08-05) so every fold consumer shares one
 /// client: check/write/delete rel tuples (Zanzibar-compatible), KV, session
 /// ledger appends, group ACL helpers. The `iota` binary is the embedded mode;
 /// the trait is the seam for remote/pg-wire modes.
 pub mod client;
+/// The real wire: `crate::http_stack::Router` over the column/fold, posting, vector and stream faces (merged in from
+/// iotadb-core, where it lived with the servelet HTTP stack). Owns `json_escape`, the one copy in the crate.
+pub mod http;
 
 // ── SQL — the query LIFTED, folded, no CFG (`Iotadb.lean`'s SQL section, rung 2, ported not
 // re-derived — verified live this session via a real `lake build sang`: `reference-cli db pg`/`reference-cli db
@@ -1589,7 +1702,16 @@ pub fn sql_plan_of_tokens(toks: &[String]) -> Option<(String, SqlQuery)> {
     let group = grp.iter().find(|s| s.as_str() != ",").cloned();
     let wh = parse_where_conditions(&whr);
     let top = lim.first().and_then(|s| s.parse().ok());
-    Some((table, SqlQuery { agg, val_col, wh, group, top }))
+    Some((
+        table,
+        SqlQuery {
+            agg,
+            val_col,
+            wh,
+            group,
+            top,
+        },
+    ))
 }
 
 fn sql_lit_to_value(col_kind_is_num: bool, lit: &str) -> SqlValue {
@@ -1607,17 +1729,22 @@ pub fn sql_query_rows(table: &SqlTable, q: &SqlQuery) -> (Vec<String>, Vec<Vec<S
     let is_num = |name: &str| -> bool {
         table
             .col_index(name)
-            .and_then(|i| table.rows.iter().next().map(|(_, r)| matches!(r[i], SqlValue::Num(_))))
+            .and_then(|i| {
+                table
+                    .rows
+                    .iter()
+                    .next()
+                    .map(|(_, r)| matches!(r[i], SqlValue::Num(_)))
+            })
             .unwrap_or(true)
     };
-    let preds: Vec<(usize, SqlOp, SqlValue)> = q
-        .wh
-        .iter()
-        .filter_map(|w| {
-            let i = table.col_index(&w.col)?;
-            Some((i, w.op, sql_lit_to_value(is_num(&w.col), &w.lit)))
-        })
-        .collect();
+    let preds: Vec<(usize, SqlOp, SqlValue)> =
+        q.wh.iter()
+            .filter_map(|w| {
+                let i = table.col_index(&w.col)?;
+                Some((i, w.op, sql_lit_to_value(is_num(&w.col), &w.lit)))
+            })
+            .collect();
     let val_idx = q.val_col.as_ref().and_then(|c| table.col_index(c));
     let group_idx = q.group.as_ref().and_then(|g| table.col_index(g));
 
@@ -1645,7 +1772,11 @@ pub fn sql_query_rows(table: &SqlTable, q: &SqlQuery) -> (Vec<String>, Vec<Vec<S
     match group_idx {
         None => (
             vec![q.agg.clone()],
-            vec![vec![acc.get(&String::new()).copied().unwrap_or(0).to_string()]],
+            vec![vec![acc
+                .get(&String::new())
+                .copied()
+                .unwrap_or(0)
+                .to_string()]],
         ),
         Some(_) => {
             let mut pairs: Vec<(String, i64)> =
@@ -1660,7 +1791,10 @@ pub fn sql_query_rows(table: &SqlTable, q: &SqlQuery) -> (Vec<String>, Vec<Vec<S
             let gcol = q.group.clone().unwrap_or_default();
             (
                 vec![gcol, q.agg.clone()],
-                pairs.into_iter().map(|(k, v)| vec![k, v.to_string()]).collect(),
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| vec![k, v.to_string()])
+                    .collect(),
             )
         }
     }
@@ -1758,14 +1892,20 @@ fn sql_resolve_value(tok: &str, params: &mut std::slice::Iter<'_, SqlValue>) -> 
 /// discarded, matching `SqlTable`'s untyped-per-cell model (there is no column-level schema to
 /// enforce beyond "this many columns, these names").
 fn sql_plan_create(toks: &[String]) -> Option<(String, Vec<String>, bool)> {
-    if toks.len() < 3 || !toks[0].eq_ignore_ascii_case("create") || !toks[1].eq_ignore_ascii_case("table")
+    if toks.len() < 3
+        || !toks[0].eq_ignore_ascii_case("create")
+        || !toks[1].eq_ignore_ascii_case("table")
     {
         return None;
     }
     let mut i = 2;
     let if_not_exists = toks.get(i).is_some_and(|t| t.eq_ignore_ascii_case("if"))
-        && toks.get(i + 1).is_some_and(|t| t.eq_ignore_ascii_case("not"))
-        && toks.get(i + 2).is_some_and(|t| t.eq_ignore_ascii_case("exists"));
+        && toks
+            .get(i + 1)
+            .is_some_and(|t| t.eq_ignore_ascii_case("not"))
+        && toks
+            .get(i + 2)
+            .is_some_and(|t| t.eq_ignore_ascii_case("exists"));
     if if_not_exists {
         i += 3;
     }
@@ -1803,7 +1943,10 @@ struct InsertPlan {
 }
 
 fn sql_plan_insert(toks: &[String]) -> Option<InsertPlan> {
-    if toks.len() < 4 || !toks[0].eq_ignore_ascii_case("insert") || !toks[1].eq_ignore_ascii_case("into") {
+    if toks.len() < 4
+        || !toks[0].eq_ignore_ascii_case("insert")
+        || !toks[1].eq_ignore_ascii_case("into")
+    {
         return None;
     }
     let table = toks[2].clone();
@@ -1811,7 +1954,13 @@ fn sql_plan_insert(toks: &[String]) -> Option<InsertPlan> {
     let mut columns = None;
     if toks.get(i).map(String::as_str) == Some("(") {
         let close = toks[i..].iter().position(|t| t == ")")? + i;
-        columns = Some(toks[i + 1..close].iter().filter(|t| t.as_str() != ",").cloned().collect());
+        columns = Some(
+            toks[i + 1..close]
+                .iter()
+                .filter(|t| t.as_str() != ",")
+                .cloned()
+                .collect(),
+        );
         i = close + 1;
     }
     if !toks.get(i)?.eq_ignore_ascii_case("values") {
@@ -1822,13 +1971,24 @@ fn sql_plan_insert(toks: &[String]) -> Option<InsertPlan> {
         return None;
     }
     let close = toks[i..].iter().position(|t| t == ")")? + i;
-    let values = toks[i + 1..close].iter().filter(|t| t.as_str() != ",").cloned().collect();
-    Some(InsertPlan { table, columns, values })
+    let values = toks[i + 1..close]
+        .iter()
+        .filter(|t| t.as_str() != ",")
+        .cloned()
+        .collect();
+    Some(InsertPlan {
+        table,
+        columns,
+        values,
+    })
 }
 
 /// `UPDATE name SET col = v [, col = v]… [WHERE …]`.
 fn sql_plan_update(toks: &[String]) -> Option<(String, Vec<(String, String)>, Vec<SqlWhere>)> {
-    if toks.len() < 4 || !toks[0].eq_ignore_ascii_case("update") || !toks[2].eq_ignore_ascii_case("set") {
+    if toks.len() < 4
+        || !toks[0].eq_ignore_ascii_case("update")
+        || !toks[2].eq_ignore_ascii_case("set")
+    {
         return None;
     }
     let table = toks[1].clone();
@@ -1863,7 +2023,10 @@ fn sql_plan_update(toks: &[String]) -> Option<(String, Vec<(String, String)>, Ve
 
 /// `DELETE FROM name [WHERE …]`.
 fn sql_plan_delete(toks: &[String]) -> Option<(String, Vec<SqlWhere>)> {
-    if toks.len() < 3 || !toks[0].eq_ignore_ascii_case("delete") || !toks[1].eq_ignore_ascii_case("from") {
+    if toks.len() < 3
+        || !toks[0].eq_ignore_ascii_case("delete")
+        || !toks[1].eq_ignore_ascii_case("from")
+    {
         return None;
     }
     let table = toks[2].clone();
@@ -1876,7 +2039,9 @@ fn sql_plan_delete(toks: &[String]) -> Option<(String, Vec<SqlWhere>)> {
 
 /// `SELECT (* | col [, col]…) FROM name [WHERE …] [LIMIT n]` — plain row projection, no
 /// aggregation (see this section's header doc for why that's `sql_run`'s job, not this one's).
-fn sql_plan_select_rows(toks: &[String]) -> Option<(String, Vec<String>, Vec<SqlWhere>, Option<usize>)> {
+fn sql_plan_select_rows(
+    toks: &[String],
+) -> Option<(String, Vec<String>, Vec<SqlWhere>, Option<usize>)> {
     if toks.is_empty() || !toks[0].eq_ignore_ascii_case("select") {
         return None;
     }
@@ -1936,8 +2101,15 @@ fn sql_row_matches(row: &[SqlValue], preds: &[(usize, SqlOp, SqlValue)]) -> bool
     preds.iter().all(|(i, op, lit)| op.test(&row[*i], lit))
 }
 
-fn exec_insert_into(table: &mut SqlTable, plan: &InsertPlan, params: &mut std::slice::Iter<'_, SqlValue>) -> std::result::Result<SqlExec, SqlExecError> {
-    let columns = plan.columns.clone().unwrap_or_else(|| table.columns.clone());
+fn exec_insert_into(
+    table: &mut SqlTable,
+    plan: &InsertPlan,
+    params: &mut std::slice::Iter<'_, SqlValue>,
+) -> std::result::Result<SqlExec, SqlExecError> {
+    let columns = plan
+        .columns
+        .clone()
+        .unwrap_or_else(|| table.columns.clone());
     if columns.len() != plan.values.len() {
         return Err(SqlExecError::ColumnCount {
             expected: columns.len(),
@@ -2022,7 +2194,11 @@ fn exec_select_rows(
     } else {
         let indices = columns
             .iter()
-            .map(|c| table.col_index(c).ok_or_else(|| SqlExecError::NoSuchColumn(c.clone())))
+            .map(|c| {
+                table
+                    .col_index(c)
+                    .ok_or_else(|| SqlExecError::NoSuchColumn(c.clone()))
+            })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         (columns.to_vec(), indices)
     };
@@ -2035,14 +2211,21 @@ fn exec_select_rows(
     if let Some(n) = limit {
         rows.truncate(n);
     }
-    Ok(SqlExec::Rows { columns: out_columns, rows })
+    Ok(SqlExec::Rows {
+        columns: out_columns,
+        rows,
+    })
 }
 
 /// Execute one DDL/DML/SELECT statement against a named-table registry — the real, typed sibling
 /// to [`sql_run`]'s analytical face. `?` placeholders bind positionally against `params`, left to
 /// right through the statement text (`SET` before `WHERE`, `WHERE` before `LIMIT`), matching
 /// `sqlx`'s convention — the contract `tas-data-sql-local` already speaks.
-pub async fn sql_exec(db: &SharedSqlDb, sql: &str, params: &[SqlValue]) -> std::result::Result<SqlExec, SqlExecError> {
+pub async fn sql_exec(
+    db: &SharedSqlDb,
+    sql: &str,
+    params: &[SqlValue],
+) -> std::result::Result<SqlExec, SqlExecError> {
     let toks = sql_lex(sql);
     if toks.is_empty() {
         return Err(SqlExecError::Parse(sql.to_string()));
@@ -2071,7 +2254,8 @@ pub async fn sql_exec(db: &SharedSqlDb, sql: &str, params: &[SqlValue]) -> std::
             Ok(SqlExec::Affected(0))
         }
         "insert" => {
-            let plan = sql_plan_insert(&toks).ok_or_else(|| SqlExecError::Parse(sql.to_string()))?;
+            let plan =
+                sql_plan_insert(&toks).ok_or_else(|| SqlExecError::Parse(sql.to_string()))?;
             let mut tables = db.lock().await;
             let mut table = tables
                 .remove(&plan.table)
@@ -2133,8 +2317,7 @@ mod sql_tests {
         assert_eq!(
             toks,
             vec![
-                "SELECT", "*", "FROM", "t", "WHERE", "city", "=", "New York", "AND", "n", ">=",
-                "3"
+                "SELECT", "*", "FROM", "t", "WHERE", "city", "=", "New York", "AND", "n", ">=", "3"
             ]
         );
     }
@@ -2173,12 +2356,17 @@ mod sql_tests {
         let t = fixture();
         let (cols, rows) = sql_run(&t, "SELECT city, SUM(amount) FROM t GROUP BY city").unwrap();
         assert_eq!(cols, vec!["city", "sum"]);
-        let mut got: Vec<(String, String)> =
-            rows.into_iter().map(|r| (r[0].clone(), r[1].clone())).collect();
+        let mut got: Vec<(String, String)> = rows
+            .into_iter()
+            .map(|r| (r[0].clone(), r[1].clone()))
+            .collect();
         got.sort();
         assert_eq!(
             got,
-            vec![("London".to_string(), "15".to_string()), ("Paris".to_string(), "7".to_string())]
+            vec![
+                ("London".to_string(), "15".to_string()),
+                ("Paris".to_string(), "7".to_string())
+            ]
         );
     }
 
@@ -2258,7 +2446,9 @@ mod sql_exec_tests {
     #[tokio::test]
     async fn create_table_twice_without_if_not_exists_fails() {
         let db = db_with_items().await;
-        let err = sql_exec(&db, "create table items (id text)", &[]).await.unwrap_err();
+        let err = sql_exec(&db, "create table items (id text)", &[])
+            .await
+            .unwrap_err();
         assert_eq!(err, SqlExecError::TableExists("items".to_string()));
     }
 
@@ -2270,7 +2460,8 @@ mod sql_exec_tests {
             .unwrap();
         assert_eq!(result, SqlExec::Affected(0));
         // and the original schema (3 columns) must survive, not get replaced by the 1-column redefinition
-        let SqlExec::Rows { columns, .. } = sql_exec(&db, "select * from items", &[]).await.unwrap()
+        let SqlExec::Rows { columns, .. } =
+            sql_exec(&db, "select * from items", &[]).await.unwrap()
         else {
             panic!("expected Rows");
         };
@@ -2289,11 +2480,13 @@ mod sql_exec_tests {
         .unwrap();
         assert_eq!(inserted, SqlExec::Affected(1));
 
-        let SqlExec::Rows { columns, rows } =
-            sql_exec(&db, "select name, qty from items where id = ?", &[text("i1")])
-                .await
-                .unwrap()
-        else {
+        let SqlExec::Rows { columns, rows } = sql_exec(
+            &db,
+            "select name, qty from items where id = ?",
+            &[text("i1")],
+        )
+        .await
+        .unwrap() else {
             panic!("expected Rows");
         };
         assert_eq!(columns, vec!["name", "qty"]);
@@ -2314,7 +2507,10 @@ mod sql_exec_tests {
         else {
             panic!("expected Rows");
         };
-        assert_eq!(rows, vec![vec![text("i1"), text("widget"), SqlValue::Num(3)]]);
+        assert_eq!(
+            rows,
+            vec![vec![text("i1"), text("widget"), SqlValue::Num(3)]]
+        );
     }
 
     #[tokio::test]
@@ -2327,7 +2523,13 @@ mod sql_exec_tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err, SqlExecError::ColumnCount { expected: 2, actual: 3 });
+        assert_eq!(
+            err,
+            SqlExecError::ColumnCount {
+                expected: 2,
+                actual: 3
+            }
+        );
         // the table must still exist and be queryable — a failed INSERT must not lose it
         let result = sql_exec(&db, "select * from items", &[]).await;
         assert!(result.is_ok());
@@ -2354,11 +2556,13 @@ mod sql_exec_tests {
         .unwrap();
         assert_eq!(affected, SqlExec::Affected(2));
 
-        let SqlExec::Rows { rows, .. } =
-            sql_exec(&db, "select id, qty from items where qty = ?", &[SqlValue::Num(1)])
-                .await
-                .unwrap()
-        else {
+        let SqlExec::Rows { rows, .. } = sql_exec(
+            &db,
+            "select id, qty from items where qty = ?",
+            &[SqlValue::Num(1)],
+        )
+        .await
+        .unwrap() else {
             panic!("expected Rows");
         };
         assert_eq!(rows, vec![vec![text("i1"), SqlValue::Num(1)]]);
@@ -2399,14 +2603,24 @@ mod sql_exec_tests {
     #[tokio::test]
     async fn wrong_placeholder_count_is_rejected_before_touching_the_table() {
         let db = db_with_items().await;
-        let err = sql_exec(&db, "select * from items where id = ?", &[]).await.unwrap_err();
-        assert_eq!(err, SqlExecError::ParamCount { expected: 1, actual: 0 });
+        let err = sql_exec(&db, "select * from items where id = ?", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SqlExecError::ParamCount {
+                expected: 1,
+                actual: 0
+            }
+        );
     }
 
     #[tokio::test]
     async fn null_and_blob_and_bool_and_real_round_trip() {
         let db = new_sql_db();
-        sql_exec(&db, "create table t (a, b, c, d)", &[]).await.unwrap();
+        sql_exec(&db, "create table t (a, b, c, d)", &[])
+            .await
+            .unwrap();
         sql_exec(
             &db,
             "insert into t (a, b, c, d) values (?, ?, ?, ?)",
@@ -2419,7 +2633,8 @@ mod sql_exec_tests {
         )
         .await
         .unwrap();
-        let SqlExec::Rows { rows, .. } = sql_exec(&db, "select * from t", &[]).await.unwrap() else {
+        let SqlExec::Rows { rows, .. } = sql_exec(&db, "select * from t", &[]).await.unwrap()
+        else {
             panic!("expected Rows");
         };
         assert_eq!(
@@ -2449,7 +2664,9 @@ mod column_fold_tests {
     fn stream_incremental_equals_oneshot() {
         // streaming_law: fold two shards incrementally == one folded stream.
         let mut a = group_sum([("x".to_string(), 2)]);
-        ingest(&mut a, [("x".to_string(), 5), ("y".into(), 1)], |p, q| p + q);
+        ingest(&mut a, [("x".to_string(), 5), ("y".into(), 1)], |p, q| {
+            p + q
+        });
         let b = group_sum([("x".to_string(), 2), ("x".into(), 5), ("y".into(), 1)]);
         assert_eq!(a.get(&"x".to_string()), b.get(&"x".to_string()));
         assert_eq!(a.get(&"y".to_string()), b.get(&"y".to_string()));
@@ -2500,8 +2717,18 @@ mod column_fold_tests {
             (self.next() % 100_000) as f32 / 1000.0 // 0.000 .. 99.999
         }
         fn next_word(&mut self) -> &'static str {
-            const WORDS: &[&str] =
-                &["apple", "banana", "cherry", "date", "elderberry", "fig", "grape", "honeydew", "kiwi", "lemon"];
+            const WORDS: &[&str] = &[
+                "apple",
+                "banana",
+                "cherry",
+                "date",
+                "elderberry",
+                "fig",
+                "grape",
+                "honeydew",
+                "kiwi",
+                "lemon",
+            ];
             WORDS[(self.next() as usize) % WORDS.len()]
         }
     }
@@ -2511,12 +2738,18 @@ mod column_fold_tests {
     /// directly, no index.
     fn naive_token_search(docs: &[(u64, String)], token: &str) -> Vec<u64> {
         let token = token.to_lowercase();
-        docs.iter().filter(|(_, text)| tokenize(text).contains(&token)).map(|(id, _)| *id).collect()
+        docs.iter()
+            .filter(|(_, text)| tokenize(text).contains(&token))
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     fn naive_prefix_search(docs: &[(u64, String)], prefix: &str) -> Vec<u64> {
         let prefix = prefix.to_lowercase();
-        docs.iter().filter(|(_, text)| tokenize(text).iter().any(|t| t.starts_with(&prefix))).map(|(id, _)| *id).collect()
+        docs.iter()
+            .filter(|(_, text)| tokenize(text).iter().any(|t| t.starts_with(&prefix)))
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     fn sorted(mut v: Vec<u64>) -> Vec<u64> {
@@ -2533,7 +2766,10 @@ mod column_fold_tests {
             let docs: Vec<(u64, String)> = (0..n_docs)
                 .map(|i| {
                     let n_words = 1 + (rng.next() % 6) as usize;
-                    let text = (0..n_words).map(|_| rng.next_word()).collect::<Vec<_>>().join(" ");
+                    let text = (0..n_words)
+                        .map(|_| rng.next_word())
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     (i as u64, text)
                 })
                 .collect();
@@ -2541,7 +2777,10 @@ mod column_fold_tests {
             for query_word in ["apple", "kiwi", "fig", "nonexistent", "BANANA"] {
                 let got = sorted(idx.search(query_word));
                 let want = sorted(naive_token_search(&docs, query_word));
-                assert_eq!(got, want, "trial {trial}, query {query_word:?}: docs={docs:?}");
+                assert_eq!(
+                    got, want,
+                    "trial {trial}, query {query_word:?}: docs={docs:?}"
+                );
             }
         }
     }
@@ -2554,7 +2793,10 @@ mod column_fold_tests {
             let docs: Vec<(u64, String)> = (0..n_docs)
                 .map(|i| {
                     let n_words = 1 + (rng.next() % 6) as usize;
-                    let text = (0..n_words).map(|_| rng.next_word()).collect::<Vec<_>>().join(" ");
+                    let text = (0..n_words)
+                        .map(|_| rng.next_word())
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     (i as u64, text)
                 })
                 .collect();
@@ -2570,7 +2812,11 @@ mod column_fold_tests {
     #[test]
     fn posting_index_dedupes_repeated_tokens_within_one_document() {
         let idx = PostingIndex::build([(1u64, "the cat sat on the mat the cat slept")]);
-        assert_eq!(idx.search("the"), vec![1u64], "one id, not repeated per occurrence");
+        assert_eq!(
+            idx.search("the"),
+            vec![1u64],
+            "one id, not repeated per occurrence"
+        );
         assert_eq!(idx.search("cat"), vec![1u64]);
     }
 
@@ -2602,13 +2848,29 @@ mod column_fold_tests {
 
         for token in ["quick", "fox", "foxes", "lazy", "LAZY", "sleeps", "absent"] {
             let want = sorted(idx.search(token));
-            assert_eq!(sorted(reader.search(token)), want, "reader, token {token:?}");
-            assert_eq!(sorted(rebuilt.search(token)), want, "rebuilt, token {token:?}");
+            assert_eq!(
+                sorted(reader.search(token)),
+                want,
+                "reader, token {token:?}"
+            );
+            assert_eq!(
+                sorted(rebuilt.search(token)),
+                want,
+                "rebuilt, token {token:?}"
+            );
         }
         for prefix in ["", "q", "fox", "la", "sleep", "zzz"] {
             let want = sorted(idx.search_prefix(prefix));
-            assert_eq!(sorted(reader.search_prefix(prefix)), want, "reader, prefix {prefix:?}");
-            assert_eq!(sorted(rebuilt.search_prefix(prefix)), want, "rebuilt, prefix {prefix:?}");
+            assert_eq!(
+                sorted(reader.search_prefix(prefix)),
+                want,
+                "reader, prefix {prefix:?}"
+            );
+            assert_eq!(
+                sorted(rebuilt.search_prefix(prefix)),
+                want,
+                "rebuilt, prefix {prefix:?}"
+            );
         }
         // And re-encoding the rebuilt index is the same object — the fixed point §5's dedup needs.
         assert_eq!(rebuilt.segment_bytes(), seg);
@@ -2640,24 +2902,47 @@ mod column_fold_tests {
         for i in 0..reader.terms() {
             // Both ranges are slices OF the segment — the token borrowed, never copied or decoded.
             let tok = reader.term_bytes(i).unwrap();
-            assert_eq!(tok.as_ptr_range().start >= seg.as_ptr(), true, "term {i} is in the segment");
+            assert_eq!(
+                tok.as_ptr_range().start >= seg.as_ptr(),
+                true,
+                "term {i} is in the segment"
+            );
             assert_eq!(reader.term_at(i).unwrap().as_bytes(), tok, "term {i}");
             let post = reader.posting_bytes(i).unwrap();
-            assert_eq!(codec::bitunpack_i64(post).len(), reader.postings_at(i).unwrap().len());
+            assert_eq!(
+                codec::bitunpack_i64(post).len(),
+                reader.postings_at(i).unwrap().len()
+            );
         }
         // The ranges tile their heaps exactly — no padding, no gaps, nothing unaddressed.
-        let text_total: usize = (0..reader.terms()).map(|i| reader.term_bytes(i).unwrap().len()).sum();
-        let post_total: usize = (0..reader.terms()).map(|i| reader.posting_bytes(i).unwrap().len()).sum();
-        assert_eq!(LEX_SEGMENT_HEADER + text_total + post_total + reader.dir_len(), seg.len());
+        let text_total: usize = (0..reader.terms())
+            .map(|i| reader.term_bytes(i).unwrap().len())
+            .sum();
+        let post_total: usize = (0..reader.terms())
+            .map(|i| reader.posting_bytes(i).unwrap().len())
+            .sum();
+        assert_eq!(
+            LEX_SEGMENT_HEADER + text_total + post_total + reader.dir_len(),
+            seg.len()
+        );
         // Terms ascend, which is what makes a prefix a contiguous range and the trie unnecessary.
-        let terms: Vec<&str> = (0..reader.terms()).map(|i| reader.term_at(i).unwrap()).collect();
+        let terms: Vec<&str> = (0..reader.terms())
+            .map(|i| reader.term_at(i).unwrap())
+            .collect();
         assert!(terms.windows(2).all(|w| w[0] < w[1]), "{terms:?}");
         let (lo, hi) = reader.prefix_range("fox");
-        assert_eq!(&terms[lo..hi], &["fox", "foxes"], "a prefix is one contiguous block");
+        assert_eq!(
+            &terms[lo..hi],
+            &["fox", "foxes"],
+            "a prefix is one contiguous block"
+        );
         // Posting lists ascend too, so `postings_at` is a byte range in the postings region.
         for i in 0..reader.terms() {
             let ids = reader.postings_at(i).unwrap();
-            assert!(ids.windows(2).all(|w| w[0] < w[1]), "term {i} postings {ids:?}");
+            assert!(
+                ids.windows(2).all(|w| w[0] < w[1]),
+                "term {i} postings {ids:?}"
+            );
         }
     }
 
@@ -2689,7 +2974,11 @@ mod column_fold_tests {
     fn the_lex_segment_measured_against_the_json_form_and_the_hand_rolled_layout() {
         use std::time::Instant;
         let docs = wide_corpus();
-        let idx = PostingIndex::build(docs.iter().map(|(i, s)| (*i, s.as_str())).collect::<Vec<_>>());
+        let idx = PostingIndex::build(
+            docs.iter()
+                .map(|(i, s)| (*i, s.as_str()))
+                .collect::<Vec<_>>(),
+        );
 
         // The normalized term table both baselines and the real writer start from.
         let mut terms: Vec<(String, Vec<u64>)> = idx
@@ -2718,7 +3007,9 @@ mod column_fold_tests {
                     SyntaxTerm::Fourth(vec![
                         SyntaxTerm::B(Atom::Str(t.clone())),
                         SyntaxTerm::Fourth(
-                            ids.iter().map(|i| SyntaxTerm::B(Atom::Num(i.to_string()))).collect(),
+                            ids.iter()
+                                .map(|i| SyntaxTerm::B(Atom::Num(i.to_string())))
+                                .collect(),
                         ),
                     ])
                 })
@@ -2766,7 +3057,9 @@ mod column_fold_tests {
             let n = lex_u32(&v1, rec + 12).unwrap() as usize;
             let at = lex_u64(&v1, rec + 16).unwrap() as usize;
             let post_at = 48 + terms.len() * 24 + text_total;
-            v1_ids += (0..n).filter(|j| lex_u64(&v1, post_at + 8 * (at + j)).is_some()).count();
+            v1_ids += (0..n)
+                .filter(|j| lex_u64(&v1, post_at + 8 * (at + j)).is_some())
+                .count();
         }
         let v1_dec = std::hint::black_box((v1_ids, t.elapsed())).1.as_nanos();
         assert_eq!(v1_ids, total_ids);
@@ -2777,7 +3070,9 @@ mod column_fold_tests {
         let seg_enc = t.elapsed().as_nanos();
         let t = Instant::now();
         let reader = LexSegment::open(&seg).unwrap();
-        let seg_ids: usize = (0..reader.terms()).map(|i| reader.postings_at(i).unwrap().len()).sum();
+        let seg_ids: usize = (0..reader.terms())
+            .map(|i| reader.postings_at(i).unwrap().len())
+            .sum();
         let seg_dec = std::hint::black_box((seg_ids, t.elapsed())).1.as_nanos();
         assert_eq!(seg_ids, total_ids);
 
@@ -2820,13 +3115,31 @@ mod column_fold_tests {
                 bp < cm,
                 "bit-pack is the denser face on these columns: {bp} B against {cm} B for the entropy face"
             );
-            assert!(bp * 8 < tl.len() * 12, "bit-pack still takes the raw column apart");
+            assert!(
+                bp * 8 < tl.len() * 12,
+                "bit-pack still takes the raw column apart"
+            );
         }
 
         // The claims, as assertions rather than prose.
-        assert!(seg.len() * 2 < json.len(), "codec {} vs json text {}", seg.len(), json.len());
-        assert!(seg.len() * 4 < v1.len(), "codec {} vs hand-rolled {}", seg.len(), v1.len());
-        assert!(seg.len() < v1.len(), "codec {} vs hand-rolled {}", seg.len(), v1.len());
+        assert!(
+            seg.len() * 2 < json.len(),
+            "codec {} vs json text {}",
+            seg.len(),
+            json.len()
+        );
+        assert!(
+            seg.len() * 4 < v1.len(),
+            "codec {} vs hand-rolled {}",
+            seg.len(),
+            v1.len()
+        );
+        assert!(
+            seg.len() < v1.len(),
+            "codec {} vs hand-rolled {}",
+            seg.len(),
+            v1.len()
+        );
         // The directory is where the redundancy was: 24 B a term became a coded three-column block.
         assert!(
             reader.dir_len() * 4 < terms.len() * 24,
@@ -2835,8 +3148,14 @@ mod column_fold_tests {
             terms.len() * 24
         );
         // And the posting heap is coded at the width the ids have, not at 64 bits each.
-        let post_total: usize = (0..reader.terms()).map(|i| reader.posting_bytes(i).unwrap().len()).sum();
-        assert!(post_total * 2 < total_ids * 8, "postings {post_total} vs {} hand-rolled", total_ids * 8);
+        let post_total: usize = (0..reader.terms())
+            .map(|i| reader.posting_bytes(i).unwrap().len())
+            .sum();
+        assert!(
+            post_total * 2 < total_ids * 8,
+            "postings {post_total} vs {} hand-rolled",
+            total_ids * 8
+        );
     }
 
     /// §6: the segment carries the same `PartitionStats` zone map the time face prunes with, so a
@@ -2847,11 +3166,28 @@ mod column_fold_tests {
         let idx = PostingIndex::build(corpus());
         let seg = idx.segment_bytes();
         let zone = LexSegment::open(&seg).unwrap().zone();
-        assert_eq!(zone, PartitionStats { min: 10, max: 13, rows: 4 }, "the doc-id range, distinct");
+        assert_eq!(
+            zone,
+            PartitionStats {
+                min: 10,
+                max: 13,
+                rows: 4
+            },
+            "the doc-id range, distinct"
+        );
 
-        assert!(!(zone.can_match(Op::Ge, 0) && zone.can_match(Op::Le, 9)), "entirely below");
-        assert!(!(zone.can_match(Op::Ge, 14) && zone.can_match(Op::Le, 99)), "entirely above");
-        assert!(zone.can_match(Op::Ge, 12) && zone.can_match(Op::Le, 40), "overlapping is not ruled out");
+        assert!(
+            !(zone.can_match(Op::Ge, 0) && zone.can_match(Op::Le, 9)),
+            "entirely below"
+        );
+        assert!(
+            !(zone.can_match(Op::Ge, 14) && zone.can_match(Op::Le, 99)),
+            "entirely above"
+        );
+        assert!(
+            zone.can_match(Op::Ge, 12) && zone.can_match(Op::Le, 40),
+            "overlapping is not ruled out"
+        );
 
         let input = PostingIndex::<u64>::segment_input(&seg).unwrap();
         assert_eq!(input.kind, IndexKind::Lex);
@@ -2873,8 +3209,14 @@ mod column_fold_tests {
         let seg = PostingIndex::build(corpus()).segment_bytes();
         assert!(LexSegment::open(&seg).is_some());
         assert!(LexSegment::open(b"not a segment").is_none());
-        assert!(LexSegment::open(&seg[..seg.len() - 1]).is_none(), "truncated");
-        assert!(LexSegment::open(&seg[..LEX_SEGMENT_HEADER - 1]).is_none(), "short header");
+        assert!(
+            LexSegment::open(&seg[..seg.len() - 1]).is_none(),
+            "truncated"
+        );
+        assert!(
+            LexSegment::open(&seg[..LEX_SEGMENT_HEADER - 1]).is_none(),
+            "short header"
+        );
         let mut wrong_version = seg.clone();
         wrong_version[4] = 7;
         assert!(LexSegment::open(&wrong_version).is_none());
@@ -2886,7 +3228,8 @@ mod column_fold_tests {
     }
 
     fn brute_force_k_nearest(query: &[f32], pts: &[(Vec<f32>, u64)], k: usize) -> Vec<u64> {
-        let mut with_d: Vec<(f32, u64)> = pts.iter().map(|(p, id)| (dist2(query, p), *id)).collect();
+        let mut with_d: Vec<(f32, u64)> =
+            pts.iter().map(|(p, id)| (dist2(query, p), *id)).collect();
         with_d.sort_by(|a, b| a.0.total_cmp(&b.0));
         with_d.into_iter().take(k).map(|(_, id)| id).collect()
     }
@@ -2897,8 +3240,9 @@ mod column_fold_tests {
         for trial in 0..300u64 {
             let n_pts = 1 + (rng.next() % 60) as usize;
             let dims = 1 + (rng.next() % 4) as usize;
-            let pts: Vec<(Vec<f32>, u64)> =
-                (0..n_pts).map(|i| ((0..dims).map(|_| rng.next_f32()).collect(), i as u64)).collect();
+            let pts: Vec<(Vec<f32>, u64)> = (0..n_pts)
+                .map(|i| ((0..dims).map(|_| rng.next_f32()).collect(), i as u64))
+                .collect();
             let tree = KdTree::build(pts.clone());
             for _ in 0..5 {
                 let query: Vec<f32> = (0..dims).map(|_| rng.next_f32()).collect();
@@ -2906,8 +3250,10 @@ mod column_fold_tests {
                 let want = brute_force_nearest(&query, &pts);
                 // compare by distance, not raw id — exact-tie points (rare with continuous random
                 // floats, but not impossible) may report either of two equidistant ids.
-                let got_d = got.map(|id| dist2(&query, &pts.iter().find(|(_, i)| *i == id).unwrap().0));
-                let want_d = want.map(|id| dist2(&query, &pts.iter().find(|(_, i)| *i == id).unwrap().0));
+                let got_d =
+                    got.map(|id| dist2(&query, &pts.iter().find(|(_, i)| *i == id).unwrap().0));
+                let want_d =
+                    want.map(|id| dist2(&query, &pts.iter().find(|(_, i)| *i == id).unwrap().0));
                 assert_eq!(got_d, want_d, "trial {trial}: kdtree found a farther point than brute force for query {query:?} over {pts:?}");
             }
         }
@@ -2920,17 +3266,31 @@ mod column_fold_tests {
             let n_pts = 1 + (rng.next() % 60) as usize;
             let dims = 1 + (rng.next() % 4) as usize;
             let k = 1 + (rng.next() % 8) as usize;
-            let pts: Vec<(Vec<f32>, u64)> =
-                (0..n_pts).map(|i| ((0..dims).map(|_| rng.next_f32()).collect(), i as u64)).collect();
+            let pts: Vec<(Vec<f32>, u64)> = (0..n_pts)
+                .map(|i| ((0..dims).map(|_| rng.next_f32()).collect(), i as u64))
+                .collect();
             let tree = KdTree::build(pts.clone());
             let query: Vec<f32> = (0..dims).map(|_| rng.next_f32()).collect();
             let got = tree.k_nearest(&query, k);
             let want = brute_force_k_nearest(&query, &pts, k);
-            assert_eq!(got.len(), want.len().min(k), "trial {trial}: wrong result count");
+            assert_eq!(
+                got.len(),
+                want.len().min(k),
+                "trial {trial}: wrong result count"
+            );
             // compare the sorted DISTANCE sequences (ids can differ on exact ties)
-            let got_ds: Vec<f32> = got.iter().map(|id| dist2(&query, &pts[*id as usize].0)).collect();
-            let want_ds: Vec<f32> = want.iter().map(|id| dist2(&query, &pts[*id as usize].0)).collect();
-            assert_eq!(got_ds, want_ds, "trial {trial}: kdtree's k best distances != brute force's k best distances");
+            let got_ds: Vec<f32> = got
+                .iter()
+                .map(|id| dist2(&query, &pts[*id as usize].0))
+                .collect();
+            let want_ds: Vec<f32> = want
+                .iter()
+                .map(|id| dist2(&query, &pts[*id as usize].0))
+                .collect();
+            assert_eq!(
+                got_ds, want_ds,
+                "trial {trial}: kdtree's k best distances != brute force's k best distances"
+            );
         }
     }
 
@@ -2965,15 +3325,28 @@ mod column_fold_tests {
         let always_valid = |_: &i32| true;
 
         let mut a1 = ConsumerGroup::new();
-        let a1_result = a1.poll(&log, &always_valid).valid.into_iter().copied().collect::<Vec<_>>();
+        let a1_result = a1
+            .poll(&log, &always_valid)
+            .valid
+            .into_iter()
+            .copied()
+            .collect::<Vec<_>>();
 
         // B polls (and consumes) in between -- must not affect what A would have gotten.
         let mut a2 = ConsumerGroup::new();
         let mut b = ConsumerGroup::new();
         let _ = b.poll(&log, &always_valid);
-        let a2_result = a2.poll(&log, &always_valid).valid.into_iter().copied().collect::<Vec<_>>();
+        let a2_result = a2
+            .poll(&log, &always_valid)
+            .valid
+            .into_iter()
+            .copied()
+            .collect::<Vec<_>>();
 
-        assert_eq!(a1_result, a2_result, "group A's read must be identical whether or not group B ever polled");
+        assert_eq!(
+            a1_result, a2_result,
+            "group A's read must be identical whether or not group B ever polled"
+        );
         assert_eq!(a1_result, vec![0, 1, 2, 3, 4]);
     }
 
@@ -2993,8 +3366,17 @@ mod column_fold_tests {
         assert_eq!(slow.offset(), 0); // never touched by `fast`'s poll at all
 
         log.push(3);
-        let slow_polled: Vec<i32> = slow.poll(&log, &always_valid).valid.into_iter().copied().collect();
-        assert_eq!(slow_polled, vec![0, 1, 2, 3], "slow group sees everything from its own start, unaffected by fast");
+        let slow_polled: Vec<i32> = slow
+            .poll(&log, &always_valid)
+            .valid
+            .into_iter()
+            .copied()
+            .collect();
+        assert_eq!(
+            slow_polled,
+            vec![0, 1, 2, 3],
+            "slow group sees everything from its own start, unaffected by fast"
+        );
     }
 
     #[test]
@@ -3029,7 +3411,6 @@ mod column_fold_tests {
     }
 }
 
-
 // ══════════════ lorelake/mod.rs, merged in — one item, not two ══════════════
 
 // bedrock::lorelake — DVC/Oxen-style dataset & model versioning, backed by `crate::iotadb` (the
@@ -3063,10 +3444,9 @@ mod column_fold_tests {
 // does.
 
 use crate::partition::{Op, PartitionStats};
-use wirefold::crypto::{blake3, to_hex};
 use std::future::Future;
 use std::sync::OnceLock;
-
+use wirefold::crypto::{blake3, to_hex};
 
 // ── content-defined chunking ────────────────────────────────────────────────────────────────────
 
@@ -3095,7 +3475,12 @@ fn gear_table() -> &'static [u64; 256] {
 /// position, not a fixed offset, so inserting or deleting bytes anywhere in `data` re-draws only
 /// the boundaries touching that edit.
 #[must_use]
-pub fn find_boundaries(data: &[u8], min_size: usize, avg_size: usize, max_size: usize) -> Vec<usize> {
+pub fn find_boundaries(
+    data: &[u8],
+    min_size: usize,
+    avg_size: usize,
+    max_size: usize,
+) -> Vec<usize> {
     if data.is_empty() {
         return vec![];
     }
@@ -3154,7 +3539,10 @@ pub struct ChunkStore {
 
 impl Default for ChunkStore {
     fn default() -> Self {
-        ChunkStore { chunks: Store::new(), backed: Store::new() }
+        ChunkStore {
+            chunks: Store::new(),
+            backed: Store::new(),
+        }
     }
 }
 
@@ -3218,8 +3606,7 @@ impl ChunkStore {
     /// Whether `hash` is resident in RAM or backed by a file this store knows about.
     #[must_use]
     pub fn has_chunk(&self, hash: &str) -> bool {
-        self.chunks.get(&hash.to_string()).is_some()
-            || self.backed.get(&hash.to_string()).is_some()
+        self.chunks.get(&hash.to_string()).is_some() || self.backed.get(&hash.to_string()).is_some()
     }
 
     /// Number of chunks known but not resident — the ones that cost an index entry, not bytes.
@@ -3354,7 +3741,11 @@ pub struct IndexInput<'a> {
 impl<'a> IndexInput<'a> {
     #[must_use]
     pub fn new(kind: IndexKind, bytes: &'a [u8], min: u64, max: u64, rows: usize) -> Self {
-        IndexInput { kind, bytes, zone: PartitionStats { min, max, rows } }
+        IndexInput {
+            kind,
+            bytes,
+            zone: PartitionStats { min, max, rows },
+        }
     }
 
     /// A [`IndexKind::Time`] segment over `timestamps` — the zone map is the period the segment
@@ -3370,7 +3761,15 @@ impl<'a> IndexInput<'a> {
     pub fn time(bytes: &'a [u8], timestamps: &[u64]) -> Self {
         let min = timestamps.iter().copied().min().unwrap_or(u64::MAX);
         let max = timestamps.iter().copied().max().unwrap_or(0);
-        IndexInput { kind: IndexKind::Time, bytes, zone: PartitionStats { min, max, rows: timestamps.len() } }
+        IndexInput {
+            kind: IndexKind::Time,
+            bytes,
+            zone: PartitionStats {
+                min,
+                max,
+                rows: timestamps.len(),
+            },
+        }
     }
 }
 
@@ -3446,7 +3845,11 @@ impl Version {
             buf.push(seg.kind.tag() as u8);
             buf.extend_from_slice(seg.hash.as_bytes());
             buf.extend_from_slice(
-                format!(":{}:{}:{}:{}:{}", seg.offset, seg.len, seg.zone.min, seg.zone.max, seg.zone.rows).as_bytes(),
+                format!(
+                    ":{}:{}:{}:{}:{}",
+                    seg.offset, seg.len, seg.zone.min, seg.zone.max, seg.zone.rows
+                )
+                .as_bytes(),
             );
         }
         to_hex(&blake3(&buf))
@@ -3456,7 +3859,11 @@ impl Version {
     /// to decide which segments to touch.
     #[must_use]
     pub fn segments(&self, kind: IndexKind) -> Vec<(usize, &IndexSegment)> {
-        self.toc.iter().enumerate().filter(|(_, s)| s.kind == kind).collect()
+        self.toc
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == kind)
+            .collect()
     }
 
     /// The size of the ONE artifact this version names: its data bytes followed by every
@@ -3517,7 +3924,11 @@ pub struct Note {
 
 impl Note {
     pub fn new(message: impl Into<String>) -> Self {
-        Note { timestamp: 0, author: String::new(), message: message.into() }
+        Note {
+            timestamp: 0,
+            author: String::new(),
+            message: message.into(),
+        }
     }
 
     pub fn by(mut self, author: impl Into<String>) -> Self {
@@ -3680,7 +4091,12 @@ impl Lorelake {
     /// Commit `data` under `ref_name`: chunk it, dedup each chunk, chain a new [`Version`] to
     /// whatever `ref_name` currently points at, advance the ref, return the new version's hash.
     pub fn commit(&mut self, ref_name: &str, data: &[u8]) -> String {
-        let parents = self.refs.get(&ref_name.to_string()).cloned().into_iter().collect();
+        let parents = self
+            .refs
+            .get(&ref_name.to_string())
+            .cloned()
+            .into_iter()
+            .collect();
         self.commit_onto(ref_name, data, parents)
     }
 
@@ -3698,8 +4114,18 @@ impl Lorelake {
 
     /// Commit `data` together with its lexical/vector/time indexes — the whole room as ONE
     /// addressed blob, `Version` its footer.
-    pub fn commit_indexed(&mut self, ref_name: &str, data: &[u8], indexes: &[IndexInput<'_>]) -> String {
-        let parents = self.refs.get(&ref_name.to_string()).cloned().into_iter().collect();
+    pub fn commit_indexed(
+        &mut self,
+        ref_name: &str,
+        data: &[u8],
+        indexes: &[IndexInput<'_>],
+    ) -> String {
+        let parents = self
+            .refs
+            .get(&ref_name.to_string())
+            .cloned()
+            .into_iter()
+            .collect();
         self.commit_indexed_onto(ref_name, data, indexes, parents)
     }
 
@@ -3714,9 +4140,17 @@ impl Lorelake {
         parents: Vec<String>,
     ) -> String {
         let (min, avg, max) = self.chunk_size;
-        let chunk_hashes: Vec<String> = chunk(data, min, avg, max).into_iter().map(|c| self.chunks.put_chunk(c)).collect();
+        let chunk_hashes: Vec<String> = chunk(data, min, avg, max)
+            .into_iter()
+            .map(|c| self.chunks.put_chunk(c))
+            .collect();
         let toc = self.file_segments(data.len(), indexes);
-        let version = Version { chunk_hashes, parents, total_bytes: data.len(), toc };
+        let version = Version {
+            chunk_hashes,
+            parents,
+            total_bytes: data.len(),
+            toc,
+        };
         let hash = version.content_hash();
         self.manifests.put(hash.clone(), version);
         self.refs.put(ref_name.to_string(), hash.clone());
@@ -3731,7 +4165,13 @@ impl Lorelake {
         let mut toc = Vec::with_capacity(indexes.len());
         for input in indexes {
             let hash = self.chunks.put_chunk(input.bytes);
-            toc.push(IndexSegment { kind: input.kind, hash, offset, len: input.bytes.len(), zone: input.zone });
+            toc.push(IndexSegment {
+                kind: input.kind,
+                hash,
+                offset,
+                len: input.bytes.len(),
+                zone: input.zone,
+            });
             offset += input.bytes.len();
         }
         toc
@@ -3751,13 +4191,22 @@ impl Lorelake {
     ///
     /// `None` when `ref_name` has no version yet — the first commit is
     /// [`commit_indexed`](Self::commit_indexed).
-    pub fn append_indexed(&mut self, ref_name: &str, new_data: &[u8], indexes: &[IndexInput<'_>]) -> Option<String> {
+    pub fn append_indexed(
+        &mut self,
+        ref_name: &str,
+        new_data: &[u8],
+        indexes: &[IndexInput<'_>],
+    ) -> Option<String> {
         let head = self.resolve_ref(ref_name)?;
         let prev = self.manifests.get(&head)?.clone();
         let (min, avg, max) = self.chunk_size;
 
         let mut chunk_hashes = prev.chunk_hashes;
-        chunk_hashes.extend(chunk(new_data, min, avg, max).into_iter().map(|c| self.chunks.put_chunk(c)));
+        chunk_hashes.extend(
+            chunk(new_data, min, avg, max)
+                .into_iter()
+                .map(|c| self.chunks.put_chunk(c)),
+        );
         let total_bytes = prev.total_bytes + new_data.len();
 
         let mut toc = Vec::with_capacity(prev.toc.len() + indexes.len());
@@ -3769,7 +4218,12 @@ impl Lorelake {
         }
         toc.extend(self.file_segments(offset, indexes));
 
-        let version = Version { chunk_hashes, parents: vec![head], total_bytes, toc };
+        let version = Version {
+            chunk_hashes,
+            parents: vec![head],
+            total_bytes,
+            toc,
+        };
         let hash = version.content_hash();
         self.manifests.put(hash.clone(), version);
         self.refs.put(ref_name.to_string(), hash.clone());
@@ -3874,7 +4328,11 @@ impl Lorelake {
     /// ([`is_ancestor_in`]); this method's own copy of the BFS was the second.
     #[must_use]
     pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> bool {
-        let parents_of = |h: &str| self.manifests.get(&h.to_string()).map(|v| v.parents.clone());
+        let parents_of = |h: &str| {
+            self.manifests
+                .get(&h.to_string())
+                .map(|v| v.parents.clone())
+        };
         is_ancestor_in(parents_of, ancestor, descendant)
     }
 
@@ -4060,12 +4518,7 @@ impl Lorelake {
     /// edits become impossible to find.
     ///
     /// This is `git commit` declining an empty commit. `None` means nothing changed.
-    pub fn commit_if_changed(
-        &mut self,
-        ref_name: &str,
-        data: &[u8],
-        note: Note,
-    ) -> Option<String> {
+    pub fn commit_if_changed(&mut self, ref_name: &str, data: &[u8], note: Note) -> Option<String> {
         if let Some(head) = self.resolve_ref(ref_name) {
             if self.checkout(&head).is_some_and(|current| current == data) {
                 return None;
@@ -4149,18 +4602,24 @@ impl Lorelake {
         for h in &to.chunk_hashes {
             to_set.mark(h);
         }
-        let added: Vec<String> = to.chunk_hashes
+        let added: Vec<String> = to
+            .chunk_hashes
             .iter()
             .filter(|h| !from.chunk_hashes.contains(h))
             .cloned()
             .collect();
-        let removed: Vec<String> = from.chunk_hashes
+        let removed: Vec<String> = from
+            .chunk_hashes
             .iter()
             .filter(|h| !to_set.has(h))
             .cloned()
             .collect();
         let shared = from.chunk_hashes.iter().filter(|h| to_set.has(h)).count();
-        Some(Diff { added, removed, shared })
+        Some(Diff {
+            added,
+            removed,
+            shared,
+        })
     }
 
     #[must_use]
@@ -4221,7 +4680,12 @@ impl Lorelake {
     /// if any referenced chunk isn't present yet (see [`has_all_chunks`](Self::has_all_chunks) —
     /// call it first; this method doesn't buffer/retry, it's the caller's job to hold a manifest
     /// until its chunks have all arrived).
-    pub fn register_version(&mut self, ref_name: &str, claimed_hash: &str, version: Version) -> bool {
+    pub fn register_version(
+        &mut self,
+        ref_name: &str,
+        claimed_hash: &str,
+        version: Version,
+    ) -> bool {
         matches!(
             self.receive(ref_name, claimed_hash, version),
             Received::FastForwarded | Received::AlreadyHave
@@ -4248,17 +4712,22 @@ impl Lorelake {
         self.manifests.put(claimed_hash.to_string(), version);
 
         let Some(current) = self.resolve_ref(ref_name) else {
-            self.refs.put(ref_name.to_string(), claimed_hash.to_string());
+            self.refs
+                .put(ref_name.to_string(), claimed_hash.to_string());
             return Received::FastForwarded;
         };
         if current == claimed_hash || self.is_ancestor(claimed_hash, &current) {
             return Received::AlreadyHave;
         }
         if self.is_ancestor(&current, claimed_hash) {
-            self.refs.put(ref_name.to_string(), claimed_hash.to_string());
+            self.refs
+                .put(ref_name.to_string(), claimed_hash.to_string());
             return Received::FastForwarded;
         }
-        Received::Diverged { ours: current, theirs: claimed_hash.to_string() }
+        Received::Diverged {
+            ours: current,
+            theirs: claimed_hash.to_string(),
+        }
     }
 
     /// The full [`Version`] manifest for a hash, when known — a peer-sync sender reads this to
@@ -4317,7 +4786,10 @@ impl Lorelake {
                 needed.push(h.clone());
             }
         }
-        MissingChunks { needed, already_have }
+        MissingChunks {
+            needed,
+            already_have,
+        }
     }
 
     /// The full inventory for a version — compact response a peer-fetch handshake returns so the
@@ -4359,7 +4831,9 @@ impl Lorelake {
         FutP: Future<Output = crate::Result<Vec<u8>>>,
         FutE: Future<Output = crate::Result<Vec<u8>>>,
     {
-        let version = self.manifests.get(&version_hash.to_string())
+        let version = self
+            .manifests
+            .get(&version_hash.to_string())
             .ok_or_else(|| crate::Error::Parse(format!("unknown version: {version_hash}")))?
             .clone();
         let missing = self.missing_chunks(&version.chunk_hashes);
@@ -4413,7 +4887,11 @@ mod lorelake_core_tests {
         let stale = lake.get_version(&old).unwrap().clone();
 
         assert_eq!(lake.receive("docs", &old, stale), Received::AlreadyHave);
-        assert_eq!(lake.resolve_ref("docs").as_deref(), Some(new.as_str()), "ref held");
+        assert_eq!(
+            lake.resolve_ref("docs").as_deref(),
+            Some(new.as_str()),
+            "ref held"
+        );
     }
 
     #[test]
@@ -4425,7 +4903,10 @@ mod lorelake_core_tests {
         lake.commit_onto("docs", b"first", vec![]);
         lake.refs.put("docs".to_string(), base.clone());
         let version = lake.get_version(&ahead).unwrap().clone();
-        assert_eq!(lake.receive("docs", &ahead, version), Received::FastForwarded);
+        assert_eq!(
+            lake.receive("docs", &ahead, version),
+            Received::FastForwarded
+        );
         assert_eq!(lake.resolve_ref("docs").as_deref(), Some(ahead.as_str()));
     }
 
@@ -4448,9 +4929,18 @@ mod lorelake_core_tests {
     #[test]
     fn merge_makes_both_lineages_reachable() {
         let (mut lake, base, ours, theirs) = diverged();
-        let merged = lake.merge("docs", &ours, &theirs, b"reconciled", Note::new("merge peer"));
+        let merged = lake.merge(
+            "docs",
+            &ours,
+            &theirs,
+            b"reconciled",
+            Note::new("merge peer"),
+        );
         assert!(lake.is_ancestor(&ours, &merged));
-        assert!(lake.is_ancestor(&theirs, &merged), "their work is not discarded");
+        assert!(
+            lake.is_ancestor(&theirs, &merged),
+            "their work is not discarded"
+        );
         assert!(lake.is_ancestor(&base, &merged));
         assert_eq!(lake.resolve_ref("docs").as_deref(), Some(merged.as_str()));
         assert!(lake.get_version(&merged).unwrap().is_merge());
@@ -4474,7 +4964,10 @@ mod lorelake_core_tests {
         // The mainline walk is merge → ours → base; `theirs` is reachable but not on it.
         let line: Vec<String> = lake.log("docs").into_iter().map(|e| e.version).collect();
         assert!(line.contains(&ours));
-        assert!(!line.contains(&theirs), "second parents are not on the mainline");
+        assert!(
+            !line.contains(&theirs),
+            "second parents are not on the mainline"
+        );
     }
 
     #[test]
@@ -4521,7 +5014,11 @@ mod lorelake_core_tests {
         let before = lake.chunk_count();
         // recommitting the SAME bytes must not grow the chunk store at all
         let hash2 = lake.commit("main", &data);
-        assert_eq!(lake.chunk_count(), before, "identical content must dedup to zero new chunks");
+        assert_eq!(
+            lake.chunk_count(),
+            before,
+            "identical content must dedup to zero new chunks"
+        );
         assert_eq!(lake.checkout(&hash2).unwrap(), data);
     }
 
@@ -4543,7 +5040,11 @@ mod lorelake_core_tests {
         let new_chunks = lake.chunk_count() - chunks_before;
 
         let diff = lake.diff(&v1, &v2).unwrap();
-        assert_eq!(diff.added.len(), new_chunks, "every newly stored chunk should show as added in the diff");
+        assert_eq!(
+            diff.added.len(),
+            new_chunks,
+            "every newly stored chunk should show as added in the diff"
+        );
         assert!(
             diff.shared > diff.added.len() * 3,
             "content-defined chunking should dedup the majority of an unrelated-region edit: shared={} added={}",
@@ -4565,8 +5066,15 @@ mod lorelake_core_tests {
         let diff = lake.diff(&v1, &v2).unwrap();
 
         // a one-byte flip must NOT invalidate every chunk -- only the ones touching that byte
-        assert!(diff.added.len() < 5, "a single-byte edit should touch only a couple chunks, got {}", diff.added.len());
-        assert!(diff.shared > 0, "most of the dataset is unchanged and must dedup");
+        assert!(
+            diff.added.len() < 5,
+            "a single-byte edit should touch only a couple chunks, got {}",
+            diff.added.len()
+        );
+        assert!(
+            diff.shared > 0,
+            "most of the dataset is unchanged and must dedup"
+        );
     }
 
     #[test]
@@ -4598,7 +5106,10 @@ mod lorelake_core_tests {
         let version = sender.get_version(&version_hash).unwrap().clone();
 
         let mut receiver = Lorelake::new(64, 256, 4096);
-        assert!(!receiver.has_all_chunks(&version.chunk_hashes), "receiver starts with nothing");
+        assert!(
+            !receiver.has_all_chunks(&version.chunk_hashes),
+            "receiver starts with nothing"
+        );
         for h in &version.chunk_hashes {
             receiver.put_chunk(sender.get_chunk_bytes(h).unwrap());
         }
@@ -4611,12 +5122,20 @@ mod lorelake_core_tests {
     #[test]
     fn register_version_rejects_a_manifest_whose_claimed_hash_does_not_match_its_content() {
         let mut lake = Lorelake::new(64, 256, 4096);
-        let real_version =
-            Version { chunk_hashes: vec!["a".to_string()], parents: Vec::new(), total_bytes: 1, toc: Vec::new() };
+        let real_version = Version {
+            chunk_hashes: vec!["a".to_string()],
+            parents: Vec::new(),
+            total_bytes: 1,
+            toc: Vec::new(),
+        };
         // a wrong/spoofed hash, not the manifest's own real content_hash()
         let spoofed_hash = "not-the-real-hash";
         assert!(!lake.register_version("board", spoofed_hash, real_version));
-        assert_eq!(lake.resolve_ref("board"), None, "a rejected manifest must not advance the ref");
+        assert_eq!(
+            lake.resolve_ref("board"),
+            None,
+            "a rejected manifest must not advance the ref"
+        );
     }
 
     #[test]
@@ -4643,7 +5162,11 @@ mod lorelake_core_tests {
         let before = lake.chunk_count();
         let peer_hash = lake.put_chunk(data); // "received" from a peer -- SAME bytes
         assert_eq!(peer_hash, local_hash);
-        assert_eq!(lake.chunk_count(), before, "a chunk already known locally must not duplicate");
+        assert_eq!(
+            lake.chunk_count(),
+            before,
+            "a chunk already known locally must not duplicate"
+        );
     }
 
     #[test]
@@ -4706,14 +5229,24 @@ mod lorelake_core_tests {
 
         let v = lake.get_version(&hash).unwrap();
         assert_eq!(v.total_bytes, 5000, "total_bytes stays the DATA length");
-        assert_eq!(v.artifact_len(), 5000 + lex_bytes.len() + vec_bytes.len() + time_bytes.len());
+        assert_eq!(
+            v.artifact_len(),
+            5000 + lex_bytes.len() + vec_bytes.len() + time_bytes.len()
+        );
         assert_eq!(v.toc.len(), 3);
         // The TOC is a real footer: each segment's offset says where it sits in the one blob.
         assert_eq!(v.toc[0].offset, 5000);
         assert_eq!(v.toc[1].offset, 5000 + lex_bytes.len());
         assert_eq!(v.toc[2].offset, 5000 + lex_bytes.len() + vec_bytes.len());
         // The time face carries its zone map, not just its bytes.
-        assert_eq!(v.toc[2].zone, PartitionStats { min: 100, max: 200, rows: 3 });
+        assert_eq!(
+            v.toc[2].zone,
+            PartitionStats {
+                min: 100,
+                max: 200,
+                rows: 3
+            }
+        );
 
         // The data half still checks out bit-exact — the TOC did not disturb it.
         assert_eq!(lake.checkout(&hash).unwrap(), data);
@@ -4754,7 +5287,9 @@ mod lorelake_core_tests {
         );
 
         // Both versions still name the very same segment object.
-        let first_seg = lake.get_version(&lake.log("room")[1].version).unwrap().toc[0].hash.clone();
+        let first_seg = lake.get_version(&lake.log("room")[1].version).unwrap().toc[0]
+            .hash
+            .clone();
         assert_eq!(lake.get_version(&second).unwrap().toc[0].hash, first_seg);
     }
 
@@ -4793,11 +5328,21 @@ mod lorelake_core_tests {
             partial.put_chunk(lake.get_chunk_bytes(h).unwrap());
         }
         partial.put_chunk(b"feb");
-        assert!(partial.register_version("journal", &hash, lake.get_version(&hash).unwrap().clone()));
-        assert!(partial.get_chunk_bytes(&toc[0].hash).is_none(), "January's bytes are genuinely absent");
+        assert!(partial.register_version(
+            "journal",
+            &hash,
+            lake.get_version(&hash).unwrap().clone()
+        ));
+        assert!(
+            partial.get_chunk_bytes(&toc[0].hash).is_none(),
+            "January's bytes are genuinely absent"
+        );
 
         // The February window answers with real bytes: the pruned segments were never looked up.
-        assert_eq!(partial.read_time_range(&hash, 210, 240), vec![&b"feb".to_vec()]);
+        assert_eq!(
+            partial.read_time_range(&hash, 210, 240),
+            vec![&b"feb".to_vec()]
+        );
         // And a window that does NOT prune January finds the gap, which is what makes the previous
         // assertion meaningful rather than vacuous.
         assert!(partial.read_time_range(&hash, 100, 400).len() < 3);
@@ -4810,7 +5355,10 @@ mod lorelake_core_tests {
         let first = lake.commit_indexed(
             "room",
             &data,
-            &[lex(b"segment-for-the-first-batch"), IndexInput::time(b"t-first", &[10, 20])],
+            &[
+                lex(b"segment-for-the-first-batch"),
+                IndexInput::time(b"t-first", &[10, 20]),
+            ],
         );
         let first_toc = lake.get_version(&first).unwrap().toc.clone();
         let after_first = lake.chunk_count();
@@ -4821,7 +5369,10 @@ mod lorelake_core_tests {
             .append_indexed(
                 "room",
                 &item,
-                &[lex(b"segment-for-the-new-item"), IndexInput::time(b"t-second", &[30, 40])],
+                &[
+                    lex(b"segment-for-the-new-item"),
+                    IndexInput::time(b"t-second", &[30, 40]),
+                ],
             )
             .unwrap();
 
@@ -4829,7 +5380,11 @@ mod lorelake_core_tests {
         // The earlier segments are carried forward BY HASH — same objects, new offsets.
         assert_eq!(v.toc[0].hash, first_toc[0].hash);
         assert_eq!(v.toc[1].hash, first_toc[1].hash);
-        assert_eq!(v.toc.len(), 4, "two carried forward, two appended for the delta");
+        assert_eq!(
+            v.toc.len(),
+            4,
+            "two carried forward, two appended for the delta"
+        );
         assert_eq!(v.total_bytes, 4000 + item.len());
         assert_eq!(lake.checkout(&second).unwrap()[4000..], item[..]);
 
@@ -4853,16 +5408,31 @@ mod lorelake_core_tests {
         let head = lake.commit_indexed(
             "room",
             &data,
-            &[lex(b"posting"), vecs(b"lsh"), IndexInput::time(b"time", &[1, 2, 3])],
+            &[
+                lex(b"posting"),
+                vecs(b"lsh"),
+                IndexInput::time(b"time", &[1, 2, 3]),
+            ],
         );
         let before = lake.chunk_count();
 
         // CLONE is `fork_ref` verbatim: a new ref at the SAME version.
         assert!(lake.fork_ref("room-clone", &head));
-        assert_eq!(lake.chunk_count(), before, "a clone with indexes attached copies zero bytes");
-        assert_eq!(lake.resolve_ref("room-clone").as_deref(), Some(head.as_str()));
+        assert_eq!(
+            lake.chunk_count(),
+            before,
+            "a clone with indexes attached copies zero bytes"
+        );
+        assert_eq!(
+            lake.resolve_ref("room-clone").as_deref(),
+            Some(head.as_str())
+        );
         // The clone sees the identical artifact, indexes included.
-        assert_eq!(lake.artifact(&head).unwrap(), lake.artifact(&lake.resolve_ref("room-clone").unwrap()).unwrap());
+        assert_eq!(
+            lake.artifact(&head).unwrap(),
+            lake.artifact(&lake.resolve_ref("room-clone").unwrap())
+                .unwrap()
+        );
 
         // DROP/UNDROP are `fork_ref` + `delete_ref`, still zero bytes with a TOC in play.
         assert!(lake.fork_ref(".dropped.room", &head));
@@ -4870,8 +5440,16 @@ mod lorelake_core_tests {
         assert_eq!(lake.resolve_ref("room"), None);
         assert!(lake.fork_ref("room", &head));
         assert!(lake.delete_ref(".dropped.room"));
-        assert_eq!(lake.chunk_count(), before, "drop + undrop is two ref writes, zero bytes");
-        assert_eq!(lake.time_segments(&head, 1, 3), vec![2], "the TOC survived the ref round trip");
+        assert_eq!(
+            lake.chunk_count(),
+            before,
+            "drop + undrop is two ref writes, zero bytes"
+        );
+        assert_eq!(
+            lake.time_segments(&head, 1, 3),
+            vec![2],
+            "the TOC survived the ref round trip"
+        );
     }
 
     #[test]
@@ -4882,7 +5460,10 @@ mod lorelake_core_tests {
         let data = synthetic_dataset(3000, 8);
         let plain = lake.commit("room", &data);
         let explicit = lake.commit_indexed_onto("other", &data, &[], Vec::new());
-        assert_eq!(plain, explicit, "commit and commit_indexed with no indexes are the same version");
+        assert_eq!(
+            plain, explicit,
+            "commit and commit_indexed with no indexes are the same version"
+        );
 
         // And the fixed point one level up: identical chunk list + identical TOC + identical
         // parents resolves to the SAME version, and a no-op re-commit costs zero new bytes.
@@ -4890,14 +5471,28 @@ mod lorelake_core_tests {
         let a = idx.commit_indexed("room", &data, &[lex(b"one-segment")]);
         let count = idx.chunk_count();
         let b = idx.commit_indexed_onto("room", &data, &[lex(b"one-segment")], Vec::new());
-        assert_eq!(a, b, "same rows + same indexes + same parents is the same version, not a new one");
-        assert_eq!(idx.chunk_count(), count, "re-committing the same artifact stores nothing new");
+        assert_eq!(
+            a, b,
+            "same rows + same indexes + same parents is the same version, not a new one"
+        );
+        assert_eq!(
+            idx.chunk_count(),
+            count,
+            "re-committing the same artifact stores nothing new"
+        );
 
         // Change ONLY the index bytes and it IS a different artifact — the indexes are part of the
         // version's identity, which is what "one artifact" means.
         let c = idx.commit_indexed_onto("room", &data, &[lex(b"a-different-segment")], Vec::new());
-        assert_ne!(a, c, "the same rows indexed differently are two different artifacts");
-        assert_eq!(idx.checkout(&c).unwrap(), idx.checkout(&a).unwrap(), "same data either way");
+        assert_ne!(
+            a, c,
+            "the same rows indexed differently are two different artifacts"
+        );
+        assert_eq!(
+            idx.checkout(&c).unwrap(),
+            idx.checkout(&a).unwrap(),
+            "same data either way"
+        );
     }
 
     /// **The TOC, cashed.** Until now nothing produced a real `Lex` or `Vec` segment, so the three
@@ -4918,7 +5513,9 @@ mod lorelake_core_tests {
         let dim = 64;
         let mut vecs: VectorCollection<u64> = VectorCollection::new(Metric::Cosine);
         for (i, _) in &docs {
-            let v: Vec<f32> = (0..dim).map(|j| ((i * 31 + j as u64) % 17) as f32 - 8.0).collect();
+            let v: Vec<f32> = (0..dim)
+                .map(|j| ((i * 31 + j as u64) % 17) as f32 - 8.0)
+                .collect();
             vecs.put(*i, v, *i);
         }
         vecs.quantize(dim, CodeBits::Two, 0xD0D0);
@@ -4939,8 +5536,22 @@ mod lorelake_core_tests {
         assert_eq!(v.segments(IndexKind::Lex).len(), 1);
         assert_eq!(v.segments(IndexKind::Vec).len(), 1);
         // Both faces filed their own doc-id zone; the time face filed its period. One mechanism.
-        assert_eq!(v.toc[0].zone, PartitionStats { min: 0, max: 2, rows: 3 });
-        assert_eq!(v.toc[1].zone, PartitionStats { min: 0, max: 2, rows: 3 });
+        assert_eq!(
+            v.toc[0].zone,
+            PartitionStats {
+                min: 0,
+                max: 2,
+                rows: 3
+            }
+        );
+        assert_eq!(
+            v.toc[1].zone,
+            PartitionStats {
+                min: 0,
+                max: 2,
+                rows: 3
+            }
+        );
         assert_eq!(v.toc[2].zone.min, 1_700_000_000);
 
         // The data half is untouched and the whole thing is ONE blob.
@@ -4950,8 +5561,14 @@ mod lorelake_core_tests {
 
         // Both indexes decode out of the assembled artifact at their recorded offsets and answer.
         let lex_at = &blob[v.toc[0].offset..v.toc[0].offset + v.toc[0].len];
-        assert_eq!(LexSegment::open(lex_at).unwrap().search("quick"), vec![0u64, 2]);
-        assert_eq!(LexSegment::open(lex_at).unwrap().search_prefix("fox"), vec![0u64, 2]);
+        assert_eq!(
+            LexSegment::open(lex_at).unwrap().search("quick"),
+            vec![0u64, 2]
+        );
+        assert_eq!(
+            LexSegment::open(lex_at).unwrap().search_prefix("fox"),
+            vec![0u64, 2]
+        );
         let vec_at = &blob[v.toc[1].offset..v.toc[1].offset + v.toc[1].len];
         let col = QuantIndex::from_segment(vec_at).unwrap();
         assert_eq!(col.len(), 3);
@@ -4986,7 +5603,6 @@ mod lorelake_core_tests {
         );
     }
 }
-
 
 // ══════════════ lorelake/checkpoint.rs, merged in — one item, not two ══════════════
 
@@ -5033,7 +5649,10 @@ struct JsonParser<'a> {
 
 impl<'a> JsonParser<'a> {
     fn new(s: &'a str) -> Self {
-        JsonParser { s: s.as_bytes(), i: 0 }
+        JsonParser {
+            s: s.as_bytes(),
+            i: 0,
+        }
     }
 
     fn skip_ws(&mut self) {
@@ -5123,11 +5742,17 @@ impl<'a> JsonParser<'a> {
     fn parse_number(&mut self) -> f64 {
         let start = self.i;
         while self.i < self.s.len()
-            && matches!(self.s[self.i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+            && matches!(
+                self.s[self.i],
+                b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'
+            )
         {
             self.i += 1;
         }
-        std::str::from_utf8(&self.s[start..self.i]).unwrap().parse().unwrap_or(0.0)
+        std::str::from_utf8(&self.s[start..self.i])
+            .unwrap()
+            .parse()
+            .unwrap_or(0.0)
     }
 }
 
@@ -5139,7 +5764,10 @@ impl Json {
         }
     }
     fn field(&self, key: &str) -> Option<&Json> {
-        self.as_object().iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.as_object()
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
     }
     fn as_string(&self) -> String {
         match self {
@@ -5150,10 +5778,13 @@ impl Json {
     fn as_usize_vec(&self) -> Vec<usize> {
         match self {
             #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-            Json::Array(a) => a.iter().map(|v| match v {
-                Json::Number(n) => *n as usize,
-                _ => 0,
-            }).collect(),
+            Json::Array(a) => a
+                .iter()
+                .map(|v| match v {
+                    Json::Number(n) => *n as usize,
+                    _ => 0,
+                })
+                .collect(),
             _ => vec![],
         }
     }
@@ -5182,7 +5813,8 @@ pub struct TensorMeta {
 #[must_use]
 pub fn parse_header(bytes: &[u8]) -> (Vec<TensorMeta>, usize) {
     let hlen = u64::from_le_bytes(bytes[0..8].try_into().unwrap()) as usize;
-    let hdr_str = std::str::from_utf8(&bytes[8..8 + hlen]).expect("safetensors header is valid UTF-8");
+    let hdr_str =
+        std::str::from_utf8(&bytes[8..8 + hlen]).expect("safetensors header is valid UTF-8");
     let data_start = 8 + hlen;
     let root = JsonParser::new(hdr_str).parse_value();
     let metas = root
@@ -5212,10 +5844,22 @@ pub fn parse_header(bytes: &[u8]) -> (Vec<TensorMeta>, usize) {
 pub fn read_values(data: &[u8], meta: &TensorMeta) -> Vec<f64> {
     let raw = &data[meta.start..meta.end];
     match meta.dtype.as_str() {
-        "F32" => raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()).into()).collect(),
-        "F16" => raw.chunks_exact(2).map(|c| f16_to_f64(u16::from_le_bytes(c.try_into().unwrap()))).collect(),
-        "BF16" => raw.chunks_exact(2).map(|c| bf16_to_f64(u16::from_le_bytes(c.try_into().unwrap()))).collect(),
-        other => panic!("ckptfold: unsupported dtype {other} for tensor {}", meta.name),
+        "F32" => raw
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()).into())
+            .collect(),
+        "F16" => raw
+            .chunks_exact(2)
+            .map(|c| f16_to_f64(u16::from_le_bytes(c.try_into().unwrap())))
+            .collect(),
+        "BF16" => raw
+            .chunks_exact(2)
+            .map(|c| bf16_to_f64(u16::from_le_bytes(c.try_into().unwrap())))
+            .collect(),
+        other => panic!(
+            "ckptfold: unsupported dtype {other} for tensor {}",
+            meta.name
+        ),
     }
 }
 
@@ -5228,7 +5872,9 @@ fn f16_to_f64(bits: u16) -> f64 {
     let exp = u32::from((bits >> 10) & 0x1F);
     let frac = u32::from(bits & 0x3FF);
     let bits32 = if exp == 0 {
-        if frac == 0 { sign } else {
+        if frac == 0 {
+            sign
+        } else {
             // subnormal f16 -> normalize into f32
             let mut e = -14i32;
             let mut f = frac;
@@ -5275,7 +5921,11 @@ pub fn compress_tensor(vals: &[f64], shape: &[usize], k: usize) -> CompressedTen
     let cb: Codebook = fit(vals, k, 12, i32::try_from(k).unwrap_or(255) - 1);
     #[allow(clippy::cast_possible_truncation)]
     let indices: Vec<u8> = vals.iter().map(|&x| assign(x, &cb.levels) as u8).collect();
-    CompressedTensor { shape: shape.to_vec(), levels: cb.levels, indices }
+    CompressedTensor {
+        shape: shape.to_vec(),
+        levels: cb.levels,
+        indices,
+    }
 }
 
 impl CompressedTensor {
@@ -5372,7 +6022,14 @@ pub fn deserialize(bytes: &[u8]) -> CheckpointSeed {
         let nidx = read_u64(bytes, &mut i) as usize;
         let indices = bytes[i..i + nidx].to_vec();
         i += nidx;
-        seed.insert(name, CompressedTensor { shape, levels, indices });
+        seed.insert(
+            name,
+            CompressedTensor {
+                shape,
+                levels,
+                indices,
+            },
+        );
     }
     seed
 }
@@ -5441,7 +6098,11 @@ mod lorelake_checkpoint_tests {
         let a = metas.iter().find(|m| m.name == "weight.a").unwrap();
         assert_eq!(a.shape, vec![2, 4]);
         assert_eq!(a.dtype, "F32");
-        assert_eq!(data_start, 8 + hlen, "data section starts right after the declared header");
+        assert_eq!(
+            data_start,
+            8 + hlen,
+            "data section starts right after the declared header"
+        );
     }
 
     #[test]
@@ -5474,7 +6135,11 @@ mod lorelake_checkpoint_tests {
         let vals = vec![-1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 1.0];
         let ct = compress_tensor(&vals, &[7], 3);
         for (i, &v) in vals.iter().enumerate() {
-            assert!((ct.get(i) - v).abs() < 0.1, "index {i}: got {}, want {v}", ct.get(i));
+            assert!(
+                (ct.get(i) - v).abs() < 0.1,
+                "index {i}: got {}, want {v}",
+                ct.get(i)
+            );
         }
     }
 
@@ -5514,15 +6179,27 @@ mod lorelake_checkpoint_tests {
         };
         let bytes = std::fs::read(&path).expect("read the real checkpoint");
         let (metas, _) = parse_header(&bytes);
-        assert!(!metas.is_empty(), "real checkpoint should have at least one tensor");
+        assert!(
+            !metas.is_empty(),
+            "real checkpoint should have at least one tensor"
+        );
         let seed = ingest_safetensors(&bytes, 16);
         assert_eq!(seed.len(), metas.len());
-        let total_ratio: f64 = seed.values().map(CompressedTensor::compression_ratio).sum::<f64>() / seed.len() as f64;
-        println!("ingested {} real tensors from {path}, mean compression ratio {total_ratio:.2}x", seed.len());
-        assert!(total_ratio > 1.0, "k=16 codebook should compress vs raw f32");
+        let total_ratio: f64 = seed
+            .values()
+            .map(CompressedTensor::compression_ratio)
+            .sum::<f64>()
+            / seed.len() as f64;
+        println!(
+            "ingested {} real tensors from {path}, mean compression ratio {total_ratio:.2}x",
+            seed.len()
+        );
+        assert!(
+            total_ratio > 1.0,
+            "k=16 codebook should compress vs raw f32"
+        );
     }
 }
-
 
 // ══════════════ lorelake/chunk_cache.rs, merged in — one item, not two ══════════════
 
@@ -5555,7 +6232,11 @@ struct Shard {
 
 impl Shard {
     fn new() -> Self {
-        Shard { table: std::sync::Mutex::new(Table::new()), hits: AtomicUsize::new(0), misses: AtomicUsize::new(0) }
+        Shard {
+            table: std::sync::Mutex::new(Table::new()),
+            hits: AtomicUsize::new(0),
+            misses: AtomicUsize::new(0),
+        }
     }
 }
 
@@ -5588,7 +6269,11 @@ impl ChunkCache {
     /// placement stability without going through a full read.
     #[must_use]
     pub fn shard_for(&self, chunk_hash: &str) -> usize {
-        crate::consistent_ring_index(chunk_hash.coord(), &self.shard_coords, crate::CONSISTENT_HASH_VNODES)
+        crate::consistent_ring_index(
+            chunk_hash.coord(),
+            &self.shard_coords,
+            crate::CONSISTENT_HASH_VNODES,
+        )
     }
 
     /// Read-through: check the chunk's owning shard first; on a miss, fall through to `store`,
@@ -5605,7 +6290,11 @@ impl ChunkCache {
         }
         shard.misses.fetch_add(1, Ordering::Relaxed);
         let bytes = store.get_chunk(chunk_hash)?.clone();
-        shard.table.lock().unwrap().put(chunk_hash.to_string(), bytes.clone());
+        shard
+            .table
+            .lock()
+            .unwrap()
+            .put(chunk_hash.to_string(), bytes.clone());
         Some(bytes)
     }
 
@@ -5615,7 +6304,12 @@ impl ChunkCache {
     pub fn shard_stats(&self) -> Vec<(usize, usize)> {
         self.shards
             .iter()
-            .map(|s| (s.hits.load(Ordering::Relaxed), s.misses.load(Ordering::Relaxed)))
+            .map(|s| {
+                (
+                    s.hits.load(Ordering::Relaxed),
+                    s.misses.load(Ordering::Relaxed),
+                )
+            })
             .collect()
     }
 
@@ -5639,7 +6333,11 @@ mod lorelake_chunk_cache_tests {
 
         let first = cache.shard_for("chunk-hash-42");
         for _ in 0..20 {
-            assert_eq!(cache.shard_for("chunk-hash-42"), first, "same chunk key must hash to the same shard every time");
+            assert_eq!(
+                cache.shard_for("chunk-hash-42"),
+                first,
+                "same chunk key must hash to the same shard every time"
+            );
         }
 
         let mut seen = std::collections::HashSet::new();
@@ -5656,7 +6354,9 @@ mod lorelake_chunk_cache_tests {
         let hash = store.put_chunk(b"hello world");
         let cache = ChunkCache::new(4);
 
-        let got = cache.get_or_fetch(&hash, &store).expect("chunk is in the store, must be found");
+        let got = cache
+            .get_or_fetch(&hash, &store)
+            .expect("chunk is in the store, must be found");
         assert_eq!(got, b"hello world");
     }
 
@@ -5669,14 +6369,19 @@ mod lorelake_chunk_cache_tests {
         let hash = store.put_chunk(b"cached content");
         let cache = ChunkCache::new(4);
 
-        let first = cache.get_or_fetch(&hash, &store).expect("first read misses through to the store");
+        let first = cache
+            .get_or_fetch(&hash, &store)
+            .expect("first read misses through to the store");
         assert_eq!(first, b"cached content");
 
         let empty_store = ChunkStore::new(); // does NOT have this chunk
         let second = cache
             .get_or_fetch(&hash, &empty_store)
             .expect("second read must be served from the cache shard, not the (empty) store");
-        assert_eq!(second, b"cached content", "cached bytes must match what was originally stored");
+        assert_eq!(
+            second, b"cached content",
+            "cached bytes must match what was originally stored"
+        );
     }
 
     /// An unknown chunk hash against a store that genuinely doesn't have it is a real miss all
@@ -5706,7 +6411,10 @@ mod lorelake_chunk_cache_tests {
         let stats = cache.shard_stats();
         let (hits, misses) = stats[owning_shard];
         assert_eq!(misses, 1, "exactly one miss for the first read of this key");
-        assert_eq!(hits, 5, "five subsequent reads of the same key must all be cache hits");
+        assert_eq!(
+            hits, 5,
+            "five subsequent reads of the same key must all be cache hits"
+        );
     }
 
     #[test]
@@ -5715,7 +6423,6 @@ mod lorelake_chunk_cache_tests {
         assert_eq!(cache.num_shards(), 7);
     }
 }
-
 
 // ══════════════ lorelake/archive.rs, merged in — one item, not two ══════════════
 
@@ -5864,7 +6571,11 @@ impl DatasetManifest {
     }
     /// Total compressed bytes across all shards.
     pub fn total_compressed(&self) -> u64 {
-        self.shards.values().flatten().map(|e| e.compressed_size).sum()
+        self.shards
+            .values()
+            .flatten()
+            .map(|e| e.compressed_size)
+            .sum()
     }
 }
 
@@ -5914,12 +6625,27 @@ pub fn read_central_directory(zip: &Path) -> io::Result<Vec<ZipEntry>> {
     // ZIP64: classic fields are capped (0xFFFF/0xFFFFFFFF) and the real values live in the
     // zip64 EOCD, located via the locator 20 bytes before the classic EOCD.
     let mut cd_count = u16::from_le_bytes([tail[eocd + 10], tail[eocd + 11]]) as u64;
-    let mut cd_size = u32::from_le_bytes([tail[eocd + 12], tail[eocd + 13], tail[eocd + 14], tail[eocd + 15]]) as u64;
-    let mut cd_offset = u32::from_le_bytes([tail[eocd + 16], tail[eocd + 17], tail[eocd + 18], tail[eocd + 19]]) as u64;
+    let mut cd_size = u32::from_le_bytes([
+        tail[eocd + 12],
+        tail[eocd + 13],
+        tail[eocd + 14],
+        tail[eocd + 15],
+    ]) as u64;
+    let mut cd_offset = u32::from_le_bytes([
+        tail[eocd + 16],
+        tail[eocd + 17],
+        tail[eocd + 18],
+        tail[eocd + 19],
+    ]) as u64;
     if cd_count == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF {
         let loc_pos = eocd.saturating_sub(20);
         if loc_pos + 20 <= tail.len()
-            && u32::from_le_bytes([tail[loc_pos], tail[loc_pos + 1], tail[loc_pos + 2], tail[loc_pos + 3]]) == ZIP64_LOC_SIG
+            && u32::from_le_bytes([
+                tail[loc_pos],
+                tail[loc_pos + 1],
+                tail[loc_pos + 2],
+                tail[loc_pos + 3],
+            ]) == ZIP64_LOC_SIG
         {
             let z64_offset = u64::from_le_bytes([
                 tail[loc_pos + 8],
@@ -5964,17 +6690,22 @@ pub fn parse_central_directory_bytes(cd: &[u8], cd_count: u64) -> io::Result<Vec
             return Err(io::Error::other("bad central directory entry signature"));
         }
         let method = u16::from_le_bytes([cd[pos + 10], cd[pos + 11]]);
-        let mut compressed_size = u32::from_le_bytes([cd[pos + 20], cd[pos + 21], cd[pos + 22], cd[pos + 23]]) as u64;
-        let mut uncompressed_size = u32::from_le_bytes([cd[pos + 24], cd[pos + 25], cd[pos + 26], cd[pos + 27]]) as u64;
+        let mut compressed_size =
+            u32::from_le_bytes([cd[pos + 20], cd[pos + 21], cd[pos + 22], cd[pos + 23]]) as u64;
+        let mut uncompressed_size =
+            u32::from_le_bytes([cd[pos + 24], cd[pos + 25], cd[pos + 26], cd[pos + 27]]) as u64;
         let name_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
         let extra_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
         let comment_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
-        let mut local_offset = u32::from_le_bytes([cd[pos + 42], cd[pos + 43], cd[pos + 44], cd[pos + 45]]) as u64;
+        let mut local_offset =
+            u32::from_le_bytes([cd[pos + 42], cd[pos + 43], cd[pos + 44], cd[pos + 45]]) as u64;
         let name = String::from_utf8_lossy(&cd[pos + 46..pos + 46 + name_len]).to_string();
 
         // ZIP64 per-entry extra: fields whose 32-bit value is the cap move to the 0x0001 extra
         // record, in order: uncompressed, compressed, local_offset, disk (8, 8, 8, 4 bytes).
-        let needs_z64 = compressed_size == 0xFFFF_FFFF || uncompressed_size == 0xFFFF_FFFF || local_offset == 0xFFFF_FFFF;
+        let needs_z64 = compressed_size == 0xFFFF_FFFF
+            || uncompressed_size == 0xFFFF_FFFF
+            || local_offset == 0xFFFF_FFFF;
         if needs_z64 {
             let extra = &cd[pos + 46 + name_len..pos + 46 + name_len + extra_len];
             let mut i = 0usize;
@@ -6023,7 +6754,9 @@ pub fn read_entry_compressed(zip: &Path, entry: &ZipEntry) -> io::Result<Vec<u8>
     }
     let name_len = u16::from_le_bytes([loc[26], loc[27]]) as u64;
     let extra_len = u16::from_le_bytes([loc[28], loc[29]]) as u64;
-    f.seek(SeekFrom::Start(entry.local_offset + 30 + name_len + extra_len))?;
+    f.seek(SeekFrom::Start(
+        entry.local_offset + 30 + name_len + extra_len,
+    ))?;
     let mut buf = vec![0u8; entry.compressed_size as usize];
     f.read_exact(&mut buf)?;
     Ok(buf)
@@ -6180,9 +6913,15 @@ mod lorelake_archive_tests {
     #[test]
     fn archive_unarchive_round_trip() {
         let payloads: Vec<(&str, Vec<u8>)> = vec![
-            ("train_series/s1/i1.dcm", (0..4096).map(|i| (i % 251) as u8).collect()),
+            (
+                "train_series/s1/i1.dcm",
+                (0..4096).map(|i| (i % 251) as u8).collect(),
+            ),
             ("train_series/s1/i2.dcm", vec![7u8; 8192]),
-            ("train_series/s2/i3.dcm", (0..16384).map(|i| (i * 7 % 253) as u8).collect()),
+            (
+                "train_series/s2/i3.dcm",
+                (0..16384).map(|i| (i * 7 % 253) as u8).collect(),
+            ),
         ];
         let zip = make_zip(
             &payloads
@@ -6220,7 +6959,6 @@ mod lorelake_archive_tests {
     }
 }
 
-
 // ══════════════ lorelake/dataset.rs, merged in — one item, not two ══════════════
 
 // Dataset store — dataset-scoped operations over a [`Lorelake`] DVC lake.
@@ -6241,8 +6979,6 @@ mod lorelake_archive_tests {
 // every commit keeps history. The store translates its native [`LogEntry`]s into
 // [`CorpusLogEntry`]s so the modelfold layer can assemble an AI BOM without depending on this
 // module.
-
-
 
 /// Stable ref name for a dataset's manifest log under a namespace.
 pub fn dataset_ref(namespace: &str, id: &str) -> String {
@@ -6368,9 +7104,7 @@ impl<'a> DatasetStore<'a> {
             return Err(DatasetError::NotFound(id.into()));
         }
         let note = Note::new(message).by(author);
-        Ok(self
-            .lake
-            .commit_with(&self.dataset_ref(id), manifest, note))
+        Ok(self.lake.commit_with(&self.dataset_ref(id), manifest, note))
     }
 
     /// Commits a new manifest revision onto explicit parents (merge).
@@ -6771,7 +7505,6 @@ mod lorelake_dataset_tests {
     }
 }
 
-
 // ══════════════ lorelake/persist.rs, merged in — one item, not two ══════════════
 
 // The lake on disk — history that survives a restart.
@@ -6883,12 +7616,22 @@ fn decode_toc(field: &str) -> Vec<IndexSegment> {
         let Some(kind) = f[0].chars().next().and_then(IndexKind::from_tag) else {
             continue;
         };
-        let (Ok(offset), Ok(len), Ok(min), Ok(max), Ok(rows)) =
-            (f[2].parse(), f[3].parse(), f[4].parse(), f[5].parse(), f[6].parse())
-        else {
+        let (Ok(offset), Ok(len), Ok(min), Ok(max), Ok(rows)) = (
+            f[2].parse(),
+            f[3].parse(),
+            f[4].parse(),
+            f[5].parse(),
+            f[6].parse(),
+        ) else {
             continue;
         };
-        out.push(IndexSegment { kind, hash: f[1].to_string(), offset, len, zone: PartitionStats { min, max, rows } });
+        out.push(IndexSegment {
+            kind,
+            hash: f[1].to_string(),
+            offset,
+            len,
+            zone: PartitionStats { min, max, rows },
+        });
     }
     out
 }
@@ -6953,7 +7696,12 @@ fn map_atoms(
     use wirefold::codec::syntax::SyntaxTerm as T;
     match t {
         T::B(a) => T::B(f(a)),
-        T::Bu(fields) => T::Bu(fields.iter().map(|(k, v)| (k.clone(), map_atoms(v, f))).collect()),
+        T::Bu(fields) => T::Bu(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), map_atoms(v, f)))
+                .collect(),
+        ),
         T::Fourth(items) => T::Fourth(items.iter().map(|x| map_atoms(x, f)).collect()),
         other => other.clone(),
     }
@@ -7002,7 +7750,10 @@ fn read_lines(path: &Path) -> io::Result<Vec<String>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    Ok(std::fs::read_to_string(path)?.lines().map(str::to_string).collect())
+    Ok(std::fs::read_to_string(path)?
+        .lines()
+        .map(str::to_string)
+        .collect())
 }
 
 fn read_rows(path: &Path) -> io::Result<BTreeMap<RowKey, String>> {
@@ -7055,7 +7806,14 @@ fn read_counts(path: &Path) -> io::Result<BTreeMap<RowKey, CountStat>> {
         else {
             return Err(face_error(path, n, "a counts line has unreadable numbers"));
         };
-        out.insert((unesc(f[0]), unesc(f[1])), CountStat { sum, sum_sq, n: count });
+        out.insert(
+            (unesc(f[0]), unesc(f[1])),
+            CountStat {
+                sum,
+                sum_sq,
+                n: count,
+            },
+        );
     }
     Ok(out)
 }
@@ -7284,7 +8042,12 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
                 .edges
                 .iter()
                 .map(|((from, to), rel)| {
-                    format!("{}\t{}\t{}\n", esc(from), esc(to), esc(&encode_term(&rel.to_term())))
+                    format!(
+                        "{}\t{}\t{}\n",
+                        esc(from),
+                        esc(to),
+                        esc(&encode_term(&rel.to_term()))
+                    )
                 })
                 .collect();
             write_atomic(fs, &dir.join("edges"), &text, defect, &mut dirty)?;
@@ -7296,8 +8059,11 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     } else {
         report.posting = lake.posting.len();
         if !omit("posting") {
-            let text: String =
-                lake.posting.iter().map(|(k, v)| format!("{}\t{}\n", esc(k), esc(v))).collect();
+            let text: String = lake
+                .posting
+                .iter()
+                .map(|(k, v)| format!("{}\t{}\n", esc(k), esc(v)))
+                .collect();
             write_atomic(fs, &dir.join("posting"), &text, defect, &mut dirty)?;
         }
     }
@@ -7339,8 +8105,10 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     };
     report.log_events = log.len();
     if !omit("log") && !log.is_empty() {
-        let text: String =
-            log.iter().map(|e| format!("{}\n", esc(&encode_term(&e.to_term())))).collect();
+        let text: String = log
+            .iter()
+            .map(|e| format!("{}\n", esc(&encode_term(&e.to_term()))))
+            .collect();
         write_atomic(fs, &dir.join("log"), &text, defect, &mut dirty)?;
     }
     durable_fs::sync_dirs(fs, &mut dirty, defect)?;
@@ -7376,7 +8144,13 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
         report.versions += 1;
     }
     if !omit("manifests") {
-        write_atomic(fs, &dir.join("manifests"), &manifest_text, defect, &mut dirty)?;
+        write_atomic(
+            fs,
+            &dir.join("manifests"),
+            &manifest_text,
+            defect,
+            &mut dirty,
+        )?;
     }
 
     // Refs are the one mutable layer, so they get the fast-forward rule rather than a blind
@@ -7561,12 +8335,7 @@ pub fn load_from_dir(
 }
 
 /// Load if present, else an empty lake. The call a service actually wants at boot.
-pub fn open(
-    min_size: usize,
-    avg_size: usize,
-    max_size: usize,
-    dir: &Path,
-) -> io::Result<Lorelake> {
+pub fn open(min_size: usize, avg_size: usize, max_size: usize, dir: &Path) -> io::Result<Lorelake> {
     Ok(load_from_dir(min_size, avg_size, max_size, dir)?
         .unwrap_or_else(|| Lorelake::new(min_size, avg_size, max_size)))
 }
@@ -7591,21 +8360,55 @@ pub fn table_dumps(lake: &Lorelake) -> Vec<(&'static str, Vec<String>)> {
             format!("{h} {}", if ok { "readable" } else { "UNREADABLE" })
         })
         .collect();
-    let manifests = lake.manifests.iter().map(|(h, v)| format!("{h} {v:?}")).collect();
-    let refs = lake.refs.iter().map(|(n, h)| format!("{n:?} {h}")).collect();
-    let notes = lake.notes.iter().map(|(h, n)| format!("{h} {n:?}")).collect();
-    let rows = lake.rows.iter().map(|((k, i), h)| format!("{k:?} {i:?} {h}")).collect();
-    let edges = lake.edges.iter().map(|((f, t), r)| format!("{f:?} {t:?} {r:?}")).collect();
-    let posting = lake.posting.iter().map(|(k, v)| format!("{k:?} {v:?}")).collect();
+    let manifests = lake
+        .manifests
+        .iter()
+        .map(|(h, v)| format!("{h} {v:?}"))
+        .collect();
+    let refs = lake
+        .refs
+        .iter()
+        .map(|(n, h)| format!("{n:?} {h}"))
+        .collect();
+    let notes = lake
+        .notes
+        .iter()
+        .map(|(h, n)| format!("{h} {n:?}"))
+        .collect();
+    let rows = lake
+        .rows
+        .iter()
+        .map(|((k, i), h)| format!("{k:?} {i:?} {h}"))
+        .collect();
+    let edges = lake
+        .edges
+        .iter()
+        .map(|((f, t), r)| format!("{f:?} {t:?} {r:?}"))
+        .collect();
+    let posting = lake
+        .posting
+        .iter()
+        .map(|(k, v)| format!("{k:?} {v:?}"))
+        .collect();
     let counts = lake
         .counts
         .iter()
         .map(|((d, k), c)| {
-            format!("{d:?} {k:?} {:016x} {:016x} {}", c.sum.to_bits(), c.sum_sq.to_bits(), c.n)
+            format!(
+                "{d:?} {k:?} {:016x} {:016x} {}",
+                c.sum.to_bits(),
+                c.sum_sq.to_bits(),
+                c.n
+            )
         })
         .collect();
     // The log is ordered history, so it is dumped in order and NOT sorted.
-    let log = lake.log.as_slice().iter().map(|e| format!("{e:?}")).collect();
+    let log = lake
+        .log
+        .as_slice()
+        .iter()
+        .map(|e| format!("{e:?}"))
+        .collect();
     vec![
         ("chunks", sorted(chunks)),
         ("manifests", sorted(manifests)),
@@ -7663,7 +8466,9 @@ mod lorelake_persist_tests {
         let want = lake.checkout(&head).expect("checkout before seal");
         seal_to_dir(&lake, &dir).expect("seal");
 
-        let restored = load_from_dir(64, 256, 1024, &dir).expect("load").expect("a lake");
+        let restored = load_from_dir(64, 256, 1024, &dir)
+            .expect("load")
+            .expect("a lake");
 
         // Every chunk is KNOWN…
         let version = restored.manifests.get(&head).expect("manifest survived");
@@ -7677,10 +8482,16 @@ mod lorelake_persist_tests {
             0,
             "load_from_dir must not read chunk bytes into RAM"
         );
-        assert!(restored.chunks.backed_len() > 0, "chunks must be registered as disk-backed");
+        assert!(
+            restored.chunks.backed_len() > 0,
+            "chunks must be registered as disk-backed"
+        );
 
         // And a read still returns the same bytes, fetched at their coordinate.
-        assert_eq!(restored.checkout(&head).expect("checkout after reload"), want);
+        assert_eq!(
+            restored.checkout(&head).expect("checkout after reload"),
+            want
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -7693,17 +8504,26 @@ mod lorelake_persist_tests {
         let head = lake.resolve_ref("docs").expect("head");
         seal_to_dir(&lake, &dir).expect("seal");
 
-        let restored = load_from_dir(64, 256, 1024, &dir).expect("load").expect("a lake");
+        let restored = load_from_dir(64, 256, 1024, &dir)
+            .expect("load")
+            .expect("a lake");
         let version = restored.manifests.get(&head).expect("manifest").clone();
         let victim = &version.chunk_hashes[0];
-        std::fs::write(chunk_path(&dir, victim), b"not the content this name claims").unwrap();
+        std::fs::write(
+            chunk_path(&dir, victim),
+            b"not the content this name claims",
+        )
+        .unwrap();
 
         let mut buf = Vec::new();
         assert!(
             !restored.chunks.read_chunk_into(victim, &mut buf),
             "a chunk whose bytes do not hash to its name must be refused"
         );
-        assert!(restored.checkout(&head).is_none(), "checkout must fail rather than serve garbage");
+        assert!(
+            restored.checkout(&head).is_none(),
+            "checkout must fail rather than serve garbage"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -7715,12 +8535,17 @@ mod lorelake_persist_tests {
         assert_eq!(before.len(), 2, "two commits chained");
 
         seal_to_dir(&lake, &dir).expect("seal");
-        let restored = load_from_dir(64, 256, 1024, &dir).expect("load").expect("a lake");
+        let restored = load_from_dir(64, 256, 1024, &dir)
+            .expect("load")
+            .expect("a lake");
         let after = restored.log("docs");
 
         assert_eq!(after.len(), 2);
         assert_eq!(after[0].version, before[0].version, "head hash preserved");
-        assert_eq!(after[0].note.as_ref().unwrap().message, "fixed the port number");
+        assert_eq!(
+            after[0].note.as_ref().unwrap().message,
+            "fixed the port number"
+        );
         assert_eq!(after[0].note.as_ref().unwrap().author, "bob");
         assert_eq!(after[1].note.as_ref().unwrap().timestamp, 1000);
         std::fs::remove_dir_all(&dir).ok();
@@ -7734,7 +8559,9 @@ mod lorelake_persist_tests {
         seal_to_dir(&lake, &dir).unwrap();
 
         let restored = load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
-        let bytes = restored.checkout(&oldest).expect("the first version restores");
+        let bytes = restored
+            .checkout(&oldest)
+            .expect("the first version restores");
         assert!(String::from_utf8_lossy(&bytes).contains("version one"));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -7748,7 +8575,10 @@ mod lorelake_persist_tests {
         assert_eq!(first.chunks_skipped, 0);
 
         let second = seal_to_dir(&lake, &dir).unwrap();
-        assert_eq!(second.chunks_written, 0, "nothing changed, nothing rewritten");
+        assert_eq!(
+            second.chunks_written, 0,
+            "nothing changed, nothing rewritten"
+        );
         assert_eq!(second.chunks_skipped, first.chunks_written);
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -7794,7 +8624,10 @@ mod lorelake_persist_tests {
         // Delete every stored chunk; the manifests remain.
         std::fs::remove_dir_all(dir.join("chunks")).unwrap();
         let restored = load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
-        assert!(restored.log("docs").is_empty(), "no unrestorable version is offered");
+        assert!(
+            restored.log("docs").is_empty(),
+            "no unrestorable version is offered"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -7825,7 +8658,11 @@ mod lorelake_persist_tests {
 
         // Writer A commits and seals.
         let mut a = Lorelake::new(64, 256, 1024);
-        let base = a.commit_with("docs", b"the shared base document", Note::new("base").by("a"));
+        let base = a.commit_with(
+            "docs",
+            b"the shared base document",
+            Note::new("base").by("a"),
+        );
         seal_to_dir(&a, &dir).unwrap();
 
         // Writer B loads the directory, so it shares the base — the fork point.
@@ -7833,20 +8670,34 @@ mod lorelake_persist_tests {
         assert_eq!(b.resolve_ref("docs").as_deref(), Some(base.as_str()));
 
         // A moves on and seals.
-        let a_head = a.commit_with("docs", b"A extended the document", Note::new("a edit").by("a"));
+        let a_head = a.commit_with(
+            "docs",
+            b"A extended the document",
+            Note::new("a edit").by("a"),
+        );
         seal_to_dir(&a, &dir).unwrap();
 
         // B, which never saw A's commit in memory, picks it up off disk.
         let disk = load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
         let outcomes = b.absorb(&disk);
-        assert_eq!(b.resolve_ref("docs").as_deref(), Some(a_head.as_str()), "B fast-forwarded");
-        assert!(outcomes.iter().any(|(n, o)| n == "docs" && *o == crate::Received::FastForwarded));
+        assert_eq!(
+            b.resolve_ref("docs").as_deref(),
+            Some(a_head.as_str()),
+            "B fast-forwarded"
+        );
+        assert!(outcomes
+            .iter()
+            .any(|(n, o)| n == "docs" && *o == crate::Received::FastForwarded));
         assert_eq!(
             String::from_utf8_lossy(&b.checkout(&a_head).unwrap()),
             "A extended the document",
             "and can read the content, so the chunks crossed too"
         );
-        assert_eq!(b.note(&a_head).unwrap().author, "a", "and the commit message crossed");
+        assert_eq!(
+            b.note(&a_head).unwrap().author,
+            "a",
+            "and the commit message crossed"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -7873,11 +8724,26 @@ mod lorelake_persist_tests {
         // Before the union fix, B's seal rewrote the index from its own memory and A's commit
         // vanished from the history entirely.
         let reloaded = load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
-        assert!(reloaded.get_version(&a_head).is_some(), "A's commit survived B's seal");
-        assert!(reloaded.get_version(&b_head).is_some(), "B's commit is there too");
-        assert_eq!(reloaded.resolve_ref("docs").as_deref(), Some(a_head.as_str()));
-        assert_eq!(reloaded.resolve_ref("docs-b").as_deref(), Some(b_head.as_str()));
-        assert!(report.refs_diverged.is_empty(), "separate refs do not contend");
+        assert!(
+            reloaded.get_version(&a_head).is_some(),
+            "A's commit survived B's seal"
+        );
+        assert!(
+            reloaded.get_version(&b_head).is_some(),
+            "B's commit is there too"
+        );
+        assert_eq!(
+            reloaded.resolve_ref("docs").as_deref(),
+            Some(a_head.as_str())
+        );
+        assert_eq!(
+            reloaded.resolve_ref("docs-b").as_deref(),
+            Some(b_head.as_str())
+        );
+        assert!(
+            report.refs_diverged.is_empty(),
+            "separate refs do not contend"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -7903,8 +8769,14 @@ mod lorelake_persist_tests {
         // Disk keeps A's ref — B did not overwrite it — but B's commit is stored, so it is
         // reachable for a merge rather than lost.
         let reloaded = load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
-        assert_eq!(reloaded.resolve_ref("docs").as_deref(), Some(a_head.as_str()));
-        assert!(reloaded.get_version(&b_head).is_some(), "B's work is recoverable");
+        assert_eq!(
+            reloaded.resolve_ref("docs").as_deref(),
+            Some(a_head.as_str())
+        );
+        assert!(
+            reloaded.get_version(&b_head).is_some(),
+            "B's work is recoverable"
+        );
         assert_eq!(
             reloaded.merge_base(&a_head, &b_head).is_some(),
             true,
@@ -7921,7 +8793,13 @@ mod lorelake_persist_tests {
         // Two peers commit onto the same base — the divergence federation cannot resolve alone.
         let ours = lake.commit_onto("docs", b"our edit here", vec![base.clone()]);
         let theirs = lake.commit_onto("peer", b"their edit here", vec![base.clone()]);
-        let merged = lake.merge("docs", &ours, &theirs, b"reconciled content", Note::new("merge"));
+        let merged = lake.merge(
+            "docs",
+            &ours,
+            &theirs,
+            b"reconciled content",
+            Note::new("merge"),
+        );
 
         let version = lake.get_version(&merged).unwrap().clone();
         assert!(version.is_merge());
@@ -7930,7 +8808,11 @@ mod lorelake_persist_tests {
         seal_to_dir(&lake, &dir).unwrap();
         let restored = load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
         let back = restored.get_version(&merged).unwrap();
-        assert_eq!(back.parents, vec![ours.clone(), theirs.clone()], "both parents on disk");
+        assert_eq!(
+            back.parents,
+            vec![ours.clone(), theirs.clone()],
+            "both parents on disk"
+        );
         // Both lineages remain reachable, which is the whole point of recording a merge.
         assert!(restored.is_ancestor(&theirs, &merged));
         assert!(restored.is_ancestor(&base, &merged));
@@ -7975,8 +8857,10 @@ mod lorelake_persist_tests {
         seal_to_dir(&lake, &dir).unwrap();
 
         // Exactly the four files this store has always written — the TOC added no fifth.
-        let mut names: Vec<String> =
-            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         names.sort();
         assert_eq!(names, vec!["chunks", "manifests", "notes", "refs"]);
 
@@ -7984,13 +8868,26 @@ mod lorelake_persist_tests {
         assert_eq!(restored.resolve_ref("room").as_deref(), Some(head.as_str()));
         let v = restored.get_version(&head).unwrap();
         assert_eq!(v.toc.len(), 2);
-        assert_eq!(v.toc[1].zone, PartitionStats { min: 1_700_000_000, max: 1_700_000_900, rows: 2 });
+        assert_eq!(
+            v.toc[1].zone,
+            PartitionStats {
+                min: 1_700_000_000,
+                max: 1_700_000_900,
+                rows: 2
+            }
+        );
         // The reloaded manifest still hashes to the name it is filed under, TOC included.
         assert_eq!(v.content_hash(), head);
         // And it still prunes and still assembles.
-        assert_eq!(restored.time_segments(&head, 1_700_000_500, 1_700_001_000), vec![1]);
+        assert_eq!(
+            restored.time_segments(&head, 1_700_000_500, 1_700_001_000),
+            vec![1]
+        );
         assert_eq!(restored.time_segments(&head, 0, 1_000), Vec::<usize>::new());
-        assert_eq!(restored.artifact(&head).unwrap(), lake.artifact(&head).unwrap());
+        assert_eq!(
+            restored.artifact(&head).unwrap(),
+            lake.artifact(&head).unwrap()
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -8022,16 +8919,21 @@ mod lorelake_persist_tests {
     #[test]
     fn commit_if_changed_declines_a_no_op_save() {
         let mut lake = Lorelake::new(64, 256, 1024);
-        assert!(lake.commit_if_changed("docs", b"same", Note::new("initial")).is_some());
+        assert!(lake
+            .commit_if_changed("docs", b"same", Note::new("initial"))
+            .is_some());
         assert!(
-            lake.commit_if_changed("docs", b"same", Note::new("re-saved")).is_none(),
+            lake.commit_if_changed("docs", b"same", Note::new("re-saved"))
+                .is_none(),
             "nothing changed, so nothing is recorded"
         );
         let log = lake.log("docs");
         assert_eq!(log.len(), 1, "history stays clean under autosave");
         assert_eq!(log[0].note.as_ref().unwrap().message, "initial");
 
-        assert!(lake.commit_if_changed("docs", b"edited", Note::new("real edit")).is_some());
+        assert!(lake
+            .commit_if_changed("docs", b"edited", Note::new("real edit"))
+            .is_some());
         assert_eq!(lake.log("docs").len(), 2);
     }
 
@@ -8057,7 +8959,10 @@ mod lorelake_persist_tests {
         let parent_v = parent.log("docs");
         assert_eq!(parent_v.len(), 1, "fork edits must not leak to parent");
         assert_eq!(parent_v[0].note.as_ref().unwrap().message, "v1");
-        assert!(parent.resolve_ref("scratch").is_none(), "no scratch on parent");
+        assert!(
+            parent.resolve_ref("scratch").is_none(),
+            "no scratch on parent"
+        );
         // Drop the sandbox — no side-effects.
         drop(sandbox);
         // Parent still unchanged.
@@ -8094,9 +8999,15 @@ mod lorelake_persist_tests {
         let parent_v = parent.log("docs");
         assert_eq!(parent_v.len(), 2, "the fork's commit lands in the parent");
         // log() walks head→parent, so [0] is the newest (the fork's commit) and [1] is the original.
-        assert_eq!(parent_v[0].note.as_ref().unwrap().message, "v2-from-sandbox");
+        assert_eq!(
+            parent_v[0].note.as_ref().unwrap().message,
+            "v2-from-sandbox"
+        );
         assert_eq!(parent_v[1].note.as_ref().unwrap().message, "v1");
-        assert!(parent.resolve_ref("scratch").is_some(), "scratch now on the parent");
+        assert!(
+            parent.resolve_ref("scratch").is_some(),
+            "scratch now on the parent"
+        );
     }
 
     /// **SAME hash, different fork = no double-write.** The chunk face is content-addressed —
@@ -8121,7 +9032,6 @@ mod lorelake_persist_tests {
     }
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
 // The typed ORM face: `Model` trait + `Db<M>` async store over `wirefold::Table`.
 //
@@ -8144,10 +9054,9 @@ mod lorelake_persist_tests {
 // crate; mod.rs already re-exports `wirefold::Table as Store` and
 // `pub use wirefold::Coord` at the top, so the ORM uses the absolute paths to
 // avoid colliding with those re-exports).
-use wirefold::codec::web::CollapseElem;
 use std::any::{Any, TypeId};
+use wirefold::codec::web::CollapseElem;
 // The ONLY remaining std map in this crate is the `TypeId`-keyed type registry on [`Db`].
-
 
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -8459,7 +9368,9 @@ impl Db {
     }
 
     fn tbl<M: Model>(&self) -> Option<&Table<M::Key, M>> {
-        self.tables.get(&TypeId::of::<M>()).and_then(|b| b.downcast_ref())
+        self.tables
+            .get(&TypeId::of::<M>())
+            .and_then(|b| b.downcast_ref())
     }
 
     fn tbl_mut<M: Model>(&mut self) -> &mut Table<M::Key, M> {
@@ -8494,13 +9405,18 @@ impl Db {
 
     /// Every record (unordered).
     pub async fn all<M: Model>(&self) -> Vec<M> {
-        self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(_, v)| v.clone()).collect())
+        self.tbl::<M>()
+            .map_or_else(Vec::new, |t| t.iter().map(|(_, v)| v.clone()).collect())
     }
 
     /// **NB — the `WHERE` scan.** Keep the records the predicate accepts (iotadb's SELECT face).
     pub async fn filter<M: Model>(&self, pred: impl Fn(&M) -> bool) -> Vec<M> {
-        self.tbl::<M>()
-            .map_or_else(Vec::new, |t| t.iter().filter(|(_, v)| pred(v)).map(|(_, v)| v.clone()).collect())
+        self.tbl::<M>().map_or_else(Vec::new, |t| {
+            t.iter()
+                .filter(|(_, v)| pred(v))
+                .map(|(_, v)| v.clone())
+                .collect()
+        })
     }
 
     /// **B/U — `GROUP BY … SUM`.** The keyed fold `acc[group] += val` (iotadb's FOLD face), built on
@@ -8538,7 +9454,9 @@ impl Db {
     /// clones into the outer, byte-recoverable `.seed`).
     pub fn dump<M: Model>(&self, dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        let rows: Vec<M> = self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(_, v)| v.clone()).collect());
+        let rows: Vec<M> = self
+            .tbl::<M>()
+            .map_or_else(Vec::new, |t| t.iter().map(|(_, v)| v.clone()).collect());
         std::fs::write(dir.join(format!("{}.seed", M::TABLE)), M::encode(&rows))
     }
 
@@ -8565,28 +9483,48 @@ impl Db {
     /// Build (if not already cached) or reuse `M`'s posting index, tokenizing every row via
     /// `text_of`. Kept private: callers go through [`search`](Self::search)/
     /// [`search_prefix`](Self::search_prefix), which turn the returned ids back into rows.
-    fn posting_index<M: Model>(&mut self, text_of: impl Fn(&M) -> &str) -> &crate::PostingIndex<M::Key> {
+    fn posting_index<M: Model>(
+        &mut self,
+        text_of: impl Fn(&M) -> &str,
+    ) -> &crate::PostingIndex<M::Key> {
         let ty = TypeId::of::<M>();
         if !self.posting_cache.contains_key(&ty) {
-            let rows: Vec<(M::Key, String)> =
-                self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (k.clone(), text_of(v).to_string())).collect());
+            let rows: Vec<(M::Key, String)> = self.tbl::<M>().map_or_else(Vec::new, |t| {
+                t.iter()
+                    .map(|(k, v)| (k.clone(), text_of(v).to_string()))
+                    .collect()
+            });
             let idx = crate::PostingIndex::build(rows.iter().map(|(k, t)| (k.clone(), t.as_str())));
             self.posting_cache.insert(ty, Box::new(idx));
         }
-        self.posting_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds PostingIndex<M::Key>")
+        self.posting_cache
+            .get(&ty)
+            .unwrap()
+            .downcast_ref()
+            .expect("type-keyed cache always holds PostingIndex<M::Key>")
     }
 
     /// Build (if not already cached) or reuse `M`'s vector index, embedding every row via `vec_of`.
     /// Kept private: callers go through [`nearest`](Self::nearest)/[`k_nearest`](Self::k_nearest).
-    fn vector_index<M: Model>(&mut self, vec_of: impl Fn(&M) -> &[f32]) -> &crate::lsh::LshIndex<M::Key> {
+    fn vector_index<M: Model>(
+        &mut self,
+        vec_of: impl Fn(&M) -> &[f32],
+    ) -> &crate::lsh::LshIndex<M::Key> {
         let ty = TypeId::of::<M>();
         if !self.vector_cache.contains_key(&ty) {
-            let pts: Vec<(Vec<f32>, M::Key)> =
-                self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (vec_of(v).to_vec(), k.clone())).collect());
+            let pts: Vec<(Vec<f32>, M::Key)> = self.tbl::<M>().map_or_else(Vec::new, |t| {
+                t.iter()
+                    .map(|(k, v)| (vec_of(v).to_vec(), k.clone()))
+                    .collect()
+            });
             let idx = crate::lsh::LshIndex::build(pts);
             self.vector_cache.insert(ty, Box::new(idx));
         }
-        self.vector_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds LshIndex<M::Key>")
+        self.vector_cache
+            .get(&ty)
+            .unwrap()
+            .downcast_ref()
+            .expect("type-keyed cache always holds LshIndex<M::Key>")
     }
 
     /// **The posting/membership face (iotadb face 2).** Tokenizes every row's `text_of` text into a
@@ -8607,7 +9545,11 @@ impl Db {
 
     /// Prefix variant of [`search`](Self::search): every row containing a token starting with
     /// `prefix`, read off the same cached [`crate::PostingIndex`]'s trie.
-    pub async fn search_prefix<M: Model>(&mut self, text_of: impl Fn(&M) -> &str, prefix: &str) -> Vec<M> {
+    pub async fn search_prefix<M: Model>(
+        &mut self,
+        text_of: impl Fn(&M) -> &str,
+        prefix: &str,
+    ) -> Vec<M> {
         let ids = self.posting_index::<M>(text_of).search_prefix(prefix);
         let mut out = Vec::with_capacity(ids.len());
         for id in &ids {
@@ -8623,13 +9565,22 @@ impl Db {
     /// `modelfold::arch::speclane` proves) over `vec_of`'s embedding of every row, cached the same way
     /// [`search`](Self::search)'s posting index is — repeated `nearest`/`k_nearest` calls against an
     /// unchanged table are sub-linear instead of a fresh linear scan each time.
-    pub async fn nearest<M: Model>(&mut self, vec_of: impl Fn(&M) -> &[f32], query: &[f32]) -> Option<M> {
+    pub async fn nearest<M: Model>(
+        &mut self,
+        vec_of: impl Fn(&M) -> &[f32],
+        query: &[f32],
+    ) -> Option<M> {
         let id = self.vector_index::<M>(vec_of).nearest(query)?;
         self.get::<M>(&id).await
     }
 
     /// The `k` nearest rows to `query`, closest first — [`nearest`](Self::nearest)'s `k`-result form.
-    pub async fn k_nearest<M: Model>(&mut self, vec_of: impl Fn(&M) -> &[f32], query: &[f32], k: usize) -> Vec<M> {
+    pub async fn k_nearest<M: Model>(
+        &mut self,
+        vec_of: impl Fn(&M) -> &[f32],
+        query: &[f32],
+        k: usize,
+    ) -> Vec<M> {
         let ids = self.vector_index::<M>(vec_of).k_nearest(query, k);
         let mut out = Vec::with_capacity(ids.len());
         for id in &ids {
@@ -8708,7 +9659,8 @@ pub fn seal_bytes(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         manifest.extend_from_slice(rel_bytes);
         put_varint(contents.len() as u64, &mut manifest);
     }
-    let mut out = Vec::with_capacity(1 + manifest.len() + files.iter().map(|(_, c)| c.len()).sum::<usize>());
+    let mut out =
+        Vec::with_capacity(1 + manifest.len() + files.iter().map(|(_, c)| c.len()).sum::<usize>());
     out.push(0u8);
     out.extend_from_slice(&manifest);
     for (_, contents) in files {
@@ -8732,7 +9684,9 @@ pub fn open_seed_bytes(buf: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
     let mut metas = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let (plen, p1) = get_varint(buf, p);
-        let rel = std::str::from_utf8(&buf[p1..p1 + plen as usize]).map_err(io::Error::other)?.to_string();
+        let rel = std::str::from_utf8(&buf[p1..p1 + plen as usize])
+            .map_err(io::Error::other)?
+            .to_string();
         let (rlen, p2) = get_varint(buf, p1 + plen as usize);
         metas.push((rel, rlen as usize));
         p = p2;
@@ -8752,7 +9706,11 @@ pub fn orm_seal(dir: &Path, seed: &Path) -> io::Result<()> {
     let paths = collect_files(dir)?;
     let mut files = Vec::with_capacity(paths.len());
     for f in &paths {
-        let rel = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().into_owned();
+        let rel = f
+            .strip_prefix(dir)
+            .unwrap_or(f)
+            .to_string_lossy()
+            .into_owned();
         files.push((rel, std::fs::read(f)?));
     }
     std::fs::write(seed, seal_bytes(&files))
@@ -8821,10 +9779,18 @@ impl RelGraph {
     /// `Absorb` runs on the vacant path and nowhere else.
     pub fn relate(&mut self, ns: &str, object: &str, relation: &str, subject: &str) {
         let node = format!("{object}#{relation}");
-        let cur = self.edges.get_at((ns, node.as_str())).cloned().unwrap_or_default();
+        let cur = self
+            .edges
+            .get_at((ns, node.as_str()))
+            .cloned()
+            .unwrap_or_default();
         let members: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty()).collect();
         if !members.contains(&subject) {
-            let next = if cur.is_empty() { subject.to_string() } else { format!("{cur} {subject}") };
+            let next = if cur.is_empty() {
+                subject.to_string()
+            } else {
+                format!("{cur} {subject}")
+            };
             self.edges.insert_at((ns, node.as_str()), next);
         }
     }
@@ -8833,8 +9799,13 @@ impl RelGraph {
     /// `Iotadb:relRemoveSubject` (via `relDelete`).
     pub fn unrelate(&mut self, ns: &str, object: &str, relation: &str, subject: &str) {
         let node = format!("{object}#{relation}");
-        let Some(cur) = self.edges.get_at((ns, node.as_str())) else { return };
-        let remaining: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty() && *s != subject).collect();
+        let Some(cur) = self.edges.get_at((ns, node.as_str())) else {
+            return;
+        };
+        let remaining: Vec<&str> = cur
+            .split(' ')
+            .filter(|s| !s.is_empty() && *s != subject)
+            .collect();
         if remaining.is_empty() {
             self.edges.remove_at((ns, node.as_str()));
         } else {
@@ -8881,8 +9852,8 @@ impl RelGraph {
         // to carry it, and the faithfulness claim in this doc comment is the point of the port.
         let start = format!("{object}#{relation}");
         let mut worklist = std::collections::VecDeque::from([start]); // LOOP-EXEMPT: FIFO order is the ported Lean traversal order; Table has no ordering face.
-        // The NB occupancy face: a key with no value. `()` is zero-sized, so the value array costs
-        // nothing and the table is the coordinate array alone.
+                                                                      // The NB occupancy face: a key with no value. `()` is zero-sized, so the value array costs
+                                                                      // nothing and the table is the coordinate array alone.
         let mut seen: Table<String, ()> = Table::new();
         while let Some(node) = worklist.pop_front() {
             if seen.contains_at(node.as_str()) {
@@ -8919,11 +9890,18 @@ impl RelGraph {
     /// one-hop reverse-edge relation (`relate(ns, v, "{relation}_rev", u)` per edge) plus
     /// `reachable_at_depth(ns, target, "{relation}_rev", 1)` gives parent/predecessor lookup for
     /// free, with no separate method needed.
-    pub fn reachable_at_depth(&self, ns: &str, start: &str, relation: &str, depth: usize) -> Vec<String> {
+    pub fn reachable_at_depth(
+        &self,
+        ns: &str,
+        start: &str,
+        relation: &str,
+        depth: usize,
+    ) -> Vec<String> {
         if depth == 0 {
             return Vec::new();
         }
-        let mut frontier: std::collections::HashSet<String> = std::collections::HashSet::from([start.to_string()]);
+        let mut frontier: std::collections::HashSet<String> =
+            std::collections::HashSet::from([start.to_string()]);
         let mut visited: std::collections::HashSet<String> = frontier.clone();
         for _ in 0..depth {
             let mut next: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -8956,7 +9934,11 @@ impl RelGraph {
     pub fn to_text(&self) -> String {
         // [`rel_key`] is the join, applied HERE and only here: the wire key is still
         // `{ns}\u{1}{node}`, byte for byte, even though the in-memory key is the unjoined pair.
-        let mut lines: Vec<String> = self.edges.iter().map(|((ns, node), v)| format!("{}\t{v}", rel_key(ns, node))).collect();
+        let mut lines: Vec<String> = self
+            .edges
+            .iter()
+            .map(|((ns, node), v)| format!("{}\t{v}", rel_key(ns, node)))
+            .collect();
         lines.sort(); // deterministic output — byte-identical for byte-identical graphs
         lines.join("\n")
     }
@@ -9036,13 +10018,18 @@ fn execute_query<R>(
     column: impl Fn(&R, &str) -> Option<SqlValue>,
 ) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), SqlExecError> {
     if q.agg != "count" && q.val_col.is_none() {
-        return Err(SqlExecError::Parse(format!("sql: {} needs a value column", q.agg)));
+        return Err(SqlExecError::Parse(format!(
+            "sql: {} needs a value column",
+            q.agg
+        )));
     }
 
     let mut matched: Vec<R> = Vec::new();
     'row: for r in rows {
         for w in &q.wh {
-            let Some(val) = column(&r, &w.col) else { return Err(SqlExecError::NoSuchColumn(w.col.clone())) };
+            let Some(val) = column(&r, &w.col) else {
+                return Err(SqlExecError::NoSuchColumn(w.col.clone()));
+            };
             if !where_test(&val, w.op, &w.lit) {
                 continue 'row;
             }
@@ -9054,7 +10041,10 @@ fn execute_query<R>(
         if q.agg == "count" {
             return Ok(1);
         }
-        let col = q.val_col.as_deref().expect("checked above: agg != count implies val_col is Some");
+        let col = q
+            .val_col
+            .as_deref()
+            .expect("checked above: agg != count implies val_col is Some");
         match column(r, col) {
             Some(SqlValue::Num(n)) => Ok(n),
             Some(SqlValue::Real(f)) => Ok(f as i64),
@@ -9104,7 +10094,9 @@ fn execute_query<R>(
             let mut nums: wirefold::CoordMap<i64, i64> = wirefold::CoordMap::coordinate();
             let mut strs: Table<String, i64> = Table::new();
             for r in &matched {
-                let Some(key) = column(r, g) else { return Err(SqlExecError::NoSuchColumn(g.clone())) };
+                let Some(key) = column(r, g) else {
+                    return Err(SqlExecError::NoSuchColumn(g.clone()));
+                };
                 let v = val_of(r)?;
                 match key {
                     SqlValue::Num(n) => nums.insert_with(n, v, |new, old| combine(old, new)),
@@ -9133,7 +10125,10 @@ fn execute_query<R>(
                 Some(n) => &pairs[..n.min(pairs.len())],
                 None => &pairs[..],
             };
-            let out_rows = shown.iter().map(|(k, v)| vec![col_label(k), v.to_string()]).collect();
+            let out_rows = shown
+                .iter()
+                .map(|(k, v)| vec![col_label(k), v.to_string()])
+                .collect();
             Ok((vec![g.clone(), q.agg.clone()], out_rows))
         }
     }
@@ -9143,11 +10138,19 @@ impl Db {
     /// Execute a SQL `SELECT` against `M`'s table — the SAME `get`/`filter`/`group_sum` faces
     /// this file already states as the collapse, reached from a query STRING instead of a typed
     /// closure. See [`execute_query`] for the shared filter/fold/sort/limit core.
-    pub async fn sql<M: SqlColumns>(&self, query: &str) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), SqlExecError> {
+    pub async fn sql<M: SqlColumns>(
+        &self,
+        query: &str,
+    ) -> std::result::Result<(Vec<String>, Vec<Vec<String>>), SqlExecError> {
         let toks = sql_lex(query);
-        let (table, q) = sql_plan_of_tokens(&toks).ok_or_else(|| SqlExecError::Parse("sql: missing FROM <table>".into()))?;
+        let (table, q) = sql_plan_of_tokens(&toks)
+            .ok_or_else(|| SqlExecError::Parse("sql: missing FROM <table>".into()))?;
         if table != M::TABLE {
-            return Err(SqlExecError::Parse(format!("sql: expected FROM `{}`, got `{}`", M::TABLE, table)));
+            return Err(SqlExecError::Parse(format!(
+                "sql: expected FROM `{}`, got `{}`",
+                M::TABLE,
+                table
+            )));
         }
         let rows = self.all::<M>().await;
         execute_query(rows.iter(), &q, |r, name| r.column(name))
@@ -9195,25 +10198,49 @@ impl WasmTable {
     /// iff every cell in it parses as an unsigned integer, else `str`.
     #[wasm_bindgen(constructor)]
     pub fn from_csv(csv: &str) -> WasmTable {
-        let lines: Vec<&str> = csv.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-        let Some((header, data)) = lines.split_first() else { return WasmTable { columns: Vec::new(), rows: Vec::new() } };
+        let lines: Vec<&str> = csv
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let Some((header, data)) = lines.split_first() else {
+            return WasmTable {
+                columns: Vec::new(),
+                rows: Vec::new(),
+            };
+        };
         let names: Vec<&str> = header.split(',').map(str::trim).collect();
-        let cells: Vec<Vec<&str>> = data.iter().map(|l| l.split(',').map(str::trim).collect()).collect();
-        let is_num: Vec<bool> =
-            (0..names.len()).map(|c| cells.iter().all(|row| row.get(c).is_some_and(|v| v.parse::<u64>().is_ok()))).collect();
+        let cells: Vec<Vec<&str>> = data
+            .iter()
+            .map(|l| l.split(',').map(str::trim).collect())
+            .collect();
+        let is_num: Vec<bool> = (0..names.len())
+            .map(|c| {
+                cells
+                    .iter()
+                    .all(|row| row.get(c).is_some_and(|v| v.parse::<u64>().is_ok()))
+            })
+            .collect();
         let rows = cells
             .iter()
             .map(|row| {
                 let mut t: Table<String, SqlValue> = Table::with_capacity(names.len());
                 for (c, name) in names.iter().enumerate() {
                     let v = row.get(c).copied().unwrap_or("");
-                    let val = if is_num[c] { SqlValue::Num(v.parse().unwrap_or(0)) } else { SqlValue::Str(v.to_string()) };
+                    let val = if is_num[c] {
+                        SqlValue::Num(v.parse().unwrap_or(0))
+                    } else {
+                        SqlValue::Str(v.to_string())
+                    };
                     t.put((*name).to_string(), val);
                 }
                 t
             })
             .collect();
-        WasmTable { columns: names.iter().map(|s| s.to_string()).collect(), rows }
+        WasmTable {
+            columns: names.iter().map(|s| s.to_string()).collect(),
+            rows,
+        }
     }
 
     /// The inverse of `from_csv` — round-trips through the SAME shape, letting a caller persist a
@@ -9225,7 +10252,11 @@ impl WasmTable {
         let mut out = self.columns.join(",");
         for row in &self.rows {
             out.push('\n');
-            let cells: Vec<String> = self.columns.iter().map(|c| row.get(c).map(col_label).unwrap_or_default()).collect();
+            let cells: Vec<String> = self
+                .columns
+                .iter()
+                .map(|c| row.get(c).map(col_label).unwrap_or_default())
+                .collect();
             out.push_str(&cells.join(","));
         }
         out
@@ -9239,7 +10270,8 @@ impl WasmTable {
     /// (`text.split('\n').map(r => r.split('\t'))`).
     pub fn sql(&self, query: &str) -> Result<String, JsValue> {
         let toks = sql_lex(query);
-        let (_, q) = sql_plan_of_tokens(&toks).ok_or_else(|| JsValue::from_str("sql: parse failed (need SELECT … FROM <table>)"))?;
+        let (_, q) = sql_plan_of_tokens(&toks)
+            .ok_or_else(|| JsValue::from_str("sql: parse failed (need SELECT … FROM <table>)"))?;
         let (cols, rows) =
             // `get_at(name)` — the borrowed probe: `name` is a `&str`, the key is a `String`, and
             // no `String` is built to ask the question (the mechanical port would have written
@@ -9313,9 +10345,27 @@ mod iotadb_tests {
     fn seed_users() -> Db {
         let mut db = Db::new();
         now(async {
-            db.create(User { id: 1, name: "alice".into(), age: 30, city: "sydney".into() }).await;
-            db.create(User { id: 2, name: "bob".into(), age: 41, city: "hobart".into() }).await;
-            db.create(User { id: 3, name: "cara".into(), age: 35, city: "sydney".into() }).await;
+            db.create(User {
+                id: 1,
+                name: "alice".into(),
+                age: 30,
+                city: "sydney".into(),
+            })
+            .await;
+            db.create(User {
+                id: 2,
+                name: "bob".into(),
+                age: 41,
+                city: "hobart".into(),
+            })
+            .await;
+            db.create(User {
+                id: 3,
+                name: "cara".into(),
+                age: 35,
+                city: "sydney".into(),
+            })
+            .await;
         });
         db
     }
@@ -9332,7 +10382,10 @@ mod iotadb_tests {
         let db = seed_users();
         let mut over_32 = now(db.filter::<User>(|u| u.age > 32));
         over_32.sort_by_key(|u| u.id);
-        assert_eq!(over_32.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), vec!["bob", "cara"]);
+        assert_eq!(
+            over_32.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(),
+            vec!["bob", "cara"]
+        );
     }
 
     #[test]
@@ -9340,7 +10393,10 @@ mod iotadb_tests {
         let db = seed_users();
         let mut by_city = now(db.group_sum::<User, String>(|u| u.city.clone(), |u| u.age));
         by_city.sort();
-        assert_eq!(by_city, vec![("hobart".to_string(), 41), ("sydney".to_string(), 65)]);
+        assert_eq!(
+            by_city,
+            vec![("hobart".to_string(), 41), ("sydney".to_string(), 65)]
+        );
     }
 
     #[test]
@@ -9357,8 +10413,17 @@ mod iotadb_tests {
     #[test]
     fn create_overwrites_on_the_same_key() {
         let mut db = seed_users();
-        now(db.create(User { id: 1, name: "alice2".into(), age: 31, city: "sydney".into() }));
-        assert_eq!(now(db.count::<User>()), 3, "same key ⇒ overwrite, not a new row");
+        now(db.create(User {
+            id: 1,
+            name: "alice2".into(),
+            age: 31,
+            city: "sydney".into(),
+        }));
+        assert_eq!(
+            now(db.count::<User>()),
+            3,
+            "same key ⇒ overwrite, not a new row"
+        );
         assert_eq!(now(db.get::<User>(&1)).unwrap().name, "alice2");
     }
 
@@ -9366,7 +10431,8 @@ mod iotadb_tests {
     fn dump_and_load_round_trip_the_rows() {
         // The (de)serialization round-trip that the `.seed` seal preserves — no iota binary needed.
         let db = seed_users();
-        let tmp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-dumpload");
+        let tmp =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-dumpload");
         let _ = std::fs::remove_dir_all(&tmp);
         db.dump::<User>(&tmp).unwrap();
         let mut db2 = Db::new();
@@ -9382,7 +10448,8 @@ mod iotadb_tests {
     #[test]
     fn seal_and_open_seed_round_trip_bit_exact() {
         let db = seed_users();
-        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-sealround");
+        let base =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-sealround");
         let dir = base.join("dir");
         let restored = base.join("restored");
         let seed = base.join("db.seed");
@@ -9394,7 +10461,10 @@ mod iotadb_tests {
 
         let original = std::fs::read(dir.join("users.seed")).unwrap();
         let round_tripped = std::fs::read(restored.join("users.seed")).unwrap();
-        assert_eq!(original, round_tripped, "unclone(clone(dir)) must be bit-exact");
+        assert_eq!(
+            original, round_tripped,
+            "unclone(clone(dir)) must be bit-exact"
+        );
 
         let mut db2 = Db::new();
         db2.load::<User>(&restored).unwrap();
@@ -9409,7 +10479,8 @@ mod iotadb_tests {
 
     #[test]
     fn open_seed_rejects_non_raw_tags() {
-        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-badtag");
+        let base =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-badtag");
         let _ = std::fs::create_dir_all(&base);
         let seed = base.join("compressed.seed");
         std::fs::write(&seed, [1u8, 0, 0]).unwrap(); // tag=1 (--compress), never written by seal()
@@ -9425,13 +10496,22 @@ mod iotadb_tests {
         // persistence, one level down at the byte-archive format).
         let files = vec![
             ("users.seed".to_string(), b"some encoded rows".to_vec()),
-            ("nested/posts.seed".to_string(), b"more encoded rows".to_vec()),
+            (
+                "nested/posts.seed".to_string(),
+                b"more encoded rows".to_vec(),
+            ),
             ("empty.seed".to_string(), Vec::new()),
         ];
         let archive = seal_bytes(&files);
-        assert_eq!(archive[0], 0, "tag byte must be 0 (raw), matching what seal() writes to disk");
+        assert_eq!(
+            archive[0], 0,
+            "tag byte must be 0 (raw), matching what seal() writes to disk"
+        );
         let restored = open_seed_bytes(&archive).unwrap();
-        assert_eq!(restored, files, "open_seed_bytes(seal_bytes(files)) must reconstruct files exactly");
+        assert_eq!(
+            restored, files,
+            "open_seed_bytes(seal_bytes(files)) must reconstruct files exactly"
+        );
     }
 
     #[test]
@@ -9439,7 +10519,8 @@ mod iotadb_tests {
         // seal()'s on-disk output must be identical to calling seal_bytes() directly on the same
         // (relpath, contents) pairs — the refactor split format from I/O, it must not have
         // changed the format itself.
-        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-sealbytesmatch");
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target-scratch-sealbytesmatch");
         let dir = base.join("dir");
         let seed = base.join("db.seed");
         let _ = std::fs::remove_dir_all(&base);
@@ -9449,7 +10530,10 @@ mod iotadb_tests {
 
         seal(&dir, &seed).unwrap();
         let on_disk = std::fs::read(&seed).unwrap();
-        let direct = seal_bytes(&[("a.seed".to_string(), b"hello".to_vec()), ("b.seed".to_string(), b"world!!".to_vec())]);
+        let direct = seal_bytes(&[
+            ("a.seed".to_string(), b"hello".to_vec()),
+            ("b.seed".to_string(), b"world!!".to_vec()),
+        ]);
         assert_eq!(on_disk, direct);
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -9491,8 +10575,14 @@ mod iotadb_tests {
         let mut g = RelGraph::new();
         g.relate("acl", "doc:1", "view", "group:eng#member");
         g.relate("acl", "group:eng", "member", "user:alice");
-        assert!(g.check("acl", "doc:1", "view", "user:alice"), "alice reaches doc:1#view through group:eng#member");
-        assert!(!g.check("acl", "doc:1", "view", "user:bob"), "bob is not in group:eng");
+        assert!(
+            g.check("acl", "doc:1", "view", "user:alice"),
+            "alice reaches doc:1#view through group:eng#member"
+        );
+        assert!(
+            !g.check("acl", "doc:1", "view", "user:bob"),
+            "bob is not in group:eng"
+        );
     }
 
     #[test]
@@ -9511,11 +10601,26 @@ mod iotadb_tests {
         g.relate("graph", "a", "edge", "b");
         g.relate("graph", "b", "edge", "c");
         g.relate("graph", "c", "edge", "d");
-        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 0), Vec::<String>::new());
-        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 1), vec!["b".to_string()]);
-        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 2), vec!["c".to_string()]);
-        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 3), vec!["d".to_string()]);
-        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 4), Vec::<String>::new());
+        assert_eq!(
+            g.reachable_at_depth("graph", "a", "edge", 0),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            g.reachable_at_depth("graph", "a", "edge", 1),
+            vec!["b".to_string()]
+        );
+        assert_eq!(
+            g.reachable_at_depth("graph", "a", "edge", 2),
+            vec!["c".to_string()]
+        );
+        assert_eq!(
+            g.reachable_at_depth("graph", "a", "edge", 3),
+            vec!["d".to_string()]
+        );
+        assert_eq!(
+            g.reachable_at_depth("graph", "a", "edge", 4),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -9542,10 +10647,16 @@ mod iotadb_tests {
         g.relate("other-ns", "doc:9", "edit", "user:carol");
         let text = g.to_text();
         let restored = RelGraph::from_text(&text);
-        assert_eq!(restored, g, "from_text(to_text(g)) must reconstruct g exactly");
+        assert_eq!(
+            restored, g,
+            "from_text(to_text(g)) must reconstruct g exactly"
+        );
         assert!(restored.check("acl", "doc:1", "view", "user:bob"));
         assert!(restored.check("other-ns", "doc:9", "edit", "user:carol"));
-        assert!(!restored.check("acl", "doc:9", "edit", "user:carol"), "namespace must survive the round trip");
+        assert!(
+            !restored.check("acl", "doc:9", "edit", "user:carol"),
+            "namespace must survive the round trip"
+        );
     }
 
     /// The wire format pinned to literal bytes. [`RelGraph`]'s in-memory key became the unjoined
@@ -9560,7 +10671,10 @@ mod iotadb_tests {
         g.relate("acl", "doc:1", "view", "user:alice");
         g.relate("acl", "doc:1", "view", "user:bob");
         g.relate("other-ns", "doc:9", "edit", "user:carol");
-        assert_eq!(g.to_text(), "acl\u{1}doc:1#view\tuser:alice user:bob\nother-ns\u{1}doc:9#edit\tuser:carol");
+        assert_eq!(
+            g.to_text(),
+            "acl\u{1}doc:1#view\tuser:alice user:bob\nother-ns\u{1}doc:9#edit\tuser:carol"
+        );
     }
 
     /// Cross-validated against the REAL `iota` binary as a test oracle, not mocked: the same
@@ -9573,51 +10687,96 @@ mod iotadb_tests {
     #[test]
     #[ignore]
     fn rel_graph_matches_the_real_iota_binary_oracle() {
-        let Ok(sang_bin) = std::env::var("IOTA_BIN") else { return };
-        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-relmatch");
+        let Ok(sang_bin) = std::env::var("IOTA_BIN") else {
+            return;
+        };
+        let base =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-relmatch");
         let db_dir = base.join("db");
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&db_dir).unwrap();
 
         let oracle_check = |ns: &str, object: &str, relation: &str, subject: &str| -> bool {
             let out = std::process::Command::new(&sang_bin)
-                .args(["db", "rel", "check", &db_dir.to_string_lossy(), ns, object, relation, subject])
+                .args([
+                    "db",
+                    "rel",
+                    "check",
+                    &db_dir.to_string_lossy(),
+                    ns,
+                    object,
+                    relation,
+                    subject,
+                ])
                 .output()
                 .unwrap();
             String::from_utf8_lossy(&out.stdout).trim() == "true"
         };
         let oracle_write = |ns: &str, object: &str, relation: &str, subject: &str| {
             std::process::Command::new(&sang_bin)
-                .args(["db", "rel", "write", &db_dir.to_string_lossy(), ns, object, relation, subject])
+                .args([
+                    "db",
+                    "rel",
+                    "write",
+                    &db_dir.to_string_lossy(),
+                    ns,
+                    object,
+                    relation,
+                    subject,
+                ])
                 .status()
                 .unwrap();
         };
         let oracle_delete = |ns: &str, object: &str, relation: &str, subject: &str| {
             std::process::Command::new(&sang_bin)
-                .args(["db", "rel", "delete", &db_dir.to_string_lossy(), ns, object, relation, subject])
+                .args([
+                    "db",
+                    "rel",
+                    "delete",
+                    &db_dir.to_string_lossy(),
+                    ns,
+                    object,
+                    relation,
+                    subject,
+                ])
                 .status()
                 .unwrap();
         };
 
         let mut g = RelGraph::new();
-        let cases: &[(&str, &str, &str, &str)] =
-            &[("acl", "doc:1", "view", "user:alice"), ("acl", "doc:1", "view", "user:bob"), ("acl", "doc:2", "edit", "user:alice")];
+        let cases: &[(&str, &str, &str, &str)] = &[
+            ("acl", "doc:1", "view", "user:alice"),
+            ("acl", "doc:1", "view", "user:bob"),
+            ("acl", "doc:2", "edit", "user:alice"),
+        ];
 
         for (ns, object, relation, subject) in cases {
-            assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "pre-grant must agree (both false)");
+            assert_eq!(
+                g.check(ns, object, relation, subject),
+                oracle_check(ns, object, relation, subject),
+                "pre-grant must agree (both false)"
+            );
         }
         for (ns, object, relation, subject) in cases {
             g.relate(ns, object, relation, subject);
             oracle_write(ns, object, relation, subject);
         }
         for (ns, object, relation, subject) in cases {
-            assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "post-grant must agree (both true)");
+            assert_eq!(
+                g.check(ns, object, relation, subject),
+                oracle_check(ns, object, relation, subject),
+                "post-grant must agree (both true)"
+            );
         }
         // revoke just one, both sides — the rest must stay granted on both sides
         g.unrelate("acl", "doc:1", "view", "user:alice");
         oracle_delete("acl", "doc:1", "view", "user:alice");
         for (ns, object, relation, subject) in cases {
-            assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "post-revoke must agree");
+            assert_eq!(
+                g.check(ns, object, relation, subject),
+                oracle_check(ns, object, relation, subject),
+                "post-revoke must agree"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&base);
@@ -9627,12 +10786,18 @@ mod iotadb_tests {
 
     #[test]
     fn sql_lex_splits_on_whitespace_and_punctuation() {
-        assert_eq!(sql_lex("SELECT city, SUM(amount)"), vec!["SELECT", "city", ",", "SUM", "(", "amount", ")"]);
+        assert_eq!(
+            sql_lex("SELECT city, SUM(amount)"),
+            vec!["SELECT", "city", ",", "SUM", "(", "amount", ")"]
+        );
     }
 
     #[test]
     fn sql_lex_reads_quoted_string_literals_as_one_token() {
-        assert_eq!(sql_lex("WHERE city = 'New York'"), vec!["WHERE", "city", "=", "New York"]);
+        assert_eq!(
+            sql_lex("WHERE city = 'New York'"),
+            vec!["WHERE", "city", "=", "New York"]
+        );
     }
 
     #[test]
@@ -9658,14 +10823,23 @@ mod iotadb_tests {
 
     #[test]
     fn sql_plan_parses_sum_with_where_and_group_and_limit() {
-        let (table, q) =
-            sql_plan_of_tokens(&tok("SELECT city , SUM ( amount ) FROM sales WHERE city = London GROUP BY city LIMIT 10")).unwrap();
+        let (table, q) = sql_plan_of_tokens(&tok(
+            "SELECT city , SUM ( amount ) FROM sales WHERE city = London GROUP BY city LIMIT 10",
+        ))
+        .unwrap();
         assert_eq!(table, "sales");
         assert_eq!(q.agg, "sum");
         assert_eq!(q.val_col, Some("amount".to_string()));
         assert_eq!(q.group, Some("city".to_string()));
         assert_eq!(q.top, Some(10));
-        assert_eq!(q.wh, vec![SqlWhere { col: "city".to_string(), op: SqlOp::Eq, lit: "London".to_string() }]);
+        assert_eq!(
+            q.wh,
+            vec![SqlWhere {
+                col: "city".to_string(),
+                op: SqlOp::Eq,
+                lit: "London".to_string()
+            }]
+        );
     }
 
     #[test]
@@ -9678,14 +10852,22 @@ mod iotadb_tests {
         // `Iotadb`'s own usage string cites this exact shape
         // (`iotadb sql <db> "SELECT col, SUM(v) FROM t WHERE c = 'x' GROUP BY col ORDER BY 2 DESC LIMIT n"`)
         // — parsed here the same way, structurally.
-        let toks = sql_lex("SELECT col, SUM(v) FROM t WHERE c = 'x' GROUP BY col ORDER BY 2 DESC LIMIT 5");
+        let toks =
+            sql_lex("SELECT col, SUM(v) FROM t WHERE c = 'x' GROUP BY col ORDER BY 2 DESC LIMIT 5");
         let (table, q) = sql_plan_of_tokens(&toks).unwrap();
         assert_eq!(table, "t");
         assert_eq!(q.agg, "sum");
         assert_eq!(q.val_col, Some("v".to_string()));
         assert_eq!(q.group, Some("col".to_string()));
         assert_eq!(q.top, Some(5));
-        assert_eq!(q.wh, vec![SqlWhere { col: "c".to_string(), op: SqlOp::Eq, lit: "x".to_string() }]);
+        assert_eq!(
+            q.wh,
+            vec![SqlWhere {
+                col: "c".to_string(),
+                op: SqlOp::Eq,
+                lit: "x".to_string()
+            }]
+        );
     }
 
     // ── SQL execution — the column-accessor extension, wired up ────────────────────────────────
@@ -9701,27 +10883,47 @@ mod iotadb_tests {
     #[test]
     fn sql_sum_grouped_by_string_column() {
         let db = seed_users();
-        let (cols, rows) = now(db.sql::<User>("SELECT city, SUM(age) FROM users GROUP BY city")).unwrap();
+        let (cols, rows) =
+            now(db.sql::<User>("SELECT city, SUM(age) FROM users GROUP BY city")).unwrap();
         assert_eq!(cols, vec!["city".to_string(), "sum".to_string()]);
         // no LIMIT -> sorted by group value ascending (hobart < sydney)
-        assert_eq!(rows, vec![vec!["hobart".to_string(), "41".to_string()], vec!["sydney".to_string(), "65".to_string()]]);
+        assert_eq!(
+            rows,
+            vec![
+                vec!["hobart".to_string(), "41".to_string()],
+                vec!["sydney".to_string(), "65".to_string()]
+            ]
+        );
     }
 
     #[test]
     fn sql_where_filters_before_the_group_fold() {
         let db = seed_users();
-        let (_, rows) = now(db.sql::<User>("SELECT city, COUNT(*) FROM users WHERE age > 32 GROUP BY city")).unwrap();
+        let (_, rows) =
+            now(db.sql::<User>("SELECT city, COUNT(*) FROM users WHERE age > 32 GROUP BY city"))
+                .unwrap();
         // only bob(41) and cara(35) pass age>32; alice(30, sydney) is filtered out
         let mut sorted = rows;
         sorted.sort();
-        assert_eq!(sorted, vec![vec!["hobart".to_string(), "1".to_string()], vec!["sydney".to_string(), "1".to_string()]]);
+        assert_eq!(
+            sorted,
+            vec![
+                vec!["hobart".to_string(), "1".to_string()],
+                vec!["sydney".to_string(), "1".to_string()]
+            ]
+        );
     }
 
     #[test]
     fn sql_limit_sorts_by_aggregate_value_descending() {
         let db = seed_users();
-        let (_, rows) = now(db.sql::<User>("SELECT city, SUM(age) FROM users GROUP BY city LIMIT 1")).unwrap();
-        assert_eq!(rows, vec![vec!["sydney".to_string(), "65".to_string()]], "sydney(65) outranks hobart(41) under LIMIT");
+        let (_, rows) =
+            now(db.sql::<User>("SELECT city, SUM(age) FROM users GROUP BY city LIMIT 1")).unwrap();
+        assert_eq!(
+            rows,
+            vec![vec!["sydney".to_string(), "65".to_string()]],
+            "sydney(65) outranks hobart(41) under LIMIT"
+        );
     }
 
     /// **`[ORDER-FREE]` — the tied-`LIMIT` gate.** Two groups with the SAME `SUM(age)`: which one
@@ -9742,7 +10944,12 @@ mod iotadb_tests {
             let mut id = 0u64;
             let mut add = |db: &mut Db, id: &mut u64, age: i64, city: &str| {
                 *id += 1;
-                now(db.create(User { id: *id, name: format!("n{id}"), age, city: city.to_string() }));
+                now(db.create(User {
+                    id: *id,
+                    name: format!("n{id}"),
+                    age,
+                    city: city.to_string(),
+                }));
             };
             // filler groups first, so the table has already GROWN before the tied groups land.
             for i in 0..pad {
@@ -9755,12 +10962,17 @@ mod iotadb_tests {
             add(&mut db, &mut id, 20, "g000");
             add(&mut db, &mut id, 20, "g000");
             add(&mut db, &mut id, 40, "g008");
-            let (_, got) = now(db.sql::<User>("SELECT city, SUM(age) FROM users GROUP BY city LIMIT 2")).unwrap();
+            let (_, got) =
+                now(db.sql::<User>("SELECT city, SUM(age) FROM users GROUP BY city LIMIT 2"))
+                    .unwrap();
             seen.push((pad, got));
         }
         let first = &seen[0].1;
         for (pad, g) in &seen {
-            assert_eq!(g, first, "LIMIT result moved when the table capacity moved (pad={pad}): {g:?} vs {first:?}");
+            assert_eq!(
+                g, first,
+                "LIMIT result moved when the table capacity moved (pad={pad}): {g:?} vs {first:?}"
+            );
         }
         // and it is the tie-break the data carries: equal sums (40) go to the smaller city name.
         assert_eq!(
@@ -9808,23 +11020,45 @@ mod iotadb_tests {
     #[test]
     #[ignore]
     fn sql_execution_matches_the_real_iota_binary_oracle() {
-        let Ok(sang_bin) = std::env::var("IOTA_BIN") else { return };
-        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-sqlmatch");
+        let Ok(sang_bin) = std::env::var("IOTA_BIN") else {
+            return;
+        };
+        let base =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target-scratch-sqlmatch");
         let db_dir = base.join("db");
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&db_dir).unwrap();
-        std::fs::write(base.join("sales.csv"), "city,amount\nLondon,10\nParis,20\nLondon,30\n").unwrap();
+        std::fs::write(
+            base.join("sales.csv"),
+            "city,amount\nLondon,10\nParis,20\nLondon,30\n",
+        )
+        .unwrap();
         std::process::Command::new(&sang_bin)
-            .args(["db", "create", &db_dir.to_string_lossy(), "sales", &base.join("sales.csv").to_string_lossy()])
+            .args([
+                "db",
+                "create",
+                &db_dir.to_string_lossy(),
+                "sales",
+                &base.join("sales.csv").to_string_lossy(),
+            ])
             .status()
             .unwrap();
         let oracle_out = std::process::Command::new(&sang_bin)
-            .args(["db", "sql", "--tsv", &db_dir.to_string_lossy(), "SELECT city, SUM(amount) FROM sales GROUP BY city"])
+            .args([
+                "db",
+                "sql",
+                "--tsv",
+                &db_dir.to_string_lossy(),
+                "SELECT city, SUM(amount) FROM sales GROUP BY city",
+            ])
             .output()
             .unwrap();
         let oracle_text = String::from_utf8_lossy(&oracle_out.stdout);
-        let mut oracle_rows: Vec<Vec<String>> =
-            oracle_text.lines().skip(1).map(|l| l.split('\t').map(str::to_string).collect()).collect();
+        let mut oracle_rows: Vec<Vec<String>> = oracle_text
+            .lines()
+            .skip(1)
+            .map(|l| l.split('\t').map(str::to_string).collect())
+            .collect();
         oracle_rows.sort();
 
         #[derive(Clone, Debug, PartialEq, wirefold::Collapse)]
@@ -9855,14 +11089,33 @@ mod iotadb_tests {
 
         let mut db = Db::new();
         now(async {
-            db.create(Sale { id: 1, city: "London".into(), amount: 10 }).await;
-            db.create(Sale { id: 2, city: "Paris".into(), amount: 20 }).await;
-            db.create(Sale { id: 3, city: "London".into(), amount: 30 }).await;
+            db.create(Sale {
+                id: 1,
+                city: "London".into(),
+                amount: 10,
+            })
+            .await;
+            db.create(Sale {
+                id: 2,
+                city: "Paris".into(),
+                amount: 20,
+            })
+            .await;
+            db.create(Sale {
+                id: 3,
+                city: "London".into(),
+                amount: 30,
+            })
+            .await;
         });
-        let (_, mut native_rows) = now(db.sql::<Sale>("SELECT city, SUM(amount) FROM sales GROUP BY city")).unwrap();
+        let (_, mut native_rows) =
+            now(db.sql::<Sale>("SELECT city, SUM(amount) FROM sales GROUP BY city")).unwrap();
         native_rows.sort();
 
-        assert_eq!(native_rows, oracle_rows, "native execution must agree with the real iota binary");
+        assert_eq!(
+            native_rows, oracle_rows,
+            "native execution must agree with the real iota binary"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -9900,10 +11153,30 @@ mod iotadb_tests {
         fn seed_docs() -> Db {
             let mut db = Db::new();
             now(async {
-                db.create(Doc { id: 1, text: "the quick brown fox".into(), embedding: vec![0.0, 0.0] }).await;
-                db.create(Doc { id: 2, text: "the lazy dog sleeps".into(), embedding: vec![1.0, 1.0] }).await;
-                db.create(Doc { id: 3, text: "quick foxes are quick".into(), embedding: vec![0.1, 0.1] }).await;
-                db.create(Doc { id: 4, text: "cats and dogs".into(), embedding: vec![10.0, 10.0] }).await;
+                db.create(Doc {
+                    id: 1,
+                    text: "the quick brown fox".into(),
+                    embedding: vec![0.0, 0.0],
+                })
+                .await;
+                db.create(Doc {
+                    id: 2,
+                    text: "the lazy dog sleeps".into(),
+                    embedding: vec![1.0, 1.0],
+                })
+                .await;
+                db.create(Doc {
+                    id: 3,
+                    text: "quick foxes are quick".into(),
+                    embedding: vec![0.1, 0.1],
+                })
+                .await;
+                db.create(Doc {
+                    id: 4,
+                    text: "cats and dogs".into(),
+                    embedding: vec![10.0, 10.0],
+                })
+                .await;
             });
             db
         }
@@ -9911,15 +11184,25 @@ mod iotadb_tests {
         #[test]
         fn search_finds_rows_by_exact_token() {
             let mut db = seed_docs();
-            let mut ids: Vec<u64> = now(db.search::<Doc>(text_of, "quick")).into_iter().map(|d| d.id).collect();
+            let mut ids: Vec<u64> = now(db.search::<Doc>(text_of, "quick"))
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
             ids.sort_unstable();
-            assert_eq!(ids, vec![1, 3], "docs 1 and 3 contain the word \"quick\"; doc 2/4 don't");
+            assert_eq!(
+                ids,
+                vec![1, 3],
+                "docs 1 and 3 contain the word \"quick\"; doc 2/4 don't"
+            );
         }
 
         #[test]
         fn search_is_case_insensitive_and_whole_word() {
             let mut db = seed_docs();
-            let ids: Vec<u64> = now(db.search::<Doc>(text_of, "QUICK")).into_iter().map(|d| d.id).collect();
+            let ids: Vec<u64> = now(db.search::<Doc>(text_of, "QUICK"))
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
             assert_eq!(ids, vec![1, 3], "case-folded");
             assert!(
                 now(db.search::<Doc>(text_of, "qui")).is_empty(),
@@ -9930,13 +11213,27 @@ mod iotadb_tests {
         #[test]
         fn search_prefix_finds_rows_by_token_prefix() {
             let mut db = seed_docs();
-            let mut ids: Vec<u64> = now(db.search_prefix::<Doc>(text_of, "qui")).into_iter().map(|d| d.id).collect();
+            let mut ids: Vec<u64> = now(db.search_prefix::<Doc>(text_of, "qui"))
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
             ids.sort_unstable();
-            assert_eq!(ids, vec![1, 3], "\"qui\" prefixes \"quick\"/\"quick\"/\"quick\" in docs 1 and 3");
+            assert_eq!(
+                ids,
+                vec![1, 3],
+                "\"qui\" prefixes \"quick\"/\"quick\"/\"quick\" in docs 1 and 3"
+            );
 
-            let mut dog_ids: Vec<u64> = now(db.search_prefix::<Doc>(text_of, "dog")).into_iter().map(|d| d.id).collect();
+            let mut dog_ids: Vec<u64> = now(db.search_prefix::<Doc>(text_of, "dog"))
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
             dog_ids.sort_unstable();
-            assert_eq!(dog_ids, vec![2, 4], "\"dog\" prefixes \"dog\"(2) and \"dogs\"(4)");
+            assert_eq!(
+                dog_ids,
+                vec![2, 4],
+                "\"dog\" prefixes \"dog\"(2) and \"dogs\"(4)"
+            );
         }
 
         #[test]
@@ -9946,14 +11243,24 @@ mod iotadb_tests {
             // 0.1]), a genuine tie, not a bug in `nearest`. [0.08, 0.08] is unambiguously closer
             // to doc 3 (dist² 0.0008) than doc 1 (dist² 0.0128).
             let got = now(db.nearest::<Doc>(vec_of, &[0.08, 0.08])).unwrap();
-            assert_eq!(got.id, 3, "doc 3's [0.1, 0.1] is closest to the query [0.08, 0.08]");
+            assert_eq!(
+                got.id, 3,
+                "doc 3's [0.1, 0.1] is closest to the query [0.08, 0.08]"
+            );
         }
 
         #[test]
         fn k_nearest_returns_k_closest_sorted_by_distance() {
             let mut db = seed_docs();
-            let ids: Vec<u64> = now(db.k_nearest::<Doc>(vec_of, &[0.0, 0.0], 2)).into_iter().map(|d| d.id).collect();
-            assert_eq!(ids, vec![1, 3], "id 1 (dist 0) then id 3 (dist ~0.02), before 2 and 4");
+            let ids: Vec<u64> = now(db.k_nearest::<Doc>(vec_of, &[0.0, 0.0], 2))
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
+            assert_eq!(
+                ids,
+                vec![1, 3],
+                "id 1 (dist 0) then id 3 (dist ~0.02), before 2 and 4"
+            );
         }
 
         /// The stated caching strategy under real exercise: `search`/`nearest` build (and cache)
@@ -9966,17 +11273,41 @@ mod iotadb_tests {
             assert_eq!(now(db.search::<Doc>(text_of, "quick")).len(), 2);
             assert_eq!(now(db.nearest::<Doc>(vec_of, &[0.0, 0.0])).unwrap().id, 1);
 
-            now(db.create(Doc { id: 5, text: "quicksilver quick".into(), embedding: vec![0.0, 0.01] }));
-            let mut ids: Vec<u64> = now(db.search::<Doc>(text_of, "quick")).into_iter().map(|d| d.id).collect();
+            now(db.create(Doc {
+                id: 5,
+                text: "quicksilver quick".into(),
+                embedding: vec![0.0, 0.01],
+            }));
+            let mut ids: Vec<u64> = now(db.search::<Doc>(text_of, "quick"))
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
             ids.sort_unstable();
-            assert_eq!(ids, vec![1, 3, 5], "the new row must be found — the posting cache must have been rebuilt");
-            assert_eq!(now(db.nearest::<Doc>(vec_of, &[0.0, 0.0])).unwrap().id, 1, "still id 1 exactly at the query");
+            assert_eq!(
+                ids,
+                vec![1, 3, 5],
+                "the new row must be found — the posting cache must have been rebuilt"
+            );
+            assert_eq!(
+                now(db.nearest::<Doc>(vec_of, &[0.0, 0.0])).unwrap().id,
+                1,
+                "still id 1 exactly at the query"
+            );
             let nearest_to_5 = now(db.nearest::<Doc>(vec_of, &[0.0, 0.009])).unwrap().id;
-            assert_eq!(nearest_to_5, 5, "the new point must be reachable through the rebuilt vector index too");
+            assert_eq!(
+                nearest_to_5, 5,
+                "the new point must be reachable through the rebuilt vector index too"
+            );
 
             now(db.delete::<Doc>(&1));
-            let ids_after_delete: Vec<u64> = now(db.search::<Doc>(text_of, "quick")).into_iter().map(|d| d.id).collect();
-            assert!(!ids_after_delete.contains(&1), "deleted row must not resurface from a stale posting cache");
+            let ids_after_delete: Vec<u64> = now(db.search::<Doc>(text_of, "quick"))
+                .into_iter()
+                .map(|d| d.id)
+                .collect();
+            assert!(
+                !ids_after_delete.contains(&1),
+                "deleted row must not resurface from a stale posting cache"
+            );
             assert_ne!(
                 now(db.nearest::<Doc>(vec_of, &[0.0, 0.0])).unwrap().id,
                 1,
@@ -10000,7 +11331,9 @@ mod iotadb_tests {
                 (self.next() % 100_000) as f32 / 1000.0
             }
             fn next_word(&mut self) -> &'static str {
-                const WORDS: &[&str] = &["red", "green", "blue", "cat", "dog", "fish", "sun", "moon", "star", "tree"];
+                const WORDS: &[&str] = &[
+                    "red", "green", "blue", "cat", "dog", "fish", "sun", "moon", "star", "tree",
+                ];
                 WORDS[(self.next() as usize) % WORDS.len()]
             }
         }
@@ -10023,19 +11356,34 @@ mod iotadb_tests {
                 now(async {
                     for i in 0..n_docs {
                         let n_words = 1 + (rng.next() % 5) as usize;
-                        let text = (0..n_words).map(|_| rng.next_word()).collect::<Vec<_>>().join(" ");
-                        db.create(Doc { id: i as u64, text: text.clone(), embedding: vec![0.0] }).await;
+                        let text = (0..n_words)
+                            .map(|_| rng.next_word())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        db.create(Doc {
+                            id: i as u64,
+                            text: text.clone(),
+                            embedding: vec![0.0],
+                        })
+                        .await;
                         docs.push((i as u64, text));
                     }
                 });
                 for query in ["red", "moon", "nonexistent", "TREE"] {
                     let want = sorted(
                         docs.iter()
-                            .filter(|(_, t)| t.split_whitespace().any(|w| w.eq_ignore_ascii_case(query)))
+                            .filter(|(_, t)| {
+                                t.split_whitespace().any(|w| w.eq_ignore_ascii_case(query))
+                            })
                             .map(|(id, _)| *id)
                             .collect(),
                     );
-                    let got = sorted(now(db.search::<Doc>(text_of, query)).into_iter().map(|d| d.id).collect());
+                    let got = sorted(
+                        now(db.search::<Doc>(text_of, query))
+                            .into_iter()
+                            .map(|d| d.id)
+                            .collect(),
+                    );
                     assert_eq!(got, want, "trial {trial}, query {query:?}: docs={docs:?}");
                 }
             }
@@ -10053,108 +11401,125 @@ mod iotadb_tests {
                 now(async {
                     for i in 0..n_docs {
                         let embedding = vec![rng.next_f32(), rng.next_f32(), rng.next_f32()];
-                        db.create(Doc { id: i as u64, text: String::new(), embedding: embedding.clone() }).await;
+                        db.create(Doc {
+                            id: i as u64,
+                            text: String::new(),
+                            embedding: embedding.clone(),
+                        })
+                        .await;
                         pts.push((i as u64, embedding));
                     }
                 });
                 let query = [rng.next_f32(), rng.next_f32(), rng.next_f32()];
-                let dist2 = |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum() };
+                let dist2 = |a: &[f32], b: &[f32]| -> f32 {
+                    a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
+                };
 
-                let want_id = pts.iter().min_by(|a, b| dist2(&query, &a.1).total_cmp(&dist2(&query, &b.1))).map(|(id, _)| *id);
+                let want_id = pts
+                    .iter()
+                    .min_by(|a, b| dist2(&query, &a.1).total_cmp(&dist2(&query, &b.1)))
+                    .map(|(id, _)| *id);
                 let got_id = now(db.nearest::<Doc>(vec_of, &query)).map(|d| d.id);
                 // compare by distance (ties are possible with a small integer-ish random range)
-                let want_d = want_id.map(|id| dist2(&query, &pts.iter().find(|(i, _)| *i == id).unwrap().1));
-                let got_d = got_id.map(|id| dist2(&query, &pts.iter().find(|(i, _)| *i == id).unwrap().1));
+                let want_d =
+                    want_id.map(|id| dist2(&query, &pts.iter().find(|(i, _)| *i == id).unwrap().1));
+                let got_d =
+                    got_id.map(|id| dist2(&query, &pts.iter().find(|(i, _)| *i == id).unwrap().1));
                 assert_eq!(got_d, want_d, "trial {trial}: nearest found a farther point than brute force, pts={pts:?}, query={query:?}");
 
                 let k = 1 + (rng.next() % 5) as usize;
-                let mut want_sorted: Vec<(f32, u64)> = pts.iter().map(|(id, p)| (dist2(&query, p), *id)).collect();
+                let mut want_sorted: Vec<(f32, u64)> =
+                    pts.iter().map(|(id, p)| (dist2(&query, p), *id)).collect();
                 want_sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let want_ds: Vec<f32> = want_sorted.into_iter().take(k).map(|(d, _)| d).collect();
-                let got_ds: Vec<f32> =
-                    now(db.k_nearest::<Doc>(vec_of, &query, k)).into_iter().map(|d| dist2(&query, &d.embedding)).collect();
-                assert_eq!(got_ds, want_ds, "trial {trial}: k_nearest distances != brute force's k best distances");
+                let got_ds: Vec<f32> = now(db.k_nearest::<Doc>(vec_of, &query, k))
+                    .into_iter()
+                    .map(|d| dist2(&query, &d.embedding))
+                    .collect();
+                assert_eq!(
+                    got_ds, want_ds,
+                    "trial {trial}: k_nearest distances != brute force's k best distances"
+                );
             }
         }
     }
 }
 
 pub mod model_onto {
-//! model_onto — schema registry for iotadb models.
-//!
-//! One registration call per model type at init. dbx::TABLES is replaced
-//! by `tables()`. Column metadata comes from the registry, not a const.
-//! read_rows() match arms still exist but use `columns()` from the
-//! registry instead of hardcoded strings.
+    //! model_onto — schema registry for iotadb models.
+    //!
+    //! One registration call per model type at init. dbx::TABLES is replaced
+    //! by `tables()`. Column metadata comes from the registry, not a const.
+    //! read_rows() match arms still exist but use `columns()` from the
+    //! registry instead of hardcoded strings.
 
-#[derive(Clone, Debug)]
-pub struct ColumnSchema {
-    pub name: &'static str,
-    pub data_type: &'static str,
-    pub is_primary_key: bool,
-    pub is_nullable: bool,
-}
+    #[derive(Clone, Debug)]
+    pub struct ColumnSchema {
+        pub name: &'static str,
+        pub data_type: &'static str,
+        pub is_primary_key: bool,
+        pub is_nullable: bool,
+    }
 
-#[derive(Clone, Debug)]
-pub struct TableSchema {
-    pub name: &'static str,
-    pub columns: &'static [ColumnSchema],
-    /// The ontology parent this table's ObjectType extends (e.g. `"event"` for
-    /// `grc_findings`). `None` for models with no declared parent — the reflected
-    /// ObjectType then carries `extends: None` (a root type).
-    pub parent: Option<&'static str>,
-    /// The ontology space this table's ObjectType lives in (e.g. `"grc"`).
-    /// `None` → the reflected ObjectType gets an empty `space_id`.
-    pub space: Option<&'static str>,
-}
+    #[derive(Clone, Debug)]
+    pub struct TableSchema {
+        pub name: &'static str,
+        pub columns: &'static [ColumnSchema],
+        /// The ontology parent this table's ObjectType extends (e.g. `"event"` for
+        /// `grc_findings`). `None` for models with no declared parent — the reflected
+        /// ObjectType then carries `extends: None` (a root type).
+        pub parent: Option<&'static str>,
+        /// The ontology space this table's ObjectType lives in (e.g. `"grc"`).
+        /// `None` → the reflected ObjectType gets an empty `space_id`.
+        pub space: Option<&'static str>,
+    }
 
-impl TableSchema {
-    /// Build a schema with no parent/space annotation — the pre-reflect shape,
-    /// kept for callers that only need the dbx table surface.
-    pub fn plain(name: &'static str, columns: &'static [ColumnSchema]) -> TableSchema {
-        TableSchema {
-            name,
-            columns,
-            parent: None,
-            space: None,
+    impl TableSchema {
+        /// Build a schema with no parent/space annotation — the pre-reflect shape,
+        /// kept for callers that only need the dbx table surface.
+        pub fn plain(name: &'static str, columns: &'static [ColumnSchema]) -> TableSchema {
+            TableSchema {
+                name,
+                columns,
+                parent: None,
+                space: None,
+            }
         }
     }
-}
 
-pub trait AsRow {
-    fn as_row(&self) -> Vec<String>;
-}
-
-static REGISTRY: std::sync::Mutex<Vec<TableSchema>> = std::sync::Mutex::new(Vec::new());
-
-/// Register a table schema. Idempotent by name: re-registering an existing table
-/// (e.g. `register_all()` called from both `http::serve()` and the ontologist
-/// overlay) is a no-op, so the registry stays the set of distinct models.
-pub fn register(schema: TableSchema) {
-    let mut reg = REGISTRY.lock().unwrap();
-    if reg.iter().any(|s| s.name == schema.name) {
-        return;
+    pub trait AsRow {
+        fn as_row(&self) -> Vec<String>;
     }
-    reg.push(schema);
-}
 
-pub fn tables() -> Vec<TableSchema> {
-    REGISTRY.lock().unwrap().clone()
-}
+    static REGISTRY: std::sync::Mutex<Vec<TableSchema>> = std::sync::Mutex::new(Vec::new());
 
-pub fn table(name: &str) -> Option<TableSchema> {
-    REGISTRY
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|s| s.name == name)
-        .cloned()
-}
+    /// Register a table schema. Idempotent by name: re-registering an existing table
+    /// (e.g. `register_all()` called from both `http::serve()` and the ontologist
+    /// overlay) is a no-op, so the registry stays the set of distinct models.
+    pub fn register(schema: TableSchema) {
+        let mut reg = REGISTRY.lock().unwrap();
+        if reg.iter().any(|s| s.name == schema.name) {
+            return;
+        }
+        reg.push(schema);
+    }
 
-pub fn columns(name: &str) -> Option<Vec<String>> {
-    table(name).map(|s| s.columns.iter().map(|c| c.name.to_string()).collect())
-}
+    pub fn tables() -> Vec<TableSchema> {
+        REGISTRY.lock().unwrap().clone()
+    }
 
+    pub fn table(name: &str) -> Option<TableSchema> {
+        REGISTRY
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.name == name)
+            .cloned()
+    }
+
+    pub fn columns(name: &str) -> Option<Vec<String>> {
+        table(name).map(|s| s.columns.iter().map(|c| c.name.to_string()).collect())
+    }
 }
 
 /// catalogue — the registry of ONTOLOGIES, one level up from [`model_onto`]'s registry of tables.
@@ -10383,7 +11748,12 @@ pub mod catalogue {
         let mut u = Union::default();
         for c in REGISTRY.lock().map(|r| r.clone()).unwrap_or_default() {
             let o = (c.build)();
-            let prefix = if o.ontology_id.is_empty() { c.id } else { &o.ontology_id }.to_string();
+            let prefix = if o.ontology_id.is_empty() {
+                c.id
+            } else {
+                &o.ontology_id
+            }
+            .to_string();
             let (mut obj, mut lnk) = (0usize, 0usize);
             for ot in o.object_types {
                 let same_id = merged
@@ -10406,7 +11776,11 @@ pub mod catalogue {
                 obj += 1;
             }
             for lt in o.link_types {
-                if !merged.link_types.iter().any(|x| x.link_type_id == lt.link_type_id) {
+                if !merged
+                    .link_types
+                    .iter()
+                    .any(|x| x.link_type_id == lt.link_type_id)
+                {
                     merged.link_types.push(lt);
                     lnk += 1;
                 }
@@ -10417,7 +11791,11 @@ pub mod catalogue {
                 }
             }
             for vt in o.value_types {
-                if !merged.value_types.iter().any(|x| x.value_type_id == vt.value_type_id) {
+                if !merged
+                    .value_types
+                    .iter()
+                    .any(|x| x.value_type_id == vt.value_type_id)
+                {
                     merged.value_types.push(vt);
                 }
             }
@@ -10466,7 +11844,10 @@ pub mod catalogue {
         fn embedded_json_catalogues_are_non_empty() {
             for id in ["universal", "medical", "manufacturing", "grid", "market"] {
                 let o = get(id).unwrap_or_else(|| panic!("{id} not registered"));
-                assert!(!o.object_types.is_empty(), "{id} lifted to zero object types");
+                assert!(
+                    !o.object_types.is_empty(),
+                    "{id} lifted to zero object types"
+                );
             }
         }
 

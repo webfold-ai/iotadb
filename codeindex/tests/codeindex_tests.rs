@@ -248,3 +248,41 @@ fn definition_identifiers_are_read_from_the_line_shape() {
     // tokenizer drops, so indexing it would be a term no query can ever match.
     assert_eq!(defs, vec!["PostingIndex", "build_index", "LexSegment"]);
 }
+
+#[test]
+fn a_repository_commits_as_a_tree_that_checkouts_by_path() {
+    let root = repo("tree");
+    let mut lake = iotadb::Lorelake::new(1, 1024, 4096);
+    let version =
+        iotadb_codeindex::commit_repo(&mut lake, &root, &WalkConfig::default(), "refs/heads/main")
+            .expect("commit");
+
+    // The listing is the tree, and the paths are the ones the walk indexed.
+    let entries = lake.ls(&version, "src").expect("tree commit");
+    assert_eq!(
+        entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+        vec!["src/index.rs", "src/lex_bm25.rs"]
+    );
+
+    // A path checks out byte-for-byte out of the lake, and the build output is not there.
+    let body = lake.checkout_path(&version, "src/index.rs").expect("path");
+    assert_eq!(body, fs::read(root.join("src/index.rs")).expect("read"));
+    assert!(lake.checkout_path(&version, "target/junk.rs").is_none());
+
+    // A second commit over the same worktree adds no chunks: every blob is already an address.
+    let before = lake.chunk_count();
+    let again =
+        iotadb_codeindex::commit_repo(&mut lake, &root, &WalkConfig::default(), "refs/heads/main")
+            .expect("commit again");
+    assert_eq!(
+        lake.chunk_count(),
+        before,
+        "content-addressed: nothing rewritten"
+    );
+    assert_ne!(again, version, "a new parent is a new version");
+
+    // And the history of a path starts at the newest version and walks back.
+    let history = lake.history_of_path(&again, "src/index.rs");
+    assert_eq!(history.len(), 2);
+    assert!(history.iter().all(|(_, blob)| blob.is_some()));
+}
