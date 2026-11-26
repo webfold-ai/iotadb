@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use apeiron::cell::{Cell, Sigma};
 use iotadb::lex_bm25::{Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
 use iotadb::mrl::{MrlIndex, MrlProfile};
-use iotadb::vector::{rrf, Metric};
+use iotadb::vector::{rrf, rrf_weighted, Metric};
 use iotadb::{PostingIndex, Store};
 
 const LINES_PER_CHUNK: usize = 40;
@@ -185,13 +185,9 @@ fn main() {
     let vector =
         MrlIndex::new(rows, MrlProfile::default_with_dim(prefix), Metric::Cosine).expect("mrl index");
 
-    let (mut r_lex, mut r_kw, mut r_vec, mut r_fused) = (0.0, 0.0, 0.0, 0.0);
-    let (mut m_lex, mut m_kw, mut m_vec, mut m_fused) = (0.0, 0.0, 0.0, 0.0);
-    let (mut h_lex, mut h_kw, mut h_vec, mut h_fused) = (0.0, 0.0, 0.0, 0.0);
-    let mut n = 0usize;
-
+    // Per-query evidence: the three arms' lists and the exact truth.
+    let mut records: Vec<(Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>)> = Vec::new();
     for q in &queries {
-        // Truth: every chunk that literally contains the identifier.
         let truth: Vec<u64> = corpus
             .iter()
             .enumerate()
@@ -201,8 +197,6 @@ fn main() {
         if truth.is_empty() {
             continue;
         }
-        n += 1;
-
         let terms: Vec<String> = q
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .filter(|t| !t.is_empty())
@@ -227,44 +221,67 @@ fn main() {
         kw_ids.truncate(K);
         let qv = embed(q, dim);
         let vec_ids: Vec<u64> = vector.search(&qv, K).0.iter().map(|h| h.id).collect();
+        records.push((truth, lex_ids, kw_ids, vec_ids));
+    }
 
-        let fused: Vec<u64> = rrf(&[&lex_ids, &kw_ids, &vec_ids], 60.0)
+    // Train/test by query: weights are derived on the first half and evaluated on the second, so
+    // the weighted arm is not scored on the queries that chose its weights.
+    let split = records.len() / 2;
+    let (train, test) = records.split_at(split);
+    let mean_mrr = |arm: usize| -> f64 {
+        let n = train.len().max(1) as f64;
+        train
+            .iter()
+            .map(|r| {
+                let list = match arm {
+                    0 => &r.1,
+                    1 => &r.2,
+                    _ => &r.3,
+                };
+                mrr(list, &r.0)
+            })
+            .sum::<f64>()
+            / n
+    };
+    let (w_lex, w_kw, w_vec) = (mean_mrr(0), mean_mrr(1), mean_mrr(2));
+
+    let mut row = |name: &str, f: &dyn Fn(&(Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>)) -> Vec<u64>| {
+        let (mut h, mut r, mut m) = (0.0, 0.0, 0.0);
+        for rec in test {
+            let ranked = f(rec);
+            h += hit(&ranked, &rec.0);
+            r += recall(&ranked, &rec.0);
+            m += mrr(&ranked, &rec.0);
+        }
+        let n = test.len().max(1) as f64;
+        println!(
+            "{{\"arm\":\"{name}\",\"hit_at_10\":{:.4},\"recall_at_10\":{:.4},\"mrr\":{:.4}}},",
+            h / n,
+            r / n,
+            m / n
+        );
+    };
+    println!(
+        "{{\"corpus\":\"real_files\",\"chunks\":{},\"test_queries\":{},\"k\":{K},\"prefix\":{prefix},",
+        corpus.len(),
+        test.len()
+    );
+    println!(
+        "\"weights_from_train\":{{\"lexical\":{w_lex:.4},\"keyword\":{w_kw:.4},\"vector\":{w_vec:.4}}},\"arms\":["
+    );
+    row("lexical_bm25_lxs3", &|r| r.1.clone());
+    row("keyword_posting_prefix", &|r| r.2.clone());
+    row("vector_mrl_sigma_cell", &|r| r.3.clone());
+    row("fused_rrf_equal", &|r| {
+        rrf(&[&r.1, &r.2, &r.3], 60.0).into_iter().take(K).map(|(id, _)| id).collect()
+    });
+    row("fused_rrf_weighted", &|r| {
+        rrf_weighted(&[(w_lex as f32, &r.1), (w_kw as f32, &r.2), (w_vec as f32, &r.3)], 60.0)
             .into_iter()
             .take(K)
             .map(|(id, _)| id)
-            .collect();
-
-        r_lex += recall(&lex_ids, &truth);
-        r_kw += recall(&kw_ids, &truth);
-        r_vec += recall(&vec_ids, &truth);
-        r_fused += recall(&fused, &truth);
-        m_lex += mrr(&lex_ids, &truth);
-        m_kw += mrr(&kw_ids, &truth);
-        m_vec += mrr(&vec_ids, &truth);
-        m_fused += mrr(&fused, &truth);
-        h_lex += hit(&lex_ids, &truth);
-        h_kw += hit(&kw_ids, &truth);
-        h_vec += hit(&vec_ids, &truth);
-        h_fused += hit(&fused, &truth);
-    }
-
-    let f = |x: f64| x / n.max(1) as f64;
-    println!(
-        "{{\"corpus\":\"real_files\",\"chunks\":{},\"queries\":{n},\"k\":{K},\"prefix\":{prefix},\"arms\":[",
-        corpus.len()
-    );
-    for (name, r, m, h) in [
-        ("lexical_bm25_lxs3", r_lex, m_lex, h_lex),
-        ("keyword_posting_prefix", r_kw, m_kw, h_kw),
-        ("vector_mrl_sigma_cell", r_vec, m_vec, h_vec),
-        ("fused_rrf", r_fused, m_fused, h_fused),
-    ] {
-        println!(
-            "{{\"arm\":\"{name}\",\"hit_at_10\":{:.4},\"recall_at_10\":{:.4},\"mrr\":{:.4}}},",
-            f(h),
-            f(r),
-            f(m)
-        );
-    }
+            .collect()
+    });
     println!("]}}");
+    let _ = &mut row;
 }
