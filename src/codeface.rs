@@ -705,6 +705,37 @@ pub fn checkout_to(
     })
 }
 
+/// Materialise `ref_name` into `root/<repo>/<branch>` — where a folder indexer watching `root`
+/// will see it.
+///
+/// The layout is the ref's own name, so two branches of one repo are two directories and a
+/// re-commit of one does not disturb the other. Names are already constrained by the routes (a repo
+/// is one path segment, a branch is one segment) and are checked again here, because a directory
+/// name is a filesystem write.
+pub fn materialise_ref(
+    lake: &Lorelake,
+    ref_name: &str,
+    root: &Path,
+    overwrite: bool,
+) -> Result<Materialised, CodeError> {
+    let (repo, branch) = ref_name.split_once('/').unwrap_or((ref_name, "default"));
+    for part in [repo, branch] {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains(['/', '\\', '\t', '\n', '\r'])
+            || part.chars().any(char::is_control)
+        {
+            return Err(CodeError::BadPath(format!("{repo}/{branch}")));
+        }
+    }
+    let dir = root.join(repo).join(branch);
+    let version = lake
+        .resolve_ref(ref_name)
+        .ok_or_else(|| CodeError::NoSuchRef(ref_name.to_string()))?;
+    checkout_to(lake, &version, &dir, overwrite)
+}
+
 /// Every entry at `version` under `prefix`, sorted. `""` lists the whole tree.
 pub fn list_tree(lake: &Lorelake, version: &str, prefix: &str) -> Result<Vec<TreeEntry>, CodeError> {
     Ok(tree_at(lake, version)?.list(prefix))
