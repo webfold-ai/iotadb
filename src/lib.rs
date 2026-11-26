@@ -141,6 +141,14 @@ pub mod experiment;
 // schema (run, attempt, shard, artifact, metric) with review records — same store, same
 // faces, no second store (rust-implementation-spec MIG-1/MIG-4).
 pub mod review;
+// The code face: git's tree layer (blob/tree/commit-with-paths) on Lorelake's existing object
+// store, so `checkout <ref> -- <path>`, `blame <path>` and a file tree have something to read.
+// Lorelake carries the graph; this adds the paths and re-implements no history.
+pub mod codeface;
+// The git projection of the code face: git-format objects (SHA-1, loose zlib) derived from a
+// version on demand, so a real `git clone` works over the dumb HTTP protocol without a packfile
+// writer and without a second object store.
+pub mod codeface_git;
 pub mod bom;
 pub mod codebook;
 pub mod gossip;

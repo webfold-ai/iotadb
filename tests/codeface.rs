@@ -1,0 +1,404 @@
+//! Public-API test for `iotadb::codeface`: can a code host's read/write path be written against
+//! this crate today?
+//!
+//! Everything below goes through `iotadb::codeface::…` and `iotadb::Lorelake` only, exactly as a
+//! downstream service (an HTTP layer, a dataset ingester, an agent's repo tool) would — no
+//! `pub(crate)` reach-in. The four properties a code host needs from the store are:
+//!
+//! 1. **Content identity.** The same bytes at any path, in any commit, are one object. A rename
+//!    must cost one tree, not one file's worth of storage.
+//! 2. **Path reads.** `checkout <ref> -- <path>` and a file tree listing, from history.
+//! 3. **Attribution.** Which commit last changed a path, and who wrote it.
+//! 4. **Reconciliation.** Two branches merged at path granularity, with conflicts refused rather
+//!    than resolved by discarding one side's work.
+
+use iotadb::codeface::{self, Change, CodeError, MODE_EXEC};
+use iotadb::{Lorelake, Note};
+
+/// A store whose chunker is coarse enough that a tree manifest is a single object and a file is a
+/// single object. The chunk sizes are not the point of these tests — object *identity* is — and a
+/// fine chunker would turn "one new object" into "one new object plus however many chunks the
+/// manifest happens to resplit into", which says nothing about dedup.
+fn new_lake() -> Lorelake {
+    Lorelake::new(4096, 65_536, 262_144)
+}
+
+fn note(message: &str, author: &str, at: i64) -> Note {
+    Note::new(message).by(author).at(at)
+}
+
+#[test]
+fn commit_round_trips_paths_and_lists_the_tree() {
+    let mut lake = new_lake();
+    let commit = codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[
+            ("README.md", b"# codeface\n"),
+            ("src/main.rs", b"fn main() {}\n"),
+            ("src/lib.rs", b"pub fn lib() {}\n"),
+            ("docs/guide/intro.md", b"intro\n"),
+        ],
+        note("initial", "clay", 1_700_000_000),
+    )
+    .expect("commit")
+    .expect("something changed");
+
+    assert_eq!(commit.parent, None);
+    assert_eq!(commit.changed.len(), 4);
+    assert!(commit.renames.is_empty());
+
+    let (head, tree) = codeface::head(&lake, "main").unwrap();
+    assert_eq!(head, commit.version);
+    assert_eq!(tree.len(), 4);
+    assert_eq!(tree.dirs(), vec!["docs/", "docs/guide/", "src/"]);
+
+    for (path, bytes) in [
+        ("README.md", &b"# codeface\n"[..]),
+        ("src/main.rs", &b"fn main() {}\n"[..]),
+        ("docs/guide/intro.md", &b"intro\n"[..]),
+    ] {
+        assert_eq!(
+            codeface::checkout_path(&lake, &head, path).unwrap(),
+            bytes,
+            "round-trip of {path}"
+        );
+    }
+    assert_eq!(codeface::list_tree(&lake, &head, "src/").unwrap().len(), 2);
+    assert!(matches!(
+        codeface::checkout_path(&lake, &head, "src/nope.rs"),
+        Err(CodeError::NoSuchPath(_))
+    ));
+    // The history is the store's own: one commit, newest first.
+    assert_eq!(lake.log("main").len(), 1);
+}
+
+#[test]
+fn unchanged_content_is_never_stored_twice_and_an_empty_commit_is_declined() {
+    let mut lake = new_lake();
+    let first: Vec<(String, Vec<u8>)> = (0..10)
+        .map(|i| (format!("f{i}.txt"), format!("contents of file {i}\n").into_bytes()))
+        .collect();
+    let files: Vec<(&str, &[u8])> = first.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    codeface::commit_paths(&mut lake, "main", &files, note("first", "a", 1))
+        .unwrap()
+        .unwrap();
+    let after_first = lake.chunk_count();
+    // 10 blobs + 1 tree manifest.
+    assert_eq!(after_first, 11, "one chunk per file plus one tree");
+
+    // Touch one file: exactly one new blob and one new tree, no re-storage of the other nine.
+    let answer = b"changed\n";
+    let commit = codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("f3.txt", &answer[..])],
+        note("second", "b", 2),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(commit.changed, vec!["f3.txt".to_string()]);
+    assert_eq!(
+        lake.chunk_count(),
+        after_first + 2,
+        "an unchanged file must not be stored again"
+    );
+
+    // Committing the identical tree again is not a commit.
+    let (head, _) = codeface::head(&lake, "main").unwrap();
+    assert_eq!(
+        codeface::commit_paths(
+            &mut lake,
+            "main",
+            &[("f3.txt", &answer[..])],
+            note("no-op", "b", 3)
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(codeface::head(&lake, "main").unwrap().0, head);
+    assert_eq!(lake.log("main").len(), 2);
+}
+
+#[test]
+fn a_rename_costs_one_tree_and_is_reported() {
+    let mut lake = new_lake();
+    let body = b"shared content that survives the move\n";
+    codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("old/name.txt", &body[..]), ("keep.txt", b"keep\n")],
+        note("one", "a", 1),
+    )
+    .unwrap()
+    .unwrap();
+    let before = lake.chunk_count();
+
+    let commit = codeface::commit_changes(
+        &mut lake,
+        "main",
+        &[
+            Change::delete("old/name.txt"),
+            Change::put("new/name.txt", &body[..]),
+        ],
+        note("rename", "a", 2),
+    )
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(
+        commit.renames,
+        vec![("old/name.txt".to_string(), "new/name.txt".to_string())]
+    );
+    // Only the tree changed: the moved bytes are the same object.
+    assert_eq!(lake.chunk_count(), before + 1, "a rename must not copy the blob");
+    let head = iotadb::codeface::head(&lake, "main").unwrap().0;
+    assert_eq!(codeface::checkout_path(&lake, &head, "new/name.txt").unwrap(), body);
+    assert!(matches!(
+        codeface::checkout_path(&lake, &head, "old/name.txt"),
+        Err(CodeError::NoSuchPath(_))
+    ));
+}
+
+#[test]
+fn a_subtree_can_be_replaced_and_the_delta_is_exact() {
+    let mut lake = new_lake();
+    codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[
+            ("src/old/a.rs", b"a\n"),
+            ("src/old/b.rs", b"b\n"),
+            ("src/keep.rs", b"keep\n"),
+            ("top.md", b"top\n"),
+        ],
+        note("one", "a", 1),
+    )
+    .unwrap()
+    .unwrap();
+    let (v1, _) = codeface::head(&lake, "main").unwrap();
+    let commit = codeface::commit_changes(
+        &mut lake,
+        "main",
+        &[
+            Change::delete("src/old/a.rs"),
+            Change::delete("src/old/b.rs"),
+            Change::put_mode("src/new/c.rs", b"c\n", MODE_EXEC),
+            Change::put("top.md", b"top v2\n"),
+        ],
+        note("replace", "a", 2),
+    )
+    .unwrap()
+    .unwrap();
+    let v2 = commit.version.clone();
+
+    let delta = codeface::diff_trees(
+        &codeface::tree_at(&lake, &v1).unwrap(),
+        &codeface::tree_at(&lake, &v2).unwrap(),
+    );
+    assert_eq!(delta.added, vec!["src/new/c.rs".to_string()]);
+    assert_eq!(
+        delta.removed,
+        vec!["src/old/a.rs".to_string(), "src/old/b.rs".to_string()]
+    );
+    assert_eq!(delta.modified, vec!["top.md".to_string()]);
+    assert!(delta.renamed.is_empty());
+    assert_eq!(
+        codeface::tree_at(&lake, &v2).unwrap().get("src/new/c.rs").unwrap().mode,
+        MODE_EXEC
+    );
+}
+
+#[test]
+fn blame_names_the_commit_and_author_that_last_changed_a_path() {
+    let mut lake = new_lake();
+    codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("a.txt", b"one\n"), ("b.txt", b"b1\n")],
+        note("write both", "clay", 10),
+    )
+    .unwrap()
+    .unwrap();
+    codeface::commit_paths(&mut lake, "main", &[("a.txt", b"two\n")], note("touch a", "lucas", 20))
+        .unwrap()
+        .unwrap();
+    codeface::commit_paths(&mut lake, "main", &[("b.txt", b"b2\n")], note("touch b", "kia", 30))
+        .unwrap()
+        .unwrap();
+
+    let a = codeface::blame_path(&lake, "main", "a.txt").unwrap();
+    assert_eq!(
+        a.len(),
+        2,
+        "a.txt changed twice; the third commit (b.txt) must not be attributed to it"
+    );
+    assert_eq!(a[0].author, "lucas");
+    assert_eq!(a[0].message, "touch a");
+    assert_eq!(a[0].timestamp, 20);
+    assert_eq!(a[1].author, "clay");
+
+    // A path created mid-history: one change, and no invented entry for the versions before it.
+    let mut lake2 = new_lake();
+    codeface::commit_paths(&mut lake2, "main", &[("a.txt", b"a\n")], note("one", "x", 1))
+        .unwrap()
+        .unwrap();
+    codeface::commit_paths(&mut lake2, "main", &[("late.txt", b"late\n")], note("two", "y", 2))
+        .unwrap()
+        .unwrap();
+    let late = codeface::blame_path(&lake2, "main", "late.txt").unwrap();
+    assert_eq!(late.len(), 1, "late.txt was created once, never edited");
+    assert_eq!(late[0].author, "y");
+    assert!(late[0].blob.is_some());
+
+    // A deletion is a change: the entry that removed it carries `blob: None`.
+    codeface::commit_changes(
+        &mut lake2,
+        "main",
+        &[Change::delete("late.txt")],
+        note("remove", "z", 3),
+    )
+    .unwrap()
+    .unwrap();
+    let gone = codeface::blame_path(&lake2, "main", "late.txt").unwrap();
+    assert_eq!(gone.len(), 2);
+    assert_eq!(gone[0].author, "z");
+    assert_eq!(gone[0].blob, None, "the deleting commit has no blob for the path");
+    assert!(gone[1].blob.is_some());
+    assert!(matches!(
+        codeface::blame_path(&lake2, "nope", "late.txt"),
+        Err(CodeError::NoSuchRef(_))
+    ));
+}
+
+#[test]
+fn two_branches_merge_at_path_granularity_and_a_conflict_writes_nothing() {
+    let mut lake = new_lake();
+    codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("shared.txt", b"base\n"), ("only_main.txt", b"m\n"), ("only_feat.txt", b"f\n")],
+        note("base", "a", 1),
+    )
+    .unwrap()
+    .unwrap();
+    let base = codeface::head(&lake, "main").unwrap().0;
+    assert!(lake.fork_ref("feature", &base));
+
+    let feat = codeface::commit_paths(
+        &mut lake,
+        "feature",
+        &[("feat_added.txt", b"from the branch\n")],
+        note("feature work", "b", 2),
+    )
+    .unwrap()
+    .unwrap()
+    .version;
+    let main = codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("main_added.txt", b"from main\n")],
+        note("main work", "c", 3),
+    )
+    .unwrap()
+    .unwrap()
+    .version;
+
+    let outcome = codeface::merge_branches(&mut lake, "main", &main, &feat, note("merge", "a", 4))
+        .unwrap();
+    assert!(outcome.conflicts.is_empty());
+    let merged = outcome.version.expect("a clean merge is a version");
+    // Both sides' additions are present, and the merge descends from both.
+    let tree = codeface::tree_at(&lake, &merged).unwrap();
+    assert!(tree.get("feat_added.txt").is_some());
+    assert!(tree.get("main_added.txt").is_some());
+    assert!(lake.is_ancestor(&main, &merged) && lake.is_ancestor(&feat, &merged));
+    assert_eq!(codeface::head(&lake, "main").unwrap().0, merged);
+
+    // A second lake: both sides edit the same path differently. Nothing is written.
+    let mut lake = new_lake();
+    codeface::commit_paths(&mut lake, "main", &[("f.txt", b"base\n")], note("base", "a", 1))
+        .unwrap()
+        .unwrap();
+    let base = codeface::head(&lake, "main").unwrap().0;
+    assert!(lake.fork_ref("feature", &base));
+    let feat = codeface::commit_paths(&mut lake, "feature", &[("f.txt", b"theirs\n")], note("b", "b", 2))
+        .unwrap()
+        .unwrap()
+        .version;
+    let main = codeface::commit_paths(&mut lake, "main", &[("f.txt", b"ours\n")], note("c", "c", 3))
+        .unwrap()
+        .unwrap()
+        .version;
+    let outcome = codeface::merge_branches(&mut lake, "main", &main, &feat, note("merge", "a", 4))
+        .unwrap();
+    assert_eq!(outcome.conflicts, vec!["f.txt".to_string()]);
+    assert_eq!(outcome.version, None);
+    assert_eq!(
+        codeface::head(&lake, "main").unwrap().0,
+        main,
+        "a conflicted merge must not move the ref"
+    );
+    assert_eq!(
+        codeface::checkout_path(&lake, &main, "f.txt").unwrap(),
+        b"ours\n"
+    );
+}
+
+#[test]
+fn a_thousand_file_tree_round_trips_and_the_numbers_are_reported() {
+    let mut lake = new_lake();
+    let files: Vec<(String, Vec<u8>)> = (0..1_000)
+        .map(|i| {
+            (
+                format!("src/mod{}/file{i}.rs", i % 20),
+                format!("// file {i}\nfn f{i}() -> u32 {{ {i} }}\n").into_bytes(),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+
+    let started = std::time::Instant::now();
+    let commit = codeface::commit_paths(&mut lake, "main", &refs, note("bulk", "a", 1))
+        .unwrap()
+        .unwrap();
+    let commit_ms = started.elapsed().as_secs_f64() * 1_000.0;
+
+    // One manifest read, then 1,000 blob reads: the shape a tree view actually uses. The
+    // per-path convenience form is measured on a sample, because it re-decodes the manifest every
+    // call and is quadratic by construction (`checkout_path`'s own doc says so).
+    let tree = codeface::tree_at(&lake, &commit.version).unwrap();
+    let started = std::time::Instant::now();
+    let mut bytes = 0usize;
+    for (p, b) in &files {
+        let got = codeface::checkout_from(&lake, &tree, p).unwrap();
+        assert_eq!(&got, b);
+        bytes += got.len();
+    }
+    let bulk_ms = started.elapsed().as_secs_f64() * 1_000.0;
+
+    let started = std::time::Instant::now();
+    for (p, _) in files.iter().take(50) {
+        codeface::checkout_path(&lake, &commit.version, p).unwrap();
+    }
+    let per_path_ms = started.elapsed().as_secs_f64() * 1_000.0 / 50.0;
+
+    // 1,000 file objects plus the manifest. The manifest is large enough that a coarse chunker
+    // may split it; that is the chunker's business, so the bound allows for it and the real number
+    // is printed as evidence rather than asserted to a constant that encodes one chunking policy.
+    let manifest_chunks = lake.chunk_count() - 1_000;
+    assert!(
+        (1..=20).contains(&manifest_chunks),
+        "expected one manifest of at most 20 chunks, got {manifest_chunks}"
+    );
+    eprintln!(
+        "codeface: 1000 files, commit {commit_ms:.1} ms, checkout_from x1000 {bulk_ms:.1} ms \
+         ({:.3} ms/file), checkout_path {per_path_ms:.2} ms/file, {} bytes read, {} chunks \
+         ({} for the manifest), history {}",
+        bulk_ms / 1_000.0,
+        bytes,
+        lake.chunk_count(),
+        manifest_chunks,
+        lake.log("main").len()
+    );
+}
