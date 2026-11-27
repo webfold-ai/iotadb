@@ -1,0 +1,25 @@
+{
+  "contract": "namespaces.update_properties",
+  "method": "POST",
+  "path": "/v1/wh/namespaces/main/properties",
+  "request": {
+    "removals": [
+      "owner"
+    ],
+    "updates": {
+      "team": "lake"
+    }
+  },
+  "response": {
+    "body": {
+      "removed": [
+        "owner"
+      ],
+      "updated": [
+        "team"
+      ]
+    },
+    "status": 200
+  },
+  "route": "namespaces.update_properties"
+}

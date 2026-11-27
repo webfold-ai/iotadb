@@ -54,6 +54,10 @@ use crate::posting_durable::{PostingDoc, PostingStore, MAX_DOCS_PER_WRITE, MAX_F
 #[path = "events_http.rs"]
 mod events_http;
 pub use events_http::SharedEvents;
+// The code face's routes (codeface_http.rs): code.storage's vocabulary over the same `lake`.
+// Mounted below at `/code`, so a repo is a ref namespace and not a second store.
+#[path = "codeface_http.rs"]
+pub mod codeface_http;
 use crate::event_log::EventStore;
 use crate::Lorelake;
 use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
@@ -755,6 +759,7 @@ pub fn router(state: AppState) -> Router {
     let poll_state = (state.stream.clone(), state.stream_groups.clone());
     let status_state = (state.stream.clone(), state.stream_groups.clone());
     Router::new()
+        .nest("/code", codeface_http::router(state.lake.clone()))
         .get("/", bind!(fold, list_tables))
         .get("/:table", bind!(fold, read_table))
         .post("/:table/ingest", bind!(fold, ingest_table))

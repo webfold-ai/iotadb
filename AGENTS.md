@@ -47,6 +47,15 @@ starts the server named by an environment variable and `cargo test -- --ignored`
 pre-rename variable names (`SANGDB_DATA_DIR`, `SANGDB_EPHEMERAL`) starts a server that refuses to run: check the names
 your harness sets against this list before blaming the server.
 
+## Claims and the paper compiler
+
+A claim is a record whose metadata carries `claim.*` keys; the chains are rebuilt from the journal by `iotadb::memory::claim_book::ClaimBook`, the one implementation the memory server and `iotadb-paper` share. Do not rebuild chains anywhere else.
+
+- A chain step is **evidence** (the log grows by one entry) or a **publication** (same log, a published-claim or withdrawal key). Nothing else is honoured, and a status is never read from a stored key.
+- Writers: `claim_add`, `claim_evidence`, `claim_publish` (confidence, recheck triggers, both wordings, checked by `claims_published` at write time; the status does not move) and `claim_withdraw` (a reason is required). `claim_evidence` carries the approval and any withdrawal forward.
+- `iotadb-paper --draft d.json --store <dir> --out out/` compiles from the journal; `--claims` still takes JSON. A draft cites a claim by its claim id (the id of its first record). Opening a store repairs a torn tail the way the server does.
+- `claim_publish` records an approval; it does not promote. The compiler still renders the wording only at status `tested` or better. The approval is the caller's own act, so a human decision about wording is a process rule (WF-RD-001), not something this tool enforces.
+
 ## Building, and the `Cargo.lock` finding
 
 - Build on the box, never on the workstation: `~/.claude/bin/box-run <dir> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin cargo build --release -p iotadb-server`.

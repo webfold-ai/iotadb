@@ -1,0 +1,16 @@
+{
+  "contract": "namespaces.load",
+  "method": "GET",
+  "path": "/v1/wh/namespaces/ghost",
+  "response": {
+    "body": {
+      "error": {
+        "code": 404,
+        "message": "namespace wh/ghost not found",
+        "type": "NoSuchNamespaceException"
+      }
+    },
+    "status": 404
+  },
+  "route": "namespaces.load.not-found"
+}

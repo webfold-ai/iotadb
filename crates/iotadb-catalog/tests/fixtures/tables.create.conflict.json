@@ -1,0 +1,37 @@
+{
+  "contract": "tables.create",
+  "method": "POST",
+  "path": "/v1/wh/namespaces/main/tables",
+  "request": {
+    "name": "t1_renamed",
+    "schema": {
+      "fields": [
+        {
+          "id": 1,
+          "name": "id",
+          "required": true,
+          "type": "long"
+        },
+        {
+          "id": 2,
+          "name": "data",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "schema-id": 0,
+      "type": "struct"
+    }
+  },
+  "response": {
+    "body": {
+      "error": {
+        "code": 409,
+        "message": "table main.t1_renamed already exists",
+        "type": "AlreadyExistsException"
+      }
+    },
+    "status": 409
+  },
+  "route": "tables.create.conflict"
+}

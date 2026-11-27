@@ -46,7 +46,8 @@ use iotadb::memory::doctree::{render_tree, DocTree, WalkParams};
 use iotadb::memory::journal::{
     Journal, JournalEvent, JsonlJournal, KvlogJournal, RecordDecision, KVLOG_COLL,
 };
-use wirefold::Table;
+use iotadb::memory::claim_book::{ClaimBook, ClaimState};
+use iotadb::memory::claims_published::{keys as pkeys, published_from_metadata};
 use iotadb::memory::claims::{
     is_claim_key, keys as ckeys, parse_log, status_after, triple_from_metadata, Evidence,
     LinkIndex, Status, Triple,
@@ -107,34 +108,8 @@ struct Server {
     /// What the last replay applied through (so we don't double-apply events on every
     /// tool call). A `Vec` length is enough — events are append-only and we apply in order.
     applied_through: usize,
-    /// claim id (id of the first record) -> state. Rebuilt only by replay of journal events; no tool sets it.
-    claims: Table<usize, ClaimState>,
-    /// any record id of a claim's chain -> claim id
-    claim_of: Table<usize, usize>,
-    /// `subject \x01 relation \x01 object` -> claim id
-    claim_by_triple: Table<String, usize>,
-}
-
-#[derive(Clone)]
-struct ClaimState {
-    /// Id of the record currently standing for the claim.
-    current: usize,
-    triple: Triple,
-    source_id: Option<String>,
-    /// Evidence in order. The status is always `status_after(log)`; a stored `claim.status` is never read back.
-    log: Vec<Evidence>,
-    chain: Vec<usize>,
-    retracted: bool,
-}
-
-impl ClaimState {
-    fn status(&self) -> Status {
-        status_after(&self.log)
-    }
-}
-
-fn triple_key(t: &Triple) -> String {
-    format!("{}\x01{}\x01{}", t.subject, t.relation, t.object)
+    /// The claim chains. Rebuilt only by replay of journal events; no tool sets it.
+    book: ClaimBook,
 }
 
 impl Server {
@@ -152,9 +127,7 @@ impl Server {
             docs: HashMap::new(),
             warnings: Vec::new(),
             applied_through: 0,
-            claims: Table::new(),
-            claim_of: Table::new(),
-            claim_by_triple: Table::new(),
+            book: ClaimBook::new(),
         }
     }
 
@@ -220,7 +193,7 @@ impl Server {
                     .with_metadata_pairs(metadata.clone());
                 self.store.apply_recorded(record, &op);
                 if !matches!(decision, RecordDecision::Noop { .. }) {
-                    self.apply_claim_record(id, &metadata, &source);
+                    self.book.apply_record(id, &metadata, &source);
                 }
                 self.meta.insert(id, (scope, source, false));
                 if id >= self.next_id {
@@ -228,14 +201,7 @@ impl Server {
                 }
             }
             JournalEvent::Forget { id } => {
-                if let Some(root) = self.claim_of.get(&id).copied() {
-                    if let Some(mut c) = self.claims.get(&root).cloned() {
-                        if c.current == id {
-                            c.retracted = true;
-                            self.claims.put(root, c);
-                        }
-                    }
-                }
+                self.book.retract(id);
                 if let Some(m) = self.meta.get_mut(&id) {
                     m.2 = true;
                 }
@@ -525,45 +491,9 @@ impl Server {
 
     // ── claim ledger ────────────────────────────────────────────────────────────────
     //
-    // A claim is an ordinary record whose metadata carries the `claim.*` keys. The status of a claim is never
-    // read from a stored key: it is `status_after(evidence log)`, recomputed on every replay. The only writers of
-    // `claim.*` keys are the three claim tools below; the generic `memory_record` refuses them.
-
-    /// Update the claim tables from one replayed record. Called only from `apply_one`.
-    fn apply_claim_record(&mut self, id: usize, metadata: &[(String, String)], source: &Option<String>) {
-        let get = |k: &str| metadata.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
-        let Some(root) = get(ckeys::ROOT).and_then(|r| r.parse::<usize>().ok()) else { return };
-        let Some(triple) = triple_from_metadata(metadata) else { return };
-        let log = parse_log(get(ckeys::LOG).unwrap_or(""));
-        if root == id {
-            if self.claims.get(&root).is_some() {
-                return;
-            }
-            // A creation record carries no evidence: whatever it says, the status starts at `suggested`.
-            let state = ClaimState {
-                current: id,
-                triple: triple.clone(),
-                source_id: source.clone(),
-                log: Vec::new(),
-                chain: vec![id],
-                retracted: false,
-            };
-            self.claims.put(root, state);
-            self.claim_of.put(id, root);
-            self.claim_by_triple.put(triple_key(&triple), root);
-        } else if let Some(mut c) = self.claims.get(&root).cloned() {
-            let prev = get(ckeys::PREV).and_then(|p| p.parse::<usize>().ok());
-            // Each step must extend the log of the record it supersedes by exactly one entry.
-            if prev != Some(c.current) || log.len() != c.log.len() + 1 || log[..c.log.len()] != c.log[..] {
-                return;
-            }
-            c.current = id;
-            c.log = log;
-            c.chain.push(id);
-            self.claims.put(root, c);
-            self.claim_of.put(id, root);
-        }
-    }
+    // A claim is an ordinary record whose metadata carries the `claim.*` keys; the chains live in `ClaimBook`
+    // (`iotadb::memory::claim_book`). Status is never read from a stored key. The only writers of `claim.*` keys are
+    // the claim tools below; the generic `memory_record` refuses them.
 
     /// Write one event durably and then apply it through replay, so memory only ever holds what the journal holds.
     fn commit(&mut self, event: JournalEvent) -> Result<u64, String> {
@@ -652,8 +582,8 @@ impl Server {
         let ignored_status = args.get("status").is_some();
 
         self.refresh_and_apply()?;
-        if let Some(root) = self.claim_by_triple.get(&triple_key(&triple)).copied() {
-            if let Some(c) = self.claims.get(&root) {
+        if let Some((root, c)) = self.book.by_triple(&triple) {
+            {
                 if !c.retracted {
                     return Ok(json!({
                         "claim_id": root, "existing": true, "status": c.status().name(),
@@ -703,8 +633,8 @@ impl Server {
         };
         let note = args.get("note").and_then(Value::as_str);
         self.refresh_and_apply()?;
-        let root = self.claim_of.get(&rid).copied().ok_or_else(|| format!("unknown claim id {rid}"))?;
-        let c = self.claims.get(&root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let root = self.book.root_of(rid).ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self.book.get(root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
         if c.retracted {
             return Err(format!("claim {root} is retracted"));
         }
@@ -714,7 +644,8 @@ impl Server {
         let new = status_after(&log);
         debug_assert_eq!(new, iotadb::memory::claims::promote(old, ev));
         let id = self.next_id;
-        let metadata = Self::claim_metadata(root, Some(c.current), &c.triple, new, &log, Some(ev), note);
+        let mut metadata = Self::claim_metadata(root, Some(c.current), &c.triple, new, &log, Some(ev), note);
+        metadata.extend(c.publication_metadata());
         let seq = self.commit(JournalEvent::Record {
             id,
             decision: RecordDecision::Supersede { supersedes: c.current },
@@ -731,14 +662,102 @@ impl Server {
         }))
     }
 
+    /// Approve the wording of a claim for publication: confidence, an optional ICD 203 likelihood, the recheck triggers and
+    /// both approved wordings. The status does not move: this record repeats the evidence log of the one it supersedes.
+    /// Every rule of `claims_published` is checked here, so an invalid approval is refused at write time.
+    fn claim_publish(&mut self, args: &Value) -> Result<Value, String> {
+        Self::refuse_claim_keys(args)?;
+        let rid = args.get("claim_id").and_then(Value::as_u64).ok_or("`claim_id` is required")? as usize;
+        let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+        let wording = |k: &str| args.get("approved_wording").and_then(|w| w.get(k)).and_then(Value::as_str).map(str::to_string);
+        let triggers = match args.get("recheck_triggers") {
+            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>().join(";"),
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        };
+        if triggers.contains(';') && matches!(args.get("recheck_triggers"), Some(Value::Array(a)) if a.iter().filter_map(Value::as_str).any(|t| t.contains(';'))) {
+            return Err("a recheck trigger cannot contain `;`".into());
+        }
+        self.refresh_and_apply()?;
+        let root = self.book.root_of(rid).ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self.book.get(root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        if c.retracted {
+            return Err(format!("claim {root} is retracted"));
+        }
+        let mut metadata = Self::claim_metadata(root, Some(c.current), &c.triple, c.status(), &c.log, None, None);
+        for (key, val) in [
+            (pkeys::CONFIDENCE, text("confidence")),
+            (pkeys::LIKELIHOOD, text("likelihood")),
+            (pkeys::RECHECK_TRIGGERS, Some(triggers)),
+            (pkeys::WORDING_TECHNICAL, wording("technical")),
+            (pkeys::WORDING_PUBLIC, wording("public")),
+            (pkeys::CONDITIONS, text("conditions")),
+        ] {
+            if let Some(v) = val.filter(|v| !v.trim().is_empty()) {
+                metadata.push((key.to_string(), v));
+            }
+        }
+        match published_from_metadata(&metadata) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("nothing to publish: give confidence, recheck_triggers and approved_wording".into()),
+            Err(e) => return Err(format!("not publishable: {e:?}")),
+        }
+        let id = self.next_id;
+        let seq = self.commit(JournalEvent::Record {
+            id,
+            decision: RecordDecision::Supersede { supersedes: c.current },
+            text: format!("{} {} {}", c.triple.subject, c.triple.relation, c.triple.object),
+            scope: "claims".into(),
+            source: c.source_id.clone(),
+            session: today(),
+            metadata,
+        })?;
+        Ok(json!({
+            "claim_id": root, "record_id": id, "supersedes": c.current, "status": c.status().name(),
+            "published": true, "durable": self.durable(), "seq": seq,
+        }))
+    }
+
+    /// Withdraw a claim from publication with a reason. The compiler refuses a withdrawn claim; evidence recorded
+    /// afterwards keeps the withdrawal until the claim is published again.
+    fn claim_withdraw(&mut self, args: &Value) -> Result<Value, String> {
+        Self::refuse_claim_keys(args)?;
+        let rid = args.get("claim_id").and_then(Value::as_u64).ok_or("`claim_id` is required")? as usize;
+        let reason = args.get("reason").and_then(Value::as_str).map(str::trim).filter(|r| !r.is_empty())
+            .ok_or("`reason` is required and cannot be blank")?;
+        self.refresh_and_apply()?;
+        let root = self.book.root_of(rid).ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self.book.get(root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        if c.retracted {
+            return Err(format!("claim {root} is retracted"));
+        }
+        let mut metadata = Self::claim_metadata(root, Some(c.current), &c.triple, c.status(), &c.log, None, None);
+        metadata.extend(c.publication_metadata().into_iter().filter(|(k, _)| k != pkeys::WITHDRAWN));
+        metadata.push((pkeys::WITHDRAWN.to_string(), reason.to_string()));
+        let id = self.next_id;
+        let seq = self.commit(JournalEvent::Record {
+            id,
+            decision: RecordDecision::Supersede { supersedes: c.current },
+            text: format!("{} {} {}", c.triple.subject, c.triple.relation, c.triple.object),
+            scope: "claims".into(),
+            source: c.source_id.clone(),
+            session: today(),
+            metadata,
+        })?;
+        Ok(json!({
+            "claim_id": root, "record_id": id, "supersedes": c.current, "withdrawn": reason,
+            "durable": self.durable(), "seq": seq,
+        }))
+    }
+
     fn claim_status(&mut self, args: &Value) -> Result<Value, String> {
         let rid = args
             .get("claim_id")
             .and_then(Value::as_u64)
             .ok_or("`claim_id` is required")? as usize;
         self.refresh_and_apply()?;
-        let root = self.claim_of.get(&rid).copied().ok_or_else(|| format!("unknown claim id {rid}"))?;
-        let c = self.claims.get(&root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let root = self.book.root_of(rid).ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self.book.get(root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
         let mut s = Status::Suggested;
         let mut history = Vec::new();
         for (i, e) in c.log.iter().enumerate() {
@@ -769,8 +788,7 @@ impl Server {
             None => Status::Suggested,
         };
         self.refresh_and_apply()?;
-        let mut rows: Vec<(usize, ClaimState)> = self.claims.iter().map(|(root, c)| (*root, c.clone())).collect();
-        rows.sort_by_key(|(r, _)| *r);
+        let rows: Vec<(usize, ClaimState)> = self.book.iter().map(|(root, c)| (root, c.clone())).collect();
         let mut idx = LinkIndex::new();
         let mut n = 0usize;
         for (_, c) in &rows {
@@ -782,8 +800,7 @@ impl Server {
         let describe = |objs: Vec<String>| -> Vec<Value> {
             objs.into_iter()
                 .map(|o| {
-                    let key = triple_key(&Triple { subject: subject.to_string(), relation: relation.to_string(), object: o.clone(), time: 0 });
-                    let existing = self.claim_by_triple.get(&key).and_then(|r| self.claims.get(r).map(|c| (*r, c.status())));
+                    let existing = self.book.by_triple(&Triple { subject: subject.to_string(), relation: relation.to_string(), object: o.clone(), time: 0 }).map(|(r, c)| (r, c.status()));
                     json!({
                         "object": o,
                         "existing_claim": existing.map(|(r, _)| r),
@@ -883,6 +900,23 @@ fn tools() -> Value {
             }, "required": ["claim_id", "kind"]}
         },
         {
+            "name": "claim_publish",
+            "description": "Approve a claim's wording for publication. Needs confidence (LOW|MODERATE|HIGH, a Webfold scale, not a probability), recheck_triggers (changes that invalidate the approval) and approved_wording.technical and .public; likelihood (one ICD 203 term) and conditions are optional. Every published-claim rule is checked at write time. The status does not move, and the paper compiler still renders the wording only when the status is tested or better.",
+            "inputSchema": {"type": "object", "properties": {
+                "claim_id": {"type": "integer"},
+                "confidence": {"type": "string", "enum": ["LOW", "MODERATE", "HIGH"]},
+                "likelihood": {"type": "string"},
+                "recheck_triggers": {"type": "array", "items": {"type": "string"}},
+                "approved_wording": {"type": "object", "properties": {"technical": {"type": "string"}, "public": {"type": "string"}}, "required": ["technical", "public"]},
+                "conditions": {"type": "string"}
+            }, "required": ["claim_id", "confidence", "recheck_triggers", "approved_wording"]}
+        },
+        {
+            "name": "claim_withdraw",
+            "description": "Withdraw a claim from publication, with a reason. The compiler refuses a withdrawn claim. Publishing again clears the withdrawal.",
+            "inputSchema": {"type": "object", "properties": {"claim_id": {"type": "integer"}, "reason": {"type": "string"}}, "required": ["claim_id", "reason"]}
+        },
+        {
             "name": "claim_status",
             "description": "Current status of a claim and its evidence history (every step with the status before and after).",
             "inputSchema": {"type": "object", "properties": {"claim_id": {"type": "integer"}}, "required": ["claim_id"]}
@@ -927,6 +961,8 @@ fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
                 "memory_forget" => server.forget(&args),
                 "claim_add" => server.claim_add(&args),
                 "claim_evidence" => server.claim_evidence(&args),
+                "claim_publish" => server.claim_publish(&args),
+                "claim_withdraw" => server.claim_withdraw(&args),
                 "claim_status" => server.claim_status(&args),
                 "claim_predict" => server.claim_predict(&args),
                 "doc_index" => server.doc_index(&args),
@@ -1231,7 +1267,7 @@ mod tests {
         let init = handle(&mut s, &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "memoryfold");
         let list = handle(&mut s, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 12);
         let _ = fs::remove_dir_all(&dir);
         let _ = s.warnings;
     }
@@ -1434,6 +1470,80 @@ mod tests {
         let mut a = args;
         a["claim_id"] = json!(id);
         call(s, "claim_evidence", a)
+    }
+
+    fn tested_claim(s: &mut Server) -> u64 {
+        let r = call(s, "claim_add", json!({"subject": "A", "relation": "beats", "object": "B", "valid_time": 2026}));
+        let id = r["claim_id"].as_u64().unwrap();
+        evidence(s, id, json!({"kind": "source", "in_context": true}));
+        evidence(s, id, json!({"kind": "run", "baseline": true, "controls": true, "note": "results/run-7.json"}));
+        id
+    }
+
+    fn publish_args(id: u64) -> Value {
+        json!({
+            "claim_id": id, "confidence": "MODERATE",
+            "recheck_triggers": ["harness revision changes", "new hardware"],
+            "approved_wording": {"technical": "A beat B on the held-out set by 3.1 points.", "public": "A did better than B in our test."}
+        })
+    }
+
+    #[test]
+    fn publishing_writes_the_approval_without_moving_the_status_and_invalid_approvals_are_refused() {
+        let dir = scratch_dir("claim-publish");
+        let mut s = Server::open(&dir).unwrap();
+        let id = tested_claim(&mut s);
+        // refused: no triggers, no wording, bad confidence, a status smuggled in
+        for bad in [
+            json!({"claim_id": id, "confidence": "MODERATE", "approved_wording": {"technical": "x.", "public": "y."}}),
+            json!({"claim_id": id, "confidence": "MODERATE", "recheck_triggers": ["t"]}),
+            json!({"claim_id": id, "confidence": "CERTAIN", "recheck_triggers": ["t"], "approved_wording": {"technical": "x.", "public": "y."}}),
+            json!({"claim_id": id, "confidence": "HIGH", "recheck_triggers": ["t"], "approved_wording": {"technical": "x.", "public": "y."}, "claim.status": "established"}),
+            json!({"claim_id": 999, "confidence": "HIGH", "recheck_triggers": ["t"], "approved_wording": {"technical": "x.", "public": "y."}}),
+            // a confidence level and a likelihood in one sentence
+            json!({"claim_id": id, "confidence": "HIGH", "recheck_triggers": ["t"], "approved_wording": {"technical": "We have high confidence this is very likely.", "public": "y."}}),
+        ] {
+            assert!(is_error(&mut s, "claim_publish", bad.clone()), "{bad}");
+        }
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "tested", "refusals wrote nothing");
+        let r = call(&mut s, "claim_publish", publish_args(id));
+        assert_eq!((r["published"].clone(), r["status"].clone()), (json!(true), json!("tested")), "{r}");
+        let c = s.book.get(id as usize).unwrap();
+        assert_eq!(c.status(), Status::Tested);
+        assert_eq!(c.notes, vec!["results/run-7.json"]);
+        let p = published_from_metadata(&c.metadata).unwrap().unwrap();
+        assert_eq!(p.recheck_triggers, vec!["harness revision changes", "new hardware"]);
+    }
+
+    #[test]
+    fn evidence_after_publishing_keeps_the_wording_and_a_withdrawal_persists_until_republished() {
+        let dir = scratch_dir("claim-withdraw");
+        let mut s = Server::open(&dir).unwrap();
+        let id = tested_claim(&mut s);
+        call(&mut s, "claim_publish", publish_args(id));
+        // replication promotes to established and the approval rides along
+        let e = evidence(&mut s, id, json!({"kind": "replication"}));
+        assert_eq!(e["new_status"], "established");
+        assert!(published_from_metadata(&s.book.get(id as usize).unwrap().metadata).unwrap().is_some());
+        // a withdrawal needs a reason
+        assert!(is_error(&mut s, "claim_withdraw", json!({"claim_id": id})));
+        assert!(is_error(&mut s, "claim_withdraw", json!({"claim_id": id, "reason": "   "})));
+        call(&mut s, "claim_withdraw", json!({"claim_id": id, "reason": "the baseline was mislabelled"}));
+        let md = s.book.get(id as usize).unwrap().metadata.clone();
+        assert_eq!(iotadb::memory::claims_published::withdrawal_reason(&md), Some("the baseline was mislabelled"));
+        assert!(published_from_metadata(&md).unwrap().is_some(), "the wording stays on record");
+        // more evidence does not lift it
+        evidence(&mut s, id, json!({"kind": "contradiction"}));
+        let md = s.book.get(id as usize).unwrap().metadata.clone();
+        assert!(iotadb::memory::claims_published::is_withdrawal(&md));
+        // publishing again does
+        call(&mut s, "claim_publish", publish_args(id));
+        assert!(!iotadb::memory::claims_published::is_withdrawal(&s.book.get(id as usize).unwrap().metadata));
+        // and all of it survives a restart: the state is the journal's
+        drop(s);
+        let s2 = Server::open(&dir).unwrap();
+        let c = s2.book.get(id as usize).unwrap();
+        assert!(published_from_metadata(&c.metadata).unwrap().is_some());
     }
 
     #[test]

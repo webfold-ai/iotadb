@@ -1,0 +1,10 @@
+{
+  "contract": "tables.exists",
+  "method": "HEAD",
+  "path": "/v1/wh/namespaces/main/tables/t1",
+  "response": {
+    "body": null,
+    "status": 204
+  },
+  "route": "tables.exists"
+}
