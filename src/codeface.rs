@@ -473,6 +473,47 @@ pub fn commit_paths(
     commit_changes(lake, ref_name, &changes, note)
 }
 
+impl Tree {
+    /// Build a tree from entries in **any** order: sorted by path, duplicates and illegal paths
+    /// refused. The canonical order is the tree's own invariant, and a caller that just walked a
+    /// directory should not have to know it.
+    ///
+    /// The position of an entry in [`Tree::entries`] after this is the canonical one, which is what
+    /// makes it usable as a posting id (`iotadb-codeindex` assigns ids that way, so a search hit
+    /// resolves to a path with `entries()[id]` and needs no map).
+    pub fn from_entries(mut entries: Vec<TreeEntry>) -> Result<Self, CodeError> {
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut out = Tree::new();
+        for entry in entries {
+            validate_path(&entry.path)?;
+            validate_mode(entry.mode)?;
+            if out.get(&entry.path).is_some() {
+                return Err(CodeError::Malformed("two entries claim the same path"));
+            }
+            out.entries.push(entry);
+        }
+        Ok(out)
+    }
+}
+
+/// Commit a tree **onto explicit parents**, with co-located index segments.
+///
+/// [`commit_with_index`] chains onto whatever the ref holds, which is right for a working
+/// repository. This one takes the parents because a corpus commit is not necessarily a child of the
+/// ref's current tip: `iotadb-codeindex` commits a directory over the parents it read, and the
+/// store's own merge machinery then treats two such commits as a divergence rather than as a
+/// silent overwrite.
+pub fn commit_tree_onto(
+    lake: &mut Lorelake,
+    ref_name: &str,
+    tree: &Tree,
+    indexes: &[crate::IndexInput<'_>],
+    parents: Vec<String>,
+) -> String {
+    let bytes = tree.encode();
+    lake.commit_indexed_onto(ref_name, &bytes, indexes, parents)
+}
+
 /// The bytes of `path` at `version` — `git show <ref>:<path>`.
 ///
 /// Reads the manifest for every call. Reading a *tree* of files must not go through this in a

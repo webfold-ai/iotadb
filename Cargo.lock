@@ -2061,6 +2061,7 @@ dependencies = [
  "iceberg",
  "iceberg-ext",
  "iotadb",
+ "lakekeeper-io",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -2072,6 +2073,15 @@ dependencies = [
  "tracing",
  "uuid",
  "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
+]
+
+[[package]]
+name = "iotadb-codeindex"
+version = "0.1.0"
+dependencies = [
+ "iotadb",
+ "iotadb-bm25",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2359,6 +2369,7 @@ dependencies = [
  "chrono",
  "derive_more",
  "futures",
+ "iceberg",
  "md5",
  "percent-encoding",
  "reqwest 0.12.28",
