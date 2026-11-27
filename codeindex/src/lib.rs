@@ -99,23 +99,6 @@ pub struct WalkConfig {
     /// Lines of context carried from the end of one chunk into the next, so a definition that
     /// straddles a boundary is still a whole one in at least one chunk.
     pub chunk_overlap: usize,
-    /// Opt-in: when set, [`commit_repo`] also fills the code graph (`file` / `definition` /
-    /// `imported_symbol` and `defines` / `calls` / `imports` / `extends` / `implements`) from the
-    /// committed Rust sources into the same lake, through `iotadb::ontology::code_edges`.
-    /// `None` (the default) leaves the commit exactly as before.
-    pub code_edges: Option<CodeEdgesTarget>,
-}
-
-/// Where the code graph is filed: the entity-id namespace and the repository identity, in the
-/// same `scope` / `forge` / `repo` terms `load_codegraph_instances` takes.
-#[derive(Clone, Debug)]
-pub struct CodeEdgesTarget {
-    /// Entity-id namespace (e.g. `code:acme`).
-    pub scope: String,
-    /// Forge the repository lives on (e.g. `github`).
-    pub forge: String,
-    /// Repository name.
-    pub repo: String,
 }
 
 impl Default for WalkConfig {
@@ -127,7 +110,6 @@ impl Default for WalkConfig {
             max_total_bytes: 512 * 1024 * 1024,
             chunk_lines: 120,
             chunk_overlap: 20,
-            code_edges: None,
         }
     }
 }
@@ -884,20 +866,7 @@ pub fn commit_repo_indexed(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "segment does not reopen"))?;
     let input = iotadb::IndexInput { kind: iotadb::IndexKind::Lex, bytes: &segment, zone };
     let parents = lake.resolve_ref(ref_name).into_iter().collect::<Vec<String>>();
-    let commit = lake.commit_tree_indexed(ref_name, &tree, &[input], parents);
-    if let Some(t) = &cfg.code_edges {
-        // Same bytes the index was built from, in the tree's own (path-sorted) order.
-        let sources: Vec<(String, String)> = tree
-            .entries()
-            .iter()
-            .zip(texts.iter())
-            .filter(|(entry, _)| entry.path.ends_with(".rs"))
-            .map(|(entry, (_, text))| (entry.path.clone(), text.clone()))
-            .collect();
-        iotadb::ontology::code_edges::fill_store(lake, &t.scope, &t.forge, &t.repo, &sources)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    }
-    Ok(commit)
+    Ok(lake.commit_tree_indexed(ref_name, &tree, &[input], parents))
 }
 
 /// Commit a repository's files as one tree commit **with its lexical segment in the TOC**.
