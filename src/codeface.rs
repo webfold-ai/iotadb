@@ -44,7 +44,13 @@ use crate::{Lorelake, Note};
 use std::path::{Path, PathBuf};
 
 /// The tree manifest's format marker. Part of the encoded bytes, therefore part of a commit id.
-pub const FORMAT: &str = "codeface/1";
+///
+/// v2: the manifest is a [`wirefold::codec::syntax::SyntaxTerm`] rendered to JSON, not a
+/// hand-written `path\tblob\tmode` text. `iotadb` already reads and writes that codec
+/// (`src/http.rs:326`, `src/trace_sink.rs:62`), so this removes the second wire format in the
+/// crate rather than adding one. Every stored tree from v1 is unreadable by design — the version
+/// hash names the encoding, so a silent upgrade would be a lie.
+pub const FORMAT: &str = "codeface/2";
 
 /// A regular file (`git`'s `100644`).
 pub const MODE_FILE: u32 = 0o100644;
@@ -214,61 +220,117 @@ impl Tree {
     /// Deterministic by construction: fixed header, one sorted line per entry, `\n`-terminated.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(16 + self.entries.len() * 96);
-        out.extend_from_slice(FORMAT.as_bytes());
-        out.push(b'\n');
-        for entry in &self.entries {
-            out.extend_from_slice(entry.path.as_bytes());
-            out.push(b'\t');
-            out.extend_from_slice(entry.blob.as_bytes());
-            out.push(b'\t');
-            out.extend_from_slice(format!("{:o}", entry.mode).as_bytes());
-            out.push(b'\n');
-        }
-        out
+        use wirefold::codec::syntax::{render_surface, Atom, SyntaxTerm};
+        let entries: Vec<SyntaxTerm> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                SyntaxTerm::Bu(vec![
+                    ("path".to_string(), SyntaxTerm::B(Atom::Str(entry.path.clone()))),
+                    ("blob".to_string(), SyntaxTerm::B(Atom::Str(entry.blob.clone()))),
+                    // Octal digits as text, the form git's own listings print, so a reader never
+                    // has to guess whether `100644` is decimal 100644 or octal.
+                    ("mode".to_string(), SyntaxTerm::B(Atom::Str(format!("{:o}", entry.mode)))),
+                ])
+            })
+            .collect();
+        let manifest = SyntaxTerm::Bu(vec![
+            ("format".to_string(), SyntaxTerm::B(Atom::Str(FORMAT.to_string()))),
+            ("entries".to_string(), SyntaxTerm::Fourth(entries)),
+        ]);
+        render_surface(&manifest, SURFACE).into_bytes()
     }
 
-    /// Parse canonical bytes. Strict: anything the encoder could not have produced is an error.
+    /// Parse the manifest surface. Strict: a term the encoder could not have produced is an error,
+    /// and the error says which clause failed.
     pub fn decode(bytes: &[u8]) -> Result<Self, CodeError> {
+        use wirefold::codec::syntax::{parse_surface, Atom, SyntaxTerm};
         let text = std::str::from_utf8(bytes).map_err(|_| CodeError::Malformed("not UTF-8"))?;
-        let mut lines = text.split('\n');
-        if lines.next() != Some(FORMAT) {
-            return Err(CodeError::Malformed("bad or missing format header"));
+        let term = parse_surface(SURFACE, text)
+            .map_err(|_| CodeError::Malformed("the manifest surface does not parse"))?;
+        let SyntaxTerm::Bu(fields) = term else {
+            return Err(CodeError::Malformed("the manifest is not an object"));
+        };
+        if fields.len() != 2 {
+            return Err(CodeError::Malformed("expected exactly format and entries"));
         }
+        let mut wrote_version = false;
         let mut tree = Tree::new();
         let mut last: Option<String> = None;
-        for line in lines {
-            if line.is_empty() {
-                // The encoder ends every entry with `\n`, so the final split element is empty and
-                // is not an entry. An empty line anywhere else is not encodable.
-                continue;
-            }
-            let mut parts = line.split('\t');
-            let path = parts.next().ok_or(CodeError::Malformed("empty line"))?;
-            let blob = parts.next().ok_or(CodeError::Malformed("missing blob column"))?;
-            let mode = parts.next().ok_or(CodeError::Malformed("missing mode column"))?;
-            if parts.next().is_some() {
-                return Err(CodeError::Malformed("extra column"));
-            }
-            validate_path(path)?;
-            if blob.len() != 64 || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(CodeError::Malformed("blob is not 64 hex characters"));
-            }
-            let mode = u32::from_str_radix(mode, 8).map_err(|_| CodeError::Malformed("bad mode"))?;
-            validate_mode(mode)?;
-            if let Some(prev) = &last {
-                if prev.as_str() >= path {
-                    return Err(CodeError::Malformed("paths are not strictly ascending"));
+        for (key, value) in &fields {
+            match (key.as_str(), value) {
+                ("format", SyntaxTerm::B(Atom::Str(version))) if version == FORMAT => {
+                    wrote_version = true;
                 }
+                ("format", SyntaxTerm::B(Atom::Str(_))) => {
+                    return Err(CodeError::Malformed("bad or missing format header"));
+                }
+                ("entries", SyntaxTerm::Fourth(entries)) => {
+                    for entry in entries {
+                        let (path, blob, mode) = entry_from_term(entry)?;
+                        validate_path(&path)?;
+                        if blob.len() != 64 || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(CodeError::Malformed("blob is not 64 hex characters"));
+                        }
+                        if let Some(previous) = &last {
+                            if previous.as_str() >= path.as_str() {
+                                return Err(CodeError::Malformed("paths are not strictly ascending"));
+                            }
+                        }
+                        last = Some(path.clone());
+                        tree.entries.push(TreeEntry {
+                            path,
+                            blob: blob.to_ascii_lowercase(),
+                            mode,
+                        });
+                    }
+                }
+                ("entries", _) => return Err(CodeError::Malformed("entries is not an array")),
+                _ => return Err(CodeError::Malformed("unexpected key in the manifest")),
             }
-            last = Some(path.to_string());
-            tree.entries.push(TreeEntry {
-                path: path.to_string(),
-                blob: blob.to_ascii_lowercase(),
-                mode,
-            });
+        }
+        if !wrote_version {
+            return Err(CodeError::Malformed("bad or missing format header"));
         }
         Ok(tree)
+    }
+}
+
+/// The surface the manifest is rendered in. JSON because it is the one surface every consumer
+/// already reads, and `render_surface` is deterministic for a term with a fixed field order.
+const SURFACE: wirefold::codec::syntax::Surface = wirefold::codec::syntax::Surface::Json;
+
+/// The three fields of one entry, in whatever order the surface emitted them.
+fn entry_from_term(term: &wirefold::codec::syntax::SyntaxTerm) -> Result<(String, String, u32), CodeError> {
+    use wirefold::codec::syntax::{Atom, SyntaxTerm};
+    let SyntaxTerm::Bu(fields) = term else {
+        return Err(CodeError::Malformed("an entry is not an object"));
+    };
+    if fields.len() != 3 {
+        return Err(CodeError::Malformed("an entry needs exactly path, blob and mode"));
+    }
+    let mut path = None;
+    let mut blob = None;
+    let mut mode = None;
+    for (key, value) in fields {
+        let text = match value {
+            SyntaxTerm::B(Atom::Str(s)) => s.clone(),
+            _ => return Err(CodeError::Malformed("an entry field is not a string")),
+        };
+        match key.as_str() {
+            "path" => path = Some(text),
+            "blob" => blob = Some(text),
+            "mode" => {
+                let parsed = u32::from_str_radix(&text, 8).map_err(|_| CodeError::Malformed("bad mode"))?;
+                validate_mode(parsed)?;
+                mode = Some(parsed);
+            }
+            _ => return Err(CodeError::Malformed("unexpected entry field")),
+        }
+    }
+    match (path, blob, mode) {
+        (Some(path), Some(blob), Some(mode)) => Ok((path, blob, mode)),
+        _ => Err(CodeError::Malformed("an entry is missing a field")),
     }
 }
 
@@ -1005,43 +1067,68 @@ mod tests {
     #[test]
     fn decode_rejects_what_the_encoder_cannot_produce() {
         let good = Tree::new().encode();
+        assert!(std::str::from_utf8(&good).unwrap().contains("\"format\":\"codeface/2\""));
         assert_eq!(Tree::decode(&good).unwrap(), Tree::new());
 
-        let hash = "a".repeat(64);
+        let h = "a".repeat(64);
+        let entry = |path: &str, blob: &str, mode: &str| {
+            format!("{{\"path\":\"{path}\",\"blob\":\"{blob}\",\"mode\":\"{mode}\"}}")
+        };
+        let doc = |entries: &str| format!("{{\"format\":\"codeface/2\",\"entries\":[{entries}]}}");
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            (b"codeface/2\n".to_vec(), "bad or missing format header"),
+            // a foreign version is refused rather than guessed at
             (
-                format!("codeface/1\nb\t{hash}\t100644\na\t{hash}\t100644\n").into_bytes(),
+                format!("{{\"format\":\"codeface/1\",\"entries\":[]}}").into_bytes(),
+                "bad or missing format header",
+            ),
+            (b"[]".to_vec(), "the manifest is not an object"),
+            (b"{".to_vec(), "the manifest surface does not parse"),
+            (
+                format!("{{\"entries\":[]}}").into_bytes(),
+                "expected exactly format and entries",
+            ),
+            (
+                format!("{{\"format\":\"codeface/2\",\"entries\":{{}}}}").into_bytes(),
+                "entries is not an array",
+            ),
+            (
+                format!("{{\"format\":\"codeface/2\",\"entries\":[],\"extra\":1}}").into_bytes(),
+                "expected exactly format and entries",
+            ),
+            // not strictly ascending (the canonical order the encoder produces)
+            (
+                doc(&format!("{},{}", entry("b", &h, "100644"), entry("a", &h, "100644"))).into_bytes(),
                 "paths are not strictly ascending",
             ),
             (
-                format!("codeface/1\na\t{hash}\t100644\na\t{hash}\t100644\n").into_bytes(),
+                doc(&format!("{},{}", entry("a", &h, "100644"), entry("a", &h, "100644"))).into_bytes(),
                 "paths are not strictly ascending",
             ),
+            (doc(&entry("a", "short", "100644")).into_bytes(), "blob is not 64 hex characters"),
+            (doc(&entry("a", &h, "zz")).into_bytes(), "bad mode"),
             (
-                "codeface/1\na\tshort\t100644\n".as_bytes().to_vec(),
-                "blob is not 64 hex characters",
+                format!(
+                    "{{\"format\":\"codeface/2\",\"entries\":[{{\"path\":\"a\",\"blob\":\"{h}\",\"mode\":\"100644\",\"extra\":1}}]}}"
+                )
+                .into_bytes(),
+                "an entry needs exactly path, blob and mode",
             ),
             (
-                format!("codeface/1\na\t{hash}\t100600\n").into_bytes(),
-                "bad mode",
+                format!(
+                    "{{\"format\":\"codeface/2\",\"entries\":[{{\"path\":\"a\",\"blob\":\"{h}\",\"mode\":100644}}]}}"
+                )
+                .into_bytes(),
+                "an entry field is not a string",
             ),
-            (
-                format!("codeface/1\na\t{hash}\t100644\textra\n").into_bytes(),
-                "extra column",
-            ),
-            (
-                b"codeface/1\n../x\t86fb3a5e3a4e0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a\t100644\n".to_vec(),
-                "bad path",
-            ),
+            (doc(&entry("../x", &h, "100644")).into_bytes(), "bad path"),
             (vec![0xff, 0xfe], "not UTF-8"),
         ];
         for (bytes, why) in cases {
             match Tree::decode(&bytes) {
-                Err(CodeError::Malformed(got)) => assert_eq!(got, why, "input {bytes:?}"),
-                Err(CodeError::BadPath(_)) => assert_eq!(why, "bad path", "input {bytes:?}"),
-                Err(CodeError::BadMode(_)) => assert_eq!(why, "bad mode", "input {bytes:?}"),
-                other => panic!("expected {why}, got {other:?} for {bytes:?}"),
+                Err(CodeError::Malformed(got)) => assert_eq!(got, why, "input {}", String::from_utf8_lossy(&bytes)),
+                Err(CodeError::BadPath(_)) => assert_eq!(why, "bad path", "input {}", String::from_utf8_lossy(&bytes)),
+                Err(CodeError::BadMode(_)) => assert_eq!(why, "bad mode", "input {}", String::from_utf8_lossy(&bytes)),
+                other => panic!("expected {why}, got {other:?} for {}", String::from_utf8_lossy(&bytes)),
             }
         }
     }
