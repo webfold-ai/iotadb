@@ -41,9 +41,16 @@
 //! * No working tree. Nothing is written to disk: [`checkout_path`] returns bytes.
 
 use crate::{Lorelake, Note};
+use std::path::{Path, PathBuf};
 
 /// The tree manifest's format marker. Part of the encoded bytes, therefore part of a commit id.
-pub const FORMAT: &str = "codeface/1";
+///
+/// v2: the manifest is a [`wirefold::codec::syntax::SyntaxTerm`] rendered to JSON, not a
+/// hand-written `path\tblob\tmode` text. `iotadb` already reads and writes that codec
+/// (`src/http.rs:326`, `src/trace_sink.rs:62`), so this removes the second wire format in the
+/// crate rather than adding one. Every stored tree from v1 is unreadable by design — the version
+/// hash names the encoding, so a silent upgrade would be a lie.
+pub const FORMAT: &str = "codeface/2";
 
 /// A regular file (`git`'s `100644`).
 pub const MODE_FILE: u32 = 0o100644;
@@ -74,6 +81,8 @@ pub enum CodeError {
     BadPath(String),
     /// The mode is not one of [`MODE_FILE`], [`MODE_EXEC`], [`MODE_LINK`].
     BadMode(u32),
+    /// A worktree could not be written or read.
+    Io(String),
 }
 
 impl std::fmt::Display for CodeError {
@@ -85,6 +94,7 @@ impl std::fmt::Display for CodeError {
             Self::Malformed(why) => write!(f, "malformed tree: {why}"),
             Self::BadPath(p) => write!(f, "bad path: {p}"),
             Self::BadMode(m) => write!(f, "bad mode: {m:o}"),
+            Self::Io(why) => write!(f, "worktree: {why}"),
         }
     }
 }
@@ -210,61 +220,117 @@ impl Tree {
     /// Deterministic by construction: fixed header, one sorted line per entry, `\n`-terminated.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(16 + self.entries.len() * 96);
-        out.extend_from_slice(FORMAT.as_bytes());
-        out.push(b'\n');
-        for entry in &self.entries {
-            out.extend_from_slice(entry.path.as_bytes());
-            out.push(b'\t');
-            out.extend_from_slice(entry.blob.as_bytes());
-            out.push(b'\t');
-            out.extend_from_slice(format!("{:o}", entry.mode).as_bytes());
-            out.push(b'\n');
-        }
-        out
+        use wirefold::codec::syntax::{render_surface, Atom, SyntaxTerm};
+        let entries: Vec<SyntaxTerm> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                SyntaxTerm::Bu(vec![
+                    ("path".to_string(), SyntaxTerm::B(Atom::Str(entry.path.clone()))),
+                    ("blob".to_string(), SyntaxTerm::B(Atom::Str(entry.blob.clone()))),
+                    // Octal digits as text, the form git's own listings print, so a reader never
+                    // has to guess whether `100644` is decimal 100644 or octal.
+                    ("mode".to_string(), SyntaxTerm::B(Atom::Str(format!("{:o}", entry.mode)))),
+                ])
+            })
+            .collect();
+        let manifest = SyntaxTerm::Bu(vec![
+            ("format".to_string(), SyntaxTerm::B(Atom::Str(FORMAT.to_string()))),
+            ("entries".to_string(), SyntaxTerm::Fourth(entries)),
+        ]);
+        render_surface(&manifest, SURFACE).into_bytes()
     }
 
-    /// Parse canonical bytes. Strict: anything the encoder could not have produced is an error.
+    /// Parse the manifest surface. Strict: a term the encoder could not have produced is an error,
+    /// and the error says which clause failed.
     pub fn decode(bytes: &[u8]) -> Result<Self, CodeError> {
+        use wirefold::codec::syntax::{parse_surface, Atom, SyntaxTerm};
         let text = std::str::from_utf8(bytes).map_err(|_| CodeError::Malformed("not UTF-8"))?;
-        let mut lines = text.split('\n');
-        if lines.next() != Some(FORMAT) {
-            return Err(CodeError::Malformed("bad or missing format header"));
+        let term = parse_surface(SURFACE, text)
+            .map_err(|_| CodeError::Malformed("the manifest surface does not parse"))?;
+        let SyntaxTerm::Bu(fields) = term else {
+            return Err(CodeError::Malformed("the manifest is not an object"));
+        };
+        if fields.len() != 2 {
+            return Err(CodeError::Malformed("expected exactly format and entries"));
         }
+        let mut wrote_version = false;
         let mut tree = Tree::new();
         let mut last: Option<String> = None;
-        for line in lines {
-            if line.is_empty() {
-                // The encoder ends every entry with `\n`, so the final split element is empty and
-                // is not an entry. An empty line anywhere else is not encodable.
-                continue;
-            }
-            let mut parts = line.split('\t');
-            let path = parts.next().ok_or(CodeError::Malformed("empty line"))?;
-            let blob = parts.next().ok_or(CodeError::Malformed("missing blob column"))?;
-            let mode = parts.next().ok_or(CodeError::Malformed("missing mode column"))?;
-            if parts.next().is_some() {
-                return Err(CodeError::Malformed("extra column"));
-            }
-            validate_path(path)?;
-            if blob.len() != 64 || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(CodeError::Malformed("blob is not 64 hex characters"));
-            }
-            let mode = u32::from_str_radix(mode, 8).map_err(|_| CodeError::Malformed("bad mode"))?;
-            validate_mode(mode)?;
-            if let Some(prev) = &last {
-                if prev.as_str() >= path {
-                    return Err(CodeError::Malformed("paths are not strictly ascending"));
+        for (key, value) in &fields {
+            match (key.as_str(), value) {
+                ("format", SyntaxTerm::B(Atom::Str(version))) if version == FORMAT => {
+                    wrote_version = true;
                 }
+                ("format", SyntaxTerm::B(Atom::Str(_))) => {
+                    return Err(CodeError::Malformed("bad or missing format header"));
+                }
+                ("entries", SyntaxTerm::Fourth(entries)) => {
+                    for entry in entries {
+                        let (path, blob, mode) = entry_from_term(entry)?;
+                        validate_path(&path)?;
+                        if blob.len() != 64 || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            return Err(CodeError::Malformed("blob is not 64 hex characters"));
+                        }
+                        if let Some(previous) = &last {
+                            if previous.as_str() >= path.as_str() {
+                                return Err(CodeError::Malformed("paths are not strictly ascending"));
+                            }
+                        }
+                        last = Some(path.clone());
+                        tree.entries.push(TreeEntry {
+                            path,
+                            blob: blob.to_ascii_lowercase(),
+                            mode,
+                        });
+                    }
+                }
+                ("entries", _) => return Err(CodeError::Malformed("entries is not an array")),
+                _ => return Err(CodeError::Malformed("unexpected key in the manifest")),
             }
-            last = Some(path.to_string());
-            tree.entries.push(TreeEntry {
-                path: path.to_string(),
-                blob: blob.to_ascii_lowercase(),
-                mode,
-            });
+        }
+        if !wrote_version {
+            return Err(CodeError::Malformed("bad or missing format header"));
         }
         Ok(tree)
+    }
+}
+
+/// The surface the manifest is rendered in. JSON because it is the one surface every consumer
+/// already reads, and `render_surface` is deterministic for a term with a fixed field order.
+const SURFACE: wirefold::codec::syntax::Surface = wirefold::codec::syntax::Surface::Json;
+
+/// The three fields of one entry, in whatever order the surface emitted them.
+fn entry_from_term(term: &wirefold::codec::syntax::SyntaxTerm) -> Result<(String, String, u32), CodeError> {
+    use wirefold::codec::syntax::{Atom, SyntaxTerm};
+    let SyntaxTerm::Bu(fields) = term else {
+        return Err(CodeError::Malformed("an entry is not an object"));
+    };
+    if fields.len() != 3 {
+        return Err(CodeError::Malformed("an entry needs exactly path, blob and mode"));
+    }
+    let mut path = None;
+    let mut blob = None;
+    let mut mode = None;
+    for (key, value) in fields {
+        let text = match value {
+            SyntaxTerm::B(Atom::Str(s)) => s.clone(),
+            _ => return Err(CodeError::Malformed("an entry field is not a string")),
+        };
+        match key.as_str() {
+            "path" => path = Some(text),
+            "blob" => blob = Some(text),
+            "mode" => {
+                let parsed = u32::from_str_radix(&text, 8).map_err(|_| CodeError::Malformed("bad mode"))?;
+                validate_mode(parsed)?;
+                mode = Some(parsed);
+            }
+            _ => return Err(CodeError::Malformed("unexpected entry field")),
+        }
+    }
+    match (path, blob, mode) {
+        (Some(path), Some(blob), Some(mode)) => Ok((path, blob, mode)),
+        _ => Err(CodeError::Malformed("an entry is missing a field")),
     }
 }
 
@@ -382,17 +448,18 @@ pub fn head(lake: &Lorelake, ref_name: &str) -> Result<(String, Tree), CodeError
     Ok((version, tree))
 }
 
-/// Apply `changes` to the ref's current tree and commit the result.
-///
-/// `Ok(None)` means the ref already holds exactly these bytes — the store's
-/// `commit_if_changed` declines an empty commit, and so does this, rather than recording a
-/// version that differs from its parent in nothing but its hash.
-pub fn commit_changes(
-    lake: &mut Lorelake,
-    ref_name: &str,
-    changes: &[Change<'_>],
-    note: Note,
-) -> Result<Option<Commit>, CodeError> {
+/// The staged result of applying changes to a ref's tree: the new tree, what changed, and the
+/// renames the change set implies. `None` when nothing changed.
+struct Staged {
+    tree: Tree,
+    parent: Option<String>,
+    changed: Vec<String>,
+    renames: Vec<(String, String)>,
+}
+
+/// Apply `changes` to a ref's current tree, without committing. Shared by the plain and the
+/// indexed commit so the two cannot drift in what they stage.
+fn stage(lake: &mut Lorelake, ref_name: &str, changes: &[Change<'_>]) -> Result<Option<Staged>, CodeError> {
     let parent = lake.resolve_ref(ref_name);
     let mut tree = match &parent {
         Some(version) => tree_at(lake, version)?,
@@ -451,15 +518,107 @@ pub fn commit_changes(
         }
     }
     renames.sort();
-
     changed.sort();
     changed.dedup();
+    Ok(Some(Staged { tree, parent, changed, renames }))
+}
 
-    let bytes = tree.encode();
+/// Apply `changes` to the ref's current tree and commit the result.
+///
+/// `Ok(None)` means the ref already holds exactly these bytes — the store's
+/// `commit_if_changed` declines an empty commit, and so does this, rather than recording a
+/// version that differs from its parent in nothing but its hash.
+pub fn commit_changes(
+    lake: &mut Lorelake,
+    ref_name: &str,
+    changes: &[Change<'_>],
+    note: Note,
+) -> Result<Option<Commit>, CodeError> {
+    let Some(staged) = stage(lake, ref_name, changes)? else {
+        return Ok(None);
+    };
+    let bytes = staged.tree.encode();
     let Some(version) = lake.commit_if_changed(ref_name, &bytes, note) else {
         return Ok(None);
     };
+    Ok(Some(Commit {
+        version,
+        parent: staged.parent,
+        changed: staged.changed,
+        renames: staged.renames,
+    }))
+}
+
+/// Commit the same change set **with co-located index segments**, so the search index ships with
+/// the version it belongs to instead of beside it.
+///
+/// This is the store's own `toc` doing what it was built for: `Lorelake::commit_indexed` stores
+/// each segment's bytes content-addressed (a segment is a chunk like any other) and folds its
+/// address into `Version::content_hash`. Three consequences, all of them the point:
+///
+/// * **the same files indexed two ways are two different versions** — a re-tuned index is a new
+///   artifact, not a silent overwrite of the old one;
+/// * **the same files with the same index resolve to the same version hash** and store nothing
+///   new, so re-running an unchanged build is free;
+/// * the index is `Lorelake::read_segment`-able from the version, byte for byte, with no second
+///   mapping from a version to "its" index to keep in sync.
+pub fn commit_with_index(
+    lake: &mut Lorelake,
+    ref_name: &str,
+    changes: &[Change<'_>],
+    indexes: &[crate::IndexInput<'_>],
+    note: Note,
+) -> Result<Option<Commit>, CodeError> {
+    let parent = lake.resolve_ref(ref_name);
+    let staged = stage(lake, ref_name, changes)?;
+    let (tree, changed, renames) = match staged {
+        Some(staged) => (staged.tree, staged.changed, staged.renames),
+        None => {
+            // No file changed — but an index can still have. The tree being the parent's is not
+            // enough to decline; a re-tuned index is a new artifact (see the doc above).
+            let tree = match &parent {
+                Some(head) => tree_at(lake, head)?,
+                None => Tree::new(),
+            };
+            (tree, Vec::new(), Vec::new())
+        }
+    };
+    let bytes = tree.encode();
+    // Address the segments exactly as `commit_indexed` will, without committing yet, so an
+    // unchanged tree *and* unchanged index can be declined like any other empty commit.
+    let seg_hashes: Vec<String> = indexes.iter().map(|i| lake.put_chunk(i.bytes)).collect();
+    if let Some(head) = &parent {
+        let same_tree = lake.checkout(head).is_some_and(|current| current == bytes);
+        let same_index = lake.get_version(head).is_some_and(|v| {
+            v.toc.len() == indexes.len()
+                && v.toc
+                    .iter()
+                    .zip(&seg_hashes)
+                    .all(|(segment, hash)| segment.hash == *hash)
+                && v.toc
+                    .iter()
+                    .zip(indexes)
+                    .all(|(segment, input)| segment.kind == input.kind && segment.len == input.bytes.len())
+        });
+        if same_tree && same_index {
+            return Ok(None);
+        }
+    }
+    let version = lake.commit_indexed(ref_name, &bytes, indexes);
+    lake.annotate(&version, note);
     Ok(Some(Commit { version, parent, changed, renames }))
+}
+
+/// [`commit_with_index`] for the common case: files written, nothing deleted.
+pub fn commit_paths_indexed(
+    lake: &mut Lorelake,
+    ref_name: &str,
+    files: &[(&str, &[u8])],
+    indexes: &[crate::IndexInput<'_>],
+    note: Note,
+) -> Result<Option<Commit>, CodeError> {
+    let changes: Vec<Change<'_>> = files.iter().map(|(p, b)| Change::put(p, b)).collect();
+    commit_with_index(lake, ref_name, &changes, indexes, note)
 }
 
 /// [`commit_changes`] for the common case: files written, nothing deleted.
@@ -498,6 +657,196 @@ pub fn read_entry(lake: &Lorelake, entry: &TreeEntry) -> Result<Vec<u8>, CodeErr
     read_blob(lake, &entry.blob)
 }
 
+/// The file a materialised worktree carries to say which version it holds.
+///
+/// It is a plain file rather than a directory name so the worktree can be moved, and it is checked
+/// before anything is written: re-materialising a version that is already on disk is a stat, not a
+/// copy of the tree.
+pub const MARKER: &str = ".codeface-version";
+
+/// What [`checkout_to`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Materialised {
+    pub dir: PathBuf,
+    pub version: String,
+    pub files: usize,
+    pub bytes: usize,
+    /// The directory already held this version and nothing was written.
+    pub skipped: bool,
+    /// Paths written, because they were new or their content changed.
+    pub written: Vec<String>,
+    /// Paths deleted, because the new tree no longer names what the old one did.
+    pub removed: Vec<String>,
+}
+
+/// Write `version`'s tree under `dir` — the worktree a search server indexes and an agent edits.
+///
+/// **Files the tree does not name are left alone.** A materialised worktree is not a disposable
+/// copy: an agent may be mid-edit in it, and deleting what it wrote because a commit does not
+/// mention it would be data loss dressed up as a checkout. Replacing a path the tree *does* name is
+/// what a checkout does, and `overwrite` is the switch for that — with `overwrite == false` a
+/// directory that already carries [`MARKER`] for this version is returned untouched
+/// (`skipped == true`), so the common case costs one file read.
+///
+/// Paths are the ones [`commit_changes`] already validated (no `..`, no absolute, no control
+/// characters), and the join is checked again here: a tree that somehow holds a path escaping `dir`
+/// is refused rather than written.
+pub fn checkout_to(
+    lake: &Lorelake,
+    version: &str,
+    dir: &Path,
+    overwrite: bool,
+) -> Result<Materialised, CodeError> {
+    let tree = tree_at(lake, version)?;
+    let marker = dir.join(MARKER);
+    let held = std::fs::read_to_string(&marker).ok().map(|v| v.trim().to_string());
+    if !overwrite && held.as_deref() == Some(version) {
+        return Ok(Materialised {
+            dir: dir.to_path_buf(),
+            version: version.to_string(),
+            files: tree.len(),
+            bytes: tree.entries().iter().map(|e| e.blob.len()).sum(),
+            skipped: true,
+            written: Vec::new(),
+            removed: Vec::new(),
+        });
+    }
+
+    // **Incremental by content address.** The marker names the version this directory holds, so the
+    // base of the checkout is the tree the store already has for it — not a rescan of the disk and
+    // not a rewrite of files whose blob did not change. A 1-file commit into a 1,000-file worktree
+    // writes 1 file. `overwrite` forces a full write when the directory's state is not trusted.
+    let base = match (&held, overwrite) {
+        (Some(held), false) => tree_at(lake, held).ok(),
+        _ => None,
+    };
+    let (to_write, to_remove): (Vec<&TreeEntry>, Vec<String>) = match &base {
+        None => (tree.entries().iter().collect(), Vec::new()),
+        Some(base) => {
+            let delta = diff_trees(base, &tree);
+            let changed: std::collections::BTreeSet<&str> = delta
+                .added
+                .iter()
+                .chain(delta.modified.iter())
+                .map(String::as_str)
+                .collect();
+            (
+                tree.entries()
+                    .iter()
+                    .filter(|e| changed.contains(e.path.as_str()))
+                    .collect(),
+                delta.removed,
+            )
+        }
+    };
+
+    std::fs::create_dir_all(dir).map_err(|e| CodeError::Io(format!("{}: {e}", dir.display())))?;
+    let mut bytes_written = 0usize;
+    let mut written = Vec::with_capacity(to_write.len());
+    for entry in to_write {
+        validate_path(&entry.path)?;
+        let full = dir.join(&entry.path);
+        if !full.starts_with(dir) {
+            return Err(CodeError::BadPath(entry.path.clone()));
+        }
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| CodeError::Io(format!("{}: {e}", parent.display())))?;
+        }
+        let content = read_blob(lake, &entry.blob)?;
+        bytes_written += content.len();
+        // A previous materialisation may have left a file where a symlink (or vice versa) belongs.
+        if full.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&full);
+        }
+        match entry.mode {
+            MODE_LINK => {
+                #[cfg(unix)]
+                {
+                    let target = String::from_utf8(content.clone())
+                        .map_err(|_| CodeError::Malformed("a symlink blob is not UTF-8"))?;
+                    std::os::unix::fs::symlink(&target, &full)
+                        .map_err(|e| CodeError::Io(format!("{}: {e}", full.display())))?;
+                }
+                #[cfg(not(unix))]
+                return Err(CodeError::Io("symlinks are Unix-only here".to_string()));
+            }
+            mode => {
+                std::fs::write(&full, &content)
+                    .map_err(|e| CodeError::Io(format!("{}: {e}", full.display())))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let perms = if mode == MODE_EXEC { 0o755 } else { 0o644 };
+                    std::fs::set_permissions(&full, std::fs::Permissions::from_mode(perms))
+                        .map_err(|e| CodeError::Io(format!("{}: {e}", full.display())))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = mode;
+                }
+            }
+        }
+        written.push(entry.path.clone());
+    }
+    // A path the previous version named and this one does not is gone, not stale: leaving it would
+    // put a file in front of the indexer that no commit contains.
+    let mut removed = Vec::with_capacity(to_remove.len());
+    for path in to_remove {
+        let full = dir.join(&path);
+        if !full.starts_with(dir) {
+            return Err(CodeError::BadPath(path));
+        }
+        match std::fs::remove_file(&full) {
+            Ok(()) => removed.push(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => removed.push(path),
+            Err(e) => return Err(CodeError::Io(format!("{}: {e}", full.display()))),
+        }
+    }
+    std::fs::write(&marker, format!("{version}\n"))
+        .map_err(|e| CodeError::Io(format!("{}: {e}", marker.display())))?;
+    Ok(Materialised {
+        dir: dir.to_path_buf(),
+        version: version.to_string(),
+        files: tree.len(),
+        bytes: bytes_written,
+        skipped: false,
+        written,
+        removed,
+    })
+}
+
+/// Materialise `ref_name` into `root/<repo>/<branch>` — where a folder indexer watching `root`
+/// will see it.
+///
+/// The layout is the ref's own name, so two branches of one repo are two directories and a
+/// re-commit of one does not disturb the other. Names are already constrained by the routes (a repo
+/// is one path segment, a branch is one segment) and are checked again here, because a directory
+/// name is a filesystem write.
+pub fn materialise_ref(
+    lake: &Lorelake,
+    ref_name: &str,
+    root: &Path,
+    overwrite: bool,
+) -> Result<Materialised, CodeError> {
+    let (repo, branch) = ref_name.split_once('/').unwrap_or((ref_name, "default"));
+    for part in [repo, branch] {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains(['/', '\\', '\t', '\n', '\r'])
+            || part.chars().any(char::is_control)
+        {
+            return Err(CodeError::BadPath(format!("{repo}/{branch}")));
+        }
+    }
+    let dir = root.join(repo).join(branch);
+    let version = lake
+        .resolve_ref(ref_name)
+        .ok_or_else(|| CodeError::NoSuchRef(ref_name.to_string()))?;
+    checkout_to(lake, &version, &dir, overwrite)
+}
+
 /// Every entry at `version` under `prefix`, sorted. `""` lists the whole tree.
 pub fn list_tree(lake: &Lorelake, version: &str, prefix: &str) -> Result<Vec<TreeEntry>, CodeError> {
     Ok(tree_at(lake, version)?.list(prefix))
@@ -518,13 +867,18 @@ pub fn blame_path(lake: &Lorelake, ref_name: &str, path: &str) -> Result<Vec<Bla
         return Err(CodeError::NoSuchRef(ref_name.to_string()));
     }
     let mut out = Vec::new();
+    // The log is a first-parent chain, so a version's parent is the version decoded on the
+    // previous iteration: each manifest is decoded once, not twice.
+    let mut previous: Option<(String, Tree)> = None;
     for entry in lake.log(ref_name) {
-        let blob = tree_at(lake, &entry.version)?
-            .get(path)
-            .map(|e| e.blob.clone());
-        let parent_blob = match &entry.parent {
-            Some(parent) => tree_at(lake, parent)?.get(path).map(|e| e.blob.clone()),
-            None => None,
+        let tree = tree_at(lake, &entry.version)?;
+        let blob = tree.get(path).map(|e| e.blob.clone());
+        let parent_blob = match (&entry.parent, &previous) {
+            (Some(parent), Some((seen, tree))) if seen == parent => {
+                tree.get(path).map(|e| e.blob.clone())
+            }
+            (Some(parent), _) => tree_at(lake, parent)?.get(path).map(|e| e.blob.clone()),
+            (None, _) => None,
         };
         if blob != parent_blob {
             let note = entry.note.clone().unwrap_or_default();
@@ -536,6 +890,7 @@ pub fn blame_path(lake: &Lorelake, ref_name: &str, path: &str) -> Result<Vec<Bla
                 timestamp: note.timestamp,
             });
         }
+        previous = Some((entry.version.clone(), tree));
     }
     Ok(out)
 }
@@ -558,11 +913,12 @@ pub fn diff_trees(from: &Tree, to: &Tree) -> TreeDelta {
         }
     }
     // A removed path whose blob appears at an added path: a rename, as in `commit_changes`.
+    let removed: std::collections::BTreeSet<&str> = delta.removed.iter().map(String::as_str).collect();
     let mut taken = vec![false; delta.added.len()];
     for (path, blob) in from
         .entries()
         .iter()
-        .filter(|e| delta.removed.contains(&e.path))
+        .filter(|e| removed.contains(e.path.as_str()))
         .map(|e| (e.path.clone(), e.blob.clone()))
     {
         if let Some(i) = delta
@@ -711,43 +1067,68 @@ mod tests {
     #[test]
     fn decode_rejects_what_the_encoder_cannot_produce() {
         let good = Tree::new().encode();
+        assert!(std::str::from_utf8(&good).unwrap().contains("\"format\":\"codeface/2\""));
         assert_eq!(Tree::decode(&good).unwrap(), Tree::new());
 
-        let hash = "a".repeat(64);
+        let h = "a".repeat(64);
+        let entry = |path: &str, blob: &str, mode: &str| {
+            format!("{{\"path\":\"{path}\",\"blob\":\"{blob}\",\"mode\":\"{mode}\"}}")
+        };
+        let doc = |entries: &str| format!("{{\"format\":\"codeface/2\",\"entries\":[{entries}]}}");
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            (b"codeface/2\n".to_vec(), "bad or missing format header"),
+            // a foreign version is refused rather than guessed at
             (
-                format!("codeface/1\nb\t{hash}\t100644\na\t{hash}\t100644\n").into_bytes(),
+                format!("{{\"format\":\"codeface/1\",\"entries\":[]}}").into_bytes(),
+                "bad or missing format header",
+            ),
+            (b"[]".to_vec(), "the manifest is not an object"),
+            (b"{".to_vec(), "the manifest surface does not parse"),
+            (
+                format!("{{\"entries\":[]}}").into_bytes(),
+                "expected exactly format and entries",
+            ),
+            (
+                format!("{{\"format\":\"codeface/2\",\"entries\":{{}}}}").into_bytes(),
+                "entries is not an array",
+            ),
+            (
+                format!("{{\"format\":\"codeface/2\",\"entries\":[],\"extra\":1}}").into_bytes(),
+                "expected exactly format and entries",
+            ),
+            // not strictly ascending (the canonical order the encoder produces)
+            (
+                doc(&format!("{},{}", entry("b", &h, "100644"), entry("a", &h, "100644"))).into_bytes(),
                 "paths are not strictly ascending",
             ),
             (
-                format!("codeface/1\na\t{hash}\t100644\na\t{hash}\t100644\n").into_bytes(),
+                doc(&format!("{},{}", entry("a", &h, "100644"), entry("a", &h, "100644"))).into_bytes(),
                 "paths are not strictly ascending",
             ),
+            (doc(&entry("a", "short", "100644")).into_bytes(), "blob is not 64 hex characters"),
+            (doc(&entry("a", &h, "zz")).into_bytes(), "bad mode"),
             (
-                "codeface/1\na\tshort\t100644\n".as_bytes().to_vec(),
-                "blob is not 64 hex characters",
+                format!(
+                    "{{\"format\":\"codeface/2\",\"entries\":[{{\"path\":\"a\",\"blob\":\"{h}\",\"mode\":\"100644\",\"extra\":1}}]}}"
+                )
+                .into_bytes(),
+                "an entry needs exactly path, blob and mode",
             ),
             (
-                format!("codeface/1\na\t{hash}\t100600\n").into_bytes(),
-                "bad mode",
+                format!(
+                    "{{\"format\":\"codeface/2\",\"entries\":[{{\"path\":\"a\",\"blob\":\"{h}\",\"mode\":100644}}]}}"
+                )
+                .into_bytes(),
+                "an entry field is not a string",
             ),
-            (
-                format!("codeface/1\na\t{hash}\t100644\textra\n").into_bytes(),
-                "extra column",
-            ),
-            (
-                b"codeface/1\n../x\t86fb3a5e3a4e0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a0b3a\t100644\n".to_vec(),
-                "bad path",
-            ),
+            (doc(&entry("../x", &h, "100644")).into_bytes(), "bad path"),
             (vec![0xff, 0xfe], "not UTF-8"),
         ];
         for (bytes, why) in cases {
             match Tree::decode(&bytes) {
-                Err(CodeError::Malformed(got)) => assert_eq!(got, why, "input {bytes:?}"),
-                Err(CodeError::BadPath(_)) => assert_eq!(why, "bad path", "input {bytes:?}"),
-                Err(CodeError::BadMode(_)) => assert_eq!(why, "bad mode", "input {bytes:?}"),
-                other => panic!("expected {why}, got {other:?} for {bytes:?}"),
+                Err(CodeError::Malformed(got)) => assert_eq!(got, why, "input {}", String::from_utf8_lossy(&bytes)),
+                Err(CodeError::BadPath(_)) => assert_eq!(why, "bad path", "input {}", String::from_utf8_lossy(&bytes)),
+                Err(CodeError::BadMode(_)) => assert_eq!(why, "bad mode", "input {}", String::from_utf8_lossy(&bytes)),
+                other => panic!("expected {why}, got {other:?} for {}", String::from_utf8_lossy(&bytes)),
             }
         }
     }

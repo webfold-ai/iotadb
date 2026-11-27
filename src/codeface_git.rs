@@ -62,6 +62,9 @@ pub struct GitExport {
     /// The branch this export is for (`main` for the ref `acme/main`), and its commit id.
     pub branch: String,
     pub head: String,
+    /// The store version this export projects. A cache keyed by `(ref, version)` is valid until
+    /// the ref moves; it is the ref's own content address, not a timestamp.
+    pub version: String,
 }
 
 impl GitExport {
@@ -91,10 +94,15 @@ pub fn export(lake: &Lorelake, ref_name: &str) -> Result<GitExport, CodeError> {
     let order = ancestor_order(lake, &head_version);
     let mut objects: BTreeMap<String, GitObject> = BTreeMap::new();
     let mut commit_ids: BTreeMap<String, String> = BTreeMap::new();
+    // The store already content-addresses every file, so a blob's git id is a function of the
+    // store's own hash: compute each content's SHA-1 once for the whole export, not once per
+    // commit that happens to contain it.
+    let mut blob_ids: BTreeMap<String, String> = BTreeMap::new();
 
     for version in &order {
         let tree = codeface::tree_at(lake, version)?;
-        let tree_id = emit_tree(lake, &tree, "", &mut objects)?;
+        let root = build_dirs(&tree);
+        let tree_id = emit_tree(lake, &root, &mut objects, &mut blob_ids)?;
 
         let note = lake.note(version).cloned().unwrap_or_default();
         let (name, email) = identity(&note.author);
@@ -124,23 +132,99 @@ pub fn export(lake: &Lorelake, ref_name: &str) -> Result<GitExport, CodeError> {
         .get(&head_version)
         .cloned()
         .ok_or_else(|| CodeError::NoSuchVersion(head_version.clone()))?;
-    Ok(GitExport { objects, branch, head })
+    Ok(GitExport { objects, branch, head, version: head_version })
+}
+
+/// One directory of the path tree, built once per version so emitting a tree is O(paths log paths)
+/// rather than a rescan of every path for every directory (which is O(paths x depth) and was the
+/// first quadratic loop in this file).
+#[derive(Default)]
+struct Dir<'a> {
+    files: Vec<(&'a str, u32, &'a str)>,
+    dirs: BTreeMap<&'a str, Dir<'a>>,
+}
+
+fn build_dirs<'a>(tree: &'a Tree) -> Dir<'a> {
+    let mut root = Dir::default();
+    for entry in tree.entries() {
+        let mut at = &mut root;
+        let mut parts = entry.path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_some() {
+                at = at.dirs.entry(part).or_default();
+            } else {
+                at.files.push((part, entry.mode, entry.blob.as_str()));
+            }
+        }
+    }
+    root
+}
+
+/// Emit the git tree objects for `dir`, returning its tree id. `blob_ids` memoises the store's
+/// content hash -> git blob id, so a file that is unchanged across twenty commits is hashed once.
+fn emit_tree(
+    lake: &Lorelake,
+    dir: &Dir<'_>,
+    objects: &mut BTreeMap<String, GitObject>,
+    blob_ids: &mut BTreeMap<String, String>,
+) -> Result<String, CodeError> {
+    let mut children: Vec<(String, u32, [u8; 20])> = Vec::with_capacity(dir.files.len() + dir.dirs.len());
+    for (name, mode, blob) in &dir.files {
+        let git_id = match blob_ids.get(*blob) {
+            Some(id) => id.clone(),
+            None => {
+                // A git blob id is SHA-1 over the *content*, not the store's BLAKE3 chunk hash.
+                let bytes = codeface::read_blob(lake, blob)?;
+                let id = make_object("blob", bytes, objects).id;
+                blob_ids.insert((*blob).to_string(), id.clone());
+                id
+            }
+        };
+        let raw = hex_to_raw(&git_id, 20).ok_or(CodeError::Malformed("a blob id is not 32 hex bytes"))?;
+        children.push(((*name).to_string(), *mode, raw));
+    }
+    for (name, sub) in &dir.dirs {
+        let raw = hex_to_raw(&emit_tree(lake, sub, objects, blob_ids)?, 20)
+            .ok_or(CodeError::Malformed("a tree id is not 32 hex bytes"))?;
+        children.push(((*name).to_string(), 0o040000, raw));
+    }
+
+    // git's order: byte order of the name, with a `/` appended for directories.
+    children.sort_by_key(|(name, mode, _)| tree_key(name, *mode));
+
+    let mut content = Vec::new();
+    for (name, mode, id) in &children {
+        content.extend_from_slice(format!("{mode:o} {name}\0").as_bytes());
+        content.extend_from_slice(id);
+    }
+    Ok(make_object("tree", content, objects).id)
+}
+
+/// git's tree sort key: directories compare as if their name ended in `/`.
+fn tree_key(name: &str, mode: u32) -> String {
+    if mode == 0o040000 {
+        format!("{name}/")
+    } else {
+        name.to_string()
+    }
 }
 
 /// Versions reachable from `head`, parents before children (a post-order DFS, iterative).
 fn ancestor_order(lake: &Lorelake, head: &str) -> Vec<String> {
     let mut order: Vec<String> = Vec::new();
-    let mut seen: BTreeMap<String, bool> = BTreeMap::new();
+    let mut emitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     // (version, expanded?)
     let mut stack: Vec<(String, bool)> = vec![(head.to_string(), false)];
     while let Some((version, expanded)) = stack.pop() {
         if expanded {
-            if !order.contains(&version) {
+            // A post-order push, deduped by set: `order.contains` in the loop was O(n) per node.
+            if emitted.insert(version.clone()) {
                 order.push(version);
             }
             continue;
         }
-        if seen.insert(version.clone(), true).is_some() {
+        if !seen.insert(version.clone()) {
             continue;
         }
         stack.push((version.clone(), true));
@@ -151,63 +235,6 @@ fn ancestor_order(lake: &Lorelake, head: &str) -> Vec<String> {
         }
     }
     order
-}
-
-/// Emit the git tree objects for the sub-tree rooted at `prefix`, returning its tree id.
-fn emit_tree(
-    lake: &Lorelake,
-    tree: &Tree,
-    prefix: &str,
-    objects: &mut BTreeMap<String, GitObject>,
-) -> Result<String, CodeError> {
-    // name -> (mode, id), where a directory's id is its own tree object.
-    let mut children: Vec<(String, u32, [u8; 20])> = Vec::new();
-    let mut dirs: Vec<String> = Vec::new();
-    for entry in tree.entries() {
-        let Some(rest) = entry.path.strip_prefix(prefix) else { continue };
-        match rest.split_once('/') {
-            None => {
-                // A git blob id is SHA-1 over the *content*, not the store's BLAKE3 chunk hash, so
-                // the blob object has to be built here. Identical content at two paths or in two
-                // commits therefore collapses to one git object, as a real repository would.
-                let bytes = codeface::read_blob(lake, &entry.blob)?;
-                let id = hex_to_raw(&make_object("blob", bytes, objects).id, 20)
-                    .ok_or(CodeError::Malformed("a blob id is not 32 hex bytes"))?;
-                children.push((rest.to_string(), entry.mode, id));
-            }
-            Some((dir, _)) => {
-                let sub = format!("{prefix}{dir}/");
-                if !dirs.contains(&sub) {
-                    dirs.push(sub);
-                }
-            }
-        }
-    }
-    for dir in &dirs {
-        let raw = hex_to_raw(&emit_tree(lake, tree, dir, objects)?, 20)
-            .ok_or(CodeError::Malformed("a tree id is not 32 hex bytes"))?;
-        let name = dir[prefix.len()..].trim_end_matches('/').to_string();
-        children.push((name, 0o040000, raw));
-    }
-
-    // git's order: byte order of the name, with a `/` appended for directories.
-    children.sort_by(|a, b| {
-        let key = |name: &str, mode: u32| {
-            if mode == 0o040000 {
-                format!("{name}/")
-            } else {
-                name.to_string()
-            }
-        };
-        key(&a.0, a.1).cmp(&key(&b.0, b.1))
-    });
-
-    let mut content = Vec::new();
-    for (name, mode, id) in &children {
-        content.extend_from_slice(format!("{mode:o} {name}\0").as_bytes());
-        content.extend_from_slice(id);
-    }
-    Ok(make_object("tree", content, objects).id)
 }
 
 fn make_object(
