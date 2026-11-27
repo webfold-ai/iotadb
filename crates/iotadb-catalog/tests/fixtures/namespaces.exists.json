@@ -1,0 +1,10 @@
+{
+  "contract": "namespaces.exists",
+  "method": "HEAD",
+  "path": "/v1/wh/namespaces/main",
+  "response": {
+    "body": null,
+    "status": 204
+  },
+  "route": "namespaces.exists"
+}

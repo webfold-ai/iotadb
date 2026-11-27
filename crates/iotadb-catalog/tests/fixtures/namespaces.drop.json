@@ -1,0 +1,10 @@
+{
+  "contract": "namespaces.drop",
+  "method": "DELETE",
+  "path": "/v1/wh/namespaces/empty",
+  "response": {
+    "body": null,
+    "status": 204
+  },
+  "route": "namespaces.drop"
+}

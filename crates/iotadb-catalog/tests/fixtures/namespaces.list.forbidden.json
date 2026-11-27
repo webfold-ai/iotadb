@@ -1,0 +1,19 @@
+{
+  "contract": "namespaces.list",
+  "headers": {
+    "x-iceberg-principal": "user:bob"
+  },
+  "method": "GET",
+  "path": "/v1/wh/namespaces",
+  "response": {
+    "body": {
+      "error": {
+        "code": 403,
+        "message": "permission denied: subject `user:bob` is missing relation `list_namespaces` on `warehouse:wh` (checked by the iotadb edge face)",
+        "type": "NotAuthorized"
+      }
+    },
+    "status": 403
+  },
+  "route": "namespaces.list.forbidden"
+}

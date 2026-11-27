@@ -1,0 +1,24 @@
+{
+  "contract": "tables.rename",
+  "method": "POST",
+  "path": "/v1/wh/tables/rename",
+  "request": {
+    "destination": {
+      "name": "t1_renamed",
+      "namespace": [
+        "main"
+      ]
+    },
+    "source": {
+      "name": "t1",
+      "namespace": [
+        "main"
+      ]
+    }
+  },
+  "response": {
+    "body": null,
+    "status": 204
+  },
+  "route": "tables.rename"
+}

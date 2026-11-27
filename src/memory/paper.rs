@@ -404,6 +404,22 @@ pub fn compile(
     }
 }
 
+/// The standing claims of a journal as compiler input: one [`ClaimRecord`] per claim that is not retracted, with
+/// the claim id as the decimal id of its first record, the status from its evidence log, the metadata of its
+/// standing record and the notes of its chain as evidence references.
+#[must_use]
+pub fn records_from_book(book: &super::claim_book::ClaimBook) -> Vec<ClaimRecord> {
+    book.iter()
+        .filter(|(_, c)| !c.retracted)
+        .map(|(root, c)| ClaimRecord {
+            id: root.to_string(),
+            status: c.status(),
+            metadata: c.metadata.clone(),
+            evidence: c.notes.clone(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::claims_published::keys;

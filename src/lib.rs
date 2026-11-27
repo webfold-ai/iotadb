@@ -132,6 +132,7 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
 pub mod durable_fs;
 pub mod trace_sink;
 pub mod ontology;
+pub mod ontology_manifest;
 // Flattened to the crate root: this crate's own pre-existing catalogue/model_onto code
 // (below) references FieldType/ObjectType/foundry/etc bare (crate::X), not crate::ontology::X.
 pub use ontology::*;
@@ -140,6 +141,14 @@ pub mod experiment;
 // schema (run, attempt, shard, artifact, metric) with review records — same store, same
 // faces, no second store (rust-implementation-spec MIG-1/MIG-4).
 pub mod review;
+// The code face: git's tree layer (blob/tree/commit-with-paths) on Lorelake's existing object
+// store, so `checkout <ref> -- <path>`, `blame <path>` and a file tree have something to read.
+// Lorelake carries the graph; this adds the paths and re-implements no history.
+pub mod codeface;
+// The git projection of the code face: git-format objects (SHA-1, loose zlib) derived from a
+// version on demand, so a real `git clone` works over the dumb HTTP protocol without a packfile
+// writer and without a second object store.
+pub mod codeface_git;
 pub mod bom;
 pub mod codebook;
 pub mod gossip;
@@ -183,6 +192,11 @@ pub mod sqlite;
 /// `lib.rs`. See `crate::s3_loop` for the protocol, the wire format, the conditional-verb
 /// machinery, and the integration-test scaffolding the benchmarks exercise.
 pub mod s3_loop;
+/// P1 — the placement engine's model and the location index: where a blob lives, how sure we
+/// are about each copy, and whether the policy is satisfied. Read-only; the write path is
+/// not touched. See `crate::placement` for the model, the `stat` contract, and the
+/// ZEN/Cedar boundary.
+pub mod placement;
 /// OTLP/JSON → Log bridge — the span telemetry decoder (derived-invariants-otel.md gap).
 pub mod otlp;
 /// Native MQTT v3.1.1 client — the protocol itself lives here (no third-party MQTT crate),
@@ -6845,6 +6859,11 @@ pub struct SealReport {
     pub log_behind: bool,
     /// Neither event log is a prefix of the other; the directory's was kept.
     pub log_diverged: bool,
+    /// The ontology manifest this seal committed — the seal's account of the ontology it wrote,
+    /// and the entry that keeps the `manifests` file from being empty for a lake that holds an
+    /// ontology. The version it names is in the `manifests` index, and its chunk is the
+    /// manifest's content, so a reader can tell which version the directory holds.
+    pub ontology: Option<ontology_manifest::CommittedManifest>,
 }
 
 /// A ref where the sealing process and the directory disagree, with neither descending from the
@@ -6969,7 +6988,7 @@ fn map_atoms(
 }
 
 /// A term as one line of JSON, via the codec every other face of the store uses.
-fn encode_term(term: &wirefold::codec::syntax::SyntaxTerm) -> String {
+pub(crate) fn encode_term(term: &wirefold::codec::syntax::SyntaxTerm) -> String {
     use wirefold::codec::syntax::Atom;
     let safe = map_atoms(term, &|a| match a {
         Atom::Num(s) if matches!(s.as_str(), "NaN" | "inf" | "-inf") => {
@@ -7268,71 +7287,130 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     //
     // A face with nothing in it writes no file, so a lake that holds only chunks still seals to
     // exactly the four entries (`chunks/`, `manifests`, `refs`, `notes`) it always did.
-    let omit = |name: &str| matches!(defect, durable_fs::Defect::OmitTable(t) if t == name);
-
-    if lake.rows.is_empty() {
-        report.rows = read_rows(&dir.join("rows"))?.len();
-    } else {
-        report.rows = lake.rows.len();
-        if !omit("rows") {
-            let text: String = lake
-                .rows
-                .iter()
-                .map(|((kind, id), hash)| format!("{}\t{}\t{}\n", esc(kind), esc(id), hash))
-                .collect();
-            write_atomic(fs, &dir.join("rows"), &text, defect, &mut dirty)?;
+    //
+    // A file that could NOT be written is an ERROR, not a skipped write. `Defect::OmitTable` is
+    // the property checker's mutation seam — it stands for "this file did not make it to disk" —
+    // and skipping the write and carrying on is what let a partial seal report success. A seal
+    // that cannot write every segment says so, and the caller sees the failure.
+    let omit = |name: &str| -> io::Result<()> {
+        if matches!(defect, durable_fs::Defect::OmitTable(t) if t == name) {
+            return Err(io::Error::other(format!(
+                "seal: the `{name}` file could not be written"
+            )));
         }
+        Ok(())
+    };
+
+    // The faces as they will be ON DISK. The seal's rule for the four content faces is
+    // memory-is-authoritative — except for the empty case, where the directory's face is left
+    // alone, so a chunk-only lake cannot erase another writer's ontology. The manifest therefore
+    // describes the EFFECTIVE face, not the lake's: what a reader will find is what the manifest
+    // claims.
+    let mut sealed_faces: Vec<ontology_manifest::SealedFace> = Vec::new();
+
+    {
+        let face = if lake.rows.is_empty() {
+            let disk = read_rows(&dir.join("rows"))?;
+            report.rows = disk.len();
+            ontology_manifest::seal_face(
+                "rows",
+                disk.iter()
+                    .map(|((kind, id), hash)| ontology_manifest::row_line(kind, id, hash))
+                    .collect(),
+            )
+        } else {
+            report.rows = lake.rows.len();
+            let face = ontology_manifest::seal_face(
+                "rows",
+                lake.rows
+                    .iter()
+                    .map(|((kind, id), hash)| ontology_manifest::row_line(kind, id, hash))
+                    .collect(),
+            );
+            omit("rows")?;
+            write_atomic(fs, &dir.join("rows"), &face.text, defect, &mut dirty)?;
+            face
+        };
+        sealed_faces.push(face);
     }
 
-    if lake.edges.is_empty() {
-        report.edges = read_edges(&dir.join("edges"))?.len();
-    } else {
-        report.edges = lake.edges.len();
-        if !omit("edges") {
-            let text: String = lake
-                .edges
-                .iter()
-                .map(|((from, to), rel)| {
-                    format!("{}\t{}\t{}\n", esc(from), esc(to), esc(&encode_term(&rel.to_term())))
-                })
-                .collect();
-            write_atomic(fs, &dir.join("edges"), &text, defect, &mut dirty)?;
-        }
+    {
+        let face = if lake.edges.is_empty() {
+            let disk = read_edges(&dir.join("edges"))?;
+            report.edges = disk.len();
+            ontology_manifest::seal_face(
+                "edges",
+                disk.iter()
+                    .map(|((from, to), rel)| ontology_manifest::edge_line(from, to, rel))
+                    .collect(),
+            )
+        } else {
+            report.edges = lake.edges.len();
+            let face = ontology_manifest::seal_face(
+                "edges",
+                lake.edges
+                    .iter()
+                    .map(|((from, to), rel)| ontology_manifest::edge_line(from, to, rel))
+                    .collect(),
+            );
+            omit("edges")?;
+            write_atomic(fs, &dir.join("edges"), &face.text, defect, &mut dirty)?;
+            face
+        };
+        sealed_faces.push(face);
     }
 
-    if lake.posting.is_empty() {
-        report.posting = read_posting(&dir.join("posting"))?.len();
-    } else {
-        report.posting = lake.posting.len();
-        if !omit("posting") {
-            let text: String =
-                lake.posting.iter().map(|(k, v)| format!("{}\t{}\n", esc(k), esc(v))).collect();
-            write_atomic(fs, &dir.join("posting"), &text, defect, &mut dirty)?;
-        }
+    {
+        let face = if lake.posting.is_empty() {
+            let disk = read_posting(&dir.join("posting"))?;
+            report.posting = disk.len();
+            ontology_manifest::seal_face(
+                "posting",
+                disk.iter()
+                    .map(|(k, v)| ontology_manifest::posting_line(k, v))
+                    .collect(),
+            )
+        } else {
+            report.posting = lake.posting.len();
+            let face = ontology_manifest::seal_face(
+                "posting",
+                lake.posting
+                    .iter()
+                    .map(|(k, v)| ontology_manifest::posting_line(k, v))
+                    .collect(),
+            );
+            omit("posting")?;
+            write_atomic(fs, &dir.join("posting"), &face.text, defect, &mut dirty)?;
+            face
+        };
+        sealed_faces.push(face);
     }
 
-    if lake.counts.is_empty() {
-        report.counts = read_counts(&dir.join("counts"))?.len();
-    } else {
-        report.counts = lake.counts.len();
-        if !omit("counts") {
+    {
+        let face = if lake.counts.is_empty() {
+            let disk = read_counts(&dir.join("counts"))?;
+            report.counts = disk.len();
+            ontology_manifest::seal_face(
+                "counts",
+                disk.iter()
+                    .map(|((dim, key), c)| ontology_manifest::count_line(dim, key, c))
+                    .collect(),
+            )
+        } else {
+            report.counts = lake.counts.len();
             // f64 as its bit pattern: a decimal rendering would not round-trip `sum_sq` exactly.
-            let text: String = lake
-                .counts
-                .iter()
-                .map(|((dim, key), c)| {
-                    format!(
-                        "{}\t{}\t{:016x}\t{:016x}\t{}\n",
-                        esc(dim),
-                        esc(key),
-                        c.sum.to_bits(),
-                        c.sum_sq.to_bits(),
-                        c.n
-                    )
-                })
-                .collect();
-            write_atomic(fs, &dir.join("counts"), &text, defect, &mut dirty)?;
-        }
+            let face = ontology_manifest::seal_face(
+                "counts",
+                lake.counts
+                    .iter()
+                    .map(|((dim, key), c)| ontology_manifest::count_line(dim, key, c))
+                    .collect(),
+            );
+            omit("counts")?;
+            write_atomic(fs, &dir.join("counts"), &face.text, defect, &mut dirty)?;
+            face
+        };
+        sealed_faces.push(face);
     }
 
     let disk_log = read_log(&dir.join("log"))?;
@@ -7347,11 +7425,15 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
         &disk_log
     };
     report.log_events = log.len();
-    if !omit("log") && !log.is_empty() {
-        let text: String =
-            log.iter().map(|e| format!("{}\n", esc(&encode_term(&e.to_term())))).collect();
-        write_atomic(fs, &dir.join("log"), &text, defect, &mut dirty)?;
+    let log_face = ontology_manifest::seal_face_ordered(
+        "log",
+        log.iter().map(ontology_manifest::event_line).collect(),
+    );
+    if log_face.count > 0 {
+        omit("log")?;
+        write_atomic(fs, &dir.join("log"), &log_face.text, defect, &mut dirty)?;
     }
+    sealed_faces.push(log_face);
     durable_fs::sync_dirs(fs, &mut dirty, defect)?;
 
     // ── the index files: union with disk, never overwrite ──────────────────────────────────
@@ -7368,26 +7450,6 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     for (hash, version) in lake.manifests.iter() {
         manifests.insert(hash.to_string(), version.clone());
     }
-    let mut manifest_text = String::new();
-    for (hash, version) in &manifests {
-        manifest_text.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\n",
-            hash,
-            // Comma-separated; a single parent writes exactly as it did before, so an existing
-            // `manifests` file keeps loading.
-            version.parents.join(","),
-            version.total_bytes,
-            version.chunk_hashes.join(","),
-            // The TOC is the fifth field and the last one, so a reader that only knows four
-            // (`f.len() < 4` above) still parses the line and simply ignores the tail.
-            encode_toc(&version.toc)
-        ));
-        report.versions += 1;
-    }
-    if !omit("manifests") {
-        write_atomic(fs, &dir.join("manifests"), &manifest_text, defect, &mut dirty)?;
-    }
-
     // Refs are the one mutable layer, so they get the fast-forward rule rather than a blind
     // write. Ours wins only when it descends from what is on disk; when neither descends from
     // the other the *disk* is left alone and the divergence is reported, because silently
@@ -7422,14 +7484,76 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
             }
         }
     }
+
+    // ── the ontology manifest: the seal's account of itself ─────────────────────────────────
+    //
+    // The manifest says what the seal wrote: the corpus version it was cut from, and each face
+    // that holds something, with its count and its digest. Its content IS a chunk of the lake
+    // and the version that names it is committed to the `manifests` index — which is what makes
+    // the `manifests` file non-empty for an ontology lake. Before this, a build that wrote rows
+    // and committed no version left a ZERO-BYTE `manifests` file, and a reader could not tell
+    // that from a seal that had been interrupted halfway.
+    //
+    // The manifest is committed EVERY time, not only when the lake holds an ontology: a lake
+    // that holds only chunks still gets an account of itself, so the index it seals to is never
+    // empty and "the seal never ran" is a state a reader can see.
+    //
+    // The manifest's chunk is written (and made durable) BEFORE the index that names it, and the
+    // manifest FILE is written AFTER the index — so a reader never meets a manifest whose
+    // version the lake does not hold, and a crash between the two leaves the previous
+    // manifest in place, which the lake still holds.
+    let corpus: Vec<(String, String)> =
+        refs.iter().map(|(name, version)| (name.clone(), version.clone())).collect();
+    let manifest = ontology_manifest::manifest_of(&sealed_faces, &corpus);
+    let ontology_content = manifest.encode();
+    let (chunk_hash, version) = ontology_manifest::version_of(&ontology_content);
+    let version_hash = version.content_hash();
+    let path = chunk_path(dir, &chunk_hash);
+    if fs.file_len(&path) == Some(ontology_content.len() as u64) {
+        // The manifest is unchanged: its chunk is already on disk and nothing is rewritten.
+        report.chunks_skipped += 1;
+    } else {
+        if let Some(parent) = path.parent() {
+            durable_fs::create_dir_all_staged(fs, parent, &mut dirty)?;
+        }
+        write_atomic(fs, &path, &ontology_content, defect, &mut dirty)?;
+        report.chunks_written += 1;
+        report.bytes_written += ontology_content.len();
+    }
+    durable_fs::sync_dirs(fs, &mut dirty, defect)?;
+    manifests.insert(version_hash.clone(), version);
+    report.ontology = Some(ontology_manifest::CommittedManifest {
+        hash: version_hash.clone(),
+        chunk: chunk_hash,
+        content: ontology_content.clone(),
+    });
+
+    let mut manifest_text = String::new();
+    for (hash, version) in &manifests {
+        manifest_text.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\n",
+            hash,
+            // Comma-separated; a single parent writes exactly as it did before, so an existing
+            // `manifests` file keeps loading.
+            version.parents.join(","),
+            version.total_bytes,
+            version.chunk_hashes.join(","),
+            // The TOC is the fifth field and the last one, so a reader that only knows four
+            // (`f.len() < 4` above) still parses the line and simply ignores the tail.
+            encode_toc(&version.toc)
+        ));
+        report.versions += 1;
+    }
+    omit("manifests")?;
+    write_atomic(fs, &dir.join("manifests"), &manifest_text, defect, &mut dirty)?;
+
     let mut refs_text = String::new();
     for (name, hash) in &refs {
         refs_text.push_str(&format!("{}\t{}\n", esc(name), hash));
         report.refs += 1;
     }
-    if !omit("refs") {
-        write_atomic(fs, &dir.join("refs"), &refs_text, defect, &mut dirty)?;
-    }
+    omit("refs")?;
+    write_atomic(fs, &dir.join("refs"), &refs_text, defect, &mut dirty)?;
 
     // Notes are annotations, and `annotate` already replaces — so in-memory wins per hash, and
     // a note only this process knows about is preserved rather than dropped.
@@ -7447,9 +7571,20 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
             esc(&note.message)
         ));
     }
-    if !omit("notes") {
-        write_atomic(fs, &dir.join("notes"), &notes_text, defect, &mut dirty)?;
-    }
+    omit("notes")?;
+    write_atomic(fs, &dir.join("notes"), &notes_text, defect, &mut dirty)?;
+
+    // The manifest file is the LAST thing a seal writes: it is the account of the seal, and it
+    // may only appear once everything it accounts for is on disk and named by the index.
+    omit(ontology_manifest::MANIFEST_FILE)?;
+    let text = ontology_manifest::file_text(&version_hash, &ontology_content);
+    write_atomic(
+        fs,
+        &dir.join(ontology_manifest::MANIFEST_FILE),
+        &text,
+        defect,
+        &mut dirty,
+    )?;
     durable_fs::sync_dirs(fs, &mut dirty, defect)?;
 
     Ok(report)
@@ -7507,7 +7642,8 @@ pub fn load_from_dir(
 
     let mut manifests: Store<String, Version> = Store::new();
     let mut kept: Vec<String> = Vec::new();
-    for (hash, version) in read_manifests(&manifests_path)? {
+    let raw_manifests = read_manifests(&manifests_path)?;
+    for (hash, version) in &raw_manifests {
         // DATA chunks only, deliberately. A version whose data cannot be reassembled is worse than
         // one that is absent; a version whose *index segment* bytes are missing is not — the TOC's
         // zone maps are in the manifest, so pruning still works and only a segment that survives
@@ -7517,7 +7653,7 @@ pub fn load_from_dir(
             continue;
         }
         kept.push(hash.clone());
-        manifests.put(hash, version);
+        manifests.put(hash.clone(), version.clone());
     }
 
     let mut refs: Store<String, String> = Store::new();
@@ -7555,6 +7691,49 @@ pub fn load_from_dir(
         log.push(event);
     }
 
+    // ── the reader's checks: does the directory's account agree with the directory? ─────────
+    //
+    // The seal leaves an account of itself: the `ontology-manifest` file names the version its
+    // manifest was committed as, and that version is in the `manifests` index. A reader that
+    // finds the two disagreeing is reading a directory whose parts do not belong together —
+    // refused, not guessed:
+    //
+    // 1. A manifest naming a version the index does not hold: the account and the index are
+    //    from different seals, or one of them was lost.
+    // 2. A manifest whose content is not the chunk its version names: the file was edited, or
+    //    the version was.
+    // 3. A manifest this code cannot parse: a line it wrote and cannot read back.
+    //
+    // What is NOT refused: a directory with no manifest file, or with an index that holds no
+    // version. Those are the shapes a directory sealed before the manifest existed has, and a
+    // reader that refused them would refuse every lake written before this — and every lake
+    // whose seal was interrupted, which is exactly when the reader is most needed.
+    if let Some((version, content)) = ontology_manifest::read_file(dir)? {
+        let Some(v) = raw_manifests.get(&version) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{}: names version {version}, which this lake does not hold",
+                    dir.join(ontology_manifest::MANIFEST_FILE).display()
+                ),
+            ));
+        };
+        // The manifest's content IS the chunk its version names: check that, so a manifest file
+        // that was edited by hand is refused rather than believed.
+        let (chunk_hash, _) = ontology_manifest::version_of(&content);
+        if v.chunk_hashes.len() != 1 || v.chunk_hashes[0] != chunk_hash {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{}: does not match the version {version} it names",
+                    dir.join(ontology_manifest::MANIFEST_FILE).display()
+                ),
+            ));
+        }
+        // And the manifest must parse: a line this code wrote and cannot read is `InvalidData`.
+        ontology_manifest::OntologyManifest::decode(&content)?;
+    }
+
     Ok(Some(Lorelake {
         chunk_size: (min_size, avg_size, max_size),
         chunks,
@@ -7580,6 +7759,22 @@ pub fn open(
         .unwrap_or_else(|| Lorelake::new(min_size, avg_size, max_size)))
 }
 
+/// One `manifests` line, in the exact format [`table_dumps`] uses.
+///
+/// Public so that a caller comparing a lake with its reopened self can name the entries the SEAL
+/// added (the ontology manifest's version) in the same format, instead of hard-coding a format
+/// that [`table_dumps`] may change.
+#[must_use]
+pub fn version_table_line(hash: &str, version: &Version) -> String {
+    format!("{hash} {version:?}")
+}
+
+/// One `chunks` line, in the exact format [`table_dumps`] uses.
+#[must_use]
+pub fn chunk_table_line(hash: &str, readable: bool) -> String {
+    format!("{hash} {}", if readable { "readable" } else { "UNREADABLE" })
+}
+
 /// A canonical, order-independent dump of every table a lake holds, one `(name, sorted lines)`
 /// per table. Two lakes with equal dumps hold the same data in every face; the restart checker
 /// compares a sealed lake with its reopened self through this, so a table that a seal forgets
@@ -7597,10 +7792,14 @@ pub fn table_dumps(lake: &Lorelake) -> Vec<(&'static str, Vec<String>)> {
         .iter_hashes()
         .map(|h| {
             let ok = lake.read_chunk_into(h, &mut buf);
-            format!("{h} {}", if ok { "readable" } else { "UNREADABLE" })
+            chunk_table_line(h, ok)
         })
         .collect();
-    let manifests = lake.manifests.iter().map(|(h, v)| format!("{h} {v:?}")).collect();
+    let manifests = lake
+        .manifests
+        .iter()
+        .map(|(h, v)| version_table_line(h, v))
+        .collect();
     let refs = lake.refs.iter().map(|(n, h)| format!("{n:?} {h}")).collect();
     let notes = lake.notes.iter().map(|(h, n)| format!("{h} {n:?}")).collect();
     let rows = lake.rows.iter().map(|((k, i), h)| format!("{k:?} {i:?} {h}")).collect();
@@ -7983,11 +8182,12 @@ mod lorelake_persist_tests {
         );
         seal_to_dir(&lake, &dir).unwrap();
 
-        // Exactly the four files this store has always written — the TOC added no fifth.
+        // The four files this store has always written, plus the ontology manifest — the account
+        // the seal leaves of itself, which the TOC did not add.
         let mut names: Vec<String> =
             std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
-        assert_eq!(names, vec!["chunks", "manifests", "notes", "refs"]);
+        assert_eq!(names, vec!["chunks", "manifests", "notes", "ontology-manifest", "refs"]);
 
         let restored = load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
         assert_eq!(restored.resolve_ref("room").as_deref(), Some(head.as_str()));

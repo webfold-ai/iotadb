@@ -1,0 +1,17 @@
+{
+  "contract": "namespaces.load",
+  "method": "GET",
+  "path": "/v1/wh/namespaces/main",
+  "response": {
+    "body": {
+      "namespace": [
+        "main"
+      ],
+      "properties": {
+        "owner": "ann"
+      }
+    },
+    "status": 200
+  },
+  "route": "namespaces.load"
+}
