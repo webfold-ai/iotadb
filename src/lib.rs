@@ -221,6 +221,15 @@ pub mod workflow;
 // for the format and the searcher.
 pub mod lex_bm25;
 
+/// The path tree: a commit that is a repository, not a blob — a canonical directory listing
+/// stored through the same chunk store every other commit uses, with `checkout_path`, `ls` and
+/// `history_of_path` on [`Lorelake`].
+pub mod tree;
+
+/// The wire face for [`tree`]: git-shaped read routes (`refs`, `commits`, `tree`, `blob`,
+/// `blame`, `diff`) over a repository committed into the lake.
+pub mod tree_http;
+
 // ── column · foldKey · B/U : the FOLD face (the 51–517×-vs-DuckDB primitive) ──────────────────────
 
 /// Group-aggregate a stream into a keyed accumulator by the count monoid `merge`. Each row adds at

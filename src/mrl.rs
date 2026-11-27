@@ -673,4 +673,56 @@ mod tests {
         let hits = coll.filtered_nearest(&q, 1, ReadMode::Exact, |_| true);
         assert_eq!(hits[0].id, 1);
     }
+
+    /// **Any modality, one space.** `MrlIndex<P>` is generic in the payload and takes `Vec<f32>`;
+    /// nothing in it is text-specific. That is the property that keeps the index from going to
+    /// waste: a text embedding, an image embedding, an audio embedding and a graph-node embedding
+    /// are rows in the SAME index as long as the lift puts them in the same dimension — the
+    /// modality is a PAYLOAD fact, and the payload predicate is the selector.
+    ///
+    /// What this does not do: it does not invent the lifts. The index is the reusable half; a
+    /// modality without a fold-native encoder has no rows to put in it.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Modality {
+        Text,
+        Image,
+        Audio,
+        Graph,
+    }
+
+    #[test]
+    fn one_index_holds_every_modality_and_the_payload_names_it() {
+        // One shared space: the DIM is a property of the space, not of the modality. 8 here; in
+        // production it is whatever the lift projects to.
+        let dim = 8usize;
+        let basis = |i: usize| {
+            let mut v = vec![0.0f32; dim];
+            v[i] = 1.0;
+            v
+        };
+        let rows = vec![
+            (1u64, basis(0), Modality::Text),
+            (2u64, basis(1), Modality::Image),
+            (3u64, basis(2), Modality::Audio),
+            (4u64, basis(3), Modality::Graph),
+        ];
+        let idx = MrlIndex::new(rows, MrlProfile::default_with_dim(4), Metric::Cosine).unwrap();
+        assert_eq!(idx.len(), 4);
+        assert_eq!(idx.full_dim(), dim);
+
+        // Each modality is retrievable by its own vector, and the payload says which it was.
+        for (i, want) in [Modality::Text, Modality::Image, Modality::Audio, Modality::Graph]
+            .into_iter()
+            .enumerate()
+        {
+            let (hits, _report) = idx.search(&basis(i), 1);
+            assert_eq!(*hits[0].payload, want, "the payload survives the index");
+        }
+
+        // And the payload predicate is the selector: images only, over the same index.
+        let (hits, _) = idx.search_with_predicate(&basis(1), 4, |m| *m == Modality::Image);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, 2);
+        assert_eq!(*hits[0].payload, Modality::Image);
+    }
 }

@@ -1,0 +1,27 @@
+[package]
+name = "iotadb-codeindex"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A repository as a corpus: git tree walk → iotaDB's own LXS3 BM25 segment → ranked path hits."
+publish = false
+
+# The engine is a SIBLING crate in this workspace (a path dependency inside one repository —
+# ordinary workspace practice). The segment format is NOT re-implemented here: bytes go in through
+# `Bm25Index::segment_bytes` and come back through `LexBm25Segment`, the same producer and reader
+# the lex face uses. This crate decides only WHAT a document is (a file) and how a file's text is
+# tokenized for code (identifier sub-words) — never how the index is laid out.
+[dependencies]
+iotadb = { version = "0.1.0", path = ".." }
+iotadb-bm25 = { version = "0.1.0", path = "../bm25" }
+# The engine hashes content with `sha2` and does not re-export it; the content address below is
+# the same hash function, not a second one.
+sha2 = "0.10"
+
+[lib]
+name = "iotadb_codeindex"
+path = "src/lib.rs"
+
+[[bin]]
+name = "codeindex"
+path = "src/bin/codeindex.rs"
