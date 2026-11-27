@@ -386,10 +386,13 @@ fn a_thousand_file_tree_round_trips_and_the_numbers_are_reported() {
     // 1,000 file objects plus the manifest. The manifest is large enough that a coarse chunker
     // may split it; that is the chunker's business, so the bound allows for it and the real number
     // is printed as evidence rather than asserted to a constant that encodes one chunking policy.
+    // The manifest is now one chunk per DIRECTORY plus the root: 20 directories named
+    // `src/mod{i}` and the root, so 21 — not one huge flat manifest, which is the point of the
+    // node layout (a listing of one directory reads one of these, not all of them).
     let manifest_chunks = lake.chunk_count() - 1_000;
     assert!(
-        (1..=20).contains(&manifest_chunks),
-        "expected one manifest of at most 20 chunks, got {manifest_chunks}"
+        (20..=40).contains(&manifest_chunks),
+        "expected one manifest chunk per directory plus the root, got {manifest_chunks}"
     );
     eprintln!(
         "codeface: 1000 files, commit {commit_ms:.1} ms, checkout_from x1000 {bulk_ms:.1} ms \
@@ -431,7 +434,7 @@ fn an_index_ships_with_the_version_and_is_content_addressed() {
 
     // Re-committing the same artifact stores nothing new: same tree bytes, same segment bytes, so
     // every chunk already exists and the content address resolves to the same version.
-    let tree_bytes = codeface::tree_at(&lake, &committed.version).unwrap().encode();
+    let tree_bytes = codeface::tree_at(&lake, &committed.version).unwrap().encode(&mut lake).unwrap();
     let before = lake.chunk_count();
     let x = lake.commit_indexed_onto(
         "x",
@@ -655,4 +658,53 @@ fn a_long_history_exports_proportionally_to_its_content() {
         export.objects.len()
     );
     assert!(elapsed_ms < 2_000.0, "export took {elapsed_ms:.0} ms for 20 commits");
+}
+
+/// The listing, measured on the same tree: what the flat manifest cost, and what a directory node
+/// costs now. "Before" is the only listing the flat manifest had — read the whole tree, then filter.
+#[test]
+fn listing_one_directory_does_not_cost_the_whole_tree() {
+    let mut lake = new_lake();
+    // 200 directories of 10 files: the tree is 2,000 entries; one directory is 10.
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for d in 0..200 {
+        for f in 0..10 {
+            files.push((format!("src/d{d}/f{f}.rs"), format!("// {d}/{f}\n").into_bytes()));
+        }
+    }
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let commit = codeface::commit_paths(&mut lake, "main", &refs, note("bulk", "a", 1))
+        .unwrap()
+        .unwrap();
+
+    let rounds = 200;
+    let before = std::time::Instant::now();
+    for _ in 0..rounds {
+        let entries = codeface::list_tree(&lake, &commit.version, "src/d7/").unwrap();
+        assert_eq!(entries.len(), 10);
+    }
+    let before_us = before.elapsed().as_secs_f64() * 1e6 / rounds as f64;
+
+    let after = std::time::Instant::now();
+    for _ in 0..rounds {
+        let listing = codeface::list_dir(&lake, &commit.version, "src/d7").unwrap();
+        assert_eq!(listing.files.len(), 10);
+        assert!(listing.files.iter().all(|e| e.len == 7)); // "// 7/0\n" is 7 bytes
+    }
+    let after_us = after.elapsed().as_secs_f64() * 1e6 / rounds as f64;
+
+    let manifest_chunks = lake.chunk_count() - 2_000;
+    eprintln!(
+        "codeface: 2,000-entry tree in 200 directories — list one directory: {before_us:.1} us via the whole tree, {after_us:.1} us via its node ({:.1}x); {manifest_chunks} manifest chunks for the whole tree",
+        before_us / after_us
+    );
+    assert!(
+        after_us * 5.0 < before_us,
+        "a directory listing must not cost the tree: {before_us:.1} us -> {after_us:.1} us"
+    );
+    // One node per directory plus one per intermediate path plus the root.
+    assert!(
+        (200..=420).contains(&manifest_chunks),
+        "expected a node per directory, got {manifest_chunks}"
+    );
 }
