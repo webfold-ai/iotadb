@@ -99,6 +99,9 @@ pub use codebase_memory::*;
 // agent_sessions stays namespaced -- iotadb's own catalogue registration already calls it
 // module-qualified (crate::ontology::agent_sessions::agent_sessions_ontology).
 pub mod agent_sessions;
+// The code-edge producer (source → file/definition/imported_symbol + defines/calls/imports/extends/
+// implements). Namespaced: its `extract`/`parse_rust` names would clash if glob-flattened.
+pub mod code_edges;
 // The other five are called bare (crate::ontology::civic_ontology, not ::civic::civic_ontology)
 // by that same pre-existing registration code, so they flatten like dbx/foundry above.
 mod board;

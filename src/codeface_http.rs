@@ -35,6 +35,19 @@
 //! path against it. That limit is stated rather than hidden, because base64 in JSON would double
 //! the bytes and add an encoding nothing else in the route set needs.
 //!
+//! # The loop, by configuration alone
+//!
+//! ```text
+//! IOTADB_CODE_WORKTREES=/srv/worktrees        # a commit writes <root>/<repo>/<branch> here
+//! IOTADB_FOLDER_SEARCH_SOCKET=/run/fs.sock    # webfold folder-search serve --socket
+//! ```
+//!
+//! A commit materialises its branch into the directory the indexer watches (`codeface::materialise_ref`,
+//! which uses `codeface::checkout_to`), the indexer's next refresh reads it, and `GET /grep`
+//! forwards to that engine. Nothing else is needed between the three, and no index is built here.
+//! A materialisation that fails does not fail the commit — the commit is durable, and the body
+//! reports the failure instead of pretending otherwise.
+//!
 //! # Not here
 //!
 //! No authentication and no per-repo ACL: this is the wire shape, and the store's ACL/tenancy
@@ -88,7 +101,8 @@ fn fail(e: CodeError) -> Response {
     let status = match &e {
         CodeError::NoSuchRef(_) | CodeError::NoSuchVersion(_) | CodeError::NoSuchPath(_) => StatusCode::NOT_FOUND,
         CodeError::BadPath(_) | CodeError::BadMode(_) => StatusCode::BAD_REQUEST,
-        CodeError::Malformed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        // A malformed stored tree or a worktree write is ours to fix, not the caller's.
+        CodeError::Malformed(_) | CodeError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     ndjson(status, format!("{{\"error\":{}}}\n", json_str(&e.to_string())))
 }
@@ -314,7 +328,7 @@ async fn read_diff(state: SharedLake, req: Request) -> Response {
     )
 }
 
-async fn post_commit(state: SharedLake, req: Request) -> Response {
+async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request) -> Response {
     let Some(repo) = repo_of(&req) else { return missing_repo() };
     let Ok(body) = std::str::from_utf8(req.body()) else {
         return bad_request("the body is not valid UTF-8");
@@ -388,6 +402,24 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
             "{\"version\":null,\"changed\":[],\"renames\":[],\"note\":\"nothing to commit\"}".to_string(),
         ),
         Ok(Some(commit)) => {
+            // Materialise the branch the commit just moved, so the folder indexer's next refresh
+            // reads the new tree. A failure here does NOT fail the commit: the commit is durable
+            // and saying otherwise would be a lie. It is reported in the body instead.
+            let worktree = match &worktrees {
+                None => "null".to_string(),
+                Some(root) => {
+                    let lake = state.pin().await;
+                    match codeface::materialise_ref(&lake, &name, root, true) {
+                        Ok(done) => format!(
+                            "{{\"dir\":{},\"files\":{},\"bytes\":{}}}",
+                            json_str(&done.dir.display().to_string()),
+                            done.files,
+                            done.bytes
+                        ),
+                        Err(e) => format!("{{\"error\":{}}}", json_str(&e.to_string())),
+                    }
+                }
+            };
             let changed: Vec<String> = commit.changed.iter().map(|p| json_str(p)).collect();
             let renames: Vec<String> = commit
                 .renames
@@ -397,12 +429,13 @@ async fn post_commit(state: SharedLake, req: Request) -> Response {
             json(
                 StatusCode::CREATED,
                 format!(
-                    "{{\"ref\":{},\"version\":{},\"parent\":{},\"changed\":[{}],\"renames\":[{}]}}",
+                    "{{\"ref\":{},\"version\":{},\"parent\":{},\"changed\":[{}],\"renames\":[{}],\"worktree\":{}}}",
                     json_str(&name),
                     json_str(&commit.version),
                     commit.parent.as_deref().map_or("null".to_string(), json_str),
                     changed.join(","),
-                    renames.join(",")
+                    renames.join(","),
+                    worktree
                 ),
             )
         }
@@ -561,6 +594,40 @@ async fn why_line(state: SharedLake, req: Request) -> Response {
     }
 }
 
+// ── the git projection cache ────────────────────────────────────────────────────────────────
+//
+// A dumb-protocol clone fetches one object per request, so rebuilding the whole projection per
+// request is O(objects) work per object: quadratic in the size of the history, which is exactly
+// what a clone must not be. The projection is a pure function of the ref's version, and a version
+// is a content address, so the cache key is `(ref, version)` — it is valid until the ref moves and
+// needs no invalidation, no TTL and no lock held across a build.
+
+type ExportCache = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (String, std::sync::Arc<codeface_git::GitExport>)>>>;
+
+/// The projection for `ref_name`, built once per version. Bounded: a server holding thousands of
+/// refs keeps the pieces it is actually serving rather than every ref it has ever seen.
+fn export_cached(
+    cache: &ExportCache,
+    lake: &Lorelake,
+    ref_name: &str,
+) -> Result<std::sync::Arc<codeface_git::GitExport>, CodeError> {
+    let version = lake
+        .resolve_ref(ref_name)
+        .ok_or_else(|| CodeError::NoSuchRef(ref_name.to_string()))?;
+    if let Some((held, export)) = cache.lock().map_err(|_| CodeError::Io("the export cache is poisoned".into()))?.get(ref_name) {
+        if *held == version {
+            return Ok(export.clone());
+        }
+    }
+    let export = std::sync::Arc::new(codeface_git::export(lake, ref_name)?);
+    let mut guard = cache.lock().map_err(|_| CodeError::Io("the export cache is poisoned".into()))?;
+    if guard.len() >= 256 {
+        guard.clear();
+    }
+    guard.insert(ref_name.to_string(), (version, export.clone()));
+    Ok(export)
+}
+
 // ── git's dumb HTTP protocol ────────────────────────────────────────────────────────────────
 //
 // `git clone http://host/code/<repo>` sends exactly three kinds of request: `info/refs`, `HEAD`,
@@ -590,12 +657,12 @@ fn default_branch(branches: &[String]) -> Option<String> {
     }
 }
 
-async fn git_info_refs(state: SharedLake, req: Request) -> Response {
+async fn git_info_refs(state: SharedLake, cache: ExportCache, req: Request) -> Response {
     let Some(repo) = repo_of(&req) else { return missing_repo() };
     let lake = state.pin().await;
     let mut body = String::new();
     for branch in branches_of(&lake, &repo) {
-        if let Ok(export) = codeface_git::export(&lake, &ref_of(&repo, &branch)) {
+        if let Ok(export) = export_cached(&cache, &lake, &ref_of(&repo, &branch)) {
             body.push_str(&export.info_refs());
         }
     }
@@ -614,7 +681,7 @@ async fn git_head(state: SharedLake, req: Request) -> Response {
 
 /// `objects/<2>/<38>` — the loose object, or `objects/info/<anything>` as an empty file, which is
 /// how a dumb client is told there are no packs and no alternates.
-async fn git_object(state: SharedLake, req: Request) -> Response {
+async fn git_object(state: SharedLake, cache: ExportCache, req: Request) -> Response {
     let Some(repo) = repo_of(&req) else { return missing_repo() };
     let (Some(dir), Some(rest)) = (param(&req, "dir"), param(&req, "file")) else {
         return bad_request("missing object path");
@@ -626,7 +693,7 @@ async fn git_object(state: SharedLake, req: Request) -> Response {
     let id = format!("{dir}{rest}");
     let lake = state.pin().await;
     for branch in branches_of(&lake, &repo) {
-        let Ok(export) = codeface_git::export(&lake, &ref_of(&repo, &branch)) else { continue };
+        let Ok(export) = export_cached(&cache, &lake, &ref_of(&repo, &branch)) else { continue };
         if let Some(object) = export.objects.get(&id) {
             return Response::new(StatusCode::OK, object.loose())
                 .with_header("content-type", "application/x-git-loose-object");
@@ -637,19 +704,65 @@ async fn git_object(state: SharedLake, req: Request) -> Response {
 
 /// The routes, bound to one shared store. Mounted by [`crate::http::router`] at `/code`.
 pub fn router(state: SharedLake) -> Router {
-    // `IOTADB_FOLDER_SEARCH_SOCKET` is the `--socket` path of `webfold folder-search serve`.
-    router_with(state, std::env::var_os("IOTADB_FOLDER_SEARCH_SOCKET").map(PathBuf::from))
+    router_with(
+        state,
+        CodeConfig {
+            search_socket: std::env::var_os("IOTADB_FOLDER_SEARCH_SOCKET").map(PathBuf::from),
+            worktrees: std::env::var_os("IOTADB_CODE_WORKTREES").map(PathBuf::from),
+        },
+    )
 }
 
-/// The routes with an explicit search socket. `None` makes `GET /grep` answer `503` and name the
-/// server to start, rather than quietly serving a second-best index.
-pub fn router_with(state: SharedLake, socket: Option<PathBuf>) -> Router {
+/// What the code face needs from its host.
+///
+/// * `search_socket` — the `--socket` path of `webfold folder-search serve`. `None` makes
+///   `GET /grep` answer `503` and name the server to start, never a second-best index.
+/// * `worktrees` — a directory the code host materialises each written branch into
+///   (`<root>/<repo>/<branch>`, `codeface::materialise_ref`), which is the directory that search
+///   server indexes. `None` means commits are durable and nothing is written to disk.
+///
+/// With both set the loop is closed by configuration alone: a commit writes its tree into the
+/// watched directory, the indexer's next refresh sees it, and `/grep` answers from the measured
+/// engine — with the index itself stored content-addressed inside the version's TOC.
+#[derive(Debug, Clone, Default)]
+pub struct CodeConfig {
+    pub search_socket: Option<PathBuf>,
+    pub worktrees: Option<PathBuf>,
+}
+
+/// The routes with an explicit configuration.
+pub fn router_with(state: SharedLake, config: CodeConfig) -> Router {
+    let socket = config.search_socket.clone();
+    let worktrees = config.worktrees.clone();
+    let exports: ExportCache = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
     macro_rules! bind {
         ($handler:path) => {{
             let state = state.clone();
             move |req: Request| {
                 let state = state.clone();
                 async move { $handler(state, req).await }
+            }
+        }};
+    }
+    macro_rules! bind_exports {
+        ($handler:path) => {{
+            let state = state.clone();
+            let cache = exports.clone();
+            move |req: Request| {
+                let state = state.clone();
+                let cache = cache.clone();
+                async move { $handler(state, cache, req).await }
+            }
+        }};
+    }
+    macro_rules! bind_worktrees {
+        ($handler:path) => {{
+            let state = state.clone();
+            let worktrees = worktrees.clone();
+            move |req: Request| {
+                let state = state.clone();
+                let worktrees = worktrees.clone();
+                async move { $handler(state, worktrees, req).await }
             }
         }};
     }
@@ -668,7 +781,7 @@ pub fn router_with(state: SharedLake, socket: Option<PathBuf>) -> Router {
         .get("/:repo/refs", bind!(list_refs))
         .get("/:repo/refs/:ref", bind!(read_ref))
         .get("/:repo/commits", bind!(list_commits))
-        .post("/:repo/commits", bind!(post_commit))
+        .post("/:repo/commits", bind_worktrees!(post_commit))
         .get("/:repo/commits/:version", bind!(read_commit))
         .get("/:repo/trees/:version", bind!(read_tree))
         .get("/:repo/blobs/:blob", bind!(read_blob))
@@ -678,8 +791,8 @@ pub fn router_with(state: SharedLake, socket: Option<PathBuf>) -> Router {
         .get("/:repo/grep", bind_socket!(search_text))
         .get("/:repo/why", bind!(why_line))
         // git's dumb protocol, so a real `git clone http://host/code/<repo>` works.
-        .get("/:repo/info/refs", bind!(git_info_refs))
+        .get("/:repo/info/refs", bind_exports!(git_info_refs))
         .get("/:repo/HEAD", bind!(git_head))
-        .get("/:repo/objects/:dir/:file", bind!(git_object))
+        .get("/:repo/objects/:dir/:file", bind_exports!(git_object))
         .route(Method::GET, "/:repo", bind!(list_refs))
 }

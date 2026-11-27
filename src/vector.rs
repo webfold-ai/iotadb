@@ -271,19 +271,41 @@ pub const RRF_DAMPING: f32 = 60.0;
 ///
 /// Returns `(id, fused_score)` best first. The length is the union of the inputs — the caller
 /// truncates to `k`, and the union size is the **width** the read admitted.
+/// Equal-weight [`rrf`]: every list weight 1.
+#[must_use]
 pub fn rrf(lists: &[&[u64]], damping: f32) -> Vec<(u64, f32)> {
+    let weighted: Vec<(f32, &[u64])> = lists.iter().map(|l| (1.0, *l)).collect();
+    rrf_weighted(&weighted, damping)
+}
+
+/// **Weighted RRF** — [`rrf`], with each list carrying its own weight.
+///
+/// The measured case for it: equal-weight fusion of a strong lexical arm and a weak one *buys*
+/// hit-rate and *costs* MRR, because the weak arm's candidates are promoted to the top. A weight is
+/// the arm's measured contribution (its held-out MRR, its nDCG delta, a fitted ridge coefficient),
+/// so `0.0` removes an arm without deleting the code and a large weight is a statement someone can
+/// check against a number.
+///
+/// `(weight, list)` pairs; weight is clamped at zero — a negative weight is not a ranked read, it
+/// is a demotion the caller should model by dropping the arm.
+#[must_use]
+pub fn rrf_weighted(lists: &[(f32, &[u64])], damping: f32) -> Vec<(u64, f32)> {
     let mut slot: Table<u64, usize> = Table::new();
     let mut ids: Vec<u64> = Vec::new();
     let mut scores: Vec<f32> = Vec::new();
 
-    for list in lists {
+    for (weight, list) in lists {
+        let weight = weight.max(0.0);
+        if weight == 0.0 {
+            continue;
+        }
         let mut seen: Table<u64, ()> = Table::new();
         for (rank, id) in list.iter().enumerate() {
             if seen.get(id).is_some() {
                 continue; // a duplicate scores at its best rank, not twice
             }
             seen.put(*id, ());
-            let contribution = 1.0 / (damping + (rank + 1) as f32);
+            let contribution = weight / (damping + (rank + 1) as f32);
             match slot.get(id) {
                 Some(i) => scores[*i] += contribution,
                 None => {

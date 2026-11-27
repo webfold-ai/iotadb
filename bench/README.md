@@ -77,12 +77,22 @@ cargo run --release --example groupby_clickhouse -- hb   200000 200000
 
 ### `join_hash` — hash JOIN build + probe
 
-```
-ours: build 44.062 ns/key  probe 24.568 ns/key
-hb:   build 34.286 ns/key  probe 21.622 ns/key
-```
-At 1M build × 5M probe (~50% miss). Hashbrown wins this miss-heavy
-probe; the follow-ups are the SIMD tag on the Regen probe.
+End to end, build 5M ⋈ probe 20M (~50% miss) — the size the example's own header records:
+
+| arm | build | probe |
+|---|---|---|
+| ours (CoordMap build + `get_each` probe) | **~6.3 ns/key** | ~23 ns/key |
+| hashbrown (`FixedState`) | ~23 ns/key — **we are 3.6× faster on build** | ~12 ns/key |
+
+At the smaller 1M build × 5M probe size a scalar run measures ours 44.062 / 24.568 ns/key
+against hashbrown 34.286 / 21.622 — i.e. the two sizes disagree on which side wins, which is
+why both are printed here instead of one being quoted as "the" result.
+
+The probe gap is a SIMD fact, not a data-structure fact: **our probe is scalar and hashbrown's
+group probe reads 16 tags per SIMD glance**, so a miss-heavy probe pays exactly what its tag
+glance skips. The follow-up is the SIMD tag on the Regen probe (the miss filter) plus the
+parallel two-level join; until that lands, a scalar-vs-SIMD probe comparison is not a verdict
+on the structure.
 
 ### `graph_face_classifier` — Tabular.lean graph face
 
