@@ -2061,6 +2061,7 @@ dependencies = [
  "iceberg",
  "iceberg-ext",
  "iotadb",
+ "lakekeeper-io",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -2359,6 +2360,7 @@ dependencies = [
  "chrono",
  "derive_more",
  "futures",
+ "iceberg",
  "md5",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -3806,7 +3808,7 @@ dependencies = [
 [[package]]
 name = "servelet-client"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/servelet?rev=88747089a97960e953e4135eec1518843c83b997#88747089a97960e953e4135eec1518843c83b997"
+source = "git+https://github.com/webfold-ai/servelet?rev=098a59421f3351866c1057a7e469cdd36076be8c#098a59421f3351866c1057a7e469cdd36076be8c"
 dependencies = [
  "servelet-core",
  "tokio",
@@ -3816,7 +3818,7 @@ dependencies = [
 [[package]]
 name = "servelet-core"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/servelet?rev=88747089a97960e953e4135eec1518843c83b997#88747089a97960e953e4135eec1518843c83b997"
+source = "git+https://github.com/webfold-ai/servelet?rev=098a59421f3351866c1057a7e469cdd36076be8c#098a59421f3351866c1057a7e469cdd36076be8c"
 dependencies = [
  "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
 ]
@@ -3824,7 +3826,7 @@ dependencies = [
 [[package]]
 name = "servelet-h1"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/servelet?rev=88747089a97960e953e4135eec1518843c83b997#88747089a97960e953e4135eec1518843c83b997"
+source = "git+https://github.com/webfold-ai/servelet?rev=098a59421f3351866c1057a7e469cdd36076be8c#098a59421f3351866c1057a7e469cdd36076be8c"
 dependencies = [
  "servelet-core",
  "servelet-router",
@@ -3835,7 +3837,7 @@ dependencies = [
 [[package]]
 name = "servelet-router"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/servelet?rev=88747089a97960e953e4135eec1518843c83b997#88747089a97960e953e4135eec1518843c83b997"
+source = "git+https://github.com/webfold-ai/servelet?rev=098a59421f3351866c1057a7e469cdd36076be8c#098a59421f3351866c1057a7e469cdd36076be8c"
 dependencies = [
  "servelet-core",
  "tokio",

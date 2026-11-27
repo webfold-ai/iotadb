@@ -44,8 +44,8 @@ lakekeeper-io = { git = "https://github.com/lakekeeper/lakekeeper.git", rev = "d
 
 # ── our four substrates ──────────────────────────────────────────────────────
 # 1. servelet is the HTTP surface; `servelet-router` is the axum face.
-servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "88747089a97960e953e4135eec1518843c83b997", default-features = false }
-servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "88747089a97960e953e4135eec1518843c83b997", default-features = false }
+servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "098a59421f3351866c1057a7e469cdd36076be8c", default-features = false }
+servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "098a59421f3351866c1057a7e469cdd36076be8c", default-features = false }
 # 2 + 4. the store (`Lorelake`), the relation face (`DurableRel`), and the SQL
 # face over the pg wire. 3. the edge face is the same `DurableRel`.
 iotadb = { path = "../..", default-features = false }
