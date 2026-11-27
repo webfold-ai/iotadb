@@ -2076,6 +2076,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iotadb-codeindex"
+version = "0.1.0"
+dependencies = [
+ "iotadb",
+ "iotadb-bm25",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "iotadb-log"
 version = "0.1.0"
 
