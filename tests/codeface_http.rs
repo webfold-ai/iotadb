@@ -324,6 +324,48 @@ async fn a_commit_materialises_the_worktree_the_indexer_reads() {
     assert_eq!(asked[0], r#"{"q":"needle","n":100}"#);
 }
 
+/// A dumb-protocol clone fetches one object per request. Rebuilding the projection per request
+/// would be O(objects) per object; the cache makes each request a lookup keyed by the ref's content
+/// address, so a clone is linear in its objects. Measured, not asserted by inspection.
+#[tokio::test]
+async fn object_requests_are_a_cache_lookup_per_object() {
+    use iotadb::{codeface, Lorelake, Note};
+
+    let mut lake = Lorelake::new(4096, 65_536, 262_144);
+    let files: Vec<(String, Vec<u8>)> = (0..300)
+        .map(|i| (format!("src/d{}/f{i}.rs", i % 10), format!("// {i}\n").into_bytes()))
+        .collect();
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    for c in 0..5 {
+        let body = format!("// round {c}\n").into_bytes();
+        let path = format!("src/d0/f{}.rs", c);
+        codeface::commit_paths(&mut lake, "acme/main", &refs, Note::new("bulk").by("a").at(c))
+            .unwrap();
+        codeface::commit_paths(&mut lake, "acme/main", &[(path.as_str(), body.as_slice())], Note::new("edit").by("a").at(10 + c))
+            .unwrap();
+    }
+    let export = iotadb::codeface_git::export(&lake, "acme/main").expect("export");
+    let ids: Vec<String> = export.objects.keys().cloned().collect();
+    assert!(ids.len() > 300, "the projection has every object a clone needs: {}", ids.len());
+
+    let state = Versioned::new(lake);
+    let mut router = Router::new().nest("/code", codeface_http::router_with(state.clone(), CodeConfig::default()));
+    let started = std::time::Instant::now();
+    for id in &ids {
+        let uri = format!("/code/acme/objects/{}/{}", &id[..2], &id[2..]);
+        let resp = call(&mut router, Method::GET, &uri, "").await;
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    }
+    let elapsed = started.elapsed();
+    let per = elapsed.as_secs_f64() * 1_000.0 / ids.len() as f64;
+    eprintln!(
+        "codeface_git: {} object requests served in {:.1} ms ({per:.3} ms/object) — a rebuild per request would be ~50 ms each",
+        ids.len(),
+        elapsed.as_secs_f64() * 1_000.0
+    );
+    assert!(per < 5.0, "{per:.3} ms per object means the projection is being rebuilt");
+}
+
 /// No engine wired: say so and name the command, rather than quietly serving a second-best index.
 #[tokio::test]
 async fn grep_without_a_search_engine_is_503_and_names_the_command() {

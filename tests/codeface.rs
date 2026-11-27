@@ -569,3 +569,90 @@ fn checkout_to_materialises_a_worktree_and_skips_when_the_marker_matches() {
         "a checkout must not delete work the tree does not name"
     );
 }
+
+/// The two loops the user cares about, measured: a commit into a large worktree, and a history
+/// export. Both must be proportional to what *changed*, not to the size of the tree.
+#[test]
+fn a_one_file_commit_writes_one_file_into_a_large_worktree() {
+    let mut lake = new_lake();
+    let base: Vec<(String, Vec<u8>)> = (0..1_000)
+        .map(|i| (format!("src/mod{}/f{i}.rs", i % 20), format!("// {i}\n").into_bytes()))
+        .collect();
+    let refs: Vec<(&str, &[u8])> = base.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let v1 = codeface::commit_paths(&mut lake, "main", &refs, note("bulk", "a", 1))
+        .unwrap()
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = codeface::checkout_to(&lake, &v1.version, dir.path(), false).unwrap();
+    assert_eq!(first.written.len(), 1_000, "the first materialisation writes the tree");
+
+    // One file changes: exactly one file is written.
+    let v2 = codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("src/mod3/f3.rs", b"// changed\n")],
+        note("one file", "a", 2),
+    )
+    .unwrap()
+    .unwrap();
+    let second = codeface::checkout_to(&lake, &v2.version, dir.path(), false).unwrap();
+    assert_eq!(second.written, vec!["src/mod3/f3.rs".to_string()], "one file changed, one written");
+    assert!(second.removed.is_empty());
+    assert_eq!(std::fs::read_to_string(dir.path().join("src/mod3/f3.rs")).unwrap(), "// changed\n");
+
+    // One file deleted and one added: one write, one delete, and nothing else touched.
+    let v3 = codeface::commit_changes(
+        &mut lake,
+        "main",
+        &[
+            Change::delete("src/mod4/f4.rs"),
+            Change::put("src/mod4/new.rs", b"new\n"),
+        ],
+        note("swap", "a", 3),
+    )
+    .unwrap()
+    .unwrap();
+    let third = codeface::checkout_to(&lake, &v3.version, dir.path(), false).unwrap();
+    assert_eq!(third.written, vec!["src/mod4/new.rs".to_string()]);
+    assert_eq!(third.removed, vec!["src/mod4/f4.rs".to_string()]);
+    assert!(!dir.path().join("src/mod4/f4.rs").exists(), "a removed path is gone, not stale");
+    assert!(dir.path().join("src/mod4/new.rs").exists());
+}
+
+#[test]
+fn a_long_history_exports_proportionally_to_its_content() {
+    use iotadb::codeface_git;
+
+    let mut lake = new_lake();
+    // 20 commits over 200 files, one file changed per commit.
+    let files: Vec<(String, Vec<u8>)> = (0..200)
+        .map(|i| (format!("src/f{i}.rs"), format!("// {i}\n").into_bytes()))
+        .collect();
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    codeface::commit_paths(&mut lake, "main", &refs, note("c0", "a", 0)).unwrap();
+    for c in 1..20 {
+        let path = format!("src/f{}.rs", c * 7 % 200);
+        let body = format!("// changed {c}\n").into_bytes();
+        codeface::commit_paths(&mut lake, "main", &[(path.as_str(), body.as_slice())], note("cn", "a", c as i64))
+            .unwrap();
+    }
+
+    let started = std::time::Instant::now();
+    let export = codeface_git::export(&lake, "main").expect("export");
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+
+    // 200 initial blobs + 19 changed blobs + one commit object per version + the trees that
+    // changed. Not 20 x 200: the store's content address is what collapses the unchanged files.
+    let blobs = export.objects.values().filter(|o| o.kind == "blob").count();
+    let commits = export.objects.values().filter(|o| o.kind == "commit").count();
+    let trees = export.objects.values().filter(|o| o.kind == "tree").count();
+    assert_eq!(blobs, 219, "unchanged files are shared across commits, not re-emitted");
+    assert_eq!(commits, 20, "one commit object per version");
+    assert!(trees >= 20, "at least one tree per commit: {trees}");
+    eprintln!(
+        "codeface_git: 20 commits x 200 files -> {} objects ({blobs} blobs, {trees} trees, {commits} commits), {elapsed_ms:.1} ms",
+        export.objects.len()
+    );
+    assert!(elapsed_ms < 2_000.0, "export took {elapsed_ms:.0} ms for 20 commits");
+}
