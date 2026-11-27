@@ -611,6 +611,10 @@ pub struct Materialised {
     pub bytes: usize,
     /// The directory already held this version and nothing was written.
     pub skipped: bool,
+    /// Paths written, because they were new or their content changed.
+    pub written: Vec<String>,
+    /// Paths deleted, because the new tree no longer names what the old one did.
+    pub removed: Vec<String>,
 }
 
 /// Write `version`'s tree under `dir` — the worktree a search server indexes and an agent edits.
@@ -633,22 +637,51 @@ pub fn checkout_to(
 ) -> Result<Materialised, CodeError> {
     let tree = tree_at(lake, version)?;
     let marker = dir.join(MARKER);
-    if !overwrite {
-        if let Ok(existing) = std::fs::read_to_string(&marker) {
-            if existing.trim() == version {
-                return Ok(Materialised {
-                    dir: dir.to_path_buf(),
-                    version: version.to_string(),
-                    files: tree.len(),
-                    bytes: tree.entries().iter().map(|e| e.blob.len()).sum(),
-                    skipped: true,
-                });
-            }
-        }
+    let held = std::fs::read_to_string(&marker).ok().map(|v| v.trim().to_string());
+    if !overwrite && held.as_deref() == Some(version) {
+        return Ok(Materialised {
+            dir: dir.to_path_buf(),
+            version: version.to_string(),
+            files: tree.len(),
+            bytes: tree.entries().iter().map(|e| e.blob.len()).sum(),
+            skipped: true,
+            written: Vec::new(),
+            removed: Vec::new(),
+        });
     }
+
+    // **Incremental by content address.** The marker names the version this directory holds, so the
+    // base of the checkout is the tree the store already has for it — not a rescan of the disk and
+    // not a rewrite of files whose blob did not change. A 1-file commit into a 1,000-file worktree
+    // writes 1 file. `overwrite` forces a full write when the directory's state is not trusted.
+    let base = match (&held, overwrite) {
+        (Some(held), false) => tree_at(lake, held).ok(),
+        _ => None,
+    };
+    let (to_write, to_remove): (Vec<&TreeEntry>, Vec<String>) = match &base {
+        None => (tree.entries().iter().collect(), Vec::new()),
+        Some(base) => {
+            let delta = diff_trees(base, &tree);
+            let changed: std::collections::BTreeSet<&str> = delta
+                .added
+                .iter()
+                .chain(delta.modified.iter())
+                .map(String::as_str)
+                .collect();
+            (
+                tree.entries()
+                    .iter()
+                    .filter(|e| changed.contains(e.path.as_str()))
+                    .collect(),
+                delta.removed,
+            )
+        }
+    };
+
     std::fs::create_dir_all(dir).map_err(|e| CodeError::Io(format!("{}: {e}", dir.display())))?;
     let mut bytes_written = 0usize;
-    for entry in tree.entries() {
+    let mut written = Vec::with_capacity(to_write.len());
+    for entry in to_write {
         validate_path(&entry.path)?;
         let full = dir.join(&entry.path);
         if !full.starts_with(dir) {
@@ -660,9 +693,8 @@ pub fn checkout_to(
         }
         let content = read_blob(lake, &entry.blob)?;
         bytes_written += content.len();
-        // A previous materialisation may have left a file where a symlink (or vice versa) belongs;
-        // an overwrite is entitled to replace it, and on Unix `symlink` refuses an existing path.
-        if overwrite && full.symlink_metadata().is_ok() {
+        // A previous materialisation may have left a file where a symlink (or vice versa) belongs.
+        if full.symlink_metadata().is_ok() {
             let _ = std::fs::remove_file(&full);
         }
         match entry.mode {
@@ -693,6 +725,21 @@ pub fn checkout_to(
                 }
             }
         }
+        written.push(entry.path.clone());
+    }
+    // A path the previous version named and this one does not is gone, not stale: leaving it would
+    // put a file in front of the indexer that no commit contains.
+    let mut removed = Vec::with_capacity(to_remove.len());
+    for path in to_remove {
+        let full = dir.join(&path);
+        if !full.starts_with(dir) {
+            return Err(CodeError::BadPath(path));
+        }
+        match std::fs::remove_file(&full) {
+            Ok(()) => removed.push(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => removed.push(path),
+            Err(e) => return Err(CodeError::Io(format!("{}: {e}", full.display()))),
+        }
     }
     std::fs::write(&marker, format!("{version}\n"))
         .map_err(|e| CodeError::Io(format!("{}: {e}", marker.display())))?;
@@ -702,6 +749,8 @@ pub fn checkout_to(
         files: tree.len(),
         bytes: bytes_written,
         skipped: false,
+        written,
+        removed,
     })
 }
 
@@ -756,13 +805,18 @@ pub fn blame_path(lake: &Lorelake, ref_name: &str, path: &str) -> Result<Vec<Bla
         return Err(CodeError::NoSuchRef(ref_name.to_string()));
     }
     let mut out = Vec::new();
+    // The log is a first-parent chain, so a version's parent is the version decoded on the
+    // previous iteration: each manifest is decoded once, not twice.
+    let mut previous: Option<(String, Tree)> = None;
     for entry in lake.log(ref_name) {
-        let blob = tree_at(lake, &entry.version)?
-            .get(path)
-            .map(|e| e.blob.clone());
-        let parent_blob = match &entry.parent {
-            Some(parent) => tree_at(lake, parent)?.get(path).map(|e| e.blob.clone()),
-            None => None,
+        let tree = tree_at(lake, &entry.version)?;
+        let blob = tree.get(path).map(|e| e.blob.clone());
+        let parent_blob = match (&entry.parent, &previous) {
+            (Some(parent), Some((seen, tree))) if seen == parent => {
+                tree.get(path).map(|e| e.blob.clone())
+            }
+            (Some(parent), _) => tree_at(lake, parent)?.get(path).map(|e| e.blob.clone()),
+            (None, _) => None,
         };
         if blob != parent_blob {
             let note = entry.note.clone().unwrap_or_default();
@@ -774,6 +828,7 @@ pub fn blame_path(lake: &Lorelake, ref_name: &str, path: &str) -> Result<Vec<Bla
                 timestamp: note.timestamp,
             });
         }
+        previous = Some((entry.version.clone(), tree));
     }
     Ok(out)
 }
@@ -796,11 +851,12 @@ pub fn diff_trees(from: &Tree, to: &Tree) -> TreeDelta {
         }
     }
     // A removed path whose blob appears at an added path: a rename, as in `commit_changes`.
+    let removed: std::collections::BTreeSet<&str> = delta.removed.iter().map(String::as_str).collect();
     let mut taken = vec![false; delta.added.len()];
     for (path, blob) in from
         .entries()
         .iter()
-        .filter(|e| delta.removed.contains(&e.path))
+        .filter(|e| removed.contains(e.path.as_str()))
         .map(|e| (e.path.clone(), e.blob.clone()))
     {
         if let Some(i) = delta

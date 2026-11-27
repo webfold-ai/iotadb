@@ -594,6 +594,40 @@ async fn why_line(state: SharedLake, req: Request) -> Response {
     }
 }
 
+// ── the git projection cache ────────────────────────────────────────────────────────────────
+//
+// A dumb-protocol clone fetches one object per request, so rebuilding the whole projection per
+// request is O(objects) work per object: quadratic in the size of the history, which is exactly
+// what a clone must not be. The projection is a pure function of the ref's version, and a version
+// is a content address, so the cache key is `(ref, version)` — it is valid until the ref moves and
+// needs no invalidation, no TTL and no lock held across a build.
+
+type ExportCache = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (String, std::sync::Arc<codeface_git::GitExport>)>>>;
+
+/// The projection for `ref_name`, built once per version. Bounded: a server holding thousands of
+/// refs keeps the pieces it is actually serving rather than every ref it has ever seen.
+fn export_cached(
+    cache: &ExportCache,
+    lake: &Lorelake,
+    ref_name: &str,
+) -> Result<std::sync::Arc<codeface_git::GitExport>, CodeError> {
+    let version = lake
+        .resolve_ref(ref_name)
+        .ok_or_else(|| CodeError::NoSuchRef(ref_name.to_string()))?;
+    if let Some((held, export)) = cache.lock().map_err(|_| CodeError::Io("the export cache is poisoned".into()))?.get(ref_name) {
+        if *held == version {
+            return Ok(export.clone());
+        }
+    }
+    let export = std::sync::Arc::new(codeface_git::export(lake, ref_name)?);
+    let mut guard = cache.lock().map_err(|_| CodeError::Io("the export cache is poisoned".into()))?;
+    if guard.len() >= 256 {
+        guard.clear();
+    }
+    guard.insert(ref_name.to_string(), (version, export.clone()));
+    Ok(export)
+}
+
 // ── git's dumb HTTP protocol ────────────────────────────────────────────────────────────────
 //
 // `git clone http://host/code/<repo>` sends exactly three kinds of request: `info/refs`, `HEAD`,
@@ -623,12 +657,12 @@ fn default_branch(branches: &[String]) -> Option<String> {
     }
 }
 
-async fn git_info_refs(state: SharedLake, req: Request) -> Response {
+async fn git_info_refs(state: SharedLake, cache: ExportCache, req: Request) -> Response {
     let Some(repo) = repo_of(&req) else { return missing_repo() };
     let lake = state.pin().await;
     let mut body = String::new();
     for branch in branches_of(&lake, &repo) {
-        if let Ok(export) = codeface_git::export(&lake, &ref_of(&repo, &branch)) {
+        if let Ok(export) = export_cached(&cache, &lake, &ref_of(&repo, &branch)) {
             body.push_str(&export.info_refs());
         }
     }
@@ -647,7 +681,7 @@ async fn git_head(state: SharedLake, req: Request) -> Response {
 
 /// `objects/<2>/<38>` — the loose object, or `objects/info/<anything>` as an empty file, which is
 /// how a dumb client is told there are no packs and no alternates.
-async fn git_object(state: SharedLake, req: Request) -> Response {
+async fn git_object(state: SharedLake, cache: ExportCache, req: Request) -> Response {
     let Some(repo) = repo_of(&req) else { return missing_repo() };
     let (Some(dir), Some(rest)) = (param(&req, "dir"), param(&req, "file")) else {
         return bad_request("missing object path");
@@ -659,7 +693,7 @@ async fn git_object(state: SharedLake, req: Request) -> Response {
     let id = format!("{dir}{rest}");
     let lake = state.pin().await;
     for branch in branches_of(&lake, &repo) {
-        let Ok(export) = codeface_git::export(&lake, &ref_of(&repo, &branch)) else { continue };
+        let Ok(export) = export_cached(&cache, &lake, &ref_of(&repo, &branch)) else { continue };
         if let Some(object) = export.objects.get(&id) {
             return Response::new(StatusCode::OK, object.loose())
                 .with_header("content-type", "application/x-git-loose-object");
@@ -700,12 +734,24 @@ pub struct CodeConfig {
 pub fn router_with(state: SharedLake, config: CodeConfig) -> Router {
     let socket = config.search_socket.clone();
     let worktrees = config.worktrees.clone();
+    let exports: ExportCache = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
     macro_rules! bind {
         ($handler:path) => {{
             let state = state.clone();
             move |req: Request| {
                 let state = state.clone();
                 async move { $handler(state, req).await }
+            }
+        }};
+    }
+    macro_rules! bind_exports {
+        ($handler:path) => {{
+            let state = state.clone();
+            let cache = exports.clone();
+            move |req: Request| {
+                let state = state.clone();
+                let cache = cache.clone();
+                async move { $handler(state, cache, req).await }
             }
         }};
     }
@@ -745,8 +791,8 @@ pub fn router_with(state: SharedLake, config: CodeConfig) -> Router {
         .get("/:repo/grep", bind_socket!(search_text))
         .get("/:repo/why", bind!(why_line))
         // git's dumb protocol, so a real `git clone http://host/code/<repo>` works.
-        .get("/:repo/info/refs", bind!(git_info_refs))
+        .get("/:repo/info/refs", bind_exports!(git_info_refs))
         .get("/:repo/HEAD", bind!(git_head))
-        .get("/:repo/objects/:dir/:file", bind!(git_object))
+        .get("/:repo/objects/:dir/:file", bind_exports!(git_object))
         .route(Method::GET, "/:repo", bind!(list_refs))
 }
