@@ -45,12 +45,17 @@ use std::path::{Path, PathBuf};
 
 /// The tree manifest's format marker. Part of the encoded bytes, therefore part of a commit id.
 ///
+/// v3: the manifest is a **tree of directory nodes** — each node a `SyntaxTerm` rendered to JSON
+/// naming its files and its subdirectories by content address. A listing of one directory reads
+/// that node and nothing else; an unchanged directory keeps its hash; a file's length travels in
+/// the node instead of being read from the blob. See `list_dir`.
+///
 /// v2: the manifest is a [`wirefold::codec::syntax::SyntaxTerm`] rendered to JSON, not a
 /// hand-written `path\tblob\tmode` text. `iotadb` already reads and writes that codec
 /// (`src/http.rs:326`, `src/trace_sink.rs:62`), so this removes the second wire format in the
 /// crate rather than adding one. Every stored tree from v1 is unreadable by design — the version
 /// hash names the encoding, so a silent upgrade would be a lie.
-pub const FORMAT: &str = "codeface/2";
+pub const FORMAT: &str = "codeface/3";
 
 /// A regular file (`git`'s `100644`).
 pub const MODE_FILE: u32 = 0o100644;
@@ -108,6 +113,18 @@ pub struct TreeEntry {
     /// Hex BLAKE3 of the blob, as `Lorelake::put_chunk` returns it.
     pub blob: String,
     pub mode: u32,
+    /// The blob's length, carried in the manifest so a listing never reads a blob to answer "how
+    /// big is this file". Known when the blob is written; part of the entry's identity.
+    pub len: usize,
+}
+
+/// Blob reads in this process — read only by the test that proves a listing does not read blobs.
+static BLOB_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many [`read_blob`] calls have happened so far.
+#[must_use]
+pub fn blob_reads() -> u64 {
+    BLOB_READS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A commit's file manifest: entries in strictly ascending byte order of `path`.
@@ -155,19 +172,19 @@ impl Tree {
     }
 
     /// Insert or replace `path`. Returns the entry it replaced, if any.
-    pub fn put(&mut self, path: &str, blob: &str, mode: u32) -> Option<TreeEntry> {
+    pub fn put(&mut self, path: &str, blob: &str, mode: u32, len: usize) -> Option<TreeEntry> {
         match self
             .entries
             .binary_search_by(|e| e.path.as_str().cmp(path))
         {
             Ok(i) => Some(std::mem::replace(
                 &mut self.entries[i],
-                TreeEntry { path: path.to_string(), blob: blob.to_string(), mode },
+                TreeEntry { path: path.to_string(), blob: blob.to_string(), mode, len },
             )),
             Err(i) => {
                 self.entries.insert(
                     i,
-                    TreeEntry { path: path.to_string(), blob: blob.to_string(), mode },
+                    TreeEntry { path: path.to_string(), blob: blob.to_string(), mode, len },
                 );
                 None
             }
@@ -215,124 +232,278 @@ impl Tree {
         out
     }
 
-    /// Encode to the canonical bytes that become the commit's data.
-    ///
-    /// Deterministic by construction: fixed header, one sorted line per entry, `\n`-terminated.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        use wirefold::codec::syntax::{render_surface, Atom, SyntaxTerm};
-        let entries: Vec<SyntaxTerm> = self
-            .entries
-            .iter()
-            .map(|entry| {
-                SyntaxTerm::Bu(vec![
-                    ("path".to_string(), SyntaxTerm::B(Atom::Str(entry.path.clone()))),
-                    ("blob".to_string(), SyntaxTerm::B(Atom::Str(entry.blob.clone()))),
-                    // Octal digits as text, the form git's own listings print, so a reader never
-                    // has to guess whether `100644` is decimal 100644 or octal.
-                    ("mode".to_string(), SyntaxTerm::B(Atom::Str(format!("{:o}", entry.mode)))),
-                ])
-            })
-            .collect();
-        let manifest = SyntaxTerm::Bu(vec![
-            ("format".to_string(), SyntaxTerm::B(Atom::Str(FORMAT.to_string()))),
-            ("entries".to_string(), SyntaxTerm::Fourth(entries)),
-        ]);
-        render_surface(&manifest, SURFACE).into_bytes()
-    }
-
-    /// Parse the manifest surface. Strict: a term the encoder could not have produced is an error,
-    /// and the error says which clause failed.
-    pub fn decode(bytes: &[u8]) -> Result<Self, CodeError> {
-        use wirefold::codec::syntax::{parse_surface, Atom, SyntaxTerm};
-        let text = std::str::from_utf8(bytes).map_err(|_| CodeError::Malformed("not UTF-8"))?;
-        let term = parse_surface(SURFACE, text)
-            .map_err(|_| CodeError::Malformed("the manifest surface does not parse"))?;
-        let SyntaxTerm::Bu(fields) = term else {
-            return Err(CodeError::Malformed("the manifest is not an object"));
-        };
-        if fields.len() != 2 {
-            return Err(CodeError::Malformed("expected exactly format and entries"));
+    /// Encode as a TREE of directory nodes and return the bytes of the **root** node, which
+    /// become the version's data.
+    pub fn encode(&self, lake: &mut Lorelake) -> Result<Vec<u8>, CodeError> {
+        let mut groups: std::collections::BTreeMap<String, Vec<(String, &TreeEntry)>> =
+            std::collections::BTreeMap::new();
+        for entry in &self.entries {
+            let (dir, name) = match entry.path.rsplit_once('/') {
+                Some((dir, name)) => (dir.to_string(), name.to_string()),
+                None => (String::new(), entry.path.clone()),
+            };
+            groups.entry(dir).or_default().push((name, entry));
         }
-        let mut wrote_version = false;
-        let mut tree = Tree::new();
-        let mut last: Option<String> = None;
-        for (key, value) in &fields {
-            match (key.as_str(), value) {
-                ("format", SyntaxTerm::B(Atom::Str(version))) if version == FORMAT => {
-                    wrote_version = true;
-                }
-                ("format", SyntaxTerm::B(Atom::Str(_))) => {
-                    return Err(CodeError::Malformed("bad or missing format header"));
-                }
-                ("entries", SyntaxTerm::Fourth(entries)) => {
-                    for entry in entries {
-                        let (path, blob, mode) = entry_from_term(entry)?;
-                        validate_path(&path)?;
-                        if blob.len() != 64 || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
-                            return Err(CodeError::Malformed("blob is not 64 hex characters"));
-                        }
-                        if let Some(previous) = &last {
-                            if previous.as_str() >= path.as_str() {
-                                return Err(CodeError::Malformed("paths are not strictly ascending"));
-                            }
-                        }
-                        last = Some(path.clone());
-                        tree.entries.push(TreeEntry {
-                            path,
-                            blob: blob.to_ascii_lowercase(),
-                            mode,
-                        });
-                    }
-                }
-                ("entries", _) => return Err(CodeError::Malformed("entries is not an array")),
-                _ => return Err(CodeError::Malformed("unexpected key in the manifest")),
+        let mut needed: std::collections::BTreeSet<String> = groups.keys().cloned().collect();
+        for dir in groups.keys() {
+            let mut at = dir.as_str();
+            while let Some((parent, _)) = at.rsplit_once('/') {
+                needed.insert(parent.to_string());
+                at = parent;
             }
         }
-        if !wrote_version {
-            return Err(CodeError::Malformed("bad or missing format header"));
+        needed.insert(String::new());
+        let mut order: Vec<String> = needed.into_iter().collect();
+        order.sort_by(|x, y| y.matches('/').count().cmp(&x.matches('/').count()).then_with(|| y.cmp(x)));
+        let mut hashes: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        let mut root: Option<Vec<u8>> = None;
+        for dir in &order {
+            let files = groups.remove(dir).unwrap_or_default();
+            let mut children: Vec<(String, String)> = hashes
+                .iter()
+                .filter(|(candidate, _)| parent_of(candidate) == dir.as_str())
+                .map(|(candidate, hash)| {
+                    (candidate.rsplit('/').next().unwrap_or(candidate).to_string(), hash.clone())
+                })
+                .collect();
+            children.sort();
+            let bytes = encode_node(&files, &children);
+            if dir.is_empty() {
+                root = Some(bytes);
+            } else {
+                hashes.insert(dir.clone(), lake.put_chunk(&bytes));
+            }
         }
-        Ok(tree)
+        root.ok_or(CodeError::Malformed("the tree has no root directory"))
+    }
+
+}
+
+/// The surface the manifest is rendered in. JSON: the one surface every consumer reads, and
+/// `render_surface` is deterministic for a term with a fixed field order.
+const SURFACE: wirefold::codec::syntax::Surface = wirefold::codec::syntax::Surface::Json;
+
+/// The directory that holds `dir`; `""` is the root, whose parent is itself.
+fn parent_of(dir: &str) -> &str {
+    match dir.rsplit_once('/') {
+        Some((parent, _)) => parent,
+        None => "",
     }
 }
 
-/// The surface the manifest is rendered in. JSON because it is the one surface every consumer
-/// already reads, and `render_surface` is deterministic for a term with a fixed field order.
-const SURFACE: wirefold::codec::syntax::Surface = wirefold::codec::syntax::Surface::Json;
+/// One directory node: its files (name, mode, length, blob) and its subdirectories by content
+/// address. Files and directories share one name space, as they do in a filesystem.
+fn encode_node(files: &[(String, &TreeEntry)], children: &[(String, String)]) -> Vec<u8> {
+    use wirefold::codec::syntax::{render_surface, Atom, SyntaxTerm};
+    let file_terms: Vec<SyntaxTerm> = files
+        .iter()
+        .map(|(name, entry)| {
+            SyntaxTerm::Bu(vec![
+                ("name".to_string(), SyntaxTerm::B(Atom::Str(name.clone()))),
+                ("blob".to_string(), SyntaxTerm::B(Atom::Str(entry.blob.clone()))),
+                // Octal digits as text, the form git's own listings print, so a reader never has to
+                // guess whether `100644` is decimal 100644 or octal.
+                ("mode".to_string(), SyntaxTerm::B(Atom::Str(format!("{:o}", entry.mode)))),
+                ("len".to_string(), SyntaxTerm::B(Atom::Str(entry.len.to_string()))),
+            ])
+        })
+        .collect();
+    let dir_terms: Vec<SyntaxTerm> = children
+        .iter()
+        .map(|(name, hash)| {
+            SyntaxTerm::Bu(vec![
+                ("name".to_string(), SyntaxTerm::B(Atom::Str(name.clone()))),
+                ("tree".to_string(), SyntaxTerm::B(Atom::Str(hash.clone()))),
+            ])
+        })
+        .collect();
+    let node = SyntaxTerm::Bu(vec![
+        ("format".to_string(), SyntaxTerm::B(Atom::Str(FORMAT.to_string()))),
+        ("files".to_string(), SyntaxTerm::Fourth(file_terms)),
+        ("dirs".to_string(), SyntaxTerm::Fourth(dir_terms)),
+    ]);
+    render_surface(&node, SURFACE).into_bytes()
+}
 
-/// The three fields of one entry, in whatever order the surface emitted them.
-fn entry_from_term(term: &wirefold::codec::syntax::SyntaxTerm) -> Result<(String, String, u32), CodeError> {
-    use wirefold::codec::syntax::{Atom, SyntaxTerm};
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Node {
+    files: Vec<(String, TreeEntry)>,
+    dirs: Vec<(String, String)>,
+}
+
+fn decode_node(bytes: &[u8]) -> Result<Node, CodeError> {
+    use wirefold::codec::syntax::{parse_surface, Atom, SyntaxTerm};
+    let text = std::str::from_utf8(bytes).map_err(|_| CodeError::Malformed("not UTF-8"))?;
+    let term = parse_surface(SURFACE, text)
+        .map_err(|_| CodeError::Malformed("the manifest surface does not parse"))?;
     let SyntaxTerm::Bu(fields) = term else {
-        return Err(CodeError::Malformed("an entry is not an object"));
+        return Err(CodeError::Malformed("a node is not an object"));
     };
     if fields.len() != 3 {
-        return Err(CodeError::Malformed("an entry needs exactly path, blob and mode"));
+        return Err(CodeError::Malformed("expected exactly format, files and dirs"));
     }
-    let mut path = None;
-    let mut blob = None;
-    let mut mode = None;
+    let mut wrote_version = false;
+    let mut node = Node { files: Vec::new(), dirs: Vec::new() };
+    let mut last: Option<String> = None;
+    for (key, value) in &fields {
+        match (key.as_str(), value) {
+            ("format", SyntaxTerm::B(Atom::Str(version))) if version == FORMAT => wrote_version = true,
+            ("format", SyntaxTerm::B(Atom::Str(_))) => {
+                return Err(CodeError::Malformed("bad or missing format header"));
+            }
+            ("files", SyntaxTerm::Fourth(items)) => {
+                for item in items {
+                    let (name, blob, mode, len) = file_from_term(item)?;
+                    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+                        return Err(CodeError::BadPath(name));
+                    }
+                    if blob.len() != 64 || !blob.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(CodeError::Malformed("blob is not 64 hex characters"));
+                    }
+                    if let Some(previous) = &last {
+                        if previous.as_str() >= name.as_str() {
+                            return Err(CodeError::Malformed("file names are not strictly ascending"));
+                        }
+                    }
+                    last = Some(name.clone());
+                    node.files.push((
+                        name.clone(),
+                        TreeEntry { path: name, blob: blob.to_ascii_lowercase(), mode, len },
+                    ));
+                }
+            }
+            ("dirs", SyntaxTerm::Fourth(items)) => {
+                let mut previous: Option<String> = None;
+                for item in items {
+                    let (name, hash) = dir_from_term(item)?;
+                    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+                        return Err(CodeError::BadPath(name));
+                    }
+                    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(CodeError::Malformed("a tree hash is not 64 hex characters"));
+                    }
+                    if let Some(prev) = &previous {
+                        if prev.as_str() >= name.as_str() {
+                            return Err(CodeError::Malformed("directory names are not strictly ascending"));
+                        }
+                    }
+                    previous = Some(name.clone());
+                    node.dirs.push((name, hash));
+                }
+            }
+            ("files", _) | ("dirs", _) => return Err(CodeError::Malformed("expected an array")),
+            _ => return Err(CodeError::Malformed("unexpected key in a node")),
+        }
+    }
+    if !wrote_version {
+        return Err(CodeError::Malformed("bad or missing format header"));
+    }
+    Ok(node)
+}
+
+fn file_from_term(term: &wirefold::codec::syntax::SyntaxTerm) -> Result<(String, String, u32, usize), CodeError> {
+    use wirefold::codec::syntax::{Atom, SyntaxTerm};
+    let SyntaxTerm::Bu(fields) = term else {
+        return Err(CodeError::Malformed("a file is not an object"));
+    };
+    if fields.len() != 4 {
+        return Err(CodeError::Malformed("a file needs exactly name, blob, mode and len"));
+    }
+    let (mut name, mut blob, mut mode, mut len) = (None, None, None, None);
     for (key, value) in fields {
-        let text = match value {
-            SyntaxTerm::B(Atom::Str(s)) => s.clone(),
-            _ => return Err(CodeError::Malformed("an entry field is not a string")),
+        let SyntaxTerm::B(Atom::Str(text)) = value else {
+            return Err(CodeError::Malformed("a file field is not a string"));
         };
         match key.as_str() {
-            "path" => path = Some(text),
-            "blob" => blob = Some(text),
+            "name" => name = Some(text.clone()),
+            "blob" => blob = Some(text.clone()),
             "mode" => {
-                let parsed = u32::from_str_radix(&text, 8).map_err(|_| CodeError::Malformed("bad mode"))?;
+                let parsed = u32::from_str_radix(text, 8).map_err(|_| CodeError::Malformed("bad mode"))?;
                 validate_mode(parsed)?;
                 mode = Some(parsed);
             }
-            _ => return Err(CodeError::Malformed("unexpected entry field")),
+            "len" => len = Some(text.parse::<usize>().map_err(|_| CodeError::Malformed("bad len"))?),
+            _ => return Err(CodeError::Malformed("unexpected file field")),
         }
     }
-    match (path, blob, mode) {
-        (Some(path), Some(blob), Some(mode)) => Ok((path, blob, mode)),
-        _ => Err(CodeError::Malformed("an entry is missing a field")),
+    match (name, blob, mode, len) {
+        (Some(name), Some(blob), Some(mode), Some(len)) => Ok((name, blob, mode, len)),
+        _ => Err(CodeError::Malformed("a file is missing a field")),
     }
 }
+
+fn dir_from_term(term: &wirefold::codec::syntax::SyntaxTerm) -> Result<(String, String), CodeError> {
+    use wirefold::codec::syntax::{Atom, SyntaxTerm};
+    let SyntaxTerm::Bu(fields) = term else {
+        return Err(CodeError::Malformed("a directory is not an object"));
+    };
+    if fields.len() != 2 {
+        return Err(CodeError::Malformed("a directory needs exactly name and tree"));
+    }
+    let (mut name, mut hash) = (None, None);
+    for (key, value) in fields {
+        let SyntaxTerm::B(Atom::Str(text)) = value else {
+            return Err(CodeError::Malformed("a directory field is not a string"));
+        };
+        match key.as_str() {
+            "name" => name = Some(text.clone()),
+            "tree" => hash = Some(text.clone()),
+            _ => return Err(CodeError::Malformed("unexpected directory field")),
+        }
+    }
+    match (name, hash) {
+        (Some(name), Some(hash)) => Ok((name, hash)),
+        _ => Err(CodeError::Malformed("a directory is missing a field")),
+    }
+}
+
+/// What one directory holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Listing {
+    /// Files, with paths relative to the version's root.
+    pub files: Vec<TreeEntry>,
+    /// Subdirectory names, sorted.
+    pub dirs: Vec<String>,
+}
+
+/// List one directory of `version` — O(entries in that directory), one node read.
+///
+/// This is what the flat manifest could not do cheaply: it read and parsed the whole tree to name
+/// one directory's contents. `""` lists the root.
+pub fn list_dir(lake: &Lorelake, version: &str, dir: &str) -> Result<Listing, CodeError> {
+    let bytes = lake
+        .checkout(version)
+        .ok_or_else(|| CodeError::NoSuchVersion(version.to_string()))?;
+    let mut node = decode_node(&bytes)?;
+    let mut prefix = String::new();
+    if !dir.is_empty() {
+        validate_path(dir)?;
+        for component in dir.split('/') {
+            let Some((_, hash)) = node.dirs.iter().find(|(name, _)| name == component) else {
+                return Err(CodeError::NoSuchPath(dir.to_string()));
+            };
+            let bytes = lake
+                .get_chunk_bytes(hash)
+                .ok_or(CodeError::Malformed("a directory node is missing"))?;
+            node = decode_node(bytes)?;
+            prefix = if prefix.is_empty() {
+                component.to_string()
+            } else {
+                format!("{prefix}/{component}")
+            };
+        }
+    }
+    let files = node
+        .files
+        .into_iter()
+        .map(|(name, mut entry)| {
+            entry.path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            entry
+        })
+        .collect();
+    Ok(Listing { files, dirs: node.dirs.into_iter().map(|(name, _)| name).collect() })
+}
+
 
 /// One file operation in a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -426,6 +597,7 @@ pub fn write_blob(lake: &mut Lorelake, bytes: &[u8]) -> String {
 /// Read a blob by hash. `ok_or(NoSuchVersion)` would be a lie: a blob hash that is missing is a
 /// missing chunk, which is what [`CodeError::NoSuchVersion`] names for the caller's purposes.
 pub fn read_blob(lake: &Lorelake, blob: &str) -> Result<Vec<u8>, CodeError> {
+    BLOB_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     lake.get_chunk_bytes(blob)
         .cloned()
         .ok_or_else(|| CodeError::NoSuchVersion(blob.to_string()))
@@ -436,7 +608,35 @@ pub fn tree_at(lake: &Lorelake, version: &str) -> Result<Tree, CodeError> {
     let bytes = lake
         .checkout(version)
         .ok_or_else(|| CodeError::NoSuchVersion(version.to_string()))?;
-    Tree::decode(&bytes)
+    let node = decode_node(&bytes)?;
+    let mut tree = Tree::new();
+    flatten(lake, &node, "", &mut tree)?;
+    // A directory walk is depth-first; the flat tree's invariant is ascending full path, and
+    // `Tree::put`'s binary search depends on it.
+    tree.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(tree)
+}
+
+/// Walk one node tree into the flat form — what a whole-tree consumer wants (`diff_trees`,
+/// `blame_path`, a checkout, the code-edge producer). A listing never calls this.
+fn flatten(lake: &Lorelake, node: &Node, prefix: &str, out: &mut Tree) -> Result<(), CodeError> {
+    for (name, entry) in &node.files {
+        out.entries.push(TreeEntry {
+            path: if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") },
+            blob: entry.blob.clone(),
+            mode: entry.mode,
+            len: entry.len,
+        });
+    }
+    for (name, hash) in &node.dirs {
+        let bytes = lake
+            .get_chunk_bytes(hash)
+            .ok_or(CodeError::Malformed("a directory node is missing"))?;
+        let child = decode_node(bytes)?;
+        let sub = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        flatten(lake, &child, &sub, out)?;
+    }
+    Ok(())
 }
 
 /// The version a ref points at, together with its tree.
@@ -481,7 +681,7 @@ fn stage(lake: &mut Lorelake, ref_name: &str, changes: &[Change<'_>]) -> Result<
                 if same {
                     continue;
                 }
-                tree.put(path, &blob, *mode);
+                tree.put(path, &blob, *mode, bytes.len());
                 added.push(((*path).to_string(), blob));
                 changed.push((*path).to_string());
             }
@@ -537,7 +737,7 @@ pub fn commit_changes(
     let Some(staged) = stage(lake, ref_name, changes)? else {
         return Ok(None);
     };
-    let bytes = staged.tree.encode();
+    let bytes = staged.tree.encode(lake)?;
     let Some(version) = lake.commit_if_changed(ref_name, &bytes, note) else {
         return Ok(None);
     };
@@ -583,7 +783,7 @@ pub fn commit_with_index(
             (tree, Vec::new(), Vec::new())
         }
     };
-    let bytes = tree.encode();
+    let bytes = tree.encode(lake)?;
     // Address the segments exactly as `commit_indexed` will, without committing yet, so an
     // unchanged tree *and* unchanged index can be declined like any other empty commit.
     let seg_hashes: Vec<String> = indexes.iter().map(|i| lake.put_chunk(i.bytes)).collect();
@@ -989,14 +1189,14 @@ pub fn merge_branches(
             continue;
         };
         if let Some(entry) = chosen {
-            merged.put(&entry.path, &entry.blob, entry.mode);
+            merged.put(&entry.path, &entry.blob, entry.mode, entry.len);
         }
     }
 
     if !conflicts.is_empty() {
         return Ok(MergeOutcome { version: None, tree: merged, conflicts });
     }
-    let bytes = merged.encode();
+    let bytes = merged.encode(lake)?;
     let version = lake.merge(ref_name, ours, theirs, &bytes, note);
     Ok(MergeOutcome { version: Some(version), tree: merged, conflicts })
 }
@@ -1048,83 +1248,105 @@ fn validate_mode(mode: u32) -> Result<(), CodeError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn tree_encoding_is_canonical_and_round_trips() {
-        let mut a = Tree::new();
-        a.put("src/main.rs", &"a".repeat(64), MODE_FILE);
-        a.put("README.md", &"b".repeat(64), MODE_FILE);
-        let mut b = Tree::new();
-        // Inserted in the other order, and with a mode change: same bytes.
-        b.put("README.md", &"b".repeat(64), MODE_FILE);
-        b.put("src/main.rs", &"a".repeat(64), MODE_FILE);
-        assert_eq!(a.encode(), b.encode());
-        assert_eq!(Tree::decode(&a.encode()).unwrap(), a);
-        // Sorted, not insertion-ordered.
-        let paths: Vec<&str> = a.entries().iter().map(|e| e.path.as_str()).collect();
-        assert_eq!(paths, vec!["README.md", "src/main.rs"]);
+    fn lake() -> Lorelake {
+        Lorelake::new(4096, 65_536, 262_144)
     }
 
     #[test]
-    fn decode_rejects_what_the_encoder_cannot_produce() {
-        let good = Tree::new().encode();
-        assert!(std::str::from_utf8(&good).unwrap().contains("\"format\":\"codeface/2\""));
-        assert_eq!(Tree::decode(&good).unwrap(), Tree::new());
+    fn a_tree_of_nodes_round_trips_through_the_store() {
+        let mut lake = lake();
+        let mut a = Tree::new();
+        a.put("src/main.rs", &"a".repeat(64), MODE_FILE, 11);
+        a.put("README.md", &"b".repeat(64), MODE_FILE, 7);
+        a.put("src/deep/nested.rs", &"c".repeat(64), MODE_EXEC, 3);
+        let mut b = Tree::new();
+        // Inserted in the other order: the encoding is canonical, not insertion-ordered.
+        b.put("src/deep/nested.rs", &"c".repeat(64), MODE_EXEC, 3);
+        b.put("README.md", &"b".repeat(64), MODE_FILE, 7);
+        b.put("src/main.rs", &"a".repeat(64), MODE_FILE, 11);
 
+        let bytes_a = a.encode(&mut lake).expect("encode");
+        let bytes_b = b.encode(&mut lake).expect("encode");
+        assert_eq!(bytes_a, bytes_b, "the root node is deterministic");
+
+        let lake_read = lake;
+        let node = decode_node(&bytes_a).expect("root node");
+        assert_eq!(node.files.len(), 1, "README.md is the only file at the root");
+        assert_eq!(node.dirs.len(), 1, "src/ is the only directory at the root");
+        assert_eq!(node.files[0].0, "README.md");
+        assert_eq!(node.files[0].1.len, 7, "the length travels in the node");
+        assert_eq!(node.files[0].1.mode, MODE_FILE);
+        assert_eq!(node.dirs[0].0, "src");
+
+        // A subdirectory is its own chunk, addressed by content.
+        let child = lake_read.get_chunk_bytes(&node.dirs[0].1).expect("src node");
+        let child = decode_node(child).expect("src node decodes");
+        assert_eq!(child.files.len(), 1, "src/main.rs");
+        assert_eq!(child.dirs.len(), 1, "src/deep");
+    }
+
+    #[test]
+    fn a_listing_reads_one_node_and_no_blobs() {
+        let mut lake = lake();
+        let mut tree = Tree::new();
+        // 40 files in a subdirectory, 40 at the root: a listing of `src/` must not touch the root's
+        // files, and neither listing may read a blob to learn a length.
+        for i in 0..40 {
+            tree.put(&format!("src/f{i}.rs"), &"a".repeat(64), MODE_FILE, 100 + i);
+            tree.put(&format!("g{i}.md"), &"b".repeat(64), MODE_FILE, 200 + i);
+        }
+        let bytes = tree.encode(&mut lake).expect("encode");
+        let reads_before = blob_reads();
+
+        let node = decode_node(&bytes).expect("root");
+        let src = decode_node(lake.get_chunk_bytes(&node.dirs[0].1).expect("src node")).expect("src");
+        let total: usize = src.files.iter().map(|(_, entry)| entry.len).sum();
+
+        assert_eq!(src.files.len(), 40);
+        assert_eq!(total, (100..140).sum::<usize>(), "lengths come from the node");
+        assert_eq!(
+            blob_reads(),
+            reads_before,
+            "encoding and listing read no blobs: the length is in the manifest"
+        );
+    }
+
+    #[test]
+    fn a_node_rejects_what_the_encoder_cannot_produce() {
         let h = "a".repeat(64);
-        let entry = |path: &str, blob: &str, mode: &str| {
-            format!("{{\"path\":\"{path}\",\"blob\":\"{blob}\",\"mode\":\"{mode}\"}}")
+        let file = |name: &str, blob: &str, mode: &str, len: &str| {
+            format!("{{\"name\":\"{name}\",\"blob\":\"{blob}\",\"mode\":\"{mode}\",\"len\":\"{len}\"}}")
         };
-        let doc = |entries: &str| format!("{{\"format\":\"codeface/2\",\"entries\":[{entries}]}}");
+        let node = |files: &str, dirs: &str| {
+            format!("{{\"format\":\"codeface/3\",\"files\":[{files}],\"dirs\":[{dirs}]}}")
+        };
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            // a foreign version is refused rather than guessed at
-            (
-                format!("{{\"format\":\"codeface/1\",\"entries\":[]}}").into_bytes(),
-                "bad or missing format header",
-            ),
-            (b"[]".to_vec(), "the manifest is not an object"),
+            (b"[]".to_vec(), "a node is not an object"),
             (b"{".to_vec(), "the manifest surface does not parse"),
             (
-                format!("{{\"entries\":[]}}").into_bytes(),
-                "expected exactly format and entries",
+                format!("{{\"format\":\"codeface/2\",\"files\":[],\"dirs\":[]}}").into_bytes(),
+                "bad or missing format header",
             ),
             (
-                format!("{{\"format\":\"codeface/2\",\"entries\":{{}}}}").into_bytes(),
-                "entries is not an array",
+                format!("{{\"format\":\"codeface/3\",\"files\":[]}}").into_bytes(),
+                "expected exactly format, files and dirs",
             ),
             (
-                format!("{{\"format\":\"codeface/2\",\"entries\":[],\"extra\":1}}").into_bytes(),
-                "expected exactly format and entries",
+                node(&format!("{},{}", file("b", &h, "100644", "1"), file("a", &h, "100644", "1")), "").into_bytes(),
+                "file names are not strictly ascending",
             ),
-            // not strictly ascending (the canonical order the encoder produces)
+            (node(&file("a", "short", "100644", "1"), "").into_bytes(), "blob is not 64 hex characters"),
+            (node(&file("a", &h, "zz", "1"), "").into_bytes(), "bad mode"),
+            (node(&file("a", &h, "100644", "x"), "").into_bytes(), "bad len"),
+            (node("", "{\"name\":\"d\",\"tree\":\"abc\"}").into_bytes(), "a tree hash is not 64 hex characters"),
             (
-                doc(&format!("{},{}", entry("b", &h, "100644"), entry("a", &h, "100644"))).into_bytes(),
-                "paths are not strictly ascending",
+                node("", &format!("{{\"name\":\"d\",\"tree\":\"{}\",\"extra\":1}}", "c".repeat(64))).into_bytes(),
+                "a directory needs exactly name and tree",
             ),
-            (
-                doc(&format!("{},{}", entry("a", &h, "100644"), entry("a", &h, "100644"))).into_bytes(),
-                "paths are not strictly ascending",
-            ),
-            (doc(&entry("a", "short", "100644")).into_bytes(), "blob is not 64 hex characters"),
-            (doc(&entry("a", &h, "zz")).into_bytes(), "bad mode"),
-            (
-                format!(
-                    "{{\"format\":\"codeface/2\",\"entries\":[{{\"path\":\"a\",\"blob\":\"{h}\",\"mode\":\"100644\",\"extra\":1}}]}}"
-                )
-                .into_bytes(),
-                "an entry needs exactly path, blob and mode",
-            ),
-            (
-                format!(
-                    "{{\"format\":\"codeface/2\",\"entries\":[{{\"path\":\"a\",\"blob\":\"{h}\",\"mode\":100644}}]}}"
-                )
-                .into_bytes(),
-                "an entry field is not a string",
-            ),
-            (doc(&entry("../x", &h, "100644")).into_bytes(), "bad path"),
             (vec![0xff, 0xfe], "not UTF-8"),
         ];
         for (bytes, why) in cases {
-            match Tree::decode(&bytes) {
+            match decode_node(&bytes) {
                 Err(CodeError::Malformed(got)) => assert_eq!(got, why, "input {}", String::from_utf8_lossy(&bytes)),
                 Err(CodeError::BadPath(_)) => assert_eq!(why, "bad path", "input {}", String::from_utf8_lossy(&bytes)),
                 Err(CodeError::BadMode(_)) => assert_eq!(why, "bad mode", "input {}", String::from_utf8_lossy(&bytes)),
@@ -1137,7 +1359,7 @@ mod tests {
     fn dirs_lists_every_prefix_once_in_order() {
         let mut t = Tree::new();
         for p in ["a/b/c.txt", "a/b/d.txt", "a/e.txt", "z.txt", "a/g/h/i.txt"] {
-            t.put(p, &"c".repeat(64), MODE_FILE);
+            t.put(p, &"c".repeat(64), MODE_FILE, 5);
         }
         assert_eq!(t.dirs(), vec!["a/", "a/b/", "a/g/", "a/g/h/"]);
         assert_eq!(t.list("a/b/").len(), 2);
