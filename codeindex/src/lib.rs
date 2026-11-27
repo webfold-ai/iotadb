@@ -830,7 +830,7 @@ pub fn commit_repo_indexed(
     cfg: &WalkConfig,
     ref_name: &str,
 ) -> io::Result<String> {
-    use iotadb::codeface::{self, Tree, TreeEntry, MODE_FILE};
+    use iotadb::tree::{Mode, Tree, TreeEntry};
 
     let report = walk(root, cfg)?;
     let mut seen: Vec<&str> = Vec::new();
@@ -846,11 +846,12 @@ pub fn commit_repo_indexed(
         entries.push(TreeEntry {
             path: doc.path.clone(),
             blob: hash,
-            mode: MODE_FILE,
+            bytes: bytes.len(),
+            mode: Mode::Blob,
         });
     }
-    let tree = Tree::from_entries(entries)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let tree = Tree::new(entries)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {}", e.code(), e)))?;
     // Ids are positions in the canonical listing: the reader's whole mapping.
     for (i, entry) in tree.entries().iter().enumerate() {
         let bytes = fs::read(root.join(&entry.path)).unwrap_or_default();
@@ -865,7 +866,7 @@ pub fn commit_repo_indexed(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "segment does not reopen"))?;
     let input = iotadb::IndexInput { kind: iotadb::IndexKind::Lex, bytes: &segment, zone };
     let parents = lake.resolve_ref(ref_name).into_iter().collect::<Vec<String>>();
-    Ok(codeface::commit_tree_onto(lake, ref_name, &tree, &[input], parents))
+    Ok(lake.commit_tree_indexed(ref_name, &tree, &[input], parents))
 }
 
 /// Commit a repository's files as one tree commit **with its lexical segment in the TOC**.

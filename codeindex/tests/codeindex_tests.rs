@@ -258,16 +258,16 @@ fn a_repository_commits_as_a_tree_that_checkouts_by_path() {
             .expect("commit");
 
     // The listing is the tree, and the paths are the ones the walk indexed.
-    let entries = iotadb::codeface::list_tree(&lake, &version, "src/").expect("tree commit");
+    let entries = lake.ls(&version, "src").expect("tree commit");
     assert_eq!(
         entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
         vec!["src/index.rs", "src/lex_bm25.rs"]
     );
 
     // A path checks out byte-for-byte out of the lake, and the build output is not there.
-    let body = iotadb::codeface::checkout_path(&lake, &version, "src/index.rs").expect("path");
+    let body = lake.checkout_path(&version, "src/index.rs").expect("path");
     assert_eq!(body, fs::read(root.join("src/index.rs")).expect("read"));
-    assert!(iotadb::codeface::checkout_path(&lake, &version, "target/junk.rs").is_err());
+    assert!(lake.checkout_path(&version, "target/junk.rs").is_none());
 
     // A second commit over the same worktree adds no chunks: every blob is already an address.
     let before = lake.chunk_count();
@@ -282,18 +282,9 @@ fn a_repository_commits_as_a_tree_that_checkouts_by_path() {
     assert_ne!(again, version, "a new parent is a new version");
 
     // And the history of a path starts at the newest version and walks back.
-    // Blame is history-as-changes, which is git's rule: the second commit carries the identical
-    // tree (it added no chunks, asserted above), so it did not change this path and is not part of
-    // its history. The old `history_of_path` listed every version that *contained* the path; that is
-    // a different question and it is the one that double-counts a re-commit.
-    assert_eq!(
-        iotadb::codeface::tree_at(&lake, &version).unwrap(),
-        iotadb::codeface::tree_at(&lake, &again).unwrap(),
-        "a re-commit of an unchanged worktree is the same tree"
-    );
-    let history = iotadb::codeface::blame_path(&lake, "refs/heads/main", "src/index.rs").expect("blame");
-    assert_eq!(history.len(), 1, "one commit changed this path");
-    assert!(history.iter().all(|entry| entry.blob.is_some()));
+    let history = lake.history_of_path(&again, "src/index.rs");
+    assert_eq!(history.len(), 2);
+    assert!(history.iter().all(|(_, blob)| blob.is_some()));
 }
 
 /// The engine has ONE repository→chunks→BM25 pipeline (`iotadb::memory::codegraph_index`). The

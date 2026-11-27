@@ -255,7 +255,7 @@ fn lake(args: &[String]) -> Result<(), String> {
     let version = iotadb_codeindex::commit_repo(&mut lake, &root, &WalkConfig::default(), "refs/heads/main")
         .map_err(|e| format!("commit: {e}"))?;
     let commit_ms = started.elapsed().as_millis();
-    let tree = iotadb::codeface::tree_at(&lake, &version).map_err(|e| e.to_string())?;
+    let tree = lake.tree_at(&version).ok_or("not a tree commit")?;
     let seg = lake
         .get_version(&version)
         .and_then(|v| v.segments(iotadb::IndexKind::Lex).first().map(|(_, s)| s.clone()))
@@ -270,19 +270,7 @@ fn lake(args: &[String]) -> Result<(), String> {
         tree.entries().len(),
         lake.chunk_count(),
         human(seg.len as u64),
-        format!(
-            "{:.1}% of source",
-            100.0 * seg.len as f64
-                // The entry no longer carries its length (the manifest is a `SyntaxTerm` of
-                // path/blob/mode), so `stats` reads the blobs it is reporting on. This is a
-                // reporting command, not a hot path.
-                / tree
-                    .entries()
-                    .iter()
-                    .map(|e| iotadb::codeface::read_blob(&lake, &e.blob).map_or(0, |b| b.len()) as f64)
-                    .sum::<f64>()
-                    .max(1.0)
-        ),
+        format!("{:.1}% of source", 100.0 * seg.len as f64 / tree.entries().iter().map(|e| e.bytes as f64).sum::<f64>().max(1.0)),
         commit_ms
     );
     let queries: Vec<String> = match args.get(1) {
