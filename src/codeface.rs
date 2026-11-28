@@ -55,7 +55,10 @@ use std::path::{Path, PathBuf};
 /// (`src/http.rs:326`, `src/trace_sink.rs:62`), so this removes the second wire format in the
 /// crate rather than adding one. Every stored tree from v1 is unreadable by design — the version
 /// hash names the encoding, so a silent upgrade would be a lie.
-pub const FORMAT: &str = "codeface/3";
+pub const FORMAT: &str = "codeface/4";
+/// Formats this decoder still reads. A version written by an older build must stay readable: refusing a stored
+/// tree would make the store's own history unreachable after an upgrade.
+const READABLE: [&str; 3] = ["codeface/2", "codeface/3", "codeface/4"];
 
 /// A regular file (`git`'s `100644`).
 pub const MODE_FILE: u32 = 0o100644;
@@ -116,6 +119,9 @@ pub struct TreeEntry {
     /// The blob's length, carried in the manifest so a listing never reads a blob to answer "how
     /// big is this file". Known when the blob is written; part of the entry's identity.
     pub len: usize,
+    /// The address of this file's span column, when one was stored. Absent is a fact — "no column", not
+    /// "no highlighting" — and a reader that finds none lexes the blob or renders it plain.
+    pub spans: Option<String>,
 }
 
 /// Blob reads in this process — read only by the test that proves a listing does not read blobs.
@@ -171,21 +177,32 @@ impl Tree {
             .map(|i| &self.entries[i])
     }
 
-    /// Insert or replace `path`. Returns the entry it replaced, if any.
+    /// Insert or replace `path`. Returns the entry it replaced, if any. The column address of the replaced
+    /// entry is dropped: it described the old bytes.
     pub fn put(&mut self, path: &str, blob: &str, mode: u32, len: usize) -> Option<TreeEntry> {
-        match self
-            .entries
-            .binary_search_by(|e| e.path.as_str().cmp(path))
-        {
-            Ok(i) => Some(std::mem::replace(
-                &mut self.entries[i],
-                TreeEntry { path: path.to_string(), blob: blob.to_string(), mode, len },
-            )),
+        self.put_spans(path, blob, mode, len, None)
+    }
+
+    /// Insert or replace `path` together with the address of its span column.
+    pub fn put_spans(
+        &mut self,
+        path: &str,
+        blob: &str,
+        mode: u32,
+        len: usize,
+        spans: Option<&str>,
+    ) -> Option<TreeEntry> {
+        let entry = TreeEntry {
+            path: path.to_string(),
+            blob: blob.to_string(),
+            mode,
+            len,
+            spans: spans.map(str::to_string),
+        };
+        match self.entries.binary_search_by(|e| e.path.as_str().cmp(path)) {
+            Ok(i) => Some(std::mem::replace(&mut self.entries[i], entry)),
             Err(i) => {
-                self.entries.insert(
-                    i,
-                    TreeEntry { path: path.to_string(), blob: blob.to_string(), mode, len },
-                );
+                self.entries.insert(i, entry);
                 None
             }
         }
@@ -298,14 +315,20 @@ fn encode_node(files: &[(String, &TreeEntry)], children: &[(String, String)]) ->
     let file_terms: Vec<SyntaxTerm> = files
         .iter()
         .map(|(name, entry)| {
-            SyntaxTerm::Bu(vec![
+            let mut fields = vec![
                 ("name".to_string(), SyntaxTerm::B(Atom::Str(name.clone()))),
                 ("blob".to_string(), SyntaxTerm::B(Atom::Str(entry.blob.clone()))),
                 // Octal digits as text, the form git's own listings print, so a reader never has to
                 // guess whether `100644` is decimal 100644 or octal.
                 ("mode".to_string(), SyntaxTerm::B(Atom::Str(format!("{:o}", entry.mode)))),
                 ("len".to_string(), SyntaxTerm::B(Atom::Str(entry.len.to_string()))),
-            ])
+            ];
+            // The column is named only when there is one: an absent key is "not stored", which is a different
+            // fact from "stored and empty", and a reader must be able to tell them apart.
+            if let Some(spans) = &entry.spans {
+                fields.push(("spans".to_string(), SyntaxTerm::B(Atom::Str(spans.clone()))));
+            }
+            SyntaxTerm::Bu(fields)
         })
         .collect();
     let dir_terms: Vec<SyntaxTerm> = children
@@ -343,17 +366,23 @@ fn decode_node(bytes: &[u8]) -> Result<Node, CodeError> {
         return Err(CodeError::Malformed("expected exactly format, files and dirs"));
     }
     let mut wrote_version = false;
+    let mut version_seen: Option<String> = None;
     let mut node = Node { files: Vec::new(), dirs: Vec::new() };
     let mut last: Option<String> = None;
     for (key, value) in &fields {
         match (key.as_str(), value) {
-            ("format", SyntaxTerm::B(Atom::Str(version))) if version == FORMAT => wrote_version = true,
+            ("format", SyntaxTerm::B(Atom::Str(version)))
+                if READABLE.contains(&version.as_str()) =>
+            {
+                version_seen = Some(version.clone());
+                wrote_version = true;
+            }
             ("format", SyntaxTerm::B(Atom::Str(_))) => {
                 return Err(CodeError::Malformed("bad or missing format header"));
             }
             ("files", SyntaxTerm::Fourth(items)) => {
                 for item in items {
-                    let (name, blob, mode, len) = file_from_term(item)?;
+                    let (name, blob, mode, len, spans) = file_from_term(item, version_seen.as_deref())?;
                     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
                         return Err(CodeError::BadPath(name));
                     }
@@ -368,7 +397,7 @@ fn decode_node(bytes: &[u8]) -> Result<Node, CodeError> {
                     last = Some(name.clone());
                     node.files.push((
                         name.clone(),
-                        TreeEntry { path: name, blob: blob.to_ascii_lowercase(), mode, len },
+                        TreeEntry { path: name, blob: blob.to_ascii_lowercase(), mode, len, spans },
                     ));
                 }
             }
@@ -401,15 +430,23 @@ fn decode_node(bytes: &[u8]) -> Result<Node, CodeError> {
     Ok(node)
 }
 
-fn file_from_term(term: &wirefold::codec::syntax::SyntaxTerm) -> Result<(String, String, u32, usize), CodeError> {
+/// One file inside a node. `version` decides whether a `spans` key is allowed at all: a `codeface/3` node that
+/// carries one is not a template of anything and is refused rather than half-read.
+fn file_from_term(
+    term: &wirefold::codec::syntax::SyntaxTerm,
+    version: Option<&str>,
+) -> Result<(String, String, u32, usize, Option<String>), CodeError> {
     use wirefold::codec::syntax::{Atom, SyntaxTerm};
     let SyntaxTerm::Bu(fields) = term else {
         return Err(CodeError::Malformed("a file is not an object"));
     };
-    if fields.len() != 4 {
-        return Err(CodeError::Malformed("a file needs exactly name, blob, mode and len"));
+    let spans_allowed = version == Some(FORMAT);
+    if fields.len() != 4 && !(spans_allowed && fields.len() == 5) {
+        return Err(CodeError::Malformed(
+            "a file needs exactly name, blob, mode, len and, from codeface/4, an optional spans",
+        ));
     }
-    let (mut name, mut blob, mut mode, mut len) = (None, None, None, None);
+    let (mut name, mut blob, mut mode, mut len, mut spans) = (None, None, None, None, None);
     for (key, value) in fields {
         let SyntaxTerm::B(Atom::Str(text)) = value else {
             return Err(CodeError::Malformed("a file field is not a string"));
@@ -423,11 +460,17 @@ fn file_from_term(term: &wirefold::codec::syntax::SyntaxTerm) -> Result<(String,
                 mode = Some(parsed);
             }
             "len" => len = Some(text.parse::<usize>().map_err(|_| CodeError::Malformed("bad len"))?),
+            "spans" if spans_allowed => {
+                if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(CodeError::Malformed("a spans address is not 64 hex characters"));
+                }
+                spans = Some(text.to_ascii_lowercase());
+            }
             _ => return Err(CodeError::Malformed("unexpected file field")),
         }
     }
     match (name, blob, mode, len) {
-        (Some(name), Some(blob), Some(mode), Some(len)) => Ok((name, blob, mode, len)),
+        (Some(name), Some(blob), Some(mode), Some(len)) => Ok((name, blob, mode, len, spans)),
         _ => Err(CodeError::Malformed("a file is missing a field")),
     }
 }
@@ -508,8 +551,9 @@ pub fn list_dir(lake: &Lorelake, version: &str, dir: &str) -> Result<Listing, Co
 /// One file operation in a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change<'a> {
-    /// Write `bytes` at `path` with `mode`.
-    Put { path: &'a str, bytes: &'a [u8], mode: u32 },
+    /// Write `bytes` at `path` with `mode`, optionally naming the span column that describes them. A column is
+    /// stored before the commit (it is content-addressed), so the commit only names its address.
+    Put { path: &'a str, bytes: &'a [u8], mode: u32, spans: Option<&'a str> },
     /// Delete `path`, if present.
     Delete { path: &'a str },
 }
@@ -518,13 +562,19 @@ impl<'a> Change<'a> {
     /// A regular file write.
     #[must_use]
     pub fn put(path: &'a str, bytes: &'a [u8]) -> Self {
-        Self::Put { path, bytes, mode: MODE_FILE }
+        Self::Put { path, bytes, mode: MODE_FILE, spans: None }
+    }
+
+    /// A write that names the span column stored for these bytes.
+    #[must_use]
+    pub fn put_with_spans(path: &'a str, bytes: &'a [u8], mode: u32, spans: &'a str) -> Self {
+        Self::Put { path, bytes, mode, spans: Some(spans) }
     }
 
     /// A write with an explicit mode.
     #[must_use]
     pub fn put_mode(path: &'a str, bytes: &'a [u8], mode: u32) -> Self {
-        Self::Put { path, bytes, mode }
+        Self::Put { path, bytes, mode, spans: None }
     }
 
     /// A delete.
@@ -626,6 +676,7 @@ fn flatten(lake: &Lorelake, node: &Node, prefix: &str, out: &mut Tree) -> Result
             blob: entry.blob.clone(),
             mode: entry.mode,
             len: entry.len,
+            spans: entry.spans.clone(),
         });
     }
     for (name, hash) in &node.dirs {
@@ -671,17 +722,32 @@ fn stage(lake: &mut Lorelake, ref_name: &str, changes: &[Change<'_>]) -> Result<
 
     for change in changes {
         match change {
-            Change::Put { path, bytes, mode } => {
+            Change::Put { path, bytes, mode, spans } => {
                 validate_path(path)?;
                 validate_mode(*mode)?;
+                if let Some(hash) = spans {
+                    // A named column must exist and must describe these bytes: naming one that is missing, or
+                    // one written for a different length, would leave a tree pointing at highlighting that
+                    // belongs to other content.
+                    let column = crate::codeface_spans::read_column(lake, hash)?;
+                    if column.blob_len as usize != bytes.len() {
+                        return Err(CodeError::Malformed(
+                            "the span column describes a different blob length",
+                        ));
+                    }
+                }
                 let blob = lake.put_chunk(bytes);
-                let same = tree
-                    .get(path)
-                    .is_some_and(|e| e.blob == blob && e.mode == *mode);
+                // Same bytes, same mode, same column: nothing changed. A different column is a change even
+                // when the file's bytes are identical, because the column is what gets read back.
+                let same = tree.get(path).is_some_and(|e| {
+                    e.blob == blob
+                        && e.mode == *mode
+                        && e.spans.as_deref() == *spans
+                });
                 if same {
                     continue;
                 }
-                tree.put(path, &blob, *mode, bytes.len());
+                tree.put_spans(path, &blob, *mode, bytes.len(), *spans);
                 added.push(((*path).to_string(), blob));
                 changed.push((*path).to_string());
             }
@@ -1359,17 +1425,19 @@ mod tests {
             format!("{{\"name\":\"{name}\",\"blob\":\"{blob}\",\"mode\":\"{mode}\",\"len\":\"{len}\"}}")
         };
         let node = |files: &str, dirs: &str| {
-            format!("{{\"format\":\"codeface/3\",\"files\":[{files}],\"dirs\":[{dirs}]}}")
+            format!("{{\"format\":\"{FORMAT}\",\"files\":[{files}],\"dirs\":[{dirs}]}}")
         };
         let cases: Vec<(Vec<u8>, &str)> = vec![
             (b"[]".to_vec(), "a node is not an object"),
             (b"{".to_vec(), "the manifest surface does not parse"),
+            // A format this build cannot read at all. `codeface/2` and `codeface/3` are still readable on
+            // purpose: a store upgrade must not make its own history unreachable.
             (
-                format!("{{\"format\":\"codeface/2\",\"files\":[],\"dirs\":[]}}").into_bytes(),
+                format!("{{\"format\":\"codeface/1\",\"files\":[],\"dirs\":[]}}").into_bytes(),
                 "bad or missing format header",
             ),
             (
-                format!("{{\"format\":\"codeface/3\",\"files\":[]}}").into_bytes(),
+                format!("{{\"format\":\"{FORMAT}\",\"files\":[]}}").into_bytes(),
                 "expected exactly format, files and dirs",
             ),
             (

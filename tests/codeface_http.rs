@@ -26,6 +26,13 @@ fn req(method: Method, uri: &str) -> Request {
     Request::new(method, Uri::from_str(uri).expect("valid uri"))
 }
 
+/// Like [`call`] for a body that is not text: the column format is binary, and pushing it through a `String`
+/// would replace its invalid-UTF-8 bytes with U+FFFD and hand the route a different column.
+async fn call_bytes(router: &mut Router, method: Method, uri: &str, body: Vec<u8>) -> Response {
+    let request = req(method, uri).with_body(&body[..]);
+    oneshot(router, request).await.expect("the router answers")
+}
+
 async fn call(router: &mut Router, method: Method, uri: &str, body: &str) -> Response {
     let request = if body.is_empty() {
         req(method, uri)
@@ -44,6 +51,19 @@ fn field<'a>(body: &'a str, key: &str) -> &'a str {
     let rest = &body[at..];
     let end = rest.find('"').expect("closing quote");
     &rest[..end]
+}
+
+/// A column for `body`: one style, one run, covering every byte — the smallest valid column.
+fn span_column(body: &[u8]) -> Vec<u8> {
+    use iotadb::codeface_spans::{Column, Run, Style};
+    Column {
+        blob_len: body.len() as u32,
+        lang: "Rust".into(),
+        theme: "base16-ocean.dark".into(),
+        palette: vec![Style { fg: [0xc0, 0xc5, 0xce], bg: [0x2b, 0x30, 0x3b], font: 0 }],
+        runs: vec![Run { start: 0, len: body.len() as u32, style: 0 }],
+    }
+    .encode()
 }
 
 fn text(resp: &Response) -> String {
@@ -158,8 +178,27 @@ async fn commit_then_read_every_route() {
     assert!(exec.contains("33188"), "a regular file's mode is on the wire: {exec}");
     let missing = call(&mut router, Method::GET, "/code/acme/dir?ref=main&path=nope", "").await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    // The column is not on the tree yet: `dir` must say so by omission, not by inventing an address.
+    assert!(!root.contains("\"spans\""), "no column is absent from the listing: {root}");
     let no_ref = call(&mut router, Method::GET, "/code/acme/dir", "").await;
     assert_eq!(no_ref.status(), StatusCode::BAD_REQUEST);
+
+    // 4c. A span column: stored by address, named by the tree, read back byte for byte.
+    let body = b"pub fn lib() {}\n";
+    let column = span_column(body);
+    let stored = call_bytes(&mut router, Method::POST, "/code/acme/spans", column.clone()).await;
+    assert_eq!(stored.status(), StatusCode::CREATED, "{}", text(&stored));
+    let stored_body = text(&stored);
+    let spans = field(&stored_body, "spans").to_string();
+    assert_eq!(spans.len(), 64, "{stored_body}");
+    assert!(stored_body.contains(&format!("\"blob_len\":{}", body.len())), "{stored_body}");
+    let fetched = call(&mut router, Method::GET, &format!("/code/acme/spans/{spans}"), "").await;
+    assert_eq!(fetched.status(), StatusCode::OK);
+    assert_eq!(fetched.body, column, "the column comes back byte for byte");
+    let missing = call(&mut router, Method::GET, &format!("/code/acme/spans/{}", "0".repeat(64)), "").await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND, "an unknown column is a 404");
+    let garbage = call(&mut router, Method::POST, "/code/acme/spans", "not a column").await;
+    assert_eq!(garbage.status(), StatusCode::BAD_REQUEST, "a body that is not a column is refused");
 
     // 5. One file's bytes, by ref + path, and the blob behind it.
     let file = call(&mut router, Method::GET, "/code/acme/file?ref=main&path=run.sh", "").await;

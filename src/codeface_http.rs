@@ -16,6 +16,8 @@
 //! | GET | `/code/<repo>/commits/<version>` | `{"version","parents":[…],"bytes",note}` |
 //! | GET | `/code/<repo>/trees/<version>` | `{"version","entries":[{"path","blob","mode","len"}],"dirs":[…]}` |
 //! | GET | `/code/<repo>/dir?ref=&path=` | one directory: `{"version","path","files":[{"path","blob","mode","len"}],"dirs":[…]}` |
+//! | POST | `/code/<repo>/spans` | store a span column (body = `SPANC1` bytes): `201 {"spans","blob_len","runs","palette","bytes"}` |
+//! | GET | `/code/<repo>/spans/<hash>` | the column's bytes (`application/octet-stream`) |
 //! | GET | `/code/<repo>/blobs/<blob>` | the blob bytes (`application/octet-stream`) |
 //! | GET | `/code/<repo>/file?ref=&path=` | the bytes of one path (`text/plain; charset=utf-8`) |
 //! | GET | `/code/<repo>/blame?ref=&path=` | NDJSON `{"version","blob","author","message","time"}`, newest first |
@@ -61,6 +63,7 @@ use super::{
     bad_request, json_str, ndjson, query_param, Method, PathParams, Request, Response, Router, StatusCode,
 };
 use crate::codeface::{self, Change, CodeError, MODE_FILE};
+use crate::codeface_spans;
 use crate::codeface_git;
 use crate::Lorelake;
 use std::path::PathBuf;
@@ -244,6 +247,58 @@ async fn read_tree(state: SharedLake, req: Request) -> Response {
     )
 }
 
+/// `POST /code/<repo>/spans` — store a span column and return its address.
+///
+/// The body is the column's own bytes (`SPANC1`), not JSON: the producer is a lexer that already has them, and
+/// base64 in JSON would inflate every run by a third for no reader's benefit. Nothing is interpreted here —
+/// [`codeface_spans::Column::decode`] decides whether the bytes are a column, so a producer cannot store
+/// something this server would later refuse to read.
+async fn post_spans(state: SharedLake, req: Request) -> Response {
+    let Some(_repo) = repo_of(&req) else { return missing_repo() };
+    let bytes = req.body().to_vec();
+    let column = match codeface_spans::Column::decode(&bytes) {
+        Ok(c) => c,
+        Err(e) => return bad_request(&format!("not a span column: {e}")),
+    };
+    let summary = (column.blob_len, column.runs.len(), column.palette.len(), encoded_len(&column));
+    let address = state.write(move |lake| codeface_spans::put_column(lake, &column)).await;
+    json(
+        StatusCode::CREATED,
+        format!(
+            "{{\"spans\":{},\"blob_len\":{},\"runs\":{},\"palette\":{},\"bytes\":{}}}",
+            json_str(&address),
+            summary.0,
+            summary.1,
+            summary.2,
+            summary.3
+        ),
+    )
+}
+
+/// `GET /code/<repo>/spans/<hash>` — the column's own bytes, `application/octet-stream`.
+async fn read_spans(state: SharedLake, req: Request) -> Response {
+    let Some(_repo) = repo_of(&req) else { return missing_repo() };
+    let Some(hash) = param(&req, "hash") else { return bad_request("missing column address") };
+    let lake = state.pin().await;
+    match lake.get_chunk_bytes(&hash) {
+        // Decoded before it is served: an address that holds something which is not a column is a 500, not a
+        // 200 with bytes the client cannot read.
+        Some(bytes) => match codeface_spans::Column::decode(bytes) {
+            Ok(_) => Response::new(StatusCode::OK, bytes.clone())
+                .with_header("content-type", "application/octet-stream"),
+            Err(_) => json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{\"error\":\"the stored column does not decode\"}".to_string(),
+            ),
+        },
+        None => fail(CodeError::NoSuchPath(format!("spans/{hash}"))),
+    }
+}
+
+fn encoded_len(column: &codeface_spans::Column) -> usize {
+    codeface_spans::encoded_len_for(column)
+}
+
 /// `GET /code/<repo>/dir?ref=<ref>&path=<dir>` — one directory, its immediate children and their
 /// sizes, from **that directory's** node.
 ///
@@ -397,13 +452,13 @@ async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request
         .by(body.get("author").and_then(|v| v.as_str()).unwrap_or_default())
         .at(body.get("time").and_then(|v| v.as_i64()).unwrap_or(0));
 
-    let mut puts: Vec<(String, Vec<u8>, u32)> = Vec::new();
+    let mut puts: Vec<(String, Vec<u8>, u32, Option<String>)> = Vec::new();
     match body.get("put") {
         None => {}
         Some(serde_json::Value::Object(map)) => {
             for (path, value) in map {
-                let (text, mode) = match value {
-                    serde_json::Value::String(s) => (s.as_str(), MODE_FILE),
+                let (text, mode, spans) = match value {
+                    serde_json::Value::String(s) => (s.as_str(), MODE_FILE, None),
                     serde_json::Value::Object(o) => {
                         let Some(text) = o.get("text").and_then(|v| v.as_str()) else {
                             return bad_request(&format!("put[{path:?}] needs \"text\""));
@@ -412,11 +467,18 @@ async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request
                             Some(m) => m as u32,
                             None => MODE_FILE,
                         };
-                        (text, mode)
+                        let spans = match o.get("spans") {
+                            None => None,
+                            Some(serde_json::Value::String(hash)) => Some(hash.clone()),
+                            Some(_) => {
+                                return bad_request(&format!("put[{path:?}].spans must be a column address"))
+                            }
+                        };
+                        (text, mode, spans)
                     }
                     _ => return bad_request(&format!("put[{path:?}] must be text or an object")),
                 };
-                puts.push((path.clone(), text.as_bytes().to_vec(), mode));
+                puts.push((path.clone(), text.as_bytes().to_vec(), mode, spans));
             }
         }
         Some(_) => return bad_request("\"put\" must be an object of path → text"),
@@ -440,7 +502,12 @@ async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request
     let name = ref_of(&repo, branch);
     let changes: Vec<Change<'_>> = puts
         .iter()
-        .map(|(path, bytes, mode)| Change::Put { path: path.as_str(), bytes, mode: *mode })
+        .map(|(path, bytes, mode, spans)| Change::Put {
+            path: path.as_str(),
+            bytes,
+            mode: *mode,
+            spans: spans.as_deref(),
+        })
         .chain(deletes.iter().map(|path| Change::Delete { path: path.as_str() }))
         .collect();
 
@@ -835,6 +902,8 @@ pub fn router_with(state: SharedLake, config: CodeConfig) -> Router {
         .get("/:repo/commits/:version", bind!(read_commit))
         .get("/:repo/trees/:version", bind!(read_tree))
         .get("/:repo/dir", bind!(read_dir))
+        .post("/:repo/spans", bind!(post_spans))
+        .get("/:repo/spans/:hash", bind!(read_spans))
         .get("/:repo/blobs/:blob", bind!(read_blob))
         .get("/:repo/file", bind!(read_file))
         .get("/:repo/blame", bind!(read_blame))
