@@ -618,6 +618,31 @@ pub fn tracker_ontology() -> Ontology {
     let text = || value_type("vt.text", "Text", FieldType::String, Vec::new());
     let number = || value_type("vt.number", "Number", FieldType::Number, Vec::new());
     let day = || value_type("vt.day", "Day", FieldType::Date, Vec::new());
+    let boolean = || value_type("vt.bool", "Boolean", FieldType::Boolean, Vec::new());
+    // The planning ladder rung (workorder-types `CycleKind`): arcs inside horizons inside trains
+    // inside stable lines. A value set, so a team that plans in other rungs edits this row.
+    let cycle_kind = || {
+        value_type(
+            "vt.cycle_kind",
+            "Cycle kind",
+            FieldType::Enum(vec![
+                "arc".into(),
+                "horizon".into(),
+                "train".into(),
+                "stable_line".into(),
+            ]),
+            Vec::new(),
+        )
+    };
+    // An Operately-style project is an effort with a lifecycle of its own, apart from its issues'.
+    let project_state = || {
+        value_type(
+            "vt.project_state",
+            "Project state",
+            FieldType::Enum(vec!["active".into(), "paused".into(), "closed".into()]),
+            Vec::new(),
+        )
+    };
     // `FieldType::Enum` already *is* the constrained-value mechanism — the allowed set lives in
     // the type, so a team adding a sixth level edits this row and every filter, grouping and
     // validation follows.
@@ -661,6 +686,15 @@ pub fn tracker_ontology() -> Ontology {
                 // The counter behind ENG-142. A property, so a team's numbering is inspectable
                 // and transferable rather than hidden in a struct field.
                 property("ot.team.next_number", "next_number", number(), true),
+                // From nexus's project row (the Kaneo project): the URL slug, display, ordering
+                // and visibility. Audit timestamps are not properties: they come from the event
+                // stream. The workspace is a link (`lt.team_workspace`, catalogue `portfolio`).
+                property("ot.team.slug", "slug", text(), false),
+                property("ot.team.icon", "icon", text(), false),
+                property("ot.team.description", "description", text(), false),
+                property("ot.team.position", "position", number(), false),
+                property("ot.team.private", "private", boolean(), false),
+                property("ot.team.archived", "archived", boolean(), false),
             ],
             &["lt.team_issues"],
             &[],
@@ -679,6 +713,18 @@ pub fn tracker_ontology() -> Ontology {
                 property("ot.issue.estimate", "estimate", number(), false),
                 property("ot.issue.start_day", "start_day", day(), false),
                 property("ot.issue.due_day", "due_day", day(), false),
+                // Per-team sequence number: `identifier` is the team key plus this.
+                property("ot.issue.number", "number", number(), false),
+                // Order within a board column.
+                property("ot.issue.position", "position", number(), false),
+                // Set when the issue entered a terminal state; burndown reads this.
+                property("ot.issue.completed_day", "completed_day", day(), false),
+                // Who asked, and for which customer. Empty means staff-originated. Present from
+                // the start so a customer-facing reporter is not a later migration.
+                property("ot.issue.requester", "requester", text(), false),
+                property("ot.issue.customer", "customer", text(), false),
+                // Who last wrote to the issue through a handler.
+                property("ot.issue.author", "author", text(), false),
             ],
             &[
                 "lt.issue_assignee",
@@ -702,6 +748,7 @@ pub fn tracker_ontology() -> Ontology {
                 property("ot.cycle.name", "name", text(), true),
                 property("ot.cycle.start_day", "start_day", day(), true),
                 property("ot.cycle.end_day", "end_day", day(), true),
+                property("ot.cycle.kind", "kind", cycle_kind(), false),
             ],
             &["lt.issue_cycle"],
             &[],
@@ -713,6 +760,20 @@ pub fn tracker_ontology() -> Ontology {
                 property("ot.project.id", "id", text(), true),
                 property("ot.project.name", "name", text(), true),
                 property("ot.project.target_day", "target_day", day(), false),
+                // The Operately-style effort: described, dated, with a lifecycle and a check-in
+                // rhythm. Champion, reviewer, contributors, milestones and goal are links in
+                // catalogue `portfolio`.
+                property("ot.project.description", "description", text(), false),
+                property("ot.project.start_day", "start_day", day(), false),
+                property("ot.project.closed_day", "closed_day", day(), false),
+                property("ot.project.state", "state", project_state(), false),
+                property(
+                    "ot.project.next_check_in_day",
+                    "next_check_in_day",
+                    day(),
+                    false,
+                ),
+                property("ot.project.private", "private", boolean(), false),
             ],
             &[],
             &[],
@@ -739,6 +800,7 @@ pub fn tracker_ontology() -> Ontology {
                 property("ot.comment.body", "body", text(), true),
                 property("ot.comment.author", "author", text(), true),
                 property("ot.comment.at", "at", day(), true),
+                property("ot.comment.updated_day", "updated_day", day(), false),
             ],
             &["lt.comment_issue"],
             &[],
@@ -758,7 +820,10 @@ pub fn tracker_ontology() -> Ontology {
             "assignee",
             "ot.issue",
             "ot.person",
-            Cardinality::ManyToOne,
+            // Many: nexus stores `assignee_ids` as a list and Operately tasks carry an
+            // `assignees` list. It was ManyToOne; workorder-types' single `assignee` is now
+            // "the primary assignee", the first of these.
+            Cardinality::ManyToMany,
         ),
         link(
             "lt.issue_parent",
@@ -844,7 +909,16 @@ pub fn tracker_ontology() -> Ontology {
             created_at: String::new(),
         }],
         object_types,
-        value_types: vec![text(), number(), day(), priority(), group()],
+        value_types: vec![
+            text(),
+            number(),
+            day(),
+            boolean(),
+            cycle_kind(),
+            project_state(),
+            priority(),
+            group(),
+        ],
         link_types,
         action_types,
         functions: Vec::new(),

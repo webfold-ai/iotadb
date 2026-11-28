@@ -106,6 +106,10 @@ pub mod code_edges;
 // by that same pre-existing registration code, so they flatten like dbx/foundry above.
 mod board;
 pub use board::*;
+// Goals, check-ins, spaces, folders, attachments, custom fields and the cross-links that fuse the
+// tracker, the board and Operately. Called bare (`crate::ontology::portfolio_ontology`), like board.
+mod portfolio;
+pub use portfolio::*;
 mod civic;
 pub use civic::*;
 mod geopolity;

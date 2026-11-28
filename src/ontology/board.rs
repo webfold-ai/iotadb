@@ -98,6 +98,15 @@ pub fn board_ontology() -> Ontology {
     let text = || vt("vt.text", "Text", FieldType::String);
     let number = || vt("vt.number", "Number", FieldType::Number);
     let bool_ = || vt("vt.bool", "Boolean", FieldType::Boolean);
+    let day = || vt("vt.day", "Day", FieldType::Date);
+    // A document is a draft until somebody publishes it (Operately's `published` / `draft`).
+    let page_state = || {
+        vt(
+            "vt.page_state",
+            "Page state",
+            FieldType::Enum(vec!["draft".into(), "published".into()]),
+        )
+    };
 
     // The lifecycle groups. This one IS an enum, and deliberately: burndown, "is it open" and
     // the blocked query all reason about the group, so the set is a law rather than a
@@ -140,6 +149,10 @@ pub fn board_ontology() -> Ontology {
                 prop("ot.state.colour", "colour", text(), false),
                 prop("ot.state.position", "position", number(), false),
                 prop("ot.state.board_id", "board_id", text(), false),
+                // nexus's state row also carries a URL slug and an icon. `is_final` is not a
+                // property: it is derived from `group` (completed or cancelled).
+                prop("ot.state.slug", "slug", text(), false),
+                prop("ot.state.icon", "icon", text(), false),
             ],
             &["lt.state_board"],
         ),
@@ -154,6 +167,11 @@ pub fn board_ontology() -> Ontology {
                 prop("ot.page.archived", "archived", bool_(), false),
                 prop("ot.page.author", "author", text(), false),
                 prop("ot.page.ail", "ail", number(), false),
+                // Operately documents are drafts until published, and carry a version number.
+                // The version history itself is the Lorelake revision log, not a second type.
+                prop("ot.page.state", "state", page_state(), false),
+                prop("ot.page.revision", "revision", number(), false),
+                prop("ot.page.published_day", "published_day", day(), false),
             ],
             &[
                 "lt.page_parent",
@@ -282,7 +300,7 @@ pub fn board_ontology() -> Ontology {
             created_at: String::new(),
         }],
         object_types,
-        value_types: vec![text(), number(), bool_(), group()],
+        value_types: vec![text(), number(), bool_(), day(), page_state(), group()],
         link_types,
         action_types: Vec::new(),
         functions: Vec::new(),
