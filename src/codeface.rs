@@ -85,6 +85,8 @@ pub enum CodeError {
     NoSuchPath(String),
     /// The tree bytes are not a valid codeface manifest.
     Malformed(&'static str),
+    /// A span column was refused: not a column, or one that does not describe the bytes it is named with.
+    BadColumn(String),
     /// The path is not a legal tree path (absolute, `..`, control character, too long, ...).
     BadPath(String),
     /// The mode is not one of [`MODE_FILE`], [`MODE_EXEC`], [`MODE_LINK`].
@@ -100,6 +102,7 @@ impl std::fmt::Display for CodeError {
             Self::NoSuchVersion(v) => write!(f, "no such version: {v}"),
             Self::NoSuchPath(p) => write!(f, "no such path: {p}"),
             Self::Malformed(why) => write!(f, "malformed tree: {why}"),
+            Self::BadColumn(why) => write!(f, "bad span column: {why}"),
             Self::BadPath(p) => write!(f, "bad path: {p}"),
             Self::BadMode(m) => write!(f, "bad mode: {m:o}"),
             Self::Io(why) => write!(f, "worktree: {why}"),
@@ -729,10 +732,13 @@ fn stage(lake: &mut Lorelake, ref_name: &str, changes: &[Change<'_>]) -> Result<
                     // A named column must exist and must describe these bytes: naming one that is missing, or
                     // one written for a different length, would leave a tree pointing at highlighting that
                     // belongs to other content.
-                    let column = crate::codeface_spans::read_column(lake, hash)?;
+                    let column = crate::codeface_spans::read_column(lake, hash).map_err(|e| match e {
+                        CodeError::NoSuchPath(p) => CodeError::BadColumn(format!("no column at {p}")),
+                        other => other,
+                    })?;
                     if column.blob_len as usize != bytes.len() {
-                        return Err(CodeError::Malformed(
-                            "the span column describes a different blob length",
+                        return Err(CodeError::BadColumn(
+                            "the column describes a different blob length than this file".into(),
                         ));
                     }
                 }
