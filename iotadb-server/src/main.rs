@@ -267,7 +267,8 @@ async fn main() {
             (Some(endpoint), Some(bucket)) => {
                 let access_key = std::env::var("IOTADB_S3_ACCESS_KEY").unwrap_or_else(|_| "test-key".to_string());
                 let secret_key = std::env::var("IOTADB_S3_SECRET_KEY").unwrap_or_else(|_| "test-secret".to_string());
-                iotadb::s3_loop::Client::from_endpoint(&endpoint, bucket, &access_key, &secret_key, "us-east-1", 4)
+                let region = std::env::var("IOTADB_S3_REGION").unwrap_or_else(|_| "auto".to_string());
+                iotadb::s3_loop::Client::from_endpoint(&endpoint, bucket, &access_key, &secret_key, &region, 4)
                     .ok()
                     .map(Arc::new)
             }

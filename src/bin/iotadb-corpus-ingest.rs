@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! iotadb-corpus-ingest --input sample.warc.gz --tld .au --shards 4 --out-dir /data/lake
-//! iotadb-corpus-ingest --input crawl.jsonl --shards 8 --out-dir /data/lake --s3-publish
+//! iotadb-corpus-ingest --input crawl1.jsonl --input crawl2.jsonl --batch-docs 25000 --resume --out-dir /data/lake
 //! ```
 
 use std::collections::HashSet;
@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use iotadb::corpus_ingest::{
-    ingest_records, parse_jsonl_line, IngestConfig, RawRecord, WarcStreamReader,
+    parse_jsonl_line, IngestConfig, StreamingIngester, WarcStreamReader,
 };
 use iotadb::s3_loop::{Client as S3Client, Stats as S3Stats};
 
@@ -29,15 +29,36 @@ fn arg(args: &[String], name: &str) -> Option<String> {
         .cloned()
 }
 
+fn collect_inputs(args: &[String]) -> Vec<String> {
+    let mut inputs = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--input" {
+            let mut j = i + 1;
+            while j < args.len() && !args[j].starts_with("--") {
+                inputs.push(args[j].clone());
+                j += 1;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    inputs
+}
+
 fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
-const USAGE: &str = r#"usage: iotadb-corpus-ingest --input <file> [options]
+const USAGE: &str = r#"usage: iotadb-corpus-ingest --input <file>... [options]
 
 Options:
-  --input <path>           Input WARC (.warc, .warc.gz) or JSONL (.jsonl, .jsonl.gz), or - for stdin
+  --input <path>           Input WARC (.warc, .warc.gz) or JSONL (.jsonl, .jsonl.gz), or - for stdin (can be repeated)
   --format warc|jsonl      Force input format (default: auto-detect by extension/magic)
+  --batch-docs <N>         Number of documents per immutable batch in Lorelake (default: 25000)
+  --max-docs <N>           Stop after indexing N documents
+  --resume                 Resume from existing Lorelake directory (monotonically continuing doc_ids)
   --tld <suffix>           TLD suffix filter (e.g. .au for sovereign Tier 1 ingest)
   --host-allowlist <path>  File containing allowed hosts (one per line, for Tier 2)
   --shards <N>             Number of deterministic shards (default: 4)
@@ -46,7 +67,7 @@ Options:
   --s3-publish             Publish sealed chunks and manifests to S3 via s3_loop
   --s3-endpoint <url>      S3 endpoint URL (or env IOTADB_S3_ENDPOINT)
   --s3-bucket <bucket>     S3 bucket name (or env IOTADB_S3_BUCKET)
-  --s3-region <region>     S3 region (default: us-east-1 or env IOTADB_S3_REGION)
+  --s3-region <region>     S3 region (default: auto or env IOTADB_S3_REGION)
   --s3-access-key <key>    S3 access key (or env IOTADB_S3_ACCESS_KEY)
   --s3-secret-key <key>    S3 secret key (or env IOTADB_S3_SECRET_KEY)
 "#;
@@ -63,9 +84,10 @@ fn main() -> ExitCode {
         return ExitCode::from(0);
     }
 
-    let Some(input_path) = arg(&args, "--input") else {
+    let input_paths = collect_inputs(&args);
+    if input_paths.is_empty() {
         return fail("missing required --input parameter");
-    };
+    }
 
     let tld = arg(&args, "--tld");
     let host_allowlist_path = arg(&args, "--host-allowlist");
@@ -75,6 +97,12 @@ fn main() -> ExitCode {
     let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
     let out_dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".to_string());
     let s3_publish = has_flag(&args, "--s3-publish");
+    let resume = has_flag(&args, "--resume");
+    let batch_docs: usize = arg(&args, "--batch-docs")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(25_000);
+    let max_docs: Option<usize> = arg(&args, "--max-docs").and_then(|s| s.parse().ok());
+    let forced_format = arg(&args, "--format");
 
     let host_allowlist = if let Some(path) = host_allowlist_path {
         let f = match File::open(&path) {
@@ -101,8 +129,15 @@ fn main() -> ExitCode {
     };
 
     println!("iotadb-corpus-ingest starting:");
-    println!("  Input:        {input_path}");
+    println!("  Inputs:       {} file(s)", input_paths.len());
+    for inp in &input_paths {
+        println!("    - {inp}");
+    }
     println!("  Shards:       {n_shards}");
+    println!("  Batch docs:   {batch_docs}");
+    if let Some(max) = max_docs {
+        println!("  Max docs:     {max}");
+    }
     if let Some(ref t) = config.tld {
         println!("  TLD filter:   {t}");
     }
@@ -111,55 +146,88 @@ fn main() -> ExitCode {
     }
     println!("  Output dir:   {out_dir}");
 
-    let t0 = Instant::now();
-
-    // Determine reader
-    let (reader, format_hint): (Box<dyn Read + Send>, &str) = if input_path == "-" {
-        (Box::new(io::stdin()), "stream")
+    let existing_lake = if resume {
+        let p = Path::new(&out_dir);
+        if p.exists() {
+            match iotadb::load_from_dir(64, 256, 1024, p) {
+                Ok(Some(lake)) => {
+                    println!("  Resuming from existing Lorelake at {out_dir}");
+                    Some(lake)
+                }
+                Ok(None) => {
+                    println!("  No previous lake found at {out_dir}; starting fresh");
+                    None
+                }
+                Err(e) => {
+                    eprintln!("warning: cannot load existing lake from {out_dir} ({e}); starting fresh");
+                    None
+                }
+            }
+        } else {
+            None
+        }
     } else {
-        let file = match File::open(&input_path) {
-            Ok(f) => f,
-            Err(e) => return fail(&format!("cannot open input file {input_path}: {e}")),
-        };
-        (Box::new(file), input_path.as_str())
+        None
     };
 
-    let forced_format = arg(&args, "--format");
-    let is_jsonl = forced_format.as_deref() == Some("jsonl")
-        || (forced_format.is_none() && (format_hint.contains(".jsonl") || format_hint.contains(".json")));
+    let mut ingester = StreamingIngester::new(config, batch_docs, max_docs, existing_lake);
+    let t0 = Instant::now();
+    let mut hit_max_docs = false;
 
-    let records: Vec<RawRecord> = if is_jsonl {
-        let buf_reader = BufReader::new(reader);
-        let mut recs = Vec::new();
-        for line in buf_reader.lines().map_while(Result::ok) {
-            if let Some(rec) = parse_jsonl_line(&line) {
-                recs.push(rec);
-            }
+    for input_path in &input_paths {
+        if hit_max_docs {
+            break;
         }
-        recs
-    } else {
-        // WARC reader
-        let mut warc_reader = match WarcStreamReader::new(reader) {
-            Ok(w) => w,
-            Err(e) => return fail(&format!("cannot initialize WARC stream: {e}")),
+
+        // Determine reader
+        let (reader, format_hint): (Box<dyn Read + Send>, &str) = if input_path == "-" {
+            (Box::new(io::stdin()), "stream")
+        } else {
+            let file = match File::open(input_path) {
+                Ok(f) => f,
+                Err(e) => return fail(&format!("cannot open input file {input_path}: {e}")),
+            };
+            (Box::new(file), input_path.as_str())
         };
-        let mut recs = Vec::new();
-        loop {
-            match warc_reader.next_record() {
-                Ok(Some(rec)) => recs.push(rec),
-                Ok(None) => break,
-                Err(e) => {
-                    eprintln!("warning: WARC stream error: {e}");
-                    break;
+
+        let is_jsonl = forced_format.as_deref() == Some("jsonl")
+            || (forced_format.is_none() && (format_hint.contains(".jsonl") || format_hint.contains(".json")));
+
+        if is_jsonl {
+            let buf_reader = BufReader::new(reader);
+            for line in buf_reader.lines().map_while(Result::ok) {
+                if let Some(rec) = parse_jsonl_line(&line) {
+                    if !ingester.process_record(rec) {
+                        hit_max_docs = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            // WARC reader
+            let mut warc_reader = match WarcStreamReader::new(reader) {
+                Ok(w) => w,
+                Err(e) => return fail(&format!("cannot initialize WARC stream from {input_path}: {e}")),
+            };
+            loop {
+                match warc_reader.next_record() {
+                    Ok(Some(rec)) => {
+                        if !ingester.process_record(rec) {
+                            hit_max_docs = true;
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        eprintln!("warning: WARC stream error in {input_path}: {e}");
+                        break;
+                    }
                 }
             }
         }
-        recs
-    };
+    }
 
-    println!("  Parsed records from stream: {}", records.len());
-
-    let corpus = ingest_records(records, &config);
+    let corpus = ingester.finish();
     let duration = t0.elapsed();
 
     // Seal Lorelake to out_dir
@@ -188,7 +256,7 @@ fn main() -> ExitCode {
             .unwrap_or_else(|| "corpus-lake".to_string());
         let region = arg(&args, "--s3-region")
             .or_else(|| std::env::var("IOTADB_S3_REGION").ok())
-            .unwrap_or_else(|| "us-east-1".to_string());
+            .unwrap_or_else(|| "auto".to_string());
         let access_key = arg(&args, "--s3-access-key")
             .or_else(|| std::env::var("IOTADB_S3_ACCESS_KEY").ok())
             .unwrap_or_else(|| "test-key".to_string());

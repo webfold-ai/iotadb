@@ -51,7 +51,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::partition::PartitionStats;
@@ -144,7 +144,7 @@ impl std::fmt::Display for Stats {
 
 /// The knobs a caller is allowed to set. Defaults are tuned for a local loopback
 /// rustfs (no WAN latency, no per-object PUT cost worth batching against).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Config {
     /// Number of keep-alive connections the parallel pool opens. 8 is fine for
     /// loopback; raise it if the box can take it.
@@ -157,8 +157,8 @@ pub struct Config {
     pub verify_tls: bool,
     /// Use plain HTTP/1.1 over TCP (no TLS) — loopback local-only.
     pub plain: bool,
-    /// Region for the SigV4 signature (rustfs ignores it; AWS S3 needs it).
-    pub region: &'static str,
+    /// Region for the SigV4 signature (rustfs ignores it; AWS S3 / R2 needs it).
+    pub region: String,
 }
 
 impl Default for Config {
@@ -168,7 +168,7 @@ impl Default for Config {
             pipeline: 1,
             verify_tls: false,
             plain: true,
-            region: "us-east-1",
+            region: "us-east-1".to_string(),
         }
     }
 }
@@ -201,7 +201,7 @@ impl Client {
         let s3 = transport::sync::s3::S3 {
             host: host.to_string(),
             port,
-            region: cfg.region.to_string(),
+            region: cfg.region.clone(),
             access_key: access_key.to_string(),
             secret: secret_key.to_string(),
             path_style: true,
@@ -224,7 +224,7 @@ impl Client {
         bucket: impl Into<String>,
         access_key: &str,
         secret_key: &str,
-        region: &'static str,
+        region: &str,
         concurrency: usize,
     ) -> io::Result<Self> {
         let (plain, without_proto) = if let Some(rest) = endpoint.strip_prefix("http://") {
@@ -245,7 +245,7 @@ impl Client {
             pipeline: 1,
             verify_tls: !plain,
             plain,
-            region,
+            region: region.to_string(),
         };
         Self::new(host, port, access_key, secret_key, bucket, cfg)
     }
@@ -269,7 +269,7 @@ impl Client {
 
     /// Configuration. Used by the pool to know how many connections to open.
     pub fn config(&self) -> Config {
-        self.cfg
+        self.cfg.clone()
     }
 
     /// Encode the SigV4-signed canonical request once, for diagnostics in the
@@ -550,10 +550,67 @@ impl RawResponse {
     }
 }
 
+/// Connection abstraction for S3 loop: either plain TCP or TLS stream.
+pub enum Conn {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.read(buf),
+            Conn::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.write(buf),
+            Conn::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Conn::Plain(s) => s.flush(),
+            Conn::Tls(s) => s.flush(),
+        }
+    }
+}
+
+impl Conn {
+    pub fn shutdown(&mut self, how: std::net::Shutdown) -> io::Result<()> {
+        match self {
+            Conn::Plain(s) => s.shutdown(how),
+            Conn::Tls(s) => s.get_mut().shutdown(how),
+        }
+    }
+}
+
+/// Construct or retrieve the shared TLS ClientConfig using system root certs.
+pub fn tls_client_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut roots = rustls::RootCertStore::empty();
+        let native = rustls_native_certs::load_native_certs();
+        for cert in native.certs {
+            let _ = roots.add(cert);
+        }
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Arc::new(config)
+    }).clone()
+}
+
 /// Write a full HTTP/1.1 request onto an existing connection, then read one response
 /// (Content-Length framed). The connection stays usable for the next request.
 fn write_request_on(
-    conn: &mut TcpStream,
+    conn: &mut Conn,
     host: &str,
     port: u16,
     method: &str,
@@ -582,7 +639,7 @@ fn write_request_on(
 
 /// Read exactly one HTTP response (head + Content-Length body) from a kept-alive
 /// connection. Mirrors `transport::sync::http::request_plain_on` for our pool.
-fn read_response_on(conn: &mut TcpStream) -> io::Result<RawResponse> {
+fn read_response_on(conn: &mut Conn) -> io::Result<RawResponse> {
     let mut buf = Vec::with_capacity(8192);
     let head_end = loop {
         let mut b = [0u8; 1];
@@ -642,8 +699,19 @@ fn read_response_on(conn: &mut TcpStream) -> io::Result<RawResponse> {
     })
 }
 
-fn dial(s3: &transport::sync::s3::S3) -> io::Result<TcpStream> {
-    TcpStream::connect((s3.host.as_str(), s3.port))
+fn dial(s3: &transport::sync::s3::S3) -> io::Result<Conn> {
+    let tcp = TcpStream::connect((s3.host.as_str(), s3.port))?;
+    if s3.plain {
+        Ok(Conn::Plain(tcp))
+    } else {
+        let config = tls_client_config();
+        let server_name = rustls::pki_types::ServerName::try_from(s3.host.clone())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid server name {}: {e}", s3.host)))?;
+        let conn = rustls::ClientConnection::new(config, server_name)
+            .map_err(|e| io::Error::other(format!("tls connection init failed: {e}")))?;
+        let stream = rustls::StreamOwned::new(conn, tcp);
+        Ok(Conn::Tls(Box::new(stream)))
+    }
 }
 
 // ─── conditional PUT: If-None-Match: * (create-if-absent) ──────────────────────
@@ -691,7 +759,7 @@ pub struct ProbeReport {
 pub fn probe(client: &Client) -> io::Result<ProbeReport> {
     let s3 = &client.s3;
     let bucket = &client.bucket;
-    let cfg = client.cfg;
+    let cfg = client.cfg.clone();
 
     // Make sure the bucket exists (idempotent: 200 on create, 409 on already-exists).
     let (path, headers, _, _) =
@@ -791,7 +859,7 @@ fn now_nanos() -> u64 {
 }
 
 fn delete_key_plain(
-    conn: &mut TcpStream,
+    conn: &mut Conn,
     s3: &transport::sync::s3::S3,
     bucket: &str,
     key: &str,
@@ -804,14 +872,14 @@ fn delete_key_plain(
 
 // ─── connection pool ──────────────────────────────────────────────────────────
 
-/// A pool of plain-HTTP keep-alive connections sized by `concurrency` at
-/// construction time. Each connection is its own `TcpStream`; the pool
+/// A pool of keep-alive connections sized by `concurrency` at
+/// construction time. Each connection is its own `Conn` (plain TCP or TLS); the pool
 /// re-dials on a broken connection (a 0-byte read or a non-2xx/404 from
 /// the store means "reconnect and retry").
 struct ConnPool {
     s3: transport::sync::s3::S3,
     bucket: String,
-    conns: Mutex<Vec<Option<TcpStream>>>,
+    conns: Mutex<Vec<Option<Conn>>>,
     bytes_up: AtomicU64,
     bytes_down: AtomicU64,
     requests: AtomicU64,
@@ -851,7 +919,7 @@ impl ConnPool {
     /// and the bytes counted.
     fn with_conn_raw<F>(&self, slot: usize, mut f: F) -> io::Result<RawResponse>
     where
-        F: FnMut(&mut TcpStream) -> io::Result<(RawResponse, u64, u64)>,
+        F: FnMut(&mut Conn) -> io::Result<(RawResponse, u64, u64)>,
     {
         let mut conn = {
             let mut guard = self.conns.lock().unwrap();
@@ -903,7 +971,7 @@ impl ConnPool {
     /// The request is still counted in `requests`; up/down bytes counted too.
     fn with_conn<F>(&self, slot: usize, mut f: F) -> io::Result<(u16, Vec<u8>)>
     where
-        F: FnMut(&mut TcpStream) -> io::Result<(u16, Vec<u8>, u64, u64)>,
+        F: FnMut(&mut Conn) -> io::Result<(u16, Vec<u8>, u64, u64)>,
     {
         let r = self.with_conn_raw(slot, |conn| {
             let (status, body, up, down) = f(conn)?;
@@ -2420,5 +2488,31 @@ mod tests {
         // exactly when the receive returned Diverged.
         let ref_diverged = matches!(outcome, Received::Diverged { .. });
         assert!(ref_diverged);
+    }
+
+    #[test]
+    fn test_https_endpoint_parsing_and_region_propagation() {
+        let client = Client::from_endpoint(
+            "https://my-account-id.r2.cloudflarestorage.com/my-bucket",
+            "my-bucket",
+            "test-access-key",
+            "test-secret-key",
+            "auto",
+            4,
+        )
+        .unwrap();
+
+        assert_eq!(client.s3.host, "my-account-id.r2.cloudflarestorage.com");
+        assert_eq!(client.s3.port, 443);
+        assert_eq!(client.s3.region, "auto");
+        assert!(!client.s3.plain, "https endpoint must not be plain");
+        assert!(client.s3.verify, "https endpoint must verify TLS");
+        assert_eq!(client.cfg.region, "auto");
+    }
+
+    #[test]
+    fn test_tls_client_config_construction() {
+        let cfg = tls_client_config();
+        assert!(Arc::strong_count(&cfg) >= 1, "must successfully initialize TLS client config");
     }
 }
