@@ -14,11 +14,18 @@ const TENANT: &str = "acme";
 const ACK: &str = "i-understand-every-face-is-open";
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".test-data").join(format!("face-auth-{tag}-{}", std::process::id()));
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(".test-data")
+        .join(format!("face-auth-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -27,8 +34,15 @@ fn scratch(tag: &str) -> PathBuf {
 /// A kleis directory holding one key with the access scope; the store is closed again so the server can lock it.
 fn kleis_dir_with_key(dir: &Path) -> String {
     let mut store = CredentialStore::open(dir).unwrap();
-    let meta = CreateKeyMeta { owner_sub: "svc".into(), scopes: vec!["iotadb:access".into()], ..CreateKeyMeta::default() };
-    store.create_with_meta(TENANT, "svc", "test", None, 1, meta).unwrap().key
+    let meta = CreateKeyMeta {
+        owner_sub: "svc".into(),
+        scopes: vec!["iotadb:access".into()],
+        ..CreateKeyMeta::default()
+    };
+    store
+        .create_with_meta(TENANT, "svc", "test", None, 1, meta)
+        .unwrap()
+        .key
 }
 
 struct Server {
@@ -78,7 +92,13 @@ impl Server {
             let mut sink = Vec::new();
             let _ = out.get_mut().read_to_end(&mut sink);
         });
-        let s = Server { child, http, resp, pg, banner };
+        let s = Server {
+            child,
+            http,
+            resp,
+            pg,
+            banner,
+        };
         let deadline = Instant::now() + Duration::from_secs(20);
         while TcpStream::connect(("127.0.0.1", s.http)).is_err() {
             assert!(Instant::now() < deadline, "iotadb-server did not listen");
@@ -92,11 +112,15 @@ impl Server {
 fn exit_code(env: &[(&str, &str)]) -> Option<i32> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
     let data = scratch("refuse");
-    cmd.args([free_port().to_string(), free_port().to_string(), free_port().to_string()])
-        .env_clear()
-        .env("IOTADB_DATA_DIR", data.join("data"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.args([
+        free_port().to_string(),
+        free_port().to_string(),
+        free_port().to_string(),
+    ])
+    .env_clear()
+    .env("IOTADB_DATA_DIR", data.join("data"))
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -118,11 +142,20 @@ fn exit_code(env: &[(&str, &str)]) -> Option<i32> {
 fn http_get_root(port: u16, bearer: Option<&str>) -> u16 {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let auth = bearer.map(|k| format!("Authorization: Bearer {k}\r\n")).unwrap_or_default();
-    write!(s, "GET / HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n").unwrap();
+    let auth = bearer
+        .map(|k| format!("Authorization: Bearer {k}\r\n"))
+        .unwrap_or_default();
+    write!(
+        s,
+        "GET / HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n"
+    )
+    .unwrap();
     let mut buf = String::new();
     let _ = s.read_to_string(&mut buf);
-    buf.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+    buf.split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
 }
 
 fn resp_cmd(s: &mut TcpStream, args: &[&str]) -> String {
@@ -162,7 +195,13 @@ fn pg_password(s: &mut TcpStream, pw: &str) -> Vec<u8> {
 fn secured(tag: &str) -> (Server, String) {
     let kdir = scratch(&format!("{tag}-kleis"));
     let key = kleis_dir_with_key(&kdir);
-    let s = Server::start(tag, &[("IOTADB_KLEIS_DIR", kdir.to_str().unwrap()), ("IOTADB_AUTH_TENANT", TENANT)]);
+    let s = Server::start(
+        tag,
+        &[
+            ("IOTADB_KLEIS_DIR", kdir.to_str().unwrap()),
+            ("IOTADB_AUTH_TENANT", TENANT),
+        ],
+    );
     (s, key)
 }
 
@@ -181,7 +220,11 @@ fn every_face_refuses_an_unauthenticated_connection_by_default() {
     let mut p = TcpStream::connect(("127.0.0.1", s.pg)).unwrap();
     let ask = pg_startup(&mut p);
     assert_eq!(&ask[..1], b"R");
-    assert_eq!(&ask[5..9], &3i32.to_be_bytes(), "AuthenticationCleartextPassword");
+    assert_eq!(
+        &ask[5..9],
+        &3i32.to_be_bytes(),
+        "AuthenticationCleartextPassword"
+    );
     let bad = pg_password(&mut p, "not-a-key");
     assert!(bad.starts_with(b"E") && bad.windows(5).any(|w| w == b"28P01"));
 }
@@ -212,7 +255,11 @@ fn control_the_explicit_opt_in_serves_the_same_unauthenticated_requests() {
     let mut p = TcpStream::connect(("127.0.0.1", s.pg)).unwrap();
     let hello = pg_startup(&mut p);
     assert_eq!(hello[0], b'R');
-    assert_eq!(&hello[5..9], &0i32.to_be_bytes(), "AuthenticationOk with no password round-trip");
+    assert_eq!(
+        &hello[5..9],
+        &0i32.to_be_bytes(),
+        "AuthenticationOk with no password round-trip"
+    );
     // And it says so, loudly, in the banner.
     assert!(s.banner.contains("DISABLED"), "banner: {}", s.banner);
 }
@@ -220,8 +267,16 @@ fn control_the_explicit_opt_in_serves_the_same_unauthenticated_requests() {
 #[test]
 fn the_default_bind_is_loopback_and_the_banner_says_so() {
     let (s, _key) = secured("bind-default");
-    assert!(s.banner.contains("bind  :127.0.0.1"), "banner: {}", s.banner);
-    assert!(s.banner.contains("(loopback)") && !s.banner.contains("NON-LOOPBACK"), "banner: {}", s.banner);
+    assert!(
+        s.banner.contains("bind  :127.0.0.1"),
+        "banner: {}",
+        s.banner
+    );
+    assert!(
+        s.banner.contains("(loopback)") && !s.banner.contains("NON-LOOPBACK"),
+        "banner: {}",
+        s.banner
+    );
     assert!(s.banner.contains("AUTH  kleis"), "banner: {}", s.banner);
 }
 
@@ -240,13 +295,36 @@ fn the_server_refuses_to_start_unless_the_opt_ins_are_explicit() {
     assert_eq!(exit_code(&[]), Some(2));
     // Loose spellings of the opt-ins do not count.
     for v in ["1", "true", "yes", ""] {
-        assert_eq!(exit_code(&[("IOTADB_ALLOW_UNAUTHENTICATED", v)]), Some(2), "{v:?}");
+        assert_eq!(
+            exit_code(&[("IOTADB_ALLOW_UNAUTHENTICATED", v)]),
+            Some(2),
+            "{v:?}"
+        );
     }
     // Listening on the network needs the exact address acknowledged.
     assert_eq!(exit_code(&with(&[("IOTADB_BIND", "0.0.0.0")])), Some(2));
-    assert_eq!(exit_code(&with(&[("IOTADB_BIND", "0.0.0.0"), ("IOTADB_ALLOW_NON_LOOPBACK_BIND", "1")])), Some(2));
+    assert_eq!(
+        exit_code(&with(&[
+            ("IOTADB_BIND", "0.0.0.0"),
+            ("IOTADB_ALLOW_NON_LOOPBACK_BIND", "1")
+        ])),
+        Some(2)
+    );
     // Open AND on the network is refused even with both acknowledgements.
-    assert_eq!(exit_code(&[("IOTADB_BIND", "0.0.0.0"), ("IOTADB_ALLOW_NON_LOOPBACK_BIND", "0.0.0.0"), ("IOTADB_ALLOW_UNAUTHENTICATED", ACK)]), Some(2));
+    assert_eq!(
+        exit_code(&[
+            ("IOTADB_BIND", "0.0.0.0"),
+            ("IOTADB_ALLOW_NON_LOOPBACK_BIND", "0.0.0.0"),
+            ("IOTADB_ALLOW_UNAUTHENTICATED", ACK)
+        ]),
+        Some(2)
+    );
     // Control: the correctly acknowledged non-loopback bind starts (exit_code reports None for "still running").
-    assert_eq!(exit_code(&with(&[("IOTADB_BIND", "0.0.0.0"), ("IOTADB_ALLOW_NON_LOOPBACK_BIND", "0.0.0.0")])), None);
+    assert_eq!(
+        exit_code(&with(&[
+            ("IOTADB_BIND", "0.0.0.0"),
+            ("IOTADB_ALLOW_NON_LOOPBACK_BIND", "0.0.0.0")
+        ])),
+        None
+    );
 }

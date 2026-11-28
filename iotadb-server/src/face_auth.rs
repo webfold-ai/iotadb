@@ -51,14 +51,20 @@ impl Policy {
     /// Resolve the policy from environment variables, through `get` (the raw value, if set). Fail closed:
     /// anything ambiguous or half-configured is an `Err` the server reports before it opens a store.
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Policy, String> {
-        let trimmed = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let trimmed = |k: &str| {
+            get(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
         // An opt-in value is compared exactly (no trimming, no case folding). Empty counts as not set;
         // any other value that is not the expected one is an error, never a silent "off".
         let ack = |k: &str, expected: &str| -> Result<bool, String> {
             match get(k).filter(|v| !v.is_empty()) {
                 None => Ok(false),
                 Some(v) if v == expected => Ok(true),
-                Some(_) => Err(format!("{k} is set to a value that is not exactly {expected:?}; refusing to start")),
+                Some(_) => Err(format!(
+                    "{k} is set to a value that is not exactly {expected:?}; refusing to start"
+                )),
             }
         };
 
@@ -99,11 +105,17 @@ impl Policy {
                 }
             };
             let Some(dir) = kleis_dir else {
-                return Err(format!("authentication is required: set {ENV_KLEIS_DIR} (see SECURITY.md)"));
+                return Err(format!(
+                    "authentication is required: set {ENV_KLEIS_DIR} (see SECURITY.md)"
+                ));
             };
             AuthMode::Kleis { dir, tenant }
         };
-        Ok(Policy { bind, non_loopback, auth })
+        Ok(Policy {
+            bind,
+            non_loopback,
+            auth,
+        })
     }
 
     /// Lines for the startup banner. The loosened states are impossible to miss.
@@ -170,12 +182,22 @@ pub struct FaceAuth {
 
 impl FaceAuth {
     pub fn new(store: Arc<Mutex<CredentialStore>>, tenant: impl Into<String>) -> Self {
-        Self { store, tenant: tenant.into() }
+        Self {
+            store,
+            tenant: tenant.into(),
+        }
     }
 
     pub fn check(&self, key: &str) -> Result<(), Refusal> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let verdict = self.store.lock().unwrap_or_else(|p| p.into_inner()).verify_detailed(key, now);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let verdict = self
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .verify_detailed(key, now);
         let meta = match verdict {
             KeyCheck::Valid(m) => m,
             other => return Err(Refusal::Unauthorized(other.code())),
@@ -204,9 +226,12 @@ impl iotadb::resp::Authenticator for FaceAuth {
 
 fn refusal_response(r: Refusal) -> Response {
     match r {
-        Refusal::Unauthorized(_) => Response::new(StatusCode::UNAUTHORIZED, b"{\"error\":\"unauthorized\"}".to_vec())
-            .with_header("content-type", "application/json")
-            .with_header("www-authenticate", "Bearer"),
+        Refusal::Unauthorized(_) => Response::new(
+            StatusCode::UNAUTHORIZED,
+            b"{\"error\":\"unauthorized\"}".to_vec(),
+        )
+        .with_header("content-type", "application/json")
+        .with_header("www-authenticate", "Bearer"),
         Refusal::MissingScope => Response::new(
             StatusCode::FORBIDDEN,
             format!("{{\"error\":\"missing scope {ACCESS_SCOPE}\"}}").into_bytes(),
@@ -233,7 +258,8 @@ pub fn http_gate(auth: Arc<FaceAuth>) -> impl Fn(BoxHandler) -> BoxHandler + Sen
                 Ok(()) => inner(req),
                 Err(r) => {
                     eprintln!("iotadb-server: HTTP refused a request: {r:?}");
-                    Box::pin(async move { refusal_response(r) }) as Pin<Box<dyn std::future::Future<Output = Response> + Send>>
+                    Box::pin(async move { refusal_response(r) })
+                        as Pin<Box<dyn std::future::Future<Output = Response> + Send>>
                 }
             }
         });
@@ -243,7 +269,8 @@ pub fn http_gate(auth: Arc<FaceAuth>) -> impl Fn(BoxHandler) -> BoxHandler + Sen
 
 /// The answer for a path no route matches. Behind [`http_gate`] an unauthenticated caller never sees it.
 pub async fn not_found(_req: Request) -> Response {
-    Response::new(StatusCode::NOT_FOUND, b"{\"error\":\"not found\"}".to_vec()).with_header("content-type", "application/json")
+    Response::new(StatusCode::NOT_FOUND, b"{\"error\":\"not found\"}".to_vec())
+        .with_header("content-type", "application/json")
 }
 
 #[cfg(test)]
@@ -257,7 +284,10 @@ mod tests {
     use kleis::CreateKeyMeta;
 
     fn policy(pairs: &[(&str, &str)]) -> Result<Policy, String> {
-        let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         Policy::from_lookup(|k| m.get(k).cloned())
     }
 
@@ -274,37 +304,78 @@ mod tests {
         let p = policy(KLEIS).unwrap();
         assert_eq!(p.bind, "127.0.0.1");
         assert!(!p.non_loopback);
-        assert_eq!(p.auth, AuthMode::Kleis { dir: "/k".into(), tenant: "acme".into() });
+        assert_eq!(
+            p.auth,
+            AuthMode::Kleis {
+                dir: "/k".into(),
+                tenant: "acme".into()
+            }
+        );
         assert!(p.warnings().is_empty());
     }
 
     #[test]
     fn with_nothing_configured_the_server_refuses_to_start() {
         assert!(policy(&[]).is_err());
-        assert!(policy(&[(ENV_KLEIS_DIR, "/k")]).is_err(), "a credential store without a tenant");
-        assert!(policy(&[(ENV_AUTH_TENANT, "acme")]).is_err(), "a tenant without a credential store");
+        assert!(
+            policy(&[(ENV_KLEIS_DIR, "/k")]).is_err(),
+            "a credential store without a tenant"
+        );
+        assert!(
+            policy(&[(ENV_AUTH_TENANT, "acme")]).is_err(),
+            "a tenant without a credential store"
+        );
     }
 
     #[test]
     fn the_plan_tenant_doubles_as_the_auth_tenant_unless_they_differ() {
         let p = policy(&[(ENV_KLEIS_DIR, "/k"), (ENV_PLAN_TENANT, "acme")]).unwrap();
-        assert_eq!(p.auth, AuthMode::Kleis { dir: "/k".into(), tenant: "acme".into() });
-        assert!(policy(&[(ENV_KLEIS_DIR, "/k"), (ENV_PLAN_TENANT, "a"), (ENV_AUTH_TENANT, "b")]).is_err());
+        assert_eq!(
+            p.auth,
+            AuthMode::Kleis {
+                dir: "/k".into(),
+                tenant: "acme".into()
+            }
+        );
+        assert!(policy(&[
+            (ENV_KLEIS_DIR, "/k"),
+            (ENV_PLAN_TENANT, "a"),
+            (ENV_AUTH_TENANT, "b")
+        ])
+        .is_err());
     }
 
     #[test]
     fn a_non_loopback_bind_needs_the_exact_address_acknowledged() {
-        for ack in [None, Some(""), Some("1"), Some("true"), Some("yes"), Some("0.0.0.0 "), Some("192.0.2.10")] {
+        for ack in [
+            None,
+            Some(""),
+            Some("1"),
+            Some("true"),
+            Some("yes"),
+            Some("0.0.0.0 "),
+            Some("192.0.2.10"),
+        ] {
             let mut extra = vec![(ENV_BIND, "0.0.0.0")];
             if let Some(a) = ack {
                 extra.push((ENV_ALLOW_NON_LOOPBACK, a));
             }
-            assert!(policy(&with(&extra)).is_err(), "ack {ack:?} must not open 0.0.0.0");
+            assert!(
+                policy(&with(&extra)).is_err(),
+                "ack {ack:?} must not open 0.0.0.0"
+            );
         }
-        let p = policy(&with(&[(ENV_BIND, "0.0.0.0"), (ENV_ALLOW_NON_LOOPBACK, "0.0.0.0")])).unwrap();
+        let p = policy(&with(&[
+            (ENV_BIND, "0.0.0.0"),
+            (ENV_ALLOW_NON_LOOPBACK, "0.0.0.0"),
+        ]))
+        .unwrap();
         assert!(p.non_loopback);
         let banner = p.banner().join("\n");
-        assert!(banner.contains("NON-LOOPBACK") && banner.contains("0.0.0.0"), "{banner}");
+        assert!(
+            banner.contains("NON-LOOPBACK") && banner.contains("0.0.0.0"),
+            "{banner}"
+        );
         assert_eq!(p.warnings().len(), 1);
     }
 
@@ -319,9 +390,25 @@ mod tests {
 
     #[test]
     fn the_unauthenticated_opt_in_cannot_be_enabled_by_accident() {
-        for v in ["1", "true", "TRUE", "yes", "on", "y", "i-understand", " i-understand-every-face-is-open", "I-UNDERSTAND-EVERY-FACE-IS-OPEN"] {
-            assert!(policy(&[(ENV_ALLOW_UNAUTH, v)]).is_err(), "{v:?} must not enable unauthenticated mode");
-            assert!(policy(&with(&[(ENV_ALLOW_UNAUTH, v)])).is_err(), "{v:?} (with kleis configured) must not either");
+        for v in [
+            "1",
+            "true",
+            "TRUE",
+            "yes",
+            "on",
+            "y",
+            "i-understand",
+            " i-understand-every-face-is-open",
+            "I-UNDERSTAND-EVERY-FACE-IS-OPEN",
+        ] {
+            assert!(
+                policy(&[(ENV_ALLOW_UNAUTH, v)]).is_err(),
+                "{v:?} must not enable unauthenticated mode"
+            );
+            assert!(
+                policy(&with(&[(ENV_ALLOW_UNAUTH, v)])).is_err(),
+                "{v:?} (with kleis configured) must not either"
+            );
         }
         // Empty is "not set": it does not enable the mode, and so the server still needs kleis.
         assert!(policy(&[(ENV_ALLOW_UNAUTH, "")]).is_err());
@@ -334,7 +421,11 @@ mod tests {
 
     #[test]
     fn unauthenticated_plus_non_loopback_is_refused_even_with_both_acknowledgements() {
-        let r = policy(&[(ENV_BIND, "0.0.0.0"), (ENV_ALLOW_NON_LOOPBACK, "0.0.0.0"), (ENV_ALLOW_UNAUTH, UNAUTH_ACK)]);
+        let r = policy(&[
+            (ENV_BIND, "0.0.0.0"),
+            (ENV_ALLOW_NON_LOOPBACK, "0.0.0.0"),
+            (ENV_ALLOW_UNAUTH, UNAUTH_ACK),
+        ]);
         assert!(r.unwrap_err().contains("open datastore on the network"));
     }
 
@@ -362,9 +453,20 @@ mod tests {
         }
     }
 
-    fn mint(store: &mut CredentialStore, tenant: &str, label: &str, scopes: &[&str]) -> (String, String) {
-        let meta = CreateKeyMeta { owner_sub: label.into(), scopes: scopes.iter().map(|s| s.to_string()).collect(), ..CreateKeyMeta::default() };
-        let k = store.create_with_meta(tenant, label, label, None, 1, meta).expect("key");
+    fn mint(
+        store: &mut CredentialStore,
+        tenant: &str,
+        label: &str,
+        scopes: &[&str],
+    ) -> (String, String) {
+        let meta = CreateKeyMeta {
+            owner_sub: label.into(),
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+            ..CreateKeyMeta::default()
+        };
+        let k = store
+            .create_with_meta(tenant, label, label, None, 1, meta)
+            .expect("key");
         (k.key, k.id)
     }
 
@@ -379,13 +481,24 @@ mod tests {
         let (revoked, rid) = mint(&mut store, "acme", "revoked", &[ACCESS_SCOPE]);
         store.revoke("acme", &rid).expect("revoke");
         let auth = Arc::new(FaceAuth::new(Arc::new(Mutex::new(store)), "acme"));
-        Rig { auth, good, no_scope, other_tenant, revoked, dir }
+        Rig {
+            auth,
+            good,
+            no_scope,
+            other_tenant,
+            revoked,
+            dir,
+        }
     }
 
     /// A router shaped like the server's: routes, a merge, then (when `auth` is given) a fallback and the gate on the final router.
     fn router(auth: Option<Arc<FaceAuth>>) -> Router {
-        let a = Router::new().route(Method::GET, "/", |_req| async { Response::new(StatusCode::OK, b"root".to_vec()) });
-        let b = Router::new().route(Method::POST, "/rel/write", |_req| async { Response::new(StatusCode::OK, b"written".to_vec()) });
+        let a = Router::new().route(Method::GET, "/", |_req| async {
+            Response::new(StatusCode::OK, b"root".to_vec())
+        });
+        let b = Router::new().route(Method::POST, "/rel/write", |_req| async {
+            Response::new(StatusCode::OK, b"written".to_vec())
+        });
         let r = a.merge(b);
         match auth {
             Some(auth) => r.fallback(not_found).layer(http_gate(auth)),
@@ -410,14 +523,38 @@ mod tests {
     async fn http_refuses_every_unauthenticated_request_including_root_and_unknown_paths() {
         let k = rig();
         let r = router(Some(k.auth.clone()));
-        assert_eq!(call(&r, Method::GET, "/", None).await, 401, "GET / was the audit's finding");
+        assert_eq!(
+            call(&r, Method::GET, "/", None).await,
+            401,
+            "GET / was the audit's finding"
+        );
         assert_eq!(call(&r, Method::POST, "/rel/write", None).await, 401);
-        assert_eq!(call(&r, Method::GET, "/no/such/route", None).await, 401, "a bare 404 would skip the guard");
-        for (name, key) in [("garbage", "garbage"), ("revoked", k.revoked.as_str()), ("other tenant", k.other_tenant.as_str())] {
-            assert_eq!(call(&r, Method::GET, "/", bearer_of(key)).await, 401, "{name}");
+        assert_eq!(
+            call(&r, Method::GET, "/no/such/route", None).await,
+            401,
+            "a bare 404 would skip the guard"
+        );
+        for (name, key) in [
+            ("garbage", "garbage"),
+            ("revoked", k.revoked.as_str()),
+            ("other tenant", k.other_tenant.as_str()),
+        ] {
+            assert_eq!(
+                call(&r, Method::GET, "/", bearer_of(key)).await,
+                401,
+                "{name}"
+            );
         }
-        assert_eq!(call(&r, Method::GET, "/", bearer_of(&k.no_scope)).await, 403, "a valid key without the access scope");
-        assert_eq!(call(&r, Method::GET, "/", Some(format!("Basic {}", k.good))).await, 401, "Bearer is the only accepted form");
+        assert_eq!(
+            call(&r, Method::GET, "/", bearer_of(&k.no_scope)).await,
+            403,
+            "a valid key without the access scope"
+        );
+        assert_eq!(
+            call(&r, Method::GET, "/", Some(format!("Basic {}", k.good))).await,
+            401,
+            "Bearer is the only accepted form"
+        );
     }
 
     #[tokio::test]
@@ -425,8 +562,16 @@ mod tests {
         let k = rig();
         let r = router(Some(k.auth.clone()));
         assert_eq!(call(&r, Method::GET, "/", bearer_of(&k.good)).await, 200);
-        assert_eq!(call(&r, Method::POST, "/rel/write", bearer_of(&k.good)).await, 200, "a merged route is gated too");
-        assert_eq!(call(&r, Method::GET, "/no/such/route", bearer_of(&k.good)).await, 404, "authenticated callers get the real 404");
+        assert_eq!(
+            call(&r, Method::POST, "/rel/write", bearer_of(&k.good)).await,
+            200,
+            "a merged route is gated too"
+        );
+        assert_eq!(
+            call(&r, Method::GET, "/no/such/route", bearer_of(&k.good)).await,
+            404,
+            "authenticated callers get the real 404"
+        );
     }
 
     /// Negative control: the same router without the gate answers the unauthenticated request.
