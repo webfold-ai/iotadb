@@ -238,26 +238,51 @@ pub fn simhash_hamming(a: u64, b: u64) -> u32 {
 }
 
 /// Near-duplicate filter based on 64-bit SimHash with Hamming distance threshold <= 3.
+/// Uses a 4 x 16-bit band LSH index for exact O(1) amortized deduplication.
 #[derive(Default, Clone)]
 pub struct SimHashFilter {
     entries: Vec<(u64, String)>,
+    bands: [std::collections::HashMap<u16, Vec<u32>>; 4],
 }
 
 impl SimHashFilter {
     pub fn new() -> Self {
-        Self { entries: Vec::new() }
+        Self {
+            entries: Vec::new(),
+            bands: [
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+            ],
+        }
     }
 
     /// Check if `hash` is within Hamming distance <= 3 of any previously seen hash.
     /// If duplicate, returns `Some(canonical_url)` of the first match.
     /// If unique, records `hash` and returns `None`.
     pub fn check_or_insert(&mut self, hash: u64, url: &str) -> Option<String> {
-        for (seen_hash, seen_url) in &self.entries {
-            if simhash_hamming(hash, *seen_hash) <= 3 {
-                return Some(seen_url.clone());
+        // By the pigeonhole principle, any two 64-bit hashes with Hamming distance <= 3
+        // must share at least one identical 16-bit band among the 4 bands (64 / 16 = 4).
+        for band_idx in 0..4 {
+            let band_val = ((hash >> (band_idx * 16)) & 0xFFFF) as u16;
+            if let Some(candidates) = self.bands[band_idx].get(&band_val) {
+                for &cand_idx in candidates {
+                    let (seen_hash, ref seen_url) = self.entries[cand_idx as usize];
+                    if simhash_hamming(hash, seen_hash) <= 3 {
+                        return Some(seen_url.clone());
+                    }
+                }
             }
         }
+
+        // Unique document: record in entries and index in all 4 bands
+        let new_idx = self.entries.len() as u32;
         self.entries.push((hash, url.to_string()));
+        for band_idx in 0..4 {
+            let band_val = ((hash >> (band_idx * 16)) & 0xFFFF) as u16;
+            self.bands[band_idx].entry(band_val).or_default().push(new_idx);
+        }
         None
     }
 
@@ -860,59 +885,125 @@ impl ShardedCorpus {
     }
 }
 
-/// Ingest an iterator of raw records, shard deterministically, extract clean text,
-/// build deterministic `LXS3` segments per shard, and commit into Lorelake.
-pub fn ingest_records<I: IntoIterator<Item = RawRecord>>(
-    records: I,
-    config: &IngestConfig,
-) -> ShardedCorpus {
-    let t0 = Instant::now();
-    let n_shards = config.n_shards.max(1);
+/// A streaming ingester that processes records one by one without buffering raw HTML in memory,
+/// committing immutable LXS3 and metadata segments to Lorelake in batches.
+pub struct StreamingIngester {
+    pub config: IngestConfig,
+    pub batch_docs: usize,
+    pub max_docs: Option<usize>,
+    pub lake: Lorelake,
+    pub stats: IngestStats,
+    pub simhash_filter: SimHashFilter,
+    pub tld_filter: Option<String>,
+    pub shard_buckets: Vec<Vec<(DocMetadataRecord, String)>>,
+    pub shard_doc_offsets: Vec<u64>,
+    pub batch_docs_accumulated: usize,
+    pub shard_refs: Vec<String>,
+}
 
-    let mut stats = IngestStats::default();
-    let mut simhash_filter = SimHashFilter::new();
-
-    // Per-shard buckets: (DocMetadataRecord, indexed_text)
-    let mut shard_buckets: Vec<Vec<(DocMetadataRecord, String)>> = vec![Vec::new(); n_shards];
-
-    let tld_filter = config.tld.as_deref().map(|t| {
-        let t = t.to_ascii_lowercase();
-        if t.starts_with('.') {
-            t
-        } else {
-            format!(".{t}")
+impl StreamingIngester {
+    /// Create a new streaming ingester.
+    ///
+    /// If `existing_lake` is provided (e.g. from an existing sealed directory with `--resume`),
+    /// existing shard heads are preserved and new doc_ids continue monotonically.
+    pub fn new(
+        config: IngestConfig,
+        batch_docs: usize,
+        max_docs: Option<usize>,
+        existing_lake: Option<Lorelake>,
+    ) -> Self {
+        let n_shards = config.n_shards.max(1);
+        let mut shard_refs = Vec::with_capacity(n_shards);
+        for shard_idx in 0..n_shards {
+            shard_refs.push(format!("{}_{shard_idx}", config.shard_prefix));
         }
-    });
 
-    for rec in records {
-        stats.docs_seen += 1;
+        let mut shard_doc_offsets = vec![0u64; n_shards];
+        let lake = match existing_lake {
+            Some(l) => {
+                for (shard_idx, ref_name) in shard_refs.iter().enumerate() {
+                    let mut max_id: Option<u64> = None;
+                    let mut curr = l.resolve_ref(ref_name);
+                    let mut visited = std::collections::HashSet::new();
+                    while let Some(v_hash) = curr {
+                        if !visited.insert(v_hash.clone()) {
+                            break;
+                        }
+                        if let Some(v) = l.get_version(&v_hash) {
+                            for seg in &v.toc {
+                                if seg.kind == IndexKind::Lex && seg.zone.rows > 0 {
+                                    max_id = Some(max_id.map_or(seg.zone.max, |m| m.max(seg.zone.max)));
+                                }
+                            }
+                            curr = v.parents.first().cloned();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(m) = max_id {
+                        let local_id = m & 0xFFFF_FFFF;
+                        shard_doc_offsets[shard_idx] = local_id + 1;
+                    }
+                }
+                l
+            }
+            None => Lorelake::new(64, 256, 1024),
+        };
+
+        let tld_filter = config.tld.as_deref().map(|t| {
+            let t = t.to_ascii_lowercase();
+            if t.starts_with('.') {
+                t
+            } else {
+                format!(".{t}")
+            }
+        });
+
+        Self {
+            config,
+            batch_docs: batch_docs.max(1),
+            max_docs,
+            lake,
+            stats: IngestStats::default(),
+            simhash_filter: SimHashFilter::new(),
+            tld_filter,
+            shard_buckets: vec![Vec::new(); n_shards],
+            shard_doc_offsets,
+            batch_docs_accumulated: 0,
+            shard_refs,
+        }
+    }
+
+    /// Process a single raw record. Returns false if `max_docs` limit is reached.
+    pub fn process_record(&mut self, rec: RawRecord) -> bool {
+        self.stats.docs_seen += 1;
         let raw_len = rec.html_or_text.len() as u64;
-        stats.raw_bytes_processed += raw_len;
+        self.stats.raw_bytes_processed += raw_len;
 
         // Canonicalise URL
         let Some((canonical_url, canonical_host)) = canonicalize_url(&rec.url) else {
-            continue;
+            return true;
         };
 
         // TLD filter check
-        if let Some(ref tld) = tld_filter {
+        if let Some(ref tld) = self.tld_filter {
             if !canonical_host.ends_with(tld) && !canonical_host.eq(&tld[1..]) {
-                stats.docs_tld_filtered += 1;
-                continue;
+                self.stats.docs_tld_filtered += 1;
+                return true;
             }
         }
 
         // Host allowlist check
-        if let Some(ref allowlist) = config.host_allowlist {
+        if let Some(ref allowlist) = self.config.host_allowlist {
             if !allowlist.contains(&canonical_host) {
-                stats.docs_host_filtered += 1;
-                continue;
+                self.stats.docs_host_filtered += 1;
+                return true;
             }
         }
 
         // Extract clean text (immediately dropping raw HTML)
         let extracted = if rec.is_html {
-            stats.raw_html_bytes_dropped += raw_len;
+            self.stats.raw_html_bytes_dropped += raw_len;
             let mut doc = extract_html(
                 &rec.html_or_text,
                 &canonical_url,
@@ -947,15 +1038,16 @@ pub fn ingest_records<I: IntoIterator<Item = RawRecord>>(
             }
         };
 
-        // 64-bit SimHash near-duplicate suppression (Hamming distance <= 3)
-        if simhash_filter.check_or_insert(extracted.simhash, &extracted.canonical_url).is_some() {
-            stats.docs_simhash_deduped += 1;
-            continue;
+        // 64-bit SimHash near-duplicate suppression (Hamming distance <= 3) via 4-band LSH
+        if self.simhash_filter.check_or_insert(extracted.simhash, &extracted.canonical_url).is_some() {
+            self.stats.docs_simhash_deduped += 1;
+            return true;
         }
 
         // Deterministic shard selection: FNV-1a hash of canonical_host
+        let n_shards = self.config.n_shards.max(1);
         let shard_idx = (crate::guard::fnv1a32(canonical_host.as_bytes()) as usize) % n_shards;
-        let local_doc_idx = shard_buckets[shard_idx].len() as u64;
+        let local_doc_idx = self.shard_doc_offsets[shard_idx] + self.shard_buckets[shard_idx].len() as u64;
 
         // Global deterministic doc_id encoding: (shard_idx << 32) | local_doc_idx
         let global_doc_id = ((shard_idx as u64) << 32) | local_doc_idx;
@@ -972,59 +1064,97 @@ pub fn ingest_records<I: IntoIterator<Item = RawRecord>>(
             excerpt: extracted.excerpt,
         };
 
-        shard_buckets[shard_idx].push((meta, indexed_text));
-        stats.docs_indexed += 1;
-    }
+        self.shard_buckets[shard_idx].push((meta, indexed_text));
+        self.stats.docs_indexed += 1;
+        self.batch_docs_accumulated += 1;
 
-    // Build Lorelake with standard chunk sizes (64, 256, 1024)
-    let mut lake = Lorelake::new(64, 256, 1024);
-    let mut shard_refs = Vec::with_capacity(n_shards);
-
-    for (shard_idx, bucket) in shard_buckets.into_iter().enumerate() {
-        let ref_name = format!("{}_{shard_idx}", config.shard_prefix);
-        shard_refs.push(ref_name.clone());
-
-        if bucket.is_empty() {
-            // Commit empty marker
-            lake.commit_indexed(&ref_name, b"", &[]);
-            continue;
+        if self.batch_docs_accumulated >= self.batch_docs {
+            self.flush_batch();
         }
 
-        // Build deterministic LXS3 segment
-        let docs_for_index = bucket.iter().map(|(m, text)| (m.doc_id, text.as_str()));
-        let bindex = Bm25Index::build(docs_for_index);
-        let lxs3_bytes = bindex.segment_bytes();
-        stats.lxs3_bytes += lxs3_bytes.len() as u64;
+        if let Some(max) = self.max_docs {
+            if self.stats.docs_indexed >= max as u64 {
+                return false;
+            }
+        }
 
-        let zone = LexBm25Segment::open(&lxs3_bytes)
-            .map(|s| s.zone())
-            .unwrap_or(PartitionStats {
-                min: 0,
-                max: 0,
-                rows: bindex.n_docs(),
-            });
-
-        // Format compact metadata/excerpt chunk (TSV, zero serde_json)
-        let records: Vec<DocMetadataRecord> = bucket.into_iter().map(|(m, _)| m).collect();
-        let metadata_tsv = encode_metadata_tsv(&records);
-        stats.metadata_bytes += metadata_tsv.len() as u64;
-
-        let indexes = [IndexInput {
-            kind: IndexKind::Lex,
-            bytes: &lxs3_bytes,
-            zone,
-        }];
-
-        lake.commit_indexed(&ref_name, &metadata_tsv, &indexes);
+        true
     }
 
-    stats.elapsed_ms = t0.elapsed().as_millis() as u64;
+    /// Flush the current batch to Lorelake.
+    pub fn flush_batch(&mut self) {
+        if self.batch_docs_accumulated == 0 {
+            return;
+        }
+        for shard_idx in 0..self.shard_buckets.len() {
+            if self.shard_buckets[shard_idx].is_empty() {
+                continue;
+            }
+            let bucket = std::mem::take(&mut self.shard_buckets[shard_idx]);
+            let ref_name = &self.shard_refs[shard_idx];
 
-    ShardedCorpus {
-        lake,
-        stats,
-        shard_refs,
+            let docs_for_index = bucket.iter().map(|(m, text)| (m.doc_id, text.as_str()));
+            let bindex = Bm25Index::build(docs_for_index);
+            let lxs3_bytes = bindex.segment_bytes();
+            self.stats.lxs3_bytes += lxs3_bytes.len() as u64;
+
+            let zone = LexBm25Segment::open(&lxs3_bytes)
+                .map(|s| s.zone())
+                .unwrap_or(PartitionStats {
+                    min: 0,
+                    max: 0,
+                    rows: bindex.n_docs(),
+                });
+
+            let records: Vec<DocMetadataRecord> = bucket.into_iter().map(|(m, _)| m).collect();
+            let count = records.len() as u64;
+            let metadata_tsv = encode_metadata_tsv(&records);
+            self.stats.metadata_bytes += metadata_tsv.len() as u64;
+
+            let indexes = [IndexInput {
+                kind: IndexKind::Lex,
+                bytes: &lxs3_bytes,
+                zone,
+            }];
+
+            self.lake.commit_indexed(ref_name, &metadata_tsv, &indexes);
+            self.shard_doc_offsets[shard_idx] += count;
+        }
+        self.batch_docs_accumulated = 0;
     }
+
+    /// Finish ingest, flushing any pending batch and ensuring empty markers exist for unused shards.
+    pub fn finish(mut self) -> ShardedCorpus {
+        self.flush_batch();
+        for ref_name in &self.shard_refs {
+            if self.lake.resolve_ref(ref_name).is_none() {
+                self.lake.commit_indexed(ref_name, b"", &[]);
+            }
+        }
+        ShardedCorpus {
+            lake: self.lake,
+            stats: self.stats,
+            shard_refs: self.shard_refs,
+        }
+    }
+}
+
+/// Ingest an iterator of raw records, shard deterministically, extract clean text,
+/// build deterministic `LXS3` segments per shard, and commit into Lorelake.
+pub fn ingest_records<I: IntoIterator<Item = RawRecord>>(
+    records: I,
+    config: &IngestConfig,
+) -> ShardedCorpus {
+    let t0 = Instant::now();
+    let mut ingester = StreamingIngester::new(config.clone(), 25_000, None, None);
+    for rec in records {
+        if !ingester.process_record(rec) {
+            break;
+        }
+    }
+    let mut corpus = ingester.finish();
+    corpus.stats.elapsed_ms = t0.elapsed().as_millis() as u64;
+    corpus
 }
 
 // ─── Multi-Segment Sharded LXS3 Search Serving ────────────────────────────────────
@@ -1086,41 +1216,55 @@ pub fn search_sharded_lake(
         let Some(head) = lake.resolve_ref(ref_name) else {
             continue;
         };
-        let Some(version) = lake.get_version(&head) else {
-            continue;
-        };
-        shard_versions.push((ref_name.clone(), head.clone()));
 
-        // Find IndexKind::Lex in TOC
-        for (toc_idx, seg) in version.toc.iter().enumerate() {
-            if seg.kind == IndexKind::Lex {
-                let mut buf = Vec::new();
-                let loaded = if lake.read_chunk_into(&seg.hash, &mut buf) {
-                    true
-                } else if let Some(client) = s3_client {
-                    // Lazy pull from S3
-                    let mut mut_lake = lake.clone();
-                    let mut stats = crate::s3_loop::Stats::default();
-                    if crate::s3_loop::query_serve(
-                        client,
-                        &mut mut_lake,
-                        &head,
-                        &[(toc_idx, seg.clone())],
-                        &mut stats,
-                    ).is_ok() {
-                        mut_lake.read_chunk_into(&seg.hash, &mut buf)
+        // Traverse the commit history of this shard ref to collect all segment batches
+        let mut curr = Some(head.clone());
+        let mut visited_versions = std::collections::HashSet::new();
+
+        while let Some(version_hash) = curr {
+            if !visited_versions.insert(version_hash.clone()) {
+                break;
+            }
+            let Some(version) = lake.get_version(&version_hash) else {
+                break;
+            };
+
+            shard_versions.push((ref_name.clone(), version_hash.clone()));
+
+            // Find IndexKind::Lex in TOC for this version
+            for (toc_idx, seg) in version.toc.iter().enumerate() {
+                if seg.kind == IndexKind::Lex {
+                    let mut buf = Vec::new();
+                    let loaded = if lake.read_chunk_into(&seg.hash, &mut buf) {
+                        true
+                    } else if let Some(client) = s3_client {
+                        // Lazy pull from S3
+                        let mut mut_lake = lake.clone();
+                        let mut stats = crate::s3_loop::Stats::default();
+                        if crate::s3_loop::query_serve(
+                            client,
+                            &mut mut_lake,
+                            &version_hash,
+                            &[(toc_idx, seg.clone())],
+                            &mut stats,
+                        ).is_ok() {
+                            mut_lake.read_chunk_into(&seg.hash, &mut buf)
+                        } else {
+                            false
+                        }
                     } else {
                         false
-                    }
-                } else {
-                    false
-                };
+                    };
 
-                if loaded && !buf.is_empty() {
-                    segment_buffers.push(buf);
-                    shard_origins.push(ref_name.clone());
+                    if loaded && !buf.is_empty() {
+                        segment_buffers.push(buf);
+                        shard_origins.push(ref_name.clone());
+                    }
                 }
             }
+
+            // Walk to parent version (incremental multi-segment batch commit)
+            curr = version.parents.first().cloned();
         }
     }
 
@@ -1159,8 +1303,8 @@ pub fn search_sharded_lake(
     // Reconstruct metadata for hits
     let mut results = Vec::with_capacity(hits.len());
 
-    // Cache metadata chunks per shard
-    let mut shard_metadata: std::collections::HashMap<String, Vec<DocMetadataRecord>> =
+    // Map doc_id -> (DocMetadataRecord, shard_ref) across all versions/batches
+    let mut doc_metadata: std::collections::HashMap<u64, (DocMetadataRecord, String)> =
         std::collections::HashMap::new();
 
     for (ref_name, version_hash) in &shard_versions {
@@ -1179,53 +1323,39 @@ pub fn search_sharded_lake(
         }
         if let Some(bytes) = data_bytes {
             let records = decode_metadata_tsv(&bytes);
-            shard_metadata.insert(ref_name.clone(), records);
+            for rec in records {
+                doc_metadata.insert(rec.doc_id, (rec, ref_name.clone()));
+            }
         }
     }
 
     for (doc_id, score) in hits {
         let shard_idx = (doc_id >> 32) as usize;
-        let expected_ref = format!("{prefix}_{shard_idx}");
+        let fallback_shard = format!("{prefix}_{shard_idx}");
 
-        // Look up record in cached metadata
-        let mut found_record = None;
-        if let Some(records) = shard_metadata.get(&expected_ref) {
-            for r in records {
-                if r.doc_id == doc_id {
-                    found_record = Some((r.clone(), expected_ref.clone()));
-                    break;
-                }
-            }
-        }
+        let (rec, shard) = match doc_metadata.remove(&doc_id) {
+            Some((r, s)) => (Some(r), s),
+            None => (None, fallback_shard),
+        };
 
-        // If not found in primary shard bucket, scan all
-        if found_record.is_none() {
-            for (s_ref, records) in &shard_metadata {
-                for r in records {
-                    if r.doc_id == doc_id {
-                        found_record = Some((r.clone(), s_ref.clone()));
-                        break;
-                    }
-                }
-                if found_record.is_some() {
-                    break;
-                }
-            }
-        }
+        let canonical_url = rec.as_ref().map(|m| m.canonical_url.clone()).unwrap_or_default();
+        let title = rec.as_ref().map(|m| m.title.clone()).unwrap_or_default();
+        let excerpt = rec.as_ref().map(|m| m.excerpt.clone()).unwrap_or_default();
+        let content_sha256 = rec.as_ref().map(|m| m.content_sha256.clone()).unwrap_or_default();
+        let warc_record_id = rec.as_ref().map(|m| m.warc_record_id.clone()).unwrap_or_default();
+        let warc_date = rec.as_ref().map(|m| m.warc_date.clone()).unwrap_or_default();
 
-        if let Some((rec, shard)) = found_record {
-            results.push(ShardedSearchResult {
-                doc_id,
-                score,
-                canonical_url: rec.canonical_url,
-                title: rec.title,
-                excerpt: rec.excerpt,
-                content_sha256: rec.content_sha256,
-                warc_record_id: rec.warc_record_id,
-                warc_date: rec.warc_date,
-                shard,
-            });
-        }
+        results.push(ShardedSearchResult {
+            doc_id,
+            score,
+            canonical_url,
+            title,
+            excerpt,
+            content_sha256,
+            warc_record_id,
+            warc_date,
+            shard,
+        });
     }
 
     Ok(results)
@@ -1642,5 +1772,181 @@ mod tests {
         println!("  Ingest throughput:       {:.1} docs/s", ingest_docs_per_sec);
         println!("  Cold query latency:      {:.2} ms", t_query_start.elapsed().as_secs_f64() * 1000.0);
         println!("  Warm query latency:      {:.2} µs (over {} iters)", avg_warm_latency_us, warm_iters);
+    }
+
+    #[test]
+    fn test_simhash_4band_lsh_parity_and_50k_benchmark() {
+        // 1. Parity test against brute-force linear scan
+        let mut lsh_filter = SimHashFilter::new();
+        let mut brute_entries: Vec<(u64, String)> = Vec::new();
+
+        let mut rng = 0xdeadbeef_cafebabe_u64;
+        let next_u64 = |state: &mut u64| -> u64 {
+            *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *state
+        };
+
+        let mut seeds = Vec::new();
+        for i in 0..1000 {
+            let h = next_u64(&mut rng);
+            let url = format!("https://test.example.com.au/doc/{i}");
+            seeds.push((h, url));
+        }
+
+        let mut test_hashes = Vec::new();
+        for (i, (h, url)) in seeds.iter().enumerate() {
+            test_hashes.push((*h, url.clone()));
+            if i % 5 == 0 {
+                test_hashes.push((h ^ (1 << (i % 64)), format!("{url}-flip1")));
+            }
+            if i % 10 == 0 {
+                test_hashes.push((h ^ (1 << (i % 16)) ^ (1 << ((i + 1) % 16)), format!("{url}-flip2")));
+            }
+            if i % 15 == 0 {
+                test_hashes.push((h ^ (1 << 5) ^ (1 << 20) ^ (1 << 35), format!("{url}-flip3")));
+            }
+            if i % 20 == 0 {
+                test_hashes.push((h ^ (1 << 1) ^ (1 << 17) ^ (1 << 33) ^ (1 << 49), format!("{url}-flip4")));
+            }
+        }
+
+        for (h, url) in &test_hashes {
+            let lsh_res = lsh_filter.check_or_insert(*h, url);
+            let mut brute_match = None;
+            for (seen_h, seen_url) in &brute_entries {
+                if simhash_hamming(*h, *seen_h) <= 3 {
+                    brute_match = Some(seen_url.clone());
+                    break;
+                }
+            }
+            if brute_match.is_none() {
+                brute_entries.push((*h, url.clone()));
+            }
+            assert_eq!(
+                lsh_res.is_some(),
+                brute_match.is_some(),
+                "LSH and brute-force must agree on near-duplicate detection for hash {:016x}",
+                h
+            );
+        }
+        assert_eq!(lsh_filter.len(), brute_entries.len());
+
+        // 2. 50,000 inserts benchmark
+        let mut bench_filter = SimHashFilter::new();
+        let mut bench_rng = 0x12345678_9abcdef0_u64;
+        let t_start = Instant::now();
+        let mut dedup_count = 0;
+        for i in 0..50_000 {
+            let h = next_u64(&mut bench_rng);
+            let url = format!("https://crawl.example.com.au/page/{i}");
+            if bench_filter.check_or_insert(h, &url).is_some() {
+                dedup_count += 1;
+            }
+        }
+        let elapsed = t_start.elapsed();
+        eprintln!(
+            "\n=== SimHash 4-Band LSH Benchmark ===\n  50,000 inserts: {:?}\n  Throughput: {:.1} inserts/sec\n  Deduped: {}\n  Unique: {}",
+            elapsed,
+            50_000.0 / elapsed.as_secs_f64(),
+            dedup_count,
+            bench_filter.len()
+        );
+        assert!(elapsed.as_secs() < 3, "50k inserts must complete in < 3s, took {:?}", elapsed);
+    }
+
+    #[test]
+    fn test_streaming_batch_ingest_and_resume_search() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lake_dir = tmp.path().join("lake");
+
+        let config = IngestConfig {
+            tld: Some(".au".to_string()),
+            host_allowlist: None,
+            n_shards: 2,
+            shard_prefix: "crawl_shard".to_string(),
+        };
+
+        // Phase 1: Ingest batch 1 with batch_docs = 2 (so flushing happens every 2 docs)
+        let mut ingester1 = StreamingIngester::new(config.clone(), 2, None, None);
+        let docs1 = vec![
+            RawRecord {
+                url: "https://bom.gov.au/forecast/melbourne".to_string(),
+                warc_record_id: "urn:uuid:batch1-doc1".to_string(),
+                warc_date: "2026-11-28T01:00:00Z".to_string(),
+                html_or_text: "<html><head><title>BOM Melbourne Forecast</title></head><body><h1>Melbourne Weather</h1><p>Sunny conditions in Victoria.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+            RawRecord {
+                url: "https://bom.gov.au/forecast/sydney".to_string(),
+                warc_record_id: "urn:uuid:batch1-doc2".to_string(),
+                warc_date: "2026-11-28T01:05:00Z".to_string(),
+                html_or_text: "<html><head><title>BOM Sydney Forecast</title></head><body><h1>Sydney Weather</h1><p>Coastal rain showers in New South Wales.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+            RawRecord {
+                url: "https://csiro.au/quantum/silicon".to_string(),
+                warc_record_id: "urn:uuid:batch1-doc3".to_string(),
+                warc_date: "2026-11-28T01:10:00Z".to_string(),
+                html_or_text: "<html><head><title>CSIRO Quantum Silicon</title></head><body><h1>Silicon Qubit Foundry</h1><p>Quantum processor fabrication in Sydney cleanrooms.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+        ];
+
+        for d in docs1 {
+            assert!(ingester1.process_record(d));
+        }
+        let corpus1 = ingester1.finish();
+        assert_eq!(corpus1.stats.docs_indexed, 3);
+        corpus1.seal_to(&lake_dir).unwrap();
+
+        // Phase 2: Resume from lake_dir, add batch 2
+        let loaded = crate::load_from_dir(64, 256, 1024, &lake_dir).unwrap().expect("must load existing lake");
+        let mut ingester2 = StreamingIngester::new(config.clone(), 2, None, Some(loaded));
+        let docs2 = vec![
+            RawRecord {
+                url: "https://unsw.edu.au/ai/research".to_string(),
+                warc_record_id: "urn:uuid:batch2-doc4".to_string(),
+                warc_date: "2026-11-28T02:00:00Z".to_string(),
+                html_or_text: "<html><head><title>UNSW AI Institute</title></head><body><h1>Machine Learning</h1><p>Autonomous neural systems and reasoning models.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+            RawRecord {
+                url: "https://csiro.au/energy/batteries".to_string(),
+                warc_record_id: "urn:uuid:batch2-doc5".to_string(),
+                warc_date: "2026-11-28T02:05:00Z".to_string(),
+                html_or_text: "<html><head><title>CSIRO Battery Storage</title></head><body><h1>Grid Battery Tech</h1><p>Scalable storage for renewable solar power.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+        ];
+
+        for d in docs2 {
+            assert!(ingester2.process_record(d));
+        }
+        let corpus2 = ingester2.finish();
+        assert_eq!(corpus2.stats.docs_indexed, 2);
+        corpus2.seal_to(&lake_dir).unwrap();
+
+        // Phase 3: Search across the combined multi-batch, multi-segment lake
+        let combined_lake = crate::load_from_dir(64, 256, 1024, &lake_dir).unwrap().expect("must load combined lake");
+
+        // Search for doc from batch 1
+        let hits1 = search_sharded_lake(&combined_lake, "crawl_shard", "silicon cleanrooms", 5, None).unwrap();
+        assert!(!hits1.is_empty(), "must find batch 1 doc");
+        assert_eq!(hits1[0].canonical_url, "https://csiro.au/quantum/silicon");
+
+        // Search for doc from batch 2
+        let hits2 = search_sharded_lake(&combined_lake, "crawl_shard", "renewable solar", 5, None).unwrap();
+        assert!(!hits2.is_empty(), "must find batch 2 doc");
+        assert_eq!(hits2[0].canonical_url, "https://csiro.au/energy/batteries");
+
+        // Search for weather from batch 1
+        let hits_weather = search_sharded_lake(&combined_lake, "crawl_shard", "melbourne forecast", 5, None).unwrap();
+        assert!(!hits_weather.is_empty(), "must find weather doc");
+        assert_eq!(hits_weather[0].canonical_url, "https://bom.gov.au/forecast/melbourne");
     }
 }
