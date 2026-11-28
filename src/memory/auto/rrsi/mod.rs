@@ -59,6 +59,7 @@ pub mod domain;
 pub mod driver;
 pub mod evaluate;
 pub mod history;
+pub mod memory_domain;
 pub mod propose;
 pub mod schedule;
 pub mod selection;
@@ -73,6 +74,7 @@ pub use driver::{
 };
 pub use evaluate::{aggregate, EvalResult, Evaluator, RoundArtifacts, TaskResult};
 pub use history::{History, Record};
+pub use memory_domain::MemoryHarnessDomain;
 pub use propose::{
     Candidate, DeclaredEdit, DoneReply, EditBuilder, ProposeContext, ProposeError, ProposeOutcome,
 };
