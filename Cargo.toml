@@ -48,6 +48,8 @@ tempfile = "3"
 sha2 = "0.10"
 chrono = "0.4"
 tracing = "0.1"
+flate2 = "1"
+zstd = "0.13"
 
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
 bm25 = { version = "0.1.0", path = "bm25", package = "iotadb-bm25" }

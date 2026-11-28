@@ -2,4 +2,5 @@
 //! planner API. `main.rs` wires them to the listeners.
 
 pub mod geo;
+pub mod lake_api;
 pub mod plan_api;
