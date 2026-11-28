@@ -229,14 +229,81 @@ impl Column {
             return 0.0;
         }
         let runs = self.runs.len() as f64;
-        crate::codeface_spans::encoded_len_for(self) as f64 / runs
+        encoded_len_for(self) as f64 / runs
     }
 }
 
-/// The encoded length without building the buffer — used by [`Column::bytes_per_run`] and by the tests.
+/// The encoded length without building the buffer.
+///
+/// Saturating, because it is also called on columns a caller built by hand: a length that overflows `usize` must not
+/// wrap into a small allocation. The number it returns for a *decoded* column is exact, and the tests assert that.
 #[must_use]
 pub fn encoded_len_for(column: &Column) -> usize {
-    MAGIC.len() + 4 + 1 + column.lang.len() + 1 + column.theme.len() + 2 + column.palette.len() * 7 + 4 + column.runs.len() * 10
+    let fixed = MAGIC.len() + 4 + 1 + column.lang.len() + 1 + column.theme.len() + 2 + 4;
+    let palette = column.palette.len().saturating_mul(7);
+    let runs = column.runs.len().saturating_mul(10);
+    fixed.saturating_add(palette).saturating_add(runs)
+}
+
+impl Column {
+    /// The column for the bytes `[start, end)` of this column's blob, re-based to zero.
+    ///
+    /// This is what makes a stored column usable for a **snippet**: a search hit is a byte range, and the styling of
+    /// that range is a few runs from the column — no lexer, no re-derivation. The runs are sorted and contiguous, so
+    /// the range is found by walking, and only the first and last run can be clipped.
+    ///
+    /// The palette is carried over and then **trimmed** to the styles the slice actually uses, because a column that
+    /// keeps an unused style is not canonical and would not decode back to the same bytes.
+    ///
+    /// An empty range yields a column with no runs and an empty palette: a snippet of nothing is nothing, and the
+    /// decoder accepts it (coverage of zero bytes is zero).
+    pub fn slice(&self, start: u32, end: u32) -> Result<Column, ColumnError> {
+        if start > end {
+            return Err(ColumnError::OutOfRange("slice start after end"));
+        }
+        if end > self.blob_len {
+            return Err(ColumnError::OutOfRange("slice past the blob"));
+        }
+        let mut palette: Vec<Style> = Vec::new();
+        let mut runs: Vec<Run> = Vec::new();
+        for run in &self.runs {
+            let run_end = run.start + run.len;
+            if run_end <= start || run.start >= end {
+                continue;
+            }
+            let clipped_start = run.start.max(start);
+            let clipped_end = run_end.min(end);
+            // A run that the range clips away entirely is not part of the slice — and a zero-length run is not a
+            // run at all, so it must not be pushed.
+            if clipped_end <= clipped_start {
+                continue;
+            }
+            let style = self.palette[run.style as usize];
+            let index = match palette.iter().position(|s| *s == style) {
+                Some(i) => i,
+                None => {
+                    palette.push(style);
+                    palette.len() - 1
+                }
+            };
+            runs.push(Run {
+                start: clipped_start - start,
+                len: clipped_end - clipped_start,
+                style: u16::try_from(index).map_err(|_| ColumnError::OutOfRange("palette"))?,
+            });
+        }
+        let column = Column {
+            blob_len: end - start,
+            lang: self.lang.clone(),
+            theme: self.theme.clone(),
+            palette,
+            runs,
+        };
+        // The slice must be a column in its own right: it round-trips and it covers exactly what it claims.
+        let bytes = column.encode();
+        Column::decode(&bytes)?;
+        Ok(column)
+    }
 }
 
 struct Cursor<'a> {
@@ -276,8 +343,28 @@ impl Cursor<'_> {
 
 /// Store a column as one chunk and return its address — the same content addressing every other object uses,
 /// so an unchanged file's column is stored once no matter how many commits name it.
+///
+/// The bytes are decoded before they are stored, so "every column this store holds decodes" is an invariant rather
+/// than a hope: a caller that built a `Column` by hand and got it wrong is told here, not when a reader fails later.
+/// The cost is one extra pass over the encoded bytes, which is the cheap side of the trade.
+///
+/// # Panics
+///
+/// Panics if `column` does not encode to bytes this module accepts. That is a programming error in the caller (the
+/// same class as indexing past a slice): there is no sensible runtime answer to "store a column that is not a
+/// column". Use [`Column::encode`] and [`Column::decode`] directly if you want the error instead.
 pub fn put_column(lake: &mut Lorelake, column: &Column) -> String {
-    lake.put_chunk(&column.encode())
+    let bytes = column.encode();
+    if Column::decode(&bytes).is_err() {
+        panic!("refusing to store a span column this module would not read back: {column:?}");
+    }
+    lake.put_chunk(&bytes)
+}
+
+/// [`put_column`] for a caller that has bytes from elsewhere (a producer, a replica): validates and stores.
+pub fn put_column_bytes(lake: &mut Lorelake, bytes: &[u8]) -> Result<String, ColumnError> {
+    Column::decode(bytes)?;
+    Ok(lake.put_chunk(bytes))
 }
 
 /// Read a column by address. A missing chunk and a malformed one are different answers, and the caller needs

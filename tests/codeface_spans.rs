@@ -206,7 +206,10 @@ fn a_column_that_is_missing_or_describes_other_bytes_is_refused() {
         &[Change::put_with_spans("a.rs", b"abc\n", 0o100644, &"0".repeat(64))],
         Note::new("bad").by("agent").at(1),
     );
-    assert!(matches!(err, Err(CodeError::NoSuchPath(_))), "a missing column is refused: {err:?}");
+    assert!(
+        matches!(&err, Err(CodeError::BadColumn(m)) if m.contains("no column")),
+        "a missing column is refused: {err:?}"
+    );
 
     // A column written for a different length.
     let mut c = column();
@@ -221,7 +224,7 @@ fn a_column_that_is_missing_or_describes_other_bytes_is_refused() {
         Note::new("bad").by("agent").at(1),
     );
     assert!(
-        matches!(err, Err(CodeError::Malformed(m)) if m.contains("different blob length")),
+        matches!(&err, Err(CodeError::BadColumn(m)) if m.contains("different blob length")),
         "{err:?}"
     );
     assert!(lake.resolve_ref("main").is_none(), "a refused commit must not move the ref");
@@ -247,4 +250,156 @@ fn a_tree_written_before_columns_still_reads() {
         String::from_utf8_lossy(&root).contains(FORMAT),
         "the tree is written in {FORMAT}"
     );
+}
+
+/// A deterministic generator, so a failure is reproducible from the seed printed with it.
+struct Rand(u64);
+impl Rand {
+    fn next(&mut self) -> u64 {
+        // xorshift64*, which is enough for a fuzz-ish sweep and has no dependency.
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+#[test]
+fn every_corrupted_column_is_either_refused_or_still_a_valid_column() {
+    // The property: for any byte string, `decode` either returns an error or returns a column that re-encodes to
+    // exactly those bytes and satisfies every invariant. Never a panic, and never a *different* column that makes the
+    // address disagree with the content.
+    let good = {
+        let mut c = column();
+        c.runs = (0..40).map(|i| Run { start: i * 3, len: 3, style: (i % 2) as u16 }).collect();
+        c.blob_len = 120;
+        c.encode()
+    };
+    assert!(Column::decode(&good).is_ok());
+    let mut rand = Rand(0x5EED_1234_ABCD_0001);
+    let mut refused = 0u32;
+    let mut accepted = 0u32;
+    for round in 0..4000 {
+        let mut bytes = good.clone();
+        // One to three mutations: a flipped byte, a truncated tail, an inserted byte, a deleted byte, or a
+        // length field scrambled. Each is the shape a corrupt chunk or a hostile producer would take.
+        for _ in 0..1 + rand.below(3) {
+            match rand.below(5) {
+                0 if !bytes.is_empty() => {
+                    let at = rand.below(bytes.len());
+                    bytes[at] ^= 1 << rand.below(8);
+                }
+                1 if bytes.len() > 1 => {
+                    let at = 1 + rand.below(bytes.len() - 1);
+                    bytes.truncate(at);
+                }
+                2 if !bytes.is_empty() => {
+                    let at = rand.below(bytes.len());
+                    bytes.insert(at, rand.below(256) as u8);
+                }
+                3 if bytes.len() > 1 => {
+                    let at = rand.below(bytes.len());
+                    bytes.remove(at);
+                }
+                _ if bytes.len() > 20 => {
+                    let at = rand.below(bytes.len() - 8);
+                    bytes[at] = rand.below(256) as u8;
+                    bytes[at + 1] = rand.below(256) as u8;
+                }
+                _ => {}
+            }
+        }
+        match Column::decode(&bytes) {
+            Err(_) => refused += 1,
+            Ok(decoded) => {
+                accepted += 1;
+                assert_eq!(
+                    decoded.encode(),
+                    bytes,
+                    "round {round}: an accepted column must re-encode to the bytes it came from"
+                );
+                let covered: u64 = decoded.runs.iter().map(|r| u64::from(r.len)).sum();
+                assert_eq!(covered, u64::from(decoded.blob_len), "round {round}: coverage");
+                assert!(
+                    decoded.runs.iter().all(|r| (r.style as usize) < decoded.palette.len()),
+                    "round {round}: every run names a style that exists"
+                );
+                assert!(
+                    decoded.runs.windows(2).all(|w| w[0].style != w[1].style),
+                    "round {round}: no two adjacent runs share a style"
+                );
+            }
+        }
+    }
+    // Both outcomes must actually occur, or the test proves nothing about the accepting path.
+    assert!(refused > 3000, "corruption must mostly be refused: {refused} refused, {accepted} accepted");
+    println!("fuzz: {refused} refused, {accepted} accepted (all canonical)");
+}
+
+#[test]
+fn storing_a_hand_built_column_that_does_not_decode_panics_rather_than_storing_it() {
+    let mut lake = new_lake();
+    let mut c = column();
+    c.runs.truncate(1); // no longer covers the blob
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        codeface_spans::put_column(&mut lake, &c);
+    }));
+    assert!(caught.is_err(), "put_column must refuse a column it could not read back");
+}
+
+#[test]
+fn bytes_from_a_producer_are_validated_before_they_are_stored() {
+    let mut lake = new_lake();
+    let good = column().encode();
+    let address = codeface_spans::put_column_bytes(&mut lake, &good).unwrap();
+    assert_eq!(address.len(), 64);
+    let mut bad = good.clone();
+    bad[7] = 0xff; // blob_len no longer matches coverage
+    assert!(codeface_spans::put_column_bytes(&mut lake, &bad).is_err());
+    assert!(
+        codeface_spans::read_column(&lake, &address).is_ok(),
+        "a refused store must not have written anything"
+    );
+}
+
+#[test]
+fn a_slice_of_a_column_is_a_column() {
+    let mut c = column();
+    c.blob_len = 12;
+    c.runs = vec![
+        Run { start: 0, len: 3, style: 0 },
+        Run { start: 3, len: 6, style: 1 },
+        Run { start: 9, len: 3, style: 0 },
+    ];
+    // A range inside the middle run: one run, re-based to zero, with only the style it uses.
+    let slice = c.slice(4, 9).unwrap();
+    assert_eq!(slice.blob_len, 5);
+    assert_eq!(slice.runs.len(), 1);
+    assert_eq!(slice.runs[0], Run { start: 0, len: 5, style: 0 });
+    assert_eq!(slice.palette.len(), 1, "a slice keeps only the styles it uses");
+    // The slice is a column in its own right: it decodes, and it re-encodes to the same bytes.
+    let bytes = slice.encode();
+    assert_eq!(Column::decode(&bytes).unwrap(), slice);
+
+    // A range that spans two runs: two runs, and the palette keeps both styles.
+    let slice = c.slice(2, 7).unwrap();
+    assert_eq!(slice.runs.len(), 2);
+    assert_eq!(slice.runs[0], Run { start: 0, len: 1, style: 0 });
+    // Bytes 2..7: one byte of the first run, then four of the second.
+    assert_eq!(slice.runs[1], Run { start: 1, len: 4, style: 1 });
+    assert_eq!(slice.palette.len(), 2);
+    assert_eq!(Column::decode(&slice.encode()).unwrap(), slice);
+
+    // The whole column sliced to itself is itself.
+    assert_eq!(c.slice(0, 12).unwrap().runs.len(), 3);
+
+    // An empty range is an empty column, and an impossible one is refused.
+    let empty = c.slice(5, 5).unwrap();
+    assert!(empty.runs.is_empty());
+    assert!(Column::decode(&empty.encode()).is_ok());
+    assert!(matches!(c.slice(6, 5), Err(ColumnError::OutOfRange(_))));
+    assert!(matches!(c.slice(0, 13), Err(ColumnError::OutOfRange(_))));
 }

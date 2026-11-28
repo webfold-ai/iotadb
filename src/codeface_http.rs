@@ -105,6 +105,8 @@ fn fail(e: CodeError) -> Response {
     let status = match &e {
         CodeError::NoSuchRef(_) | CodeError::NoSuchVersion(_) | CodeError::NoSuchPath(_) => StatusCode::NOT_FOUND,
         CodeError::BadPath(_) | CodeError::BadMode(_) => StatusCode::BAD_REQUEST,
+        // A stored column that will not decode is ours; a column a caller handed us is refused at the door.
+        CodeError::BadColumn(_) => StatusCode::INTERNAL_SERVER_ERROR,
         // A malformed stored tree or a worktree write is ours to fix, not the caller's.
         CodeError::Malformed(_) | CodeError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -261,7 +263,14 @@ async fn post_spans(state: SharedLake, req: Request) -> Response {
         Err(e) => return bad_request(&format!("not a span column: {e}")),
     };
     let summary = (column.blob_len, column.runs.len(), column.palette.len(), encoded_len(&column));
-    let address = state.write(move |lake| codeface_spans::put_column(lake, &column)).await;
+    // Stored from the bytes that were validated, not from a re-encode: what was checked is what is kept.
+    let address = match state
+        .write(move |lake| codeface_spans::put_column_bytes(lake, &bytes))
+        .await
+    {
+        Ok(address) => address,
+        Err(e) => return bad_request(&format!("not a span column: {e}")),
+    };
     json(
         StatusCode::CREATED,
         format!(
