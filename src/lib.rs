@@ -221,6 +221,9 @@ pub mod workflow;
 // for the format and the searcher.
 pub mod lex_bm25;
 
+/// Zero-Raw-HTML Sharded `LXS3` + `Lorelake` + `s3_loop` Corpus Ingest & Serving.
+pub mod corpus_ingest;
+
 /// The path tree: a commit that is a repository, not a blob — a canonical directory listing
 /// stored through the same chunk store every other commit uses, with `checkout_path`, `ls` and
 /// `history_of_path` on [`Lorelake`].

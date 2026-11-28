@@ -217,6 +217,39 @@ impl Client {
         Ok(client)
     }
 
+    /// Parse endpoint URL (e.g. `http://127.0.0.1:8080` or `https://s3.us-east-1.amazonaws.com`)
+    /// and build a Client.
+    pub fn from_endpoint(
+        endpoint: &str,
+        bucket: impl Into<String>,
+        access_key: &str,
+        secret_key: &str,
+        region: &'static str,
+        concurrency: usize,
+    ) -> io::Result<Self> {
+        let (plain, without_proto) = if let Some(rest) = endpoint.strip_prefix("http://") {
+            (true, rest)
+        } else if let Some(rest) = endpoint.strip_prefix("https://") {
+            (false, rest)
+        } else {
+            (true, endpoint)
+        };
+        let host_port = without_proto.split('/').next().unwrap_or(without_proto);
+        let (host, port) = if let Some((h, p)) = host_port.split_once(':') {
+            (h, p.parse::<u16>().map_err(|e| io::Error::other(format!("invalid port: {e}")))?)
+        } else {
+            (host_port, if plain { 80 } else { 443 })
+        };
+        let cfg = Config {
+            concurrency: concurrency.max(1),
+            pipeline: 1,
+            verify_tls: !plain,
+            plain,
+            region,
+        };
+        Self::new(host, port, access_key, secret_key, bucket, cfg)
+    }
+
     /// The detected capabilities. `probe` must have been called first; otherwise
     /// the conservative `UNKNOWN` is returned.
     pub fn capabilities(&self) -> StoreCapabilities {
@@ -967,9 +1000,15 @@ pub fn publish(
     // (chunk store) is the source of truth for what we want to push; chunks backed
     // by disk (registered via `mark_backed`) are read at their coordinate, not
     // re-read into RAM.
-    let mut chunk_bytes: Vec<(String, Vec<u8>)> = Vec::with_capacity(version.chunk_hashes.len());
+    let mut chunk_bytes: Vec<(String, Vec<u8>)> = Vec::with_capacity(version.chunk_hashes.len() + version.toc.len());
     let mut buf = Vec::new();
-    for hash in &version.chunk_hashes {
+    let mut all_hashes = version.chunk_hashes.clone();
+    for seg in &version.toc {
+        if !all_hashes.contains(&seg.hash) {
+            all_hashes.push(seg.hash.clone());
+        }
+    }
+    for hash in &all_hashes {
         if lake.read_chunk_into(hash, &mut buf) {
             chunk_bytes.push((hash.clone(), buf.clone()));
         } else {
@@ -1835,6 +1874,55 @@ pub fn query_serve(
             return Err(io::Error::other(format!(
                 "query_serve: chunk {} rehash mismatch (actual {actual})",
                 seg.hash
+            )));
+        }
+        lake.put_chunk(&body);
+        fetched += 1;
+    }
+    let wall_ms = t0.elapsed().as_millis() as u64;
+    let mut stats = pool.stats();
+    stats.wall_ms = wall_ms;
+    out_stats.merge(&stats);
+    Ok(fetched)
+}
+
+/// Pull data chunks for a version on demand from S3.
+pub fn query_serve_data(
+    client: &Client,
+    lake: &mut Lorelake,
+    version_hash: &str,
+    out_stats: &mut Stats,
+) -> io::Result<u64> {
+    let t0 = Instant::now();
+    let version = lake
+        .get_version(version_hash)
+        .ok_or_else(|| io::Error::other(format!("query_serve_data: version {version_hash} not registered in lake")))?
+        .clone();
+    let pool = ConnPool::new(client.s3.clone_handle(), client.bucket.clone(), client.cfg.concurrency);
+    let mut fetched: u64 = 0;
+    for hash in &version.chunk_hashes {
+        if lake.has_chunk(hash) {
+            continue;
+        }
+        let key = format!("chunks/{hash}");
+        let (_status, body) = pool.with_conn(0, |conn| {
+            let (path, headers, _, _) = signed_request_with_headers(
+                &client.s3, &client.bucket, "GET", &key, "", &[], &[],
+            );
+            write_request_on(conn, &client.s3.host, client.s3.port, "GET", &path, &headers, &[])?;
+            let r = read_response_on(conn)?;
+            let code = r.status;
+            let resp_len = r.body.len() as u64;
+            Ok((code, r.body, 0u64, resp_len))
+        })?;
+        if _status != 200 {
+            return Err(io::Error::other(format!("GET {key} status {_status}")));
+        }
+        use wirefold::crypto::{blake3, to_hex};
+        let actual = to_hex(&blake3(&body));
+        if &actual != hash {
+            return Err(io::Error::other(format!(
+                "query_serve_data: chunk {hash} rehash mismatch (actual {actual})"
             )));
         }
         lake.put_chunk(&body);

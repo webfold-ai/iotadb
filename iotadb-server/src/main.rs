@@ -245,6 +245,45 @@ async fn main() {
     let mut http_router = iotadb::http::router(http_state)
         .merge(rel_router(rel_state))
         .merge(geo::geo_router(geo_state));
+
+    // Lorelake / S3 / Sharded LXS3 Search face
+    let lake_dir = std::env::var("IOTADB_LAKE_DIR").ok().map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    let enable_s3 = std::env::var("IOTADB_ENABLE_S3").as_deref() == Ok("1");
+    if lake_dir.is_some() || enable_s3 {
+        let (shared_lake, durable_dir) = match &lake_dir {
+            Some(dir) => {
+                let p = std::path::Path::new(dir);
+                let loaded = iotadb::load_from_dir(64, 256, 1024, p).unwrap_or(None);
+                let lake = loaded.unwrap_or_else(|| iotadb::Lorelake::new(64, 256, 1024));
+                (iotadb::Versioned::new(lake), Some(p.to_path_buf()))
+            }
+            None => (iotadb::Versioned::new(iotadb::Lorelake::new(64, 256, 1024)), None),
+        };
+
+        let s3_client = match (
+            std::env::var("IOTADB_S3_ENDPOINT").ok().filter(|v| !v.trim().is_empty()),
+            std::env::var("IOTADB_S3_BUCKET").ok().filter(|v| !v.trim().is_empty()),
+        ) {
+            (Some(endpoint), Some(bucket)) => {
+                let access_key = std::env::var("IOTADB_S3_ACCESS_KEY").unwrap_or_else(|_| "test-key".to_string());
+                let secret_key = std::env::var("IOTADB_S3_SECRET_KEY").unwrap_or_else(|_| "test-secret".to_string());
+                iotadb::s3_loop::Client::from_endpoint(&endpoint, bucket, &access_key, &secret_key, "us-east-1", 4)
+                    .ok()
+                    .map(Arc::new)
+            }
+            _ => None,
+        };
+
+        // Mount /s3/*
+        let s3_router = iotadb::s3::router(shared_lake.clone());
+        http_router = http_router.nest("/s3", s3_router);
+        // Mount /lake/:collection/search routes
+        let lake_router = iotadb_server::lake_api::lake_search_router(shared_lake.clone(), s3_client);
+        http_router = http_router.merge(lake_router);
+
+        println!("  LAKE  /s3/* object store + POST/GET /lake/:collection/search multi-segment LXS3 (durable: {:?})", durable_dir);
+    }
+
     if let Some(plan) = plan_surface() {
         println!("  PLAN  /plan/v1/* (kleis-authenticated; scopes plan:read plan:write plan:approve plan:run)");
         http_router = http_router.merge(plan.router());

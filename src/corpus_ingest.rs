@@ -1,0 +1,1646 @@
+//! # `corpus_ingest` — Zero-Raw-HTML Sharded `LXS3` + `Lorelake` + `s3_loop` Corpus Ingest & Serving.
+//!
+//! Provides deterministic sovereign & web-scale corpus ingestion (Tier 1 `.au` 1M–5M docs, Tier 2 33.4M CC)
+//! directly into sharded immutable `LXS3` lexical segments in `Lorelake` without full-corpus BM25 rebuilds,
+//! and persists **0 bytes of raw HTML**.
+//!
+//! ## Key Invariants
+//! 1. **Zero Raw HTML Persistence:** Raw HTML responses from Common Crawl WARC or JSONL streams are
+//!    stripped in-memory of scripts, styles, comments, and boilerplate tags. Only clean title, plain text /
+//!    Markdown excerpts, and provenance `(canonical_url, content_sha256, warc_record_id, warc_date)` are
+//!    persisted. No raw HTML tags or payloads exist in Lorelake chunks, manifests, or logs.
+//! 2. **Deterministic Sharding:** Ingested documents are partitioned across `N` shards (`crawl_shard_{0..N-1}`)
+//!    by the deterministic FNV-1a hash of `canonical_host`.
+//! 3. **Deterministic `LXS3` Segments:** Each shard commits an immutable `LXS3` (`Bm25Index`) segment
+//!    co-located with compact TSV metadata/excerpt chunks in `Lorelake` (`seal_to_dir`).
+//! 4. **`s3_loop` Cloud Serving:** Sharded chunks and manifests can be published to S3 via `iotadb::s3_loop::publish`,
+//!    and served with cold-start on demand via `iotadb::s3_loop::cold_start` and `query_serve`.
+
+use std::collections::HashSet;
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use sha2::{Digest, Sha256};
+
+use crate::lex_bm25::{lex_bm25_tokenize, Bm25Index, Bm25Searcher, LexBm25Segment, ScoringParity, SearchMode, TopK};
+use crate::partition::PartitionStats;
+use crate::{seal_to_dir, IndexInput, IndexKind, Lorelake, SealReport};
+
+// ─── URL Canonicalisation ────────────────────────────────────────────────────────
+
+/// Canonicalize a web URL:
+/// - Lowercase scheme (`http`, `https`) and host.
+/// - Strip default ports (`:80` for http, `:443` for https).
+/// - Strip fragment identifiers (`#...`).
+/// - Strip tracking query parameters (`utm_*`, `ref`, `fbclid`, `gclid`, `mc_eid`).
+/// - Sort remaining query parameters alphabetically by key.
+/// - Normalize directory slashes (collapse consecutive `//+` in path).
+///
+/// Returns `Some((canonical_url, canonical_host))` or `None` if invalid.
+pub fn canonicalize_url(raw: &str) -> Option<(String, String)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    // Strip fragment
+    let without_frag = match s.split_once('#') {
+        Some((head, _)) => head,
+        None => s,
+    };
+
+    // Scheme
+    let (scheme, rest) = if let Some((sch, rest)) = without_frag.split_once("://") {
+        (sch.to_ascii_lowercase(), rest)
+    } else {
+        ("http".to_string(), without_frag)
+    };
+
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+
+    // Split authority from path + query
+    let (authority, path_and_query) = match rest.find(['/', '?']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+
+    // Strip userinfo if present
+    let host_and_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => hp,
+        None => authority,
+    };
+
+    // Split host and port
+    let (raw_host, port_opt) = match host_and_port.rsplit_once(':') {
+        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => {
+            let port_num = p.parse::<u16>().ok()?;
+            (h, Some(port_num))
+        }
+        _ => (host_and_port, None),
+    };
+
+    let canonical_host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if canonical_host.is_empty() {
+        return None;
+    }
+
+    // Filter out default ports
+    let effective_port = match port_opt {
+        Some(80) if scheme == "http" => None,
+        Some(443) if scheme == "https" => None,
+        other => other,
+    };
+
+    // Split path and query
+    let (raw_path, raw_query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+
+    // Normalize path slashes: collapse `//+` to `/`
+    let mut clean_path = String::with_capacity(raw_path.len() + 1);
+    let mut prev_slash = false;
+    for c in raw_path.chars() {
+        if c == '/' {
+            if !prev_slash {
+                clean_path.push('/');
+                prev_slash = true;
+            }
+        } else {
+            clean_path.push(c);
+            prev_slash = false;
+        }
+    }
+    if clean_path.is_empty() {
+        clean_path.push('/');
+    }
+
+    // Process query params
+    let mut query_params: Vec<(String, String)> = Vec::new();
+    if let Some(q) = raw_query {
+        for pair in q.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (k, v) = match pair.split_once('=') {
+                Some((key, val)) => (key, val),
+                None => (pair, ""),
+            };
+            let lower_k = k.to_ascii_lowercase();
+            // Tracking parameter suppression
+            if lower_k.starts_with("utm_")
+                || lower_k == "ref"
+                || lower_k == "fbclid"
+                || lower_k == "gclid"
+                || lower_k == "mc_eid"
+            {
+                continue;
+            }
+            query_params.push((k.to_string(), v.to_string()));
+        }
+        // Sort deterministically
+        query_params.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    }
+
+    let mut canonical_url = String::with_capacity(raw.len() + 16);
+    canonical_url.push_str(&scheme);
+    canonical_url.push_str("://");
+    canonical_url.push_str(&canonical_host);
+    if let Some(port) = effective_port {
+        canonical_url.push(':');
+        canonical_url.push_str(&port.to_string());
+    }
+    canonical_url.push_str(&clean_path);
+
+    if !query_params.is_empty() {
+        canonical_url.push('?');
+        for (i, (k, v)) in query_params.iter().enumerate() {
+            if i > 0 {
+                canonical_url.push('&');
+            }
+            canonical_url.push_str(k);
+            if !v.is_empty() {
+                canonical_url.push('=');
+                canonical_url.push_str(v);
+            }
+        }
+    }
+
+    Some((canonical_url, canonical_host))
+}
+
+// ─── 64-bit SimHash Near-Duplicate Suppression ───────────────────────────────────
+
+/// Compute 64-bit Sha256-derived hash of bytes for uniform bit distribution.
+#[inline]
+pub fn shingle_hash64(bytes: &[u8]) -> u64 {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    u64::from_le_bytes(digest[0..8].try_into().unwrap())
+}
+
+/// Compute 64-bit SimHash over 3-word shingles of extracted clean text.
+pub fn compute_simhash(text: &str) -> u64 {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+
+    if words.is_empty() {
+        return 0;
+    }
+
+    let mut v = [0i32; 64];
+
+    if words.len() < 3 {
+        let single = words.join(" ");
+        let h = shingle_hash64(single.as_bytes());
+        for b in 0..64 {
+            if (h >> b) & 1 == 1 {
+                v[b] += 1;
+            } else {
+                v[b] -= 1;
+            }
+        }
+    } else {
+        for window in words.windows(3) {
+            let shingle = format!("{} {} {}", window[0], window[1], window[2]);
+            let h = shingle_hash64(shingle.as_bytes());
+            for b in 0..64 {
+                if (h >> b) & 1 == 1 {
+                    v[b] += 1;
+                } else {
+                    v[b] -= 1;
+                }
+            }
+        }
+    }
+
+    let mut fingerprint = 0u64;
+    for b in 0..64 {
+        if v[b] > 0 {
+            fingerprint |= 1u64 << b;
+        }
+    }
+    fingerprint
+}
+
+/// Hamming distance between two 64-bit fingerprints.
+#[inline]
+pub fn simhash_hamming(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
+/// Near-duplicate filter based on 64-bit SimHash with Hamming distance threshold <= 3.
+#[derive(Default, Clone)]
+pub struct SimHashFilter {
+    entries: Vec<(u64, String)>,
+}
+
+impl SimHashFilter {
+    pub fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    /// Check if `hash` is within Hamming distance <= 3 of any previously seen hash.
+    /// If duplicate, returns `Some(canonical_url)` of the first match.
+    /// If unique, records `hash` and returns `None`.
+    pub fn check_or_insert(&mut self, hash: u64, url: &str) -> Option<String> {
+        for (seen_hash, seen_url) in &self.entries {
+            if simhash_hamming(hash, *seen_hash) <= 3 {
+                return Some(seen_url.clone());
+            }
+        }
+        self.entries.push((hash, url.to_string()));
+        None
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+// ─── Zero Raw HTML Persistence: HTML Cleaning & Extraction ─────────────────────
+
+/// Document extracted from raw HTML in memory, dropping raw HTML completely.
+#[derive(Clone, Debug)]
+pub struct ExtractedDoc {
+    pub canonical_url: String,
+    pub canonical_host: String,
+    pub title: String,
+    pub clean_text: String,
+    pub excerpt: String,
+    pub content_sha256: String,
+    pub warc_record_id: String,
+    pub warc_date: String,
+    pub simhash: u64,
+}
+
+/// Decode basic HTML entities.
+pub fn decode_html_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    let b = s.as_bytes();
+    while i < b.len() {
+        if b[i] == b'&' {
+            if let Some(semi) = s[i..].find(';') {
+                let entity = &s[i + 1..i + semi];
+                match entity {
+                    "nbsp" => {
+                        out.push(' ');
+                        i += semi + 1;
+                        continue;
+                    }
+                    "amp" => {
+                        out.push('&');
+                        i += semi + 1;
+                        continue;
+                    }
+                    "lt" => {
+                        out.push('<');
+                        i += semi + 1;
+                        continue;
+                    }
+                    "gt" => {
+                        out.push('>');
+                        i += semi + 1;
+                        continue;
+                    }
+                    "quot" => {
+                        out.push('"');
+                        i += semi + 1;
+                        continue;
+                    }
+                    "apos" | "#39" => {
+                        out.push('\'');
+                        i += semi + 1;
+                        continue;
+                    }
+                    _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                        if let Ok(code) = u32::from_str_radix(&entity[2..], 16) {
+                            if let Some(c) = char::from_u32(code) {
+                                out.push(c);
+                                i += semi + 1;
+                                continue;
+                            }
+                        }
+                    }
+                    _ if entity.starts_with('#') => {
+                        if let Ok(code) = entity[1..].parse::<u32>() {
+                            if let Some(c) = char::from_u32(code) {
+                                out.push(c);
+                                i += semi + 1;
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out.push(b[i] as char);
+        i += 1;
+    }
+    out
+}
+
+/// Extract clean title and Markdown/plain text representation from raw HTML.
+/// All `<script>`, `<style>`, `<!-- -->`, `<noscript>`, and HTML tags are completely removed.
+/// Raw HTML is dropped immediately.
+pub fn extract_html(
+    raw_html: &str,
+    canonical_url: &str,
+    canonical_host: &str,
+    warc_record_id: &str,
+    warc_date: &str,
+) -> ExtractedDoc {
+    let mut text = String::with_capacity(raw_html.len() / 2);
+    let mut title = String::new();
+
+    // 1. Remove comments
+    let mut clean_src = String::with_capacity(raw_html.len());
+    let mut cursor = 0;
+    while let Some(start) = raw_html[cursor..].find("<!--") {
+        let abs_start = cursor + start;
+        clean_src.push_str(&raw_html[cursor..abs_start]);
+        if let Some(end) = raw_html[abs_start..].find("-->") {
+            cursor = abs_start + end + 3;
+        } else {
+            cursor = raw_html.len();
+            break;
+        }
+    }
+    clean_src.push_str(&raw_html[cursor..]);
+
+    // 2. Remove script / style / noscript tags and extract title
+    let mut filtered_src = String::with_capacity(clean_src.len());
+    let mut cursor = 0;
+    let lower_src = clean_src.to_ascii_lowercase();
+
+    // Extract title if present
+    if let Some(t_start) = lower_src.find("<title") {
+        if let Some(t_tag_end) = lower_src[t_start..].find('>') {
+            let t_content_start = t_start + t_tag_end + 1;
+            if let Some(t_end) = lower_src[t_content_start..].find("</title>") {
+                let raw_title = &clean_src[t_content_start..t_content_start + t_end];
+                title = decode_html_entities(raw_title).trim().to_string();
+            }
+        }
+    }
+
+    while cursor < clean_src.len() {
+        if let Some(tag_start) = lower_src[cursor..].find('<') {
+            let abs_tag_start = cursor + tag_start;
+            filtered_src.push_str(&clean_src[cursor..abs_tag_start]);
+
+            // Check if <script, <style, <noscript
+            let tag_tail = &lower_src[abs_tag_start..];
+            if tag_tail.starts_with("<script") {
+                if let Some(end) = tag_tail.find("</script>") {
+                    cursor = abs_tag_start + end + 9;
+                    continue;
+                }
+            } else if tag_tail.starts_with("<style") {
+                if let Some(end) = tag_tail.find("</style>") {
+                    cursor = abs_tag_start + end + 8;
+                    continue;
+                }
+            } else if tag_tail.starts_with("<noscript") {
+                if let Some(end) = tag_tail.find("</noscript>") {
+                    cursor = abs_tag_start + end + 11;
+                    continue;
+                }
+            }
+
+            if let Some(tag_end) = clean_src[abs_tag_start..].find('>') {
+                let tag_content = &clean_src[abs_tag_start + 1..abs_tag_start + tag_end];
+                let tag_lower = tag_content.trim().to_ascii_lowercase();
+                let tag_name = tag_lower.split_whitespace().next().unwrap_or("");
+
+                // Emit Markdown breaks for block tags
+                match tag_name {
+                    "h1" => filtered_src.push_str("\n# "),
+                    "h2" => filtered_src.push_str("\n## "),
+                    "h3" => filtered_src.push_str("\n### "),
+                    "h4" => filtered_src.push_str("\n#### "),
+                    "h5" => filtered_src.push_str("\n##### "),
+                    "h6" => filtered_src.push_str("\n###### "),
+                    "p" | "div" | "article" | "section" => filtered_src.push('\n'),
+                    "br" | "hr" => filtered_src.push('\n'),
+                    "li" => filtered_src.push_str("\n* "),
+                    _ => {}
+                }
+                cursor = abs_tag_start + tag_end + 1;
+            } else {
+                cursor = clean_src.len();
+            }
+        } else {
+            filtered_src.push_str(&clean_src[cursor..]);
+            break;
+        }
+    }
+
+    // 3. Decode entities and normalize whitespace
+    let decoded = decode_html_entities(&filtered_src);
+    for line in decoded.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(trimmed);
+        }
+    }
+
+    // Fallback title to first line if title tag was absent
+    if title.is_empty() {
+        title = text.lines().next().unwrap_or("Untitled").trim_start_matches('#').trim().to_string();
+        if title.len() > 120 {
+            title.truncate(120);
+        }
+    }
+
+    // Compute content sha256
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    let content_sha256 = format!("{:x}", hasher.finalize());
+
+    // Generate clean excerpt (up to 500 chars)
+    let excerpt = if text.len() <= 500 {
+        text.clone()
+    } else {
+        match text.char_indices().nth(500) {
+            Some((idx, _)) => format!("{}...", &text[..idx].trim_end()),
+            None => text.clone(),
+        }
+    };
+
+    let simhash = compute_simhash(&text);
+
+    ExtractedDoc {
+        canonical_url: canonical_url.to_string(),
+        canonical_host: canonical_host.to_string(),
+        title,
+        clean_text: text,
+        excerpt,
+        content_sha256,
+        warc_record_id: warc_record_id.to_string(),
+        warc_date: warc_date.to_string(),
+        simhash,
+    }
+}
+
+// ─── Compact TSV Metadata Chunk Serialization (Zero serde_json) ────────────────
+
+/// Record stored in Lorelake data chunks representing document metadata and excerpt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocMetadataRecord {
+    pub doc_id: u64,
+    pub canonical_url: String,
+    pub content_sha256: String,
+    pub warc_record_id: String,
+    pub warc_date: String,
+    pub title: String,
+    pub excerpt: String,
+}
+
+fn escape_tsv_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\\' => out.push_str("\\\\"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_tsv_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Encode records to compact TSV bytes:
+/// `doc_id\tcanonical_url\tcontent_sha256\twarc_record_id\twarc_date\ttitle\texcerpt\n`
+pub fn encode_metadata_tsv(records: &[DocMetadataRecord]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for r in records {
+        let line = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            r.doc_id,
+            escape_tsv_field(&r.canonical_url),
+            escape_tsv_field(&r.content_sha256),
+            escape_tsv_field(&r.warc_record_id),
+            escape_tsv_field(&r.warc_date),
+            escape_tsv_field(&r.title),
+            escape_tsv_field(&r.excerpt)
+        );
+        out.extend_from_slice(line.as_bytes());
+    }
+    out
+}
+
+/// Decode records from compact TSV bytes.
+pub fn decode_metadata_tsv(bytes: &[u8]) -> Vec<DocMetadataRecord> {
+    let mut records = Vec::new();
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() >= 7 {
+            if let Ok(doc_id) = parts[0].parse::<u64>() {
+                records.push(DocMetadataRecord {
+                    doc_id,
+                    canonical_url: unescape_tsv_field(parts[1]),
+                    content_sha256: unescape_tsv_field(parts[2]),
+                    warc_record_id: unescape_tsv_field(parts[3]),
+                    warc_date: unescape_tsv_field(parts[4]),
+                    title: unescape_tsv_field(parts[5]),
+                    excerpt: unescape_tsv_field(parts[6]),
+                });
+            }
+        }
+    }
+    records
+}
+
+/// Fast lookup of a specific document record from TSV bytes without parsing all records.
+pub fn find_metadata_record_in_tsv(bytes: &[u8], target_doc_id: u64) -> Option<DocMetadataRecord> {
+    let target_prefix = format!("{target_doc_id}\t");
+    let text = String::from_utf8_lossy(bytes);
+    for line in text.lines() {
+        if line.starts_with(&target_prefix) {
+            let parts: Vec<&str> = line.split('\t').collect();
+            if parts.len() >= 7 {
+                return Some(DocMetadataRecord {
+                    doc_id: target_doc_id,
+                    canonical_url: unescape_tsv_field(parts[1]),
+                    content_sha256: unescape_tsv_field(parts[2]),
+                    warc_record_id: unescape_tsv_field(parts[3]),
+                    warc_date: unescape_tsv_field(parts[4]),
+                    title: unescape_tsv_field(parts[5]),
+                    excerpt: unescape_tsv_field(parts[6]),
+                });
+            }
+        }
+    }
+    None
+}
+
+// ─── Streaming WARC & JSONL Parsers ───────────────────────────────────────────────
+
+/// Raw unindexed record from WARC or JSONL.
+#[derive(Clone, Debug)]
+pub struct RawRecord {
+    pub url: String,
+    pub warc_record_id: String,
+    pub warc_date: String,
+    pub html_or_text: String,
+    pub is_html: bool,
+    pub title: Option<String>,
+}
+
+/// Reads streaming Common Crawl WARC (either member-aware gzip or uncompressed).
+pub struct WarcStreamReader<R: Read> {
+    reader: BufReader<Box<dyn Read + Send>>,
+    _marker: std::marker::PhantomData<R>,
+}
+
+impl<R: Read + Send + 'static> WarcStreamReader<R> {
+    pub fn new(mut stream: R) -> io::Result<Self> {
+        let mut magic = [0u8; 2];
+        let n = stream.read(&mut magic)?;
+        let boxed: Box<dyn Read + Send> = if n == 2 && magic == [0x1f, 0x8b] {
+            // Reconstruct stream with magic prefix
+            let chained = io::Cursor::new(magic).chain(stream);
+            Box::new(flate2::read::MultiGzDecoder::new(chained))
+        } else if n > 0 {
+            let chained = io::Cursor::new(magic[..n].to_vec()).chain(stream);
+            Box::new(chained)
+        } else {
+            Box::new(io::empty())
+        };
+        Ok(Self {
+            reader: BufReader::new(boxed),
+            _marker: std::marker::PhantomData,
+        })
+    }
+
+    /// Read next `WARC-Type: response` record with HTTP 200 payload.
+    pub fn next_record(&mut self) -> io::Result<Option<RawRecord>> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let bytes_read = self.reader.read_line(&mut line)?;
+            if bytes_read == 0 {
+                return Ok(None);
+            }
+
+            let trimmed = line.trim();
+            if trimmed.starts_with("WARC/1.0") || trimmed.starts_with("WARC/1.1") {
+                // Parse WARC headers
+                let mut warc_type = String::new();
+                let mut warc_uri = String::new();
+                let mut warc_date = String::new();
+                let mut warc_record_id = String::new();
+                let mut content_length: usize = 0;
+
+                loop {
+                    line.clear();
+                    if self.reader.read_line(&mut line)? == 0 {
+                        break;
+                    }
+                    let hline = line.trim();
+                    if hline.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = hline.split_once(':') {
+                        let key = k.trim().to_ascii_lowercase();
+                        let val = v.trim();
+                        match key.as_str() {
+                            "warc-type" => warc_type = val.to_string(),
+                            "warc-target-uri" => warc_uri = val.to_string(),
+                            "warc-date" => warc_date = val.to_string(),
+                            "warc-record-id" => {
+                                warc_record_id = val.trim_matches(['<', '>']).to_string();
+                            }
+                            "content-length" => content_length = val.parse::<usize>().unwrap_or(0),
+                            _ => {}
+                        }
+                    }
+                }
+
+                if content_length == 0 {
+                    continue;
+                }
+
+                // Read exact payload bytes
+                let mut payload = vec![0u8; content_length];
+                self.reader.read_exact(&mut payload)?;
+
+                // Only response records
+                if warc_type == "response" && !warc_uri.is_empty() {
+                    // Split HTTP headers and body
+                    let mut body_start = None;
+                    for i in 0..payload.len().saturating_sub(3) {
+                        if payload[i..i + 4] == [b'\r', b'\n', b'\r', b'\n'] {
+                            body_start = Some(i + 4);
+                            break;
+                        } else if payload[i..i + 2] == [b'\n', b'\n'] {
+                            body_start = Some(i + 2);
+                            break;
+                        }
+                    }
+
+                    if let Some(start) = body_start {
+                        let header_slice = &payload[..start];
+                        let header_str = String::from_utf8_lossy(header_slice);
+                        let first_line = header_str.lines().next().unwrap_or("");
+                        if first_line.contains("200") {
+                            let body_bytes = &payload[start..];
+                            let html_str = String::from_utf8_lossy(body_bytes).to_string();
+                            return Ok(Some(RawRecord {
+                                url: warc_uri,
+                                warc_record_id,
+                                warc_date,
+                                html_or_text: html_str,
+                                is_html: true,
+                                title: None,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Reads JSONL records: each line is `{"url": "...", "html": "...", ...}`.
+pub fn parse_jsonl_line(line: &str) -> Option<RawRecord> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let obj = val.as_object()?;
+
+    let url = obj
+        .get("url")
+        .or_else(|| obj.get("canonical_url"))
+        .and_then(|v| v.as_str())?
+        .to_string();
+
+    let (content, is_html) = if let Some(h) = obj.get("html").and_then(|v| v.as_str()) {
+        (h.to_string(), true)
+    } else if let Some(t) = obj.get("text").or_else(|| obj.get("content")).and_then(|v| v.as_str()) {
+        (t.to_string(), false)
+    } else {
+        return None;
+    };
+
+    let title = obj.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let warc_record_id = obj
+        .get("warc_record_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("urn:uuid:jsonl-record")
+        .to_string();
+    let warc_date = obj
+        .get("warc_date")
+        .and_then(|v| v.as_str())
+        .unwrap_or("2026-11-28T00:00:00Z")
+        .to_string();
+
+    Some(RawRecord {
+        url,
+        warc_record_id,
+        warc_date,
+        html_or_text: content,
+        is_html,
+        title,
+    })
+}
+
+// ─── Sharded Ingest Engine & Lorelake Commit ───────────────────────────────────────
+
+/// Ingestion configuration.
+#[derive(Clone, Debug)]
+pub struct IngestConfig {
+    /// Suffix for sovereign ingest (e.g. `".au"` for Tier 1 sovereign ingest).
+    pub tld: Option<String>,
+    /// Host allowlist (e.g. for Tier 2 ranked hosts).
+    pub host_allowlist: Option<HashSet<String>>,
+    /// Number of deterministic shards (`crawl_shard_{0..N-1}`).
+    pub n_shards: usize,
+    /// Ref name prefix, default `"crawl_shard"`.
+    pub shard_prefix: String,
+}
+
+impl Default for IngestConfig {
+    fn default() -> Self {
+        Self {
+            tld: None,
+            host_allowlist: None,
+            n_shards: 4,
+            shard_prefix: "crawl_shard".to_string(),
+        }
+    }
+}
+
+/// Statistics collected during corpus ingest.
+#[derive(Clone, Debug, Default)]
+pub struct IngestStats {
+    pub raw_bytes_processed: u64,
+    pub raw_html_bytes_dropped: u64,
+    pub docs_seen: u64,
+    pub docs_tld_filtered: u64,
+    pub docs_host_filtered: u64,
+    pub docs_simhash_deduped: u64,
+    pub docs_indexed: u64,
+    pub lxs3_bytes: u64,
+    pub metadata_bytes: u64,
+    pub elapsed_ms: u64,
+}
+
+/// A sharded corpus committed into Lorelake.
+pub struct ShardedCorpus {
+    pub lake: Lorelake,
+    pub stats: IngestStats,
+    pub shard_refs: Vec<String>,
+}
+
+impl ShardedCorpus {
+    /// Seal this sharded corpus to disk durably via `seal_to_dir`.
+    pub fn seal_to(&self, dir: &Path) -> io::Result<SealReport> {
+        seal_to_dir(&self.lake, dir)
+    }
+
+    /// Publish all shard refs and chunks to an S3-compatible endpoint via `iotadb::s3_loop::publish`.
+    pub fn publish_to_s3(
+        &self,
+        client: &crate::s3_loop::Client,
+        out_stats: &mut crate::s3_loop::Stats,
+    ) -> io::Result<Vec<crate::s3_loop::PublishReport>> {
+        let mut reports = Vec::new();
+        for ref_name in &self.shard_refs {
+            let report = crate::s3_loop::publish(client, &self.lake, ref_name, out_stats)?;
+            reports.push(report);
+        }
+        Ok(reports)
+    }
+}
+
+/// Ingest an iterator of raw records, shard deterministically, extract clean text,
+/// build deterministic `LXS3` segments per shard, and commit into Lorelake.
+pub fn ingest_records<I: IntoIterator<Item = RawRecord>>(
+    records: I,
+    config: &IngestConfig,
+) -> ShardedCorpus {
+    let t0 = Instant::now();
+    let n_shards = config.n_shards.max(1);
+
+    let mut stats = IngestStats::default();
+    let mut simhash_filter = SimHashFilter::new();
+
+    // Per-shard buckets: (DocMetadataRecord, indexed_text)
+    let mut shard_buckets: Vec<Vec<(DocMetadataRecord, String)>> = vec![Vec::new(); n_shards];
+
+    let tld_filter = config.tld.as_deref().map(|t| {
+        let t = t.to_ascii_lowercase();
+        if t.starts_with('.') {
+            t
+        } else {
+            format!(".{t}")
+        }
+    });
+
+    for rec in records {
+        stats.docs_seen += 1;
+        let raw_len = rec.html_or_text.len() as u64;
+        stats.raw_bytes_processed += raw_len;
+
+        // Canonicalise URL
+        let Some((canonical_url, canonical_host)) = canonicalize_url(&rec.url) else {
+            continue;
+        };
+
+        // TLD filter check
+        if let Some(ref tld) = tld_filter {
+            if !canonical_host.ends_with(tld) && !canonical_host.eq(&tld[1..]) {
+                stats.docs_tld_filtered += 1;
+                continue;
+            }
+        }
+
+        // Host allowlist check
+        if let Some(ref allowlist) = config.host_allowlist {
+            if !allowlist.contains(&canonical_host) {
+                stats.docs_host_filtered += 1;
+                continue;
+            }
+        }
+
+        // Extract clean text (immediately dropping raw HTML)
+        let extracted = if rec.is_html {
+            stats.raw_html_bytes_dropped += raw_len;
+            let mut doc = extract_html(
+                &rec.html_or_text,
+                &canonical_url,
+                &canonical_host,
+                &rec.warc_record_id,
+                &rec.warc_date,
+            );
+            if let Some(t) = rec.title {
+                doc.title = t;
+            }
+            doc
+        } else {
+            let mut hasher = Sha256::new();
+            hasher.update(rec.html_or_text.as_bytes());
+            let content_sha256 = format!("{:x}", hasher.finalize());
+            let excerpt = if rec.html_or_text.len() <= 500 {
+                rec.html_or_text.clone()
+            } else {
+                format!("{}...", &rec.html_or_text[..500])
+            };
+            let simhash = compute_simhash(&rec.html_or_text);
+            ExtractedDoc {
+                canonical_url,
+                canonical_host: canonical_host.clone(),
+                title: rec.title.unwrap_or_else(|| "Plain Text".to_string()),
+                clean_text: rec.html_or_text,
+                excerpt,
+                content_sha256,
+                warc_record_id: rec.warc_record_id,
+                warc_date: rec.warc_date,
+                simhash,
+            }
+        };
+
+        // 64-bit SimHash near-duplicate suppression (Hamming distance <= 3)
+        if simhash_filter.check_or_insert(extracted.simhash, &extracted.canonical_url).is_some() {
+            stats.docs_simhash_deduped += 1;
+            continue;
+        }
+
+        // Deterministic shard selection: FNV-1a hash of canonical_host
+        let shard_idx = (crate::guard::fnv1a32(canonical_host.as_bytes()) as usize) % n_shards;
+        let local_doc_idx = shard_buckets[shard_idx].len() as u64;
+
+        // Global deterministic doc_id encoding: (shard_idx << 32) | local_doc_idx
+        let global_doc_id = ((shard_idx as u64) << 32) | local_doc_idx;
+
+        let indexed_text = format!("{} {}", extracted.title, extracted.clean_text);
+
+        let meta = DocMetadataRecord {
+            doc_id: global_doc_id,
+            canonical_url: extracted.canonical_url,
+            content_sha256: extracted.content_sha256,
+            warc_record_id: extracted.warc_record_id,
+            warc_date: extracted.warc_date,
+            title: extracted.title,
+            excerpt: extracted.excerpt,
+        };
+
+        shard_buckets[shard_idx].push((meta, indexed_text));
+        stats.docs_indexed += 1;
+    }
+
+    // Build Lorelake with standard chunk sizes (64, 256, 1024)
+    let mut lake = Lorelake::new(64, 256, 1024);
+    let mut shard_refs = Vec::with_capacity(n_shards);
+
+    for (shard_idx, bucket) in shard_buckets.into_iter().enumerate() {
+        let ref_name = format!("{}_{shard_idx}", config.shard_prefix);
+        shard_refs.push(ref_name.clone());
+
+        if bucket.is_empty() {
+            // Commit empty marker
+            lake.commit_indexed(&ref_name, b"", &[]);
+            continue;
+        }
+
+        // Build deterministic LXS3 segment
+        let docs_for_index = bucket.iter().map(|(m, text)| (m.doc_id, text.as_str()));
+        let bindex = Bm25Index::build(docs_for_index);
+        let lxs3_bytes = bindex.segment_bytes();
+        stats.lxs3_bytes += lxs3_bytes.len() as u64;
+
+        let zone = LexBm25Segment::open(&lxs3_bytes)
+            .map(|s| s.zone())
+            .unwrap_or(PartitionStats {
+                min: 0,
+                max: 0,
+                rows: bindex.n_docs(),
+            });
+
+        // Format compact metadata/excerpt chunk (TSV, zero serde_json)
+        let records: Vec<DocMetadataRecord> = bucket.into_iter().map(|(m, _)| m).collect();
+        let metadata_tsv = encode_metadata_tsv(&records);
+        stats.metadata_bytes += metadata_tsv.len() as u64;
+
+        let indexes = [IndexInput {
+            kind: IndexKind::Lex,
+            bytes: &lxs3_bytes,
+            zone,
+        }];
+
+        lake.commit_indexed(&ref_name, &metadata_tsv, &indexes);
+    }
+
+    stats.elapsed_ms = t0.elapsed().as_millis() as u64;
+
+    ShardedCorpus {
+        lake,
+        stats,
+        shard_refs,
+    }
+}
+
+// ─── Multi-Segment Sharded LXS3 Search Serving ────────────────────────────────────
+
+/// A ranked search hit returned from sharded `LXS3` search.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ShardedSearchResult {
+    pub doc_id: u64,
+    pub score: f32,
+    pub canonical_url: String,
+    pub title: String,
+    pub excerpt: String,
+    pub content_sha256: String,
+    pub warc_record_id: String,
+    pub warc_date: String,
+    pub shard: String,
+}
+
+/// Execute a multi-segment `LXS3` BM25 search across sharded segments in Lorelake.
+///
+/// Can query local resident/backed chunks or lazy cold-started S3 chunks via `s3_client`.
+pub fn search_sharded_lake(
+    lake: &Lorelake,
+    collection_or_prefix: &str,
+    query: &str,
+    limit: usize,
+    s3_client: Option<&crate::s3_loop::Client>,
+) -> io::Result<Vec<ShardedSearchResult>> {
+    let query_terms = lex_bm25_tokenize(query);
+    if query_terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let term_refs: Vec<&str> = query_terms.iter().map(|s| s.as_str()).collect();
+
+    // Locate matching shard refs
+    let all_refs = lake.list_refs();
+    let prefix = if collection_or_prefix.is_empty() {
+        "crawl_shard"
+    } else {
+        collection_or_prefix
+    };
+
+    let matching_refs: Vec<String> = all_refs
+        .into_iter()
+        .filter(|r| r.starts_with(prefix) || r == collection_or_prefix)
+        .collect();
+
+    if matching_refs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Collect all Lex segments across shards
+    // Keep buffers alive for the duration of the search
+    let mut segment_buffers: Vec<Vec<u8>> = Vec::new();
+    let mut shard_origins: Vec<String> = Vec::new();
+    let mut shard_versions: Vec<(String, String)> = Vec::new(); // (ref_name, version_hash)
+
+    for ref_name in &matching_refs {
+        let Some(head) = lake.resolve_ref(ref_name) else {
+            continue;
+        };
+        let Some(version) = lake.get_version(&head) else {
+            continue;
+        };
+        shard_versions.push((ref_name.clone(), head.clone()));
+
+        // Find IndexKind::Lex in TOC
+        for (toc_idx, seg) in version.toc.iter().enumerate() {
+            if seg.kind == IndexKind::Lex {
+                let mut buf = Vec::new();
+                let loaded = if lake.read_chunk_into(&seg.hash, &mut buf) {
+                    true
+                } else if let Some(client) = s3_client {
+                    // Lazy pull from S3
+                    let mut mut_lake = lake.clone();
+                    let mut stats = crate::s3_loop::Stats::default();
+                    if crate::s3_loop::query_serve(
+                        client,
+                        &mut mut_lake,
+                        &head,
+                        &[(toc_idx, seg.clone())],
+                        &mut stats,
+                    ).is_ok() {
+                        mut_lake.read_chunk_into(&seg.hash, &mut buf)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+
+                if loaded && !buf.is_empty() {
+                    segment_buffers.push(buf);
+                    shard_origins.push(ref_name.clone());
+                }
+            }
+        }
+    }
+
+    if segment_buffers.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Open LexBm25Segments borrowing from segment_buffers
+    let mut segments = Vec::new();
+    for buf in &segment_buffers {
+        if let Some(seg) = LexBm25Segment::open(buf) {
+            segments.push(seg);
+        }
+    }
+
+    if segments.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Build multi-segment searcher
+    let searcher = Bm25Searcher::with_parity(segments, ScoringParity::RawDl);
+    let output = match searcher.search(&term_refs, SearchMode::Union, TopK::Hits(limit)) {
+        Ok(out) => out,
+        Err(e) => return Err(io::Error::other(format!("BM25 search error: {e}"))),
+    };
+
+    let hits = match output {
+        crate::lex_bm25::SearchOutput::Hits(h) => h,
+        crate::lex_bm25::SearchOutput::Count(_) => return Ok(Vec::new()),
+    };
+
+    if hits.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Reconstruct metadata for hits
+    let mut results = Vec::with_capacity(hits.len());
+
+    // Cache metadata chunks per shard
+    let mut shard_metadata: std::collections::HashMap<String, Vec<DocMetadataRecord>> =
+        std::collections::HashMap::new();
+
+    for (ref_name, version_hash) in &shard_versions {
+        let mut data_bytes = lake.checkout(version_hash);
+        if data_bytes.is_none() && s3_client.is_some() {
+            let mut mut_lake = lake.clone();
+            let mut stats = crate::s3_loop::Stats::default();
+            if crate::s3_loop::query_serve_data(
+                s3_client.unwrap(),
+                &mut mut_lake,
+                version_hash,
+                &mut stats,
+            ).is_ok() {
+                data_bytes = mut_lake.checkout(version_hash);
+            }
+        }
+        if let Some(bytes) = data_bytes {
+            let records = decode_metadata_tsv(&bytes);
+            shard_metadata.insert(ref_name.clone(), records);
+        }
+    }
+
+    for (doc_id, score) in hits {
+        let shard_idx = (doc_id >> 32) as usize;
+        let expected_ref = format!("{prefix}_{shard_idx}");
+
+        // Look up record in cached metadata
+        let mut found_record = None;
+        if let Some(records) = shard_metadata.get(&expected_ref) {
+            for r in records {
+                if r.doc_id == doc_id {
+                    found_record = Some((r.clone(), expected_ref.clone()));
+                    break;
+                }
+            }
+        }
+
+        // If not found in primary shard bucket, scan all
+        if found_record.is_none() {
+            for (s_ref, records) in &shard_metadata {
+                for r in records {
+                    if r.doc_id == doc_id {
+                        found_record = Some((r.clone(), s_ref.clone()));
+                        break;
+                    }
+                }
+                if found_record.is_some() {
+                    break;
+                }
+            }
+        }
+
+        if let Some((rec, shard)) = found_record {
+            results.push(ShardedSearchResult {
+                doc_id,
+                score,
+                canonical_url: rec.canonical_url,
+                title: rec.title,
+                excerpt: rec.excerpt,
+                content_sha256: rec.content_sha256,
+                warc_record_id: rec.warc_record_id,
+                warc_date: rec.warc_date,
+                shard,
+            });
+        }
+    }
+
+    Ok(results)
+}
+
+// ─── Tests ────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_url_canonicalisation() {
+        let (u1, h1) = canonicalize_url("HTTP://EXAMPLE.COM.AU:80/path//to/page.html?utm_source=twitter&b=2&ref=share&a=1#section").unwrap();
+        assert_eq!(h1, "example.com.au");
+        assert_eq!(u1, "http://example.com.au/path/to/page.html?a=1&b=2");
+
+        let (u2, h2) = canonicalize_url("https://sydney.edu.au:443/research/?fbclid=1234&gclid=5678").unwrap();
+        assert_eq!(h2, "sydney.edu.au");
+        assert_eq!(u2, "https://sydney.edu.au/research/");
+    }
+
+    #[test]
+    fn test_simhash_near_duplicates() {
+        let text1 = "Australia climate research initiative announces sovereign high performance computing cloud storage system for meteorological and oceanographic observations across the Southern Ocean and Antarctica to monitor carbon cycles and global warming patterns in marine ecosystems with high precision satellite telemetry and autonomous underwater gliders deployed by national research vessels across the southern continent and territorial waters.";
+        let text2 = "Australia climate research initiative announces sovereign high performance computing cloud storage system for meteorological and oceanographic observations across the Southern Ocean and Antarctica to monitor carbon cycles and global warming patterns in marine ecosystems with high precision satellite telemetry and autonomous underwater gliders deployed by national research vessels across the southern continent and territorial waters updated.";
+        let text3 = "Quantum computing algorithms for portfolio optimization in financial markets using superconducting transmon qubits and quantum approximate optimization algorithms to minimize risk and maximize returns across diverse asset classes in global equity trading.";
+
+        let h1 = compute_simhash(text1);
+        let h2 = compute_simhash(text2);
+        let h3 = compute_simhash(text3);
+
+        let d12 = simhash_hamming(h1, h2);
+        let d13 = simhash_hamming(h1, h3);
+
+        assert!(d12 <= 3, "Near duplicates must have Hamming distance <= 3, got {d12}");
+        assert!(d13 > 10, "Completely different text must have large Hamming distance, got {d13}");
+
+        let mut filter = SimHashFilter::new();
+        assert!(filter.check_or_insert(h1, "https://example.com.au/doc1").is_none());
+        assert_eq!(filter.check_or_insert(h2, "https://example.com.au/doc2"), Some("https://example.com.au/doc1".to_string()));
+        assert!(filter.check_or_insert(h3, "https://example.com.au/doc3").is_none());
+    }
+
+    #[test]
+    fn test_zero_raw_html_persistence() {
+        let raw_html = r#"
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <title>CSIRO Climate Science &amp; Oceans</title>
+                <script>alert("tracker"); console.log("eval");</script>
+                <style>body { background: #000; }</style>
+            </head>
+            <body>
+                <!-- navigation comment -->
+                <nav><a href="/home">Home</a></nav>
+                <h1>Australian Oceanic Observations</h1>
+                <p>The Southern Ocean plays a vital role in global heat distribution &amp; carbon cycles.</p>
+                <div class="footer"><p>Copyright 2026 CSIRO Australia.</p></div>
+            </body>
+            </html>
+        "#;
+
+        let doc = extract_html(
+            raw_html,
+            "https://csiro.au/climate",
+            "csiro.au",
+            "urn:uuid:1111-2222-3333",
+            "2026-11-28T01:00:00Z",
+        );
+
+        assert_eq!(doc.title, "CSIRO Climate Science & Oceans");
+        assert!(!doc.clean_text.contains("<script"));
+        assert!(!doc.clean_text.contains("alert"));
+        assert!(!doc.clean_text.contains("<style"));
+        assert!(!doc.clean_text.contains("<!--"));
+        assert!(!doc.clean_text.contains("<p>"));
+        assert!(!doc.clean_text.contains("<div>"));
+        assert!(doc.clean_text.contains("# Australian Oceanic Observations"));
+        assert!(doc.clean_text.contains("The Southern Ocean plays a vital role in global heat distribution & carbon cycles."));
+        assert_eq!(doc.content_sha256.len(), 64);
+    }
+
+    #[test]
+    fn test_tsv_metadata_serialization_round_trip() {
+        let records = vec![
+            DocMetadataRecord {
+                doc_id: 1,
+                canonical_url: "https://anu.edu.au/research".to_string(),
+                content_sha256: "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890".to_string(),
+                warc_record_id: "urn:uuid:abc-123".to_string(),
+                warc_date: "2026-11-28T02:00:00Z".to_string(),
+                title: "Research\tANU\nAustralian National University".to_string(),
+                excerpt: "ANU leads world-class research in astronomical and space sciences.".to_string(),
+            },
+            DocMetadataRecord {
+                doc_id: 2,
+                canonical_url: "https://unimelb.edu.au/science".to_string(),
+                content_sha256: "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef".to_string(),
+                warc_record_id: "urn:uuid:def-456".to_string(),
+                warc_date: "2026-11-28T02:30:00Z".to_string(),
+                title: "Melbourne Science".to_string(),
+                excerpt: "Faculty of Science at Melbourne.".to_string(),
+            },
+        ];
+
+        let bytes = encode_metadata_tsv(&records);
+        let decoded = decode_metadata_tsv(&bytes);
+        assert_eq!(decoded, records);
+
+        let r1 = find_metadata_record_in_tsv(&bytes, 1).unwrap();
+        assert_eq!(r1, records[0]);
+
+        let r2 = find_metadata_record_in_tsv(&bytes, 2).unwrap();
+        assert_eq!(r2, records[1]);
+
+        assert!(find_metadata_record_in_tsv(&bytes, 999).is_none());
+    }
+
+    #[test]
+    fn test_sharded_ingest_and_bm25_search() {
+        let docs = vec![
+            RawRecord {
+                url: "https://bom.gov.au/climate/warning".to_string(),
+                warc_record_id: "urn:uuid:warc-bom-1".to_string(),
+                warc_date: "2026-11-28T03:00:00Z".to_string(),
+                html_or_text: "<html><head><title>BOM Weather Warning</title></head><body><h1>Severe Tropical Cyclone Warning</h1><p>Category 4 tropical cyclone approaching the Queensland coast.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+            RawRecord {
+                url: "https://csiro.au/oceans/research".to_string(),
+                warc_record_id: "urn:uuid:warc-csiro-2".to_string(),
+                warc_date: "2026-11-28T03:05:00Z".to_string(),
+                html_or_text: "<html><head><title>CSIRO Marine Observations</title></head><body><h1>Ocean Temperature Sensors</h1><p>Coral reef biodiversity monitoring in tropical Queensland waters.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+            RawRecord {
+                url: "https://unsw.edu.au/quantum/computing".to_string(),
+                warc_record_id: "urn:uuid:warc-unsw-3".to_string(),
+                warc_date: "2026-11-28T03:10:00Z".to_string(),
+                html_or_text: "<html><head><title>UNSW Quantum Lab</title></head><body><h1>Silicon Spin Qubits</h1><p>Scalable error correction architectures for silicon quantum processors.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+        ];
+
+        let config = IngestConfig {
+            tld: Some(".au".to_string()),
+            host_allowlist: None,
+            n_shards: 2,
+            shard_prefix: "crawl_shard".to_string(),
+        };
+
+        let corpus = ingest_records(docs, &config);
+        assert_eq!(corpus.stats.docs_indexed, 3);
+        assert!(corpus.stats.raw_html_bytes_dropped > 0);
+
+        // Search for "cyclone"
+        let hits = search_sharded_lake(&corpus.lake, "crawl_shard", "cyclone", 10, None).unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].canonical_url, "https://bom.gov.au/climate/warning");
+        assert!(hits[0].title.contains("BOM Weather Warning"));
+        assert!(hits[0].score > 0.0);
+
+        // Search for "quantum"
+        let q_hits = search_sharded_lake(&corpus.lake, "crawl_shard", "quantum", 10, None).unwrap();
+        assert!(!q_hits.is_empty());
+        assert_eq!(q_hits[0].canonical_url, "https://unsw.edu.au/quantum/computing");
+    }
+
+    fn make_warc_response_record(uri: &str, record_id: &str, date: &str, html: &str) -> Vec<u8> {
+        let http_payload = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+            html.len(),
+            html
+        );
+        format!(
+            "WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: {}\r\nWARC-Date: {}\r\nWARC-Record-ID: <{}>\r\nContent-Length: {}\r\n\r\n{}",
+            uri,
+            date,
+            record_id,
+            http_payload.len(),
+            http_payload
+        ).into_bytes()
+    }
+
+    fn gzip_compress(data: &[u8]) -> Vec<u8> {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_end_to_end_warc_ingest_zero_html_s3_publish_cold_start_search_and_bench() {
+        // 1. Build a multi-member gzip compressed WARC stream
+        let mut warc_stream_bytes = Vec::new();
+
+        // Record 1: AU Geoscience
+        let html1 = r#"
+            <!DOCTYPE html><html><head><title>Geoscience Australia Seismic Hazard</title>
+            <script>window.tracker = function(){};</script>
+            <style>body { color: #333; }</style>
+            </head><body>
+            <!-- Header navigation -->
+            <nav><a href="/">Home</a></nav>
+            <h1>National Seismic Hazard Assessment</h1>
+            <p>Geoscience Australia delivers sovereign seismic hazard models and earthquake monitoring networks across the Australian continent to inform the building code and protect sovereign critical infrastructure.</p>
+            <p>Our observatories record ground motion data to mitigate risks for public safety and disaster response teams in regional and urban Australian communities.</p>
+            <footer><p>&copy; Commonwealth of Australia 2026</p></footer>
+            </body></html>
+        "#;
+        let rec1 = make_warc_response_record(
+            "https://geoscience.gov.au/seismic/hazard?utm_source=twitter&ref=feed",
+            "urn:uuid:geoscience-rec-001",
+            "2026-11-28T04:00:00Z",
+            html1,
+        );
+        warc_stream_bytes.extend_from_slice(&gzip_compress(&rec1));
+
+        // Record 2: Duplicate of Record 1 crawled via tracking link (SimHash Hamming distance 0 <= 3)
+        let html2 = html1;
+        let rec2 = make_warc_response_record(
+            "https://geoscience.gov.au/seismic/hazard?fbclid=xyz987&mc_eid=123",
+            "urn:uuid:geoscience-rec-002",
+            "2026-11-28T04:05:00Z",
+            html2,
+        );
+        warc_stream_bytes.extend_from_slice(&gzip_compress(&rec2));
+
+        // Record 3: Non-AU site (USGS) -> must be rejected by .au TLD filter!
+        let html3 = r#"
+            <!DOCTYPE html><html><head><title>USGS Earthquake Hazards</title></head><body>
+            <h1>United States Geological Survey</h1>
+            <p>Global earthquake monitoring and hazard response.</p>
+            </body></html>
+        "#;
+        let rec3 = make_warc_response_record(
+            "https://usgs.gov/earthquakes",
+            "urn:uuid:usgs-rec-003",
+            "2026-11-28T04:10:00Z",
+            html3,
+        );
+        warc_stream_bytes.extend_from_slice(&gzip_compress(&rec3));
+
+        // Record 4: AU CSIRO Solar Research
+        let html4 = r#"
+            <!DOCTYPE html><html><head><title>CSIRO Solar Photovoltaics</title>
+            <script>console.log("analytics");</script>
+            <style>.solar { color: yellow; }</style>
+            </head><body>
+            <!-- banner -->
+            <div class="banner">Australian Solar Technologies</div>
+            <h1>Next Generation Perovskite Solar Cells</h1>
+            <p>CSIRO researchers in Newcastle achieve record solar photovoltaic cell efficiency and scalable commercial battery storage.</p>
+            <p>Published in Australian Energy Review.</p>
+            </body></html>
+        "#;
+        let rec4 = make_warc_response_record(
+            "https://csiro.au:443/energy/solar//pv/?gclid=9999",
+            "urn:uuid:csiro-rec-004",
+            "2026-11-28T04:15:00Z",
+            html4,
+        );
+        warc_stream_bytes.extend_from_slice(&gzip_compress(&rec4));
+
+        // 2. Ingest through streaming WARC reader
+        let cursor = io::Cursor::new(warc_stream_bytes);
+        let mut warc_reader = WarcStreamReader::new(cursor).unwrap();
+        let mut raw_records = Vec::new();
+        while let Some(r) = warc_reader.next_record().unwrap() {
+            raw_records.push(r);
+        }
+        assert_eq!(raw_records.len(), 4, "Must parse all 4 response records from gzip stream");
+
+        let config = IngestConfig {
+            tld: Some(".au".to_string()),
+            host_allowlist: None,
+            n_shards: 2,
+            shard_prefix: "crawl_shard".to_string(),
+        };
+
+        let t_ingest_start = Instant::now();
+        let corpus = ingest_records(raw_records, &config);
+        let ingest_elapsed = t_ingest_start.elapsed();
+
+        assert_eq!(corpus.stats.docs_seen, 4);
+        assert_eq!(corpus.stats.docs_tld_filtered, 1, "USGS must be filtered by .au TLD");
+        assert_eq!(corpus.stats.docs_simhash_deduped, 1, "Near-duplicate must be suppressed by SimHash <= 3");
+        assert_eq!(corpus.stats.docs_indexed, 2, "Exactly 2 sovereign AU docs must be indexed");
+        assert!(corpus.stats.raw_html_bytes_dropped > 0);
+
+        // 3. Seal Lorelake to disk and ASSERT 0 BYTES OF RAW HTML PERSISTED
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let seal_report = corpus.seal_to(tmp_dir.path()).unwrap();
+        assert!(seal_report.chunks_written > 0);
+
+        let forbidden_html_patterns = [
+            "<html", "</html>", "<body", "</body>", "<script", "</script>",
+            "<style", "</style>", "<!--", "<p>", "</p>", "<div>", "</div>",
+            "<nav>", "</nav>", "<footer>", "window.tracker", "console.log"
+        ];
+
+        // Recursively inspect every file in sealed Lorelake directory
+        fn check_dir_for_html(dir: &Path, forbidden: &[&str]) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if path.is_dir() {
+                    check_dir_for_html(&path, forbidden);
+                } else if path.is_file() {
+                    let content = std::fs::read(&path).unwrap();
+                    let content_str = String::from_utf8_lossy(&content);
+                    for &pat in forbidden {
+                        assert!(
+                            !content_str.contains(pat),
+                            "Persisted file {} MUST NOT contain raw HTML pattern '{}'",
+                            path.display(),
+                            pat
+                        );
+                    }
+                }
+            }
+        }
+        check_dir_for_html(tmp_dir.path(), &forbidden_html_patterns);
+
+        // 4. Stand up an in-process S3 gateway
+        let s3_backend = crate::s3::SharedLake::new(Lorelake::new(64, 256, 1024));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s3_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let s3_addr = format!("127.0.0.1:{s3_port}");
+        let s3_backend_clone = s3_backend.clone();
+        tokio::spawn(async move {
+            let r = crate::s3::router(s3_backend_clone);
+            crate::http_stack::serve(s3_addr.as_str(), r).await.unwrap();
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+        let s3_client = crate::s3_loop::Client::from_endpoint(
+            &format!("http://127.0.0.1:{s3_port}"),
+            "corpus-bucket",
+            "ingest-key",
+            "ingest-secret",
+            "us-east-1",
+            2,
+        ).unwrap();
+
+        // 5. Publish chunks/manifest/ref via iotadb::s3_loop::publish
+        let mut publish_stats = crate::s3_loop::Stats::default();
+        let pub_reports = corpus.publish_to_s3(&s3_client, &mut publish_stats).unwrap();
+        assert_eq!(pub_reports.len(), 2, "Must publish both shards");
+        assert!(publish_stats.bytes_uploaded > 0);
+
+        // 6. Cold-start a fresh reader against that S3 endpoint
+        let mut cold_stats = crate::s3_loop::Stats::default();
+        let cold_report_0 = crate::s3_loop::cold_start(&s3_client, "crawl_shard_0", &mut cold_stats).unwrap();
+        let cold_report_1 = crate::s3_loop::cold_start(&s3_client, "crawl_shard_1", &mut cold_stats).unwrap();
+        assert_eq!(cold_report_0.chunks_pulled_at_start, 0);
+        assert_eq!(cold_report_1.chunks_pulled_at_start, 0);
+
+        // Combine manifests and refs into one cold lake for query
+        let mut cold_lake = cold_report_0.lake;
+        cold_lake.absorb(&cold_report_1.lake);
+
+        // 7. Execute BM25 search queries across cold-started shards via query_serve
+        let t_query_start = Instant::now();
+        let hits_seismic = search_sharded_lake(&cold_lake, "crawl_shard", "seismic hazard", 10, Some(&s3_client)).unwrap();
+        assert!(!hits_seismic.is_empty(), "Must find seismic hits on cold reader");
+        let first_seismic = &hits_seismic[0];
+        assert_eq!(first_seismic.canonical_url, "https://geoscience.gov.au/seismic/hazard");
+        assert!(first_seismic.title.contains("Geoscience Australia"));
+        assert!(first_seismic.excerpt.contains("seismic hazard models"));
+        assert_eq!(first_seismic.warc_record_id, "urn:uuid:geoscience-rec-001");
+        assert_eq!(first_seismic.warc_date, "2026-11-28T04:00:00Z");
+        assert_eq!(first_seismic.content_sha256.len(), 64);
+        assert!(first_seismic.score > 0.0);
+
+        let hits_solar = search_sharded_lake(&cold_lake, "crawl_shard", "perovskite solar photovoltaic", 10, Some(&s3_client)).unwrap();
+        assert!(!hits_solar.is_empty(), "Must find solar hits on cold reader");
+        let first_solar = &hits_solar[0];
+        assert_eq!(first_solar.canonical_url, "https://csiro.au/energy/solar/pv/");
+        assert!(first_solar.title.contains("CSIRO Solar Photovoltaics"));
+        assert_eq!(first_solar.warc_record_id, "urn:uuid:csiro-rec-004");
+        assert_eq!(first_solar.warc_date, "2026-11-28T04:15:00Z");
+
+        // 8. Benchmark warm query latency over 100 queries
+        let warm_iters = 100;
+        let t_warm_start = Instant::now();
+        for _ in 0..warm_iters {
+            let _ = search_sharded_lake(&cold_lake, "crawl_shard", "seismic solar", 10, Some(&s3_client)).unwrap();
+        }
+        let warm_duration = t_warm_start.elapsed();
+        let avg_warm_latency_us = warm_duration.as_micros() as f64 / warm_iters as f64;
+
+        // Metrics breakdown
+        let lxs3_bytes_per_doc = corpus.stats.lxs3_bytes as f64 / corpus.stats.docs_indexed as f64;
+        let metadata_bytes_per_doc = corpus.stats.metadata_bytes as f64 / corpus.stats.docs_indexed as f64;
+        let dropped_html_bytes_per_doc = corpus.stats.raw_html_bytes_dropped as f64 / corpus.stats.docs_indexed as f64;
+        let ingest_docs_per_sec = corpus.stats.docs_indexed as f64 / ingest_elapsed.as_secs_f64().max(0.0001);
+
+        println!("\n=== Measured Benchmark Proof ===");
+        println!("  Ingested docs:           {}", corpus.stats.docs_indexed);
+        println!("  Raw HTML dropped:        {} bytes ({:.1} bytes/doc)", corpus.stats.raw_html_bytes_dropped, dropped_html_bytes_per_doc);
+        println!("  LXS3 segment storage:    {} bytes ({:.1} bytes/doc)", corpus.stats.lxs3_bytes, lxs3_bytes_per_doc);
+        println!("  Metadata chunk storage:  {} bytes ({:.1} bytes/doc)", corpus.stats.metadata_bytes, metadata_bytes_per_doc);
+        println!("  Raw HTML persisted:      0 bytes (ZERO raw HTML stored)");
+        println!("  Ingest throughput:       {:.1} docs/s", ingest_docs_per_sec);
+        println!("  Cold query latency:      {:.2} ms", t_query_start.elapsed().as_secs_f64() * 1000.0);
+        println!("  Warm query latency:      {:.2} µs (over {} iters)", avg_warm_latency_us, warm_iters);
+    }
+}
