@@ -14,9 +14,7 @@ use std::sync::Arc;
 use crate::memory::auto::rrsi::domain::Domain;
 use crate::memory::auto::rrsi::evaluate::TaskResult;
 use crate::memory::context_pack::{pack_from_records, ContextPackConfig};
-use crate::memory::json_compat::{
-    jbool, jnum, jobj, jstr, parse_json, to_json, TermExt, Value,
-};
+use crate::memory::json_compat::{jbool, jnum, jobj, jstr, parse_json, to_json, TermExt, Value};
 use crate::memory::qa::Verdict;
 use crate::memory::{BenchmarkCase, FusionModel, MemoryStore};
 
@@ -97,7 +95,8 @@ impl MemoryHarnessDomain {
 
     /// Set or clear the blind truncation violation flag.
     pub fn set_blind_truncation(&self, violated: bool) {
-        self.blind_truncation_violation.store(violated, Ordering::SeqCst);
+        self.blind_truncation_violation
+            .store(violated, Ordering::SeqCst);
     }
 
     /// Resolve the active context pack config and fusion model for a job.
@@ -159,7 +158,11 @@ impl Domain for MemoryHarnessDomain {
                 continue;
             }
 
-            let Some(case) = self.evolve_cases.get(id).or_else(|| self.heldout_cases.get(id)) else {
+            let Some(case) = self
+                .evolve_cases
+                .get(id)
+                .or_else(|| self.heldout_cases.get(id))
+            else {
                 continue;
             };
 
@@ -193,11 +196,7 @@ impl Domain for MemoryHarnessDomain {
                 }
             };
 
-            let qa_score = if verdict.supported {
-                1.0
-            } else {
-                verdict.f1
-            };
+            let qa_score = if verdict.supported { 1.0 } else { verdict.f1 };
 
             // Combined reward: balanced average of evidence recall and QA accuracy
             let reward = 0.5 * evidence_recall + 0.5 * qa_score;
@@ -232,14 +231,8 @@ impl Domain for MemoryHarnessDomain {
             let trial_file = job_dir.join(format!("{id}.json"));
             if let Ok(content) = std::fs::read_to_string(&trial_file) {
                 if let Ok(val) = parse_json::<Value>(&content) {
-                    let reward = val
-                        .get("reward")
-                        .and_then(|t| t.as_f64())
-                        .unwrap_or(0.0);
-                    let tokens = val
-                        .get("tokens")
-                        .and_then(|t| t.as_f64())
-                        .unwrap_or(0.0);
+                    let reward = val.get("reward").and_then(|t| t.as_f64()).unwrap_or(0.0);
+                    let tokens = val.get("tokens").and_then(|t| t.as_f64()).unwrap_or(0.0);
                     let rec = val
                         .get("evidence_recall")
                         .and_then(|t| t.as_f64())
@@ -325,7 +318,11 @@ impl Domain for MemoryHarnessDomain {
             ),
         ];
 
-        for case in self.evolve_cases.values().chain(self.heldout_cases.values()) {
+        for case in self
+            .evolve_cases
+            .values()
+            .chain(self.heldout_cases.values())
+        {
             if case.answer.len() >= 4 {
                 patterns.push((
                     regex::escape(&case.answer),
@@ -464,31 +461,33 @@ mod tests {
         let eval_base = domain.evaluate_candidate(&temp_dir, &runs_dir, "job-base", 1);
         let base_S = eval_base.S;
         let base_C = eval_base.C;
-        assert!(base_S < 1.0, "baseline without neighbor expansion should miss full recall");
+        assert!(
+            base_S < 1.0,
+            "baseline without neighbor expansion should miss full recall"
+        );
 
         // Candidate 1 (pm2_multires): radius = 2 with multi-resolution budget
         let mut cand_config = ContextPackConfig::default();
         cand_config.neighbor_radius = 2;
         cand_config.budget = WindowBudget::new(8192, 800, 1024, 512);
 
-        let domain = domain.with_candidate_config(
-            "job-cand-pm2",
-            cand_config,
-            FusionModel::default(),
-        );
+        let domain =
+            domain.with_candidate_config("job-cand-pm2", cand_config, FusionModel::default());
 
         let eval_cand = domain.evaluate_candidate(&temp_dir, &runs_dir, "job-cand-pm2", 1);
         let cand_S = eval_cand.S;
         let cand_C = eval_cand.C;
 
         // Candidate has higher score due to capturing evidence turn
-        assert!(cand_S > base_S, "candidate must gain over baseline: cand_S={cand_S}, base_S={base_S}");
+        assert!(
+            cand_S > base_S,
+            "candidate must gain over baseline: cand_S={cand_S}, base_S={base_S}"
+        );
 
         let cfg = SelectionConfig::default();
         let incumbent_counts = HashMap::new();
-        let guard_fn = |inc: f64, cand: Option<f64>| {
-            cand.map(|c| domain.guards(inc, c)).unwrap_or_default()
-        };
+        let guard_fn =
+            |inc: f64, cand: Option<f64>| cand.map(|c| domain.guards(inc, c)).unwrap_or_default();
 
         let candidates = vec![
             (
@@ -499,7 +498,7 @@ mod tests {
             ),
             (
                 "cand-bloated".to_string(),
-                Some(base_S - 0.1), // regressing score
+                Some(base_S - 0.1),                  // regressing score
                 Some(base_C.unwrap_or(50.0) * 10.0), // 10x cost
                 vec![Component::Memory],
             ),
@@ -522,7 +521,10 @@ mod tests {
         assert!(dec_cand.admissible);
 
         // cand-bloated must be rejected
-        let dec_bloated = decisions.iter().find(|d| d.variant == "cand-bloated").unwrap();
+        let dec_bloated = decisions
+            .iter()
+            .find(|d| d.variant == "cand-bloated")
+            .unwrap();
         assert!(!dec_bloated.admissible);
     }
 }

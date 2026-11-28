@@ -73,8 +73,8 @@ impl WindowBudget {
         reserved_output_tokens: u64,
         headroom_tokens: u64,
     ) -> u64 {
-        let ratio_part = (((context_tokens as u128).saturating_mul(ratio_permille as u128))
-            / 1000) as u64;
+        let ratio_part =
+            (((context_tokens as u128).saturating_mul(ratio_permille as u128)) / 1000) as u64;
         let headroom_part = context_tokens
             .saturating_sub(reserved_output_tokens)
             .saturating_sub(headroom_tokens);
@@ -430,14 +430,14 @@ pub fn pack_context(
     // Add ontology extras if not already present.
     for ont_idx in ontology_extra_indices {
         let t = &turns[ont_idx];
-        candidates.entry((t.session_id, t.turn_idx)).or_insert_with(|| {
-            CandidateTurn {
+        candidates
+            .entry((t.session_id, t.turn_idx))
+            .or_insert_with(|| CandidateTurn {
                 turn: t.clone(),
                 is_seed: false,
                 seed_priority: 9999,
                 neighbor_distance: config.neighbor_radius + 1,
-            }
-        });
+            });
     }
 
     // 3. Deduplicate and sort chronologically by (session_id, turn_idx).
@@ -579,9 +579,7 @@ pub fn pack_context(
         let mut seed_turn_order: Vec<usize> = (0..ordered.len())
             .filter(|&i| ordered[i].is_seed && ordered[i].seed_priority > 0)
             .collect();
-        seed_turn_order.sort_by(|&a, &b| {
-            ordered[b].seed_priority.cmp(&ordered[a].seed_priority)
-        });
+        seed_turn_order.sort_by(|&a, &b| ordered[b].seed_priority.cmp(&ordered[a].seed_priority));
 
         for &level in &PYRAMID_STEPS {
             for &idx in &seed_turn_order {
