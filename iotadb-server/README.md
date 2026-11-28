@@ -107,6 +107,13 @@ not visible afterwards. Its write cost grows with the number of sets (measured: 
 the SQL face; they are RAM-only and are lost on restart. Without `IOTADB_DATA_DIR` the server exits;
 `IOTADB_EPHEMERAL=1` opts in to a RAM-only run (and seeds the demo corpus).
 
+## Authentication and binding
+
+Every face needs a kleis API key, and the listeners bind `127.0.0.1`; see `SECURITY.md` for the rules and the two
+explicit opt-ins (`IOTADB_ALLOW_NON_LOOPBACK_BIND`, `IOTADB_ALLOW_UNAUTHENTICATED`). `IOTADB_KLEIS_DIR` and
+`IOTADB_AUTH_TENANT` are required; a key needs the scope `iotadb:access`. HTTP: `Authorization: Bearer <key>`; RESP2:
+`AUTH <key>` first; Postgres wire: the key is the password.
+
 ## Planner API (`/plan/v1/*`)
 
 The ontology planner over HTTP: store action specs and incident goals, plan an incident, have a named human approve the
@@ -115,15 +122,15 @@ an open endpoint.
 
 | variable | meaning |
 |---|---|
-| `IOTADB_KLEIS_DIR` | the kleis credential store that holds the API keys (single writer: one server per directory) |
-| `IOTADB_PLAN_TENANT` | the one kleis tenant this deployment serves; keys from any other tenant get 401 |
+| `IOTADB_KLEIS_DIR` | the kleis credential store that holds the API keys (single writer: one server per directory); required by every face, not only this API |
+| `IOTADB_PLAN_TENANT` | the one kleis tenant this deployment serves; keys from any other tenant get 401. Must equal `IOTADB_AUTH_TENANT` when both are set |
 | `IOTADB_PLAN_EXECUTORS` | path to a JSON table `{"<action_type_id>": {"url": "https://...", "token_env": "VAR"}}` |
 | `IOTADB_PLAN_STEP_TIMEOUT_SECS` | how long a step may take before it is recorded as failed (default 60) |
 | `IOTADB_DATA_DIR` | required; the store is sealed to `$IOTADB_DATA_DIR/ontology` after every change |
 
 Send `Authorization: Bearer <kleis key>`. Scopes: `plan:read` (GETs), `plan:write` (specs, goals, planning),
 `plan:approve` (approvals), `plan:run` (runs and abandoning one). A missing, unknown, revoked, expired or other-tenant
-key is a bare 401; a valid key without the scope is 403. The requester, approver and runner recorded in the store come
+key is a bare 401; a valid key without the scope is 403. Every plan request also needs `iotadb:access` (the faces' guard). The requester, approver and runner recorded in the store come
 from the key (`<tenant>:<owner>`), never from the request body, and **a principal cannot approve a plan it requested**.
 
 ```
