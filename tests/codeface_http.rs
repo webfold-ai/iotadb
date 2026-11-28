@@ -138,8 +138,28 @@ async fn commit_then_read_every_route() {
     let tree = text(&call(&mut router, Method::GET, &format!("/code/acme/trees/{version}"), "").await);
     assert!(tree.contains("\"path\":\"run.sh\""), "{tree}");
     assert!(tree.contains("\"path\":\"src/lib.rs\""), "{tree}");
+    assert!(tree.contains("\"len\":16"), "the flat tree carries the size too: {tree}");
     assert!(tree.contains("\"dirs\":[\"src/\"]"), "{tree}");
     assert!(tree.contains("33261"), "the exec mode must survive the wire: {tree}");
+
+    // 4b. The directory route: one directory's own children, with the size recorded at write time,
+    //     and no path from any other directory in the answer.
+    let root = text(&call(&mut router, Method::GET, "/code/acme/dir?ref=main", "").await);
+    assert!(root.contains("\"dirs\":[\"src\"]"), "root lists its directory names without a slash: {root}");
+    assert!(root.contains("\"path\":\"README.md\",\"blob\":\""), "{root}");
+    assert!(root.contains("\"len\":7"), "README.md is 7 bytes: {root}");
+    assert!(!root.contains("lib.rs"), "the root listing must not reach into src/: {root}");
+    let src = text(&call(&mut router, Method::GET, "/code/acme/dir?ref=main&path=src", "").await);
+    assert!(src.contains("\"path\":\"src/lib.rs\""), "a child path is root-relative: {src}");
+    assert!(src.contains("\"len\":16"), "src/lib.rs is 16 bytes: {src}");
+    assert!(src.contains("\"dirs\":[]"), "src has no subdirectories: {src}");
+    assert!(!src.contains("README.md"), "src must not list the root's files: {src}");
+    let exec = text(&call(&mut router, Method::GET, "/code/acme/dir?ref=main", "").await);
+    assert!(exec.contains("33188"), "a regular file's mode is on the wire: {exec}");
+    let missing = call(&mut router, Method::GET, "/code/acme/dir?ref=main&path=nope", "").await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let no_ref = call(&mut router, Method::GET, "/code/acme/dir", "").await;
+    assert_eq!(no_ref.status(), StatusCode::BAD_REQUEST);
 
     // 5. One file's bytes, by ref + path, and the blob behind it.
     let file = call(&mut router, Method::GET, "/code/acme/file?ref=main&path=run.sh", "").await;

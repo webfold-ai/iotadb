@@ -14,7 +14,8 @@
 //! | GET | `/code/<repo>/refs/<ref>` | `{"ref","version"}` |
 //! | GET | `/code/<repo>/commits?ref=&limit=` | NDJSON `{"version","parent","bytes","author","message","time"}`, newest first |
 //! | GET | `/code/<repo>/commits/<version>` | `{"version","parents":[…],"bytes",note}` |
-//! | GET | `/code/<repo>/trees/<version>` | `{"version","entries":[{"path","blob","mode"}],"dirs":[…]}` |
+//! | GET | `/code/<repo>/trees/<version>` | `{"version","entries":[{"path","blob","mode","len"}],"dirs":[…]}` |
+//! | GET | `/code/<repo>/dir?ref=&path=` | one directory: `{"version","path","files":[{"path","blob","mode","len"}],"dirs":[…]}` |
 //! | GET | `/code/<repo>/blobs/<blob>` | the blob bytes (`application/octet-stream`) |
 //! | GET | `/code/<repo>/file?ref=&path=` | the bytes of one path (`text/plain; charset=utf-8`) |
 //! | GET | `/code/<repo>/blame?ref=&path=` | NDJSON `{"version","blob","author","message","time"}`, newest first |
@@ -222,10 +223,11 @@ async fn read_tree(state: SharedLake, req: Request) -> Response {
         .iter()
         .map(|e| {
             format!(
-                "{{\"path\":{},\"blob\":{},\"mode\":{}}}",
+                "{{\"path\":{},\"blob\":{},\"mode\":{},\"len\":{}}}",
                 json_str(&e.path),
                 json_str(&e.blob),
-                e.mode
+                e.mode,
+                e.len
             )
         })
         .collect();
@@ -237,6 +239,54 @@ async fn read_tree(state: SharedLake, req: Request) -> Response {
             json_str(&repo),
             json_str(&version),
             entries.join(","),
+            dirs.join(",")
+        ),
+    )
+}
+
+/// `GET /code/<repo>/dir?ref=<ref>&path=<dir>` — one directory, its immediate children and their
+/// sizes, from **that directory's** node.
+///
+/// The reason this route exists rather than a query on `/trees/:version`: a listing that reads the
+/// whole tree costs the whole tree. With `codeface/3` a directory is its own chunk, so this reads
+/// the root plus one node per path component — never a file's bytes, and never the siblings of an
+/// ancestor. `len` comes from the node, which recorded it when the file was written.
+async fn read_dir(state: SharedLake, req: Request) -> Response {
+    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(branch) = query_param(&req, "ref") else {
+        return bad_request("missing query parameter \"ref\"");
+    };
+    let dir = query_param(&req, "path").unwrap_or_default();
+    let name = ref_of(&repo, &branch);
+    let lake = state.pin().await;
+    let Some(version) = lake.resolve_ref(&name) else { return fail(CodeError::NoSuchRef(name)) };
+    let listing = match codeface::list_dir(&lake, &version, &dir) {
+        Ok(l) => l,
+        Err(e) => return fail(e),
+    };
+    let files: Vec<String> = listing
+        .files
+        .iter()
+        .map(|e| {
+            format!(
+                "{{\"path\":{},\"blob\":{},\"mode\":{},\"len\":{}}}",
+                json_str(&e.path),
+                json_str(&e.blob),
+                e.mode,
+                e.len
+            )
+        })
+        .collect();
+    let dirs: Vec<String> = listing.dirs.iter().map(|d| json_str(d)).collect();
+    json(
+        StatusCode::OK,
+        format!(
+            "{{\"repo\":{},\"ref\":{},\"version\":{},\"path\":{},\"files\":[{}],\"dirs\":[{}]}}",
+            json_str(&repo),
+            json_str(&branch),
+            json_str(&version),
+            json_str(&dir),
+            files.join(","),
             dirs.join(",")
         ),
     )
@@ -784,6 +834,7 @@ pub fn router_with(state: SharedLake, config: CodeConfig) -> Router {
         .post("/:repo/commits", bind_worktrees!(post_commit))
         .get("/:repo/commits/:version", bind!(read_commit))
         .get("/:repo/trees/:version", bind!(read_tree))
+        .get("/:repo/dir", bind!(read_dir))
         .get("/:repo/blobs/:blob", bind!(read_blob))
         .get("/:repo/file", bind!(read_file))
         .get("/:repo/blame", bind!(read_blame))
