@@ -10565,6 +10565,7 @@ pub mod catalogue {
             insert("infra", crate::ontology::infra_ontology);
             insert("tracker", crate::ontology::tracker_ontology);
             insert("board", crate::ontology::board_ontology);
+            insert("portfolio", crate::ontology::portfolio_ontology);
             insert(
                 "agent_sessions",
                 crate::ontology::agent_sessions::agent_sessions_ontology,
@@ -10662,6 +10663,7 @@ pub mod catalogue {
                 "civic",
                 "tracker",
                 "board",
+                "portfolio",
                 "agent_sessions",
                 "geopolity",
                 "trust_safety",
