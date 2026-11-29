@@ -1097,6 +1097,8 @@ pub fn publish(
     let p = client.cfg.concurrency.max(1);
     let chunks_published = AtomicU64::new(0);
     let chunks_present = AtomicU64::new(0);
+    let chunks_failed = AtomicU64::new(0);
+    let first_failure: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     let mut chunk_stats = Stats::default();
 
     if n > 0 {
@@ -1111,7 +1113,7 @@ pub fn publish(
                 let pool = pool.clone();
                 let slice = &chunk_bytes[lo..hi];
                 let client_caps = client.caps;
-                let (cp, pr) = (&chunks_published, &chunks_present);
+                let (cp, pr, chunks_failed, first_failure) = (&chunks_published, &chunks_present, &chunks_failed, &first_failure);
                 s.spawn(move || {
                     for (hash, body) in slice {
                         match put_chunk_create_if_absent(&pool, hash, body, client_caps) {
@@ -1123,9 +1125,13 @@ pub fn publish(
                             }
                             Ok(PutOutcome::Other(code)) => {
                                 eprintln!("publish: chunk {hash} unexpected PUT status {code}");
+                                first_failure.lock().unwrap().get_or_insert(format!("chunk {hash}: status {code}"));
+                                chunks_failed.fetch_add(1, Ordering::Relaxed);
                             }
                             Err(e) => {
                                 eprintln!("publish: chunk {hash} error: {e}");
+                                first_failure.lock().unwrap().get_or_insert(format!("chunk {hash}: {e}"));
+                                chunks_failed.fetch_add(1, Ordering::Relaxed);
                             }
                         }
                     }
@@ -1135,6 +1141,15 @@ pub fn publish(
     }
     let pool_stats = pool.stats();
     chunk_stats.merge(&pool_stats);
+
+    // A manifest must never be published over chunks that did not land: a failed chunk PUT is a failed publish.
+    let failed = chunks_failed.load(Ordering::Relaxed);
+    if failed > 0 {
+        return Err(io::Error::other(format!(
+            "{failed} of {n} chunk PUTs for ref {ref_name} failed (first: {}); the manifest and ref were NOT published",
+            first_failure.lock().unwrap().clone().unwrap_or_default()
+        )));
+    }
 
     // Manifest PUT (idempotent — same bytes on re-publish; if the store enforces
     // If-None-Match: *, the first publish creates and any re-publish of the SAME

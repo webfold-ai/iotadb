@@ -165,6 +165,38 @@ pub fn bearer(req: &Request) -> Option<&str> {
         .filter(|k| !k.is_empty())
 }
 
+/// The access key id of an AWS SigV4 `Authorization` header
+/// (`AWS4-HMAC-SHA256 Credential=<id>/<date>/<region>/s3/aws4_request, ...`), if that is what the header is.
+fn sigv4_access_key_id(header: &str) -> Option<&str> {
+    let rest = header.strip_prefix("AWS4-HMAC-SHA256 ")?;
+    let cred = rest
+        .split(',')
+        .map(str::trim)
+        .find_map(|p| p.strip_prefix("Credential="))?;
+    let id = cred.split('/').next()?.trim();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The key a request presents. HTTP clients send `Authorization: Bearer <key>`. The `/s3` object-store face is spoken
+/// by S3 clients that can only send AWS SigV4, whose `Authorization` header is not a Bearer: there the **access key id
+/// is the iotaDB key** (the client is configured with the key as both access key id and secret). The access key id is
+/// checked against kleis exactly like a Bearer key; the SigV4 *signature* is NOT verified (the secret is the same
+/// string and the same cleartext hop carries it), so the trust is that of a Bearer key. Only `/s3` paths accept this form.
+pub fn credential(req: &Request) -> Option<&str> {
+    if let Some(k) = bearer(req) {
+        return Some(k);
+    }
+    let path = req.uri().path();
+    if path == "/s3" || path.starts_with("/s3/") {
+        return req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(sigv4_access_key_id);
+    }
+    None
+}
+
 /// Why a presented key was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -250,7 +282,7 @@ pub fn http_gate(auth: Arc<FaceAuth>) -> impl Fn(BoxHandler) -> BoxHandler + Sen
     move |inner: BoxHandler| {
         let auth = auth.clone();
         let gated: BoxHandler = Arc::new(move |req: Request| {
-            let verdict = match bearer(&req) {
+            let verdict = match credential(&req) {
                 Some(key) => auth.check(key),
                 None => Err(Refusal::Unauthorized("MISSING")),
             };
@@ -572,6 +604,60 @@ mod tests {
             404,
             "authenticated callers get the real 404"
         );
+    }
+
+    fn sigv4_of(key: &str) -> Option<String> {
+        Some(format!(
+            "AWS4-HMAC-SHA256 Credential={key}/20261129/auto/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=00"
+        ))
+    }
+
+    #[tokio::test]
+    async fn s3_accepts_a_sigv4_access_key_id_that_is_a_scoped_key_and_nothing_else_does() {
+        let k = rig();
+        let r = router(Some(k.auth.clone()));
+        // The gate passes (the test router has no /s3 route, so an authenticated caller sees the real 404).
+        assert_eq!(
+            call(&r, Method::PUT, "/s3/bucket/obj", sigv4_of(&k.good)).await,
+            404
+        );
+        // The same refusals as for a Bearer key.
+        assert_eq!(
+            call(&r, Method::PUT, "/s3/bucket/obj", sigv4_of("garbage")).await,
+            401
+        );
+        assert_eq!(
+            call(&r, Method::PUT, "/s3/bucket/obj", sigv4_of(&k.revoked)).await,
+            401
+        );
+        assert_eq!(
+            call(&r, Method::PUT, "/s3/bucket/obj", sigv4_of(&k.other_tenant)).await,
+            401
+        );
+        assert_eq!(
+            call(&r, Method::PUT, "/s3/bucket/obj", sigv4_of(&k.no_scope)).await,
+            403
+        );
+        assert_eq!(call(&r, Method::PUT, "/s3/bucket/obj", None).await, 401);
+        // A malformed SigV4 header carries no key.
+        assert_eq!(
+            call(
+                &r,
+                Method::PUT,
+                "/s3/bucket/obj",
+                Some("AWS4-HMAC-SHA256 SignedHeaders=host".into())
+            )
+            .await,
+            401
+        );
+        // Control: SigV4 is accepted ONLY on /s3, never on the other HTTP routes or a look-alike prefix.
+        for path in ["/", "/rel/write", "/s3x/bucket", "/lake/c/search"] {
+            assert_eq!(
+                call(&r, Method::GET, path, sigv4_of(&k.good)).await,
+                401,
+                "SigV4 must not authenticate {path}"
+            );
+        }
     }
 
     /// Negative control: the same router without the gate answers the unauthenticated request.

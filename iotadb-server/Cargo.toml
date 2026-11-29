@@ -16,6 +16,10 @@ path = "src/lib.rs"
 name = "iotadb-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "iotadb-mint-key"
+path = "src/mint_key_main.rs"
+
 [dependencies]
 # The engine and the wire modules are one crate now (this repo's root package), by path.
 iotadb = { path = ".." }

@@ -281,7 +281,13 @@ async fn main() {
         let (shared_lake, durable_dir) = match &lake_dir {
             Some(dir) => {
                 let p = std::path::Path::new(dir);
-                let loaded = iotadb::load_from_dir(64, 256, 1024, p).unwrap_or(None);
+                // A lake that cannot be read must stop the server, not start it EMPTY: an empty lake answers every
+                // search with no hits and looks healthy. `Ok(None)` is the only "no lake here yet".
+                let loaded = iotadb::load_from_dir(64, 256, 1024, p)
+                    .unwrap_or_else(|e| {
+                        eprintln!("iotadb-server: cannot load the lake in IOTADB_LAKE_DIR={dir}: {e}");
+                        std::process::exit(2);
+                    });
                 let lake = loaded.unwrap_or_else(|| iotadb::Lorelake::new(64, 256, 1024));
                 (iotadb::Versioned::new(lake), Some(p.to_path_buf()))
             }
