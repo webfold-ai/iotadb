@@ -1,0 +1,20 @@
+# Pinned proof toolchain for iotaDB. `iotadb-proofs setup` and `check` fail when any of these does
+# not match.
+#
+# The Aeneas release and the Charon commit are the ones wirefold's proofs use (verified there,
+# merge 8fd34be, wirefold main 75d43ff) and the ones apeiron's proof/bootstrap.sh pins. iotaDB
+# uses the PUBLISHED RELEASE ARCHIVE, verified by sha256, and applies no patch: the code iotaDB
+# extracts (the BM25 formula and the journal's framing) does not reach the array-repeat or the
+# `Vec` capacity model gaps those patches close.
+#
+# NOTE for the box operator: item 41's canonical bootstrap is a PATCHED build. The two are not
+# interchangeable: the pins below name the published release, and `setup` verifies the archive's
+# sha256 and the Charon commit before anything runs. A patched build does not satisfy these
+# pins, and the gate refuses it rather than silently accepting a different toolchain.
+AENEAS_ARCHIVE_URL=https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.09.09-505b6ca/aeneas-linux-x86_64.tar.gz
+AENEAS_ARCHIVE_SHA256=d5ba53b1370d30866bcd86de5e34abfbadf09e76b3689a7f70f458cd0c133591
+CHARON_COMMIT=b104e24fea7d721b71e6c39fd70f26ff20bc0980
+CHARON_VERSION=0.1.254
+RUST_TOOLCHAIN=nightly-2026-08-18
+LEAN_TOOLCHAIN=leanprover/lean4:v4.31.0
+MATHLIB_REV=fabf563a7c95a166b8d7b6efca11c8b4dc9d911f

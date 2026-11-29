@@ -1,0 +1,61 @@
+The boundary of iotaDB's BM25 model: the float axioms, and what is NOT proved about them.
+
+THE DECISION (S1, recorded 2026-11-29)
+
+    iotaDB's BM25 formula is generic over f32 and f64, and Aeneas models floats opaquely.
+    The model is therefore stated over an OPAQUE float, with the same operation order as the
+    Rust, and the float axioms are listed here.
+
+The alternative (state the refinement on the f64 instantiation only) was not taken: the f64
+instantiation is exactly where the rounding lives, and a refinement stated only there would
+say nothing about the code that actually runs (which is generic over both).
+
+WHAT THE MODEL ASSUMES
+
+The Lean model of the BM25 formula is stated over a float interface with these properties.
+They are the axioms; the theorems are proved from them.
+
+  F1  (field)      add, sub, mul and div obey the field laws, and div is by a non-zero.
+  F2  (order)      le is a total order, and it is compatible with the operations:
+                   a ≤ b implies a + c ≤ b + c and a * c ≤ b * c for c ≥ 0.
+  F3  (positivity) 0 < 1, and 0 ≤ x implies 0 ≤ x + y.
+  F4  (log)        ln is defined on the positive reals; ln x ≥ 0 for x ≥ 1;
+                   ln is monotone: 1 ≤ x implies x ≤ y implies ln x ≤ ln y;
+                   ln 1 = 0.
+  F5  (parameters) k1 > 0 and 0 ≤ b ≤ 1, so the length normalisation is non-negative.
+
+WHAT IS NOT PROVED, AND CANNOT BE, ABOUT f32 AND f64
+
+  * Rounding. The model computes in exact arithmetic. IEEE-754 rounds every operation, so the
+    Rust's value differs from the model's by an accumulated rounding error. Nothing here bounds
+    that error; the differential tests and the simulation measure it instead.
+  * The logarithm. `f64::ln` is not the real logarithm; it is a correctly-rounded-ish
+    approximation with an implementation-defined error. The model's `ln` is the real one. The
+    monotonicity of the Rust's `ln` (which F4 needs) is not proved here.
+  * Overflow and underflow. `f64` arithmetic can overflow to infinity or underflow to zero; the
+    model's arithmetic cannot. The properties are about the exact computation.
+  * The two widths. `f32` and `f64` are different models with different rounding; the model does
+    not distinguish them, and the operation ORDER (which is fixed and is part of the contract in
+    `bm25/src/lib.rs`) is what carries over.
+
+WHY THIS IS STILL WORTH HAVING
+
+  * The four properties are properties of the ALGEBRA of the formula: the ranking is a monoid
+    fold, the score does not depend on the order of the terms, more occurrences never rank
+    lower, and the inverse document frequency is never negative. Those are the properties the
+    retrieval layer's correctness rests on, and they are proved from F1-F5.
+  * The axioms are SATISFIABLE: a concrete model exists (the rationals with `ln := identity`,
+    which satisfies F1-F5 because `x ≥ 1` implies `ln x = x ≥ 0` and `ln` is monotone). That is
+    the anti-vacuity witness: the theorems are not vacuously true because no algebra satisfies
+    the axioms.
+  * The FIPS boundary is not affected: BM25 is a ranking function, not a security primitive, and
+    it is outside the validated module (see `docs/FIPS.md`).
+
+THE REFINEMENT THAT IS STILL MISSING
+
+The theorems above are about the model. The statement that binds them to the executed Rust is
+the refinement: "the extracted BM25 computes the model's BM25, in the same operation order".
+That statement needs the extraction (Charon) and the translation (Aeneas), and it is written
+against the names the extraction generates — see `proofs/lean/Iotadb/Refinement.lean`, which
+cannot be written until the extraction has been run. Until then the model is a specification,
+and this file says so.
