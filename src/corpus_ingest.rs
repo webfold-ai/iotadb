@@ -28,6 +28,24 @@ use crate::lex_bm25::{lex_bm25_tokenize, Bm25Index, Bm25Searcher, LexBm25Segment
 use crate::partition::PartitionStats;
 use crate::{seal_to_dir, IndexInput, IndexKind, Lorelake, SealReport};
 
+/// Truncate `s` to at most `max_bytes` bytes WITHOUT splitting a UTF-8 character.
+///
+/// `String::truncate` panics when the byte index is not a character boundary, and so
+/// does a byte-index slice. The `.au` ingest hit exactly that on multibyte titles and
+/// excerpts: a title whose 120th byte fell inside a multi-byte character panicked at
+/// `title.truncate(120)` and killed the whole ingest run, which is why the Tier-1
+/// service crash-looped instead of advancing through the WARC list.
+fn truncate_at_char_boundary(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 // ─── URL Canonicalisation ────────────────────────────────────────────────────────
 
 /// Canonicalize a web URL:
@@ -491,7 +509,7 @@ pub fn extract_html(
     if title.is_empty() {
         title = text.lines().next().unwrap_or("Untitled").trim_start_matches('#').trim().to_string();
         if title.len() > 120 {
-            title.truncate(120);
+            title = truncate_at_char_boundary(&title, 120).to_string();
         }
     }
 
@@ -1022,7 +1040,7 @@ impl StreamingIngester {
             let excerpt = if rec.html_or_text.len() <= 500 {
                 rec.html_or_text.clone()
             } else {
-                format!("{}...", &rec.html_or_text[..500])
+                format!("{}...", truncate_at_char_boundary(&rec.html_or_text, 500))
             };
             let simhash = compute_simhash(&rec.html_or_text);
             ExtractedDoc {
@@ -1365,6 +1383,52 @@ pub fn search_sharded_lake(
 
 #[cfg(test)]
 mod tests {
+    /// The ingest path itself must not panic on a multibyte fallback title: the old
+    /// code called `title.truncate(120)` on a byte index that could fall inside a
+    /// multi-byte character. That panic is what crash-looped the Tier-1 `.au` ingest
+    /// (204 panics in 6 h, every one at corpus_ingest.rs:494).
+    #[test]
+    fn extract_html_does_not_panic_on_a_multibyte_fallback_title() {
+        let body = format!("{}\u{00e9} and more text", "a".repeat(119));
+        let html = format!("<html><body><p>{}</p></body></html>", body);
+        let doc = extract_html(
+            &html,
+            "https://example.au/story",
+            "example.au",
+            "warc-record-1",
+            "2026-11-29",
+        );
+        assert!(doc.title.len() <= 120, "title is {} bytes", doc.title.len());
+        assert!(doc.title.is_char_boundary(doc.title.len()));
+    }
+
+    /// A multibyte title and a multibyte excerpt must be cut on a character
+    /// boundary, not panic (the panic is what crash-looped the Tier-1 ingest).
+    #[test]
+    fn truncation_never_splits_a_multibyte_character() {
+        // 119 ASCII bytes, then a 2-byte 'e-acute' (bytes 119..121): byte 120 is
+        // INSIDE that character, so a naive truncate(120) panics on it.
+        let title = format!("{}\u{00e9}x", "a".repeat(119));
+        assert!(!title.is_char_boundary(120), "the test input must straddle the boundary");
+        let cut = truncate_at_char_boundary(&title, 120);
+        assert!(cut.len() <= 120, "cut is {} bytes", cut.len());
+        assert!(title.is_char_boundary(cut.len()), "cut is not on a char boundary");
+        assert_eq!(cut, "a".repeat(119));
+
+        // 499 ASCII bytes, then a 3-byte euro sign (bytes 499..502): byte 500 is
+        // inside that character, so a byte-index slice at 500 panics.
+        let body = format!("{}\u{20ac}", "b".repeat(499));
+        assert!(body.len() > 500);
+        let cut2 = truncate_at_char_boundary(&body, 500);
+        assert!(cut2.len() <= 500, "cut is {} bytes", cut2.len());
+        assert!(body.is_char_boundary(cut2.len()), "cut is not on a char boundary");
+        assert_eq!(cut2, "b".repeat(499));
+
+        // ASCII input is unchanged, and a string already inside the limit is returned whole.
+        assert_eq!(truncate_at_char_boundary("hello", 120), "hello");
+        assert_eq!(truncate_at_char_boundary(&"x".repeat(120), 120), "x".repeat(120));
+    }
+
     use super::*;
 
     #[test]
