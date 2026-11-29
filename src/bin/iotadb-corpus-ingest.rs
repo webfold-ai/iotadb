@@ -173,6 +173,7 @@ fn main() -> ExitCode {
     let mut ingester = StreamingIngester::new(config, batch_docs, max_docs, existing_lake);
     let t0 = Instant::now();
     let mut hit_max_docs = false;
+    let mut ns_read: u64 = 0;
 
     for input_path in &input_paths {
         if hit_max_docs {
@@ -194,13 +195,32 @@ fn main() -> ExitCode {
             || (forced_format.is_none() && (format_hint.contains(".jsonl") || format_hint.contains(".json")));
 
         if is_jsonl {
-            let buf_reader = BufReader::new(reader);
-            for line in buf_reader.lines().map_while(Result::ok) {
-                if let Some(rec) = parse_jsonl_line(&line) {
-                    if !ingester.process_record(rec) {
-                        hit_max_docs = true;
+            // Byte lines, lossy UTF-8: `lines().map_while(Result::ok)` stopped the whole file at the
+            // first line with invalid UTF-8. A bad line is skipped and counted instead.
+            let mut buf_reader = BufReader::new(reader);
+            let mut raw_line = Vec::new();
+            loop {
+                raw_line.clear();
+                match buf_reader.read_until(b'\n', &mut raw_line) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("warning: JSONL read error in {input_path}: {e}");
                         break;
                     }
+                }
+                let line = String::from_utf8_lossy(&raw_line);
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match parse_jsonl_line(&line) {
+                    Some(rec) => {
+                        if !ingester.process_record(rec) {
+                            hit_max_docs = true;
+                            break;
+                        }
+                    }
+                    None => ingester.stats.input_records_malformed += 1,
                 }
             }
         } else {
@@ -210,7 +230,10 @@ fn main() -> ExitCode {
                 Err(e) => return fail(&format!("cannot initialize WARC stream from {input_path}: {e}")),
             };
             loop {
-                match warc_reader.next_record() {
+                let t_read = Instant::now();
+                let next = warc_reader.next_record();
+                ns_read += t_read.elapsed().as_nanos() as u64;
+                match next {
                     Ok(Some(rec)) => {
                         if !ingester.process_record(rec) {
                             hit_max_docs = true;
@@ -224,6 +247,7 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            ingester.stats.warc_records_skipped += warc_reader.skipped_records();
         }
     }
 
@@ -236,6 +260,7 @@ fn main() -> ExitCode {
         return fail(&format!("cannot create output dir {out_dir}: {e}"));
     }
 
+    let t_seal = Instant::now();
     match corpus.seal_to(out_path) {
         Ok(report) => {
             println!("Lorelake sealed to {}:", out_path.display());
@@ -293,11 +318,24 @@ fn main() -> ExitCode {
     println!("  Host filtered:       {}", corpus.stats.docs_host_filtered);
     println!("  SimHash duplicates:  {}", corpus.stats.docs_simhash_deduped);
     println!("  Docs indexed:        {}", corpus.stats.docs_indexed);
+    println!("  WARC records skipped:{}", corpus.stats.warc_records_skipped);
+    println!("  Extract panics:      {}", corpus.stats.docs_extract_panicked);
+    println!("  Malformed inputs:    {}", corpus.stats.input_records_malformed);
     println!("  Raw HTML dropped:    {} bytes (0 bytes stored)", corpus.stats.raw_html_bytes_dropped);
     println!("  LXS3 index bytes:    {} bytes", corpus.stats.lxs3_bytes);
     println!("  Metadata chunk bytes:{} bytes", corpus.stats.metadata_bytes);
     println!("  Total time:          {:.3} s", duration.as_secs_f64());
     println!("  Throughput:          {:.1} docs/s", docs_per_sec);
+    {
+        let s = &corpus.stats;
+        let secs = duration.as_secs_f64().max(1e-9);
+        let ms = |ns: u64| ns as f64 / 1e6;
+        let filter_dedupe = s.ns_process_total.saturating_sub(s.ns_extract + s.ns_flush);
+        println!("  Pages/s (200-responses read): {:.1}", s.docs_seen as f64 / secs);
+        println!("  Body MB/s (uncompressed):     {:.1}", s.raw_bytes_processed as f64 / 1e6 / secs);
+        println!("  Stage ms: read(gunzip+WARC parse)={:.0} filter+dedupe={:.0} extract+simhash={:.0} index_write(bm25+commit)={:.0} seal+publish={:.0}",
+            ms(ns_read), ms(filter_dedupe), ms(s.ns_extract), ms(s.ns_flush), t_seal.elapsed().as_secs_f64() * 1e3);
+    }
 
     ExitCode::from(0)
 }

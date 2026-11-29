@@ -208,7 +208,7 @@ impl ActionExecutor for HttpExecutor {
 struct Inner {
     store: Mutex<Lorelake>,
     dir: Option<PathBuf>,
-    kleis: std::sync::Mutex<CredentialStore>,
+    kleis: Arc<std::sync::Mutex<CredentialStore>>,
     tenant: String,
     executor: Arc<dyn ActionExecutor>,
 }
@@ -249,11 +249,23 @@ impl PlanApi {
         tenant: impl Into<String>,
         executor: Arc<dyn ActionExecutor>,
     ) -> Self {
+        Self::new_shared(store, dir, Arc::new(std::sync::Mutex::new(kleis)), tenant, executor)
+    }
+
+    /// Like [`PlanApi::new`] over a credential store the caller also holds. kleis takes an exclusive lock on its
+    /// directory, so the server opens it once and shares it between this API and the listener faces' guard.
+    pub fn new_shared(
+        store: Lorelake,
+        dir: Option<PathBuf>,
+        kleis: Arc<std::sync::Mutex<CredentialStore>>,
+        tenant: impl Into<String>,
+        executor: Arc<dyn ActionExecutor>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 store: Mutex::new(store),
                 dir,
-                kleis: std::sync::Mutex::new(kleis),
+                kleis,
                 tenant: tenant.into(),
                 executor,
             }),
@@ -272,14 +284,7 @@ impl PlanApi {
                 .with_header("www-authenticate", "Bearer"),
             )
         };
-        let key = req
-            .headers()
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .ok_or_else(unauthorized)?;
+        let key = crate::face_auth::bearer(req).ok_or_else(unauthorized)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())

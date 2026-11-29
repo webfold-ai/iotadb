@@ -29,6 +29,7 @@ impl Server {
     async fn start(data_dir: Option<&Path>) -> Server {
         let (http, resp, pg) = (free_port(), free_port(), free_port());
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
+        cmd.env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open");
         cmd.args([http.to_string(), resp.to_string(), pg.to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
         match data_dir {
             Some(d) => cmd.env("IOTADB_DATA_DIR", d).env_remove("IOTADB_EPHEMERAL"),
@@ -127,7 +128,7 @@ async fn a_damaged_journal_stops_the_server_instead_of_starting_empty() {
     std::fs::write(&path, &bytes).unwrap();
 
     let (http, resp, pg) = (free_port(), free_port(), free_port());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_iotadb-server"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_iotadb-server")).env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open")
         .args([http.to_string(), resp.to_string(), pg.to_string()])
         .env("IOTADB_DATA_DIR", &dir)
         .env_remove("IOTADB_EPHEMERAL")

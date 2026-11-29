@@ -197,7 +197,9 @@ rel-graph, `iotadb::RelGraph`).
 |---|---|
 | `IOTADB_DATA_DIR` | **required** unless `IOTADB_EPHEMERAL=1`; the durable root (row journal, posting log, event log, chunks) |
 | `IOTADB_EPHEMERAL=1` | RAM-only run; the demo corpus exists only here and is never mixed into a real data directory |
-| `IOTADB_BIND` | bind address; defaults to `0.0.0.0`, and the server forces `127.0.0.1` when an unauthenticated store would otherwise be network-reachable (`iotadb-server/src/main.rs:126-133`) |
+| `IOTADB_KLEIS_DIR`, `IOTADB_AUTH_TENANT` | **required** unless `IOTADB_ALLOW_UNAUTHENTICATED` is given: the kleis store and tenant whose keys (scope `iotadb:access`) every face checks |
+| `IOTADB_BIND` | bind address, an IP literal; defaults to `127.0.0.1`. A non-loopback address also needs `IOTADB_ALLOW_NON_LOOPBACK_BIND=<that address>` |
+| `IOTADB_ALLOW_UNAUTHENTICATED` | `i-understand-every-face-is-open` runs every face with no authentication (loopback only; logged and in the banner). See `SECURITY.md` |
 
 **Durable today:** the RESP row face and the posting face (documents + BM25).
 **RAM-only in this build:** column/fold, vector, stream, S3, Meilisearch (`/meili`),
