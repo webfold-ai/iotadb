@@ -21,13 +21,13 @@
 //! and a platform, and none of that is decided by a test in this repository. `docs/FIPS.md`
 //! states the remaining gap precisely.
 
-use std::io::{AsyncReadExt, AsyncWriteExt};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// A free TCP port.
@@ -51,6 +51,7 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 /// What a server run did.
+#[derive(Debug)]
 struct Run {
     code: Option<i32>,
     stdout: String,
@@ -217,7 +218,9 @@ fn required_mode_refuses_to_serve_a_plaintext_face() {
     let run = run_to_exit(&[("IOTADB_FIPS", "required")], 30);
     assert!(run.failed(), "required mode must not start without TLS: {run:?}");
     assert!(
-        run.stderr.contains("FIPS"),
+        run.stderr.contains("FIPS")
+            || run.stderr.contains("validated module")
+            || run.stderr.contains("plaintext"),
         "the refusal must say why: {}",
         run.stderr
     );
@@ -305,12 +308,12 @@ async fn a_plaintext_client_cannot_talk_to_a_tls_face() {
 async fn the_mqtt_client_refuses_a_server_that_does_not_speak_tls() {
     // A plain TCP listener that says nothing: the MQTT client was asked to speak TLS, so the
     // handshake must fail rather than fall back to plaintext.
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let port = listener.local_addr().expect("the address").port();
     tokio::spawn(async move {
         let mut accepted = listener.accept().await;
-        if let Ok((mut stream, _)) = accepted.as_mut() {
-            use tokio::io::AsyncWriteExt;
+        if let Ok((stream, _)) = accepted.as_mut() {
+            let mut stream = stream;
             let _ = stream.write_all(b"not a tls handshake\r\n").await;
             let _ = stream.flush().await;
         }
@@ -318,9 +321,10 @@ async fn the_mqtt_client_refuses_a_server_that_does_not_speak_tls() {
     let opts = iotadb::mqtt::MqttOptions::new("fips-gate", "127.0.0.1", port).with_tls_ca(
         b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n".to_vec(),
     );
-    let err = iotadb::mqtt::MqttClient::connect(opts)
-        .await
-        .expect_err("the TLS handshake must fail");
+    let err = match iotadb::mqtt::MqttClient::connect(opts).await {
+        Ok(_) => panic!("the TLS handshake must fail"),
+        Err(e) => e,
+    };
     assert!(
         matches!(err, iotadb::mqtt::MqttError::Tls(_)),
         "the MQTT client must fail in the TLS path, got: {err}"

@@ -783,35 +783,68 @@ pub fn check_module(mode: Mode) -> Result<Option<ModuleIdentity>, FipsError> {
 
 /// Install the credential plane's cryptographic provider.
 ///
-/// In [`Mode::Off`] the system provider (RustCrypto's `sha2` and the operating system's CSPRNG)
-/// is left in place, and the status says so. In the other modes the provider backed by the
-/// validated module is installed, so the API-key digest and the token generator run *inside*
-/// the module's approved boundary.
+/// * [`Mode::Off`]: the system provider (RustCrypto's `sha2` and the operating system's CSPRNG)
+///   is left in place.
+/// * [`Mode::Permitted`]: the provider backed by the validated module is installed **when this
+///   build has one**; otherwise the system provider stays and the status says so. The mode never
+///   stops the server.
+/// * [`Mode::Required`]: the provider backed by the validated module **must** be installed; if it
+///   cannot be, the caller must refuse to start.
 ///
 /// # Errors
-/// [`FipsError::CredentialProviderUnavailable`] when the module's provider cannot be installed.
+/// [`FipsError::CredentialProviderUnavailable`] when a required mode cannot install the module's
+/// provider.
 pub fn install_credential_provider(mode: Mode) -> Result<(), FipsError> {
-    if mode == Mode::Off {
-        return Ok(());
-    }
-    #[cfg(feature = "fips")]
-    {
-        let identity = module_identity().ok_or_else(|| FipsError::CredentialProviderUnavailable {
-            detail: "this build has no validated module".to_string(),
-        })?;
-        if !identity.approved_mode {
-            return Err(FipsError::CredentialProviderUnavailable {
-                detail: "the module is not in approved mode".to_string(),
-            });
+    match mode {
+        Mode::Off => Ok(()),
+        Mode::Permitted => {
+            #[cfg(feature = "fips")]
+            {
+                let identity = module_identity().ok_or_else(|| {
+                    FipsError::CredentialProviderUnavailable {
+                        detail: "this build has no validated module".to_string(),
+                    }
+                })?;
+                if !identity.approved_mode {
+                    return Err(FipsError::CredentialProviderUnavailable {
+                        detail: "the module is not in approved mode".to_string(),
+                    });
+                }
+                kleis::crypto::install(Arc::new(AwsLcProvider));
+                Ok(())
+            }
+            #[cfg(not(feature = "fips"))]
+            {
+                // No module in this build: the system provider stays, and the status reports
+                // that it is not validated. A permitted mode does not stop the server.
+                Ok(())
+            }
         }
-        kleis::crypto::install(Arc::new(AwsLcProvider));
-        Ok(())
-    }
-    #[cfg(not(feature = "fips"))]
-    {
-        Err(FipsError::CredentialProviderUnavailable {
-            detail: "this build has no validated module (the `fips` feature is off)".to_string(),
-        })
+        Mode::Required => {
+            #[cfg(feature = "fips")]
+            {
+                let identity = module_identity().ok_or_else(|| {
+                    FipsError::CredentialProviderUnavailable {
+                        detail: "this build has no validated module (the `fips` feature is off)"
+                            .to_string(),
+                    }
+                })?;
+                if !identity.approved_mode {
+                    return Err(FipsError::CredentialProviderUnavailable {
+                        detail: "the module is not in approved mode".to_string(),
+                    });
+                }
+                kleis::crypto::install(Arc::new(AwsLcProvider));
+                Ok(())
+            }
+            #[cfg(not(feature = "fips"))]
+            {
+                Err(FipsError::CredentialProviderUnavailable {
+                    detail: "this build has no validated module (the `fips` feature is off)"
+                        .to_string(),
+                })
+            }
+        }
     }
 }
 

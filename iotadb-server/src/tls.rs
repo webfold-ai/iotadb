@@ -69,13 +69,13 @@ impl TlsFiles {
 /// A message naming what could not be read or parsed.
 pub fn server_config(files: &TlsFiles) -> Result<Arc<rustls::ServerConfig>, String> {
     let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut open(&files.cert)?)
+        rustls_pemfile::certs(&mut std::io::BufReader::new(open(&files.cert)?))
             .collect::<Result<_, _>>()
             .map_err(|e| format!("{}: {e}", files.cert.display()))?;
     if certs.is_empty() {
         return Err(format!("{} holds no certificate", files.cert.display()));
     }
-    let key = rustls_pemfile::private_key(&mut open(&files.key)?)
+    let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(open(&files.key)?))
         .map_err(|e| format!("{}: {e}", files.key.display()))?
         .ok_or_else(|| format!("{} holds no private key", files.key.display()))?;
     let provider = rustls::crypto::CryptoProvider::get_default()

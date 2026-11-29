@@ -1094,6 +1094,7 @@ pub async fn serve_tls(
         let acceptor = acceptor.clone();
         let access = access.clone();
         let state = state.clone();
+        let access = access.clone();
         tokio::spawn(async move {
             if let Ok(tls) = acceptor.accept(stream).await {
                 handle_connection(tls, state, access).await;
@@ -1367,6 +1368,7 @@ pub async fn pg_serve_tls(
         let acceptor = acceptor.clone();
         let access = access.clone();
         let db = db.clone();
+        let access = access.clone();
         tokio::spawn(async move {
             if let Ok(tls) = acceptor.accept(stream).await {
                 pg_connection(tls, db, access).await;

@@ -370,27 +370,44 @@ async fn main() {
     if let Some(guard) = &face_guard {
         http_router = http_router.fallback(face_auth::not_found).layer(face_auth::http_gate(guard.clone()));
     }
-    let http = match tls_config.clone() {
-        Some(config) => iotadb::http_stack::serve_tls((bind.as_str(), http_port), http_router, config),
-        None => iotadb::http_stack::serve((bind.as_str(), http_port), http_router),
+    // The three faces. The futures are boxed so that the TLS and the plaintext variants have
+    // the same type (each `async fn` has its own opaque future type).
+    type HttpFuture = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), iotadb::http_stack::Error>> + Send>,
+    >;
+    type IoFuture =
+        std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>>;
+    // The addresses are owned, so the futures do not borrow `bind`.
+    let http_addr = (bind.clone(), http_port);
+    let resp_addr = (bind.clone(), resp_port);
+    let pg_addr = (bind.clone(), pg_port);
+    let http: HttpFuture = match tls_config.clone() {
+        Some(config) => {
+            Box::pin(iotadb::http_stack::serve_tls(http_addr, http_router, config))
+        }
+        None => Box::pin(iotadb::http_stack::serve(http_addr, http_router)),
     };
-    let resp = match tls_config.clone() {
-        Some(config) => iotadb::resp::serve_tls(
-            (bind.as_str(), resp_port),
+    let resp: IoFuture = match tls_config.clone() {
+        Some(config) => Box::pin(iotadb::resp::serve_tls(
+            resp_addr,
             resp_state,
             access.clone(),
             tokio_rustls::TlsAcceptor::from(config),
-        ),
-        None => iotadb::resp::serve((bind.as_str(), resp_port), resp_state, access.clone()),
+        )),
+        None => Box::pin(iotadb::resp::serve(
+            resp_addr,
+            resp_state,
+            access.clone(),
+        )),
     };
-    let pg = match tls_config.clone() {
-        Some(config) => iotadb::resp::pg_serve_tls(
-            (bind.as_str(), pg_port),
+    let pg: IoFuture = match tls_config.clone() {
+        Some(config) => Box::pin(iotadb::resp::pg_serve_tls(
+            pg_addr,
             pg_db,
             access,
             tokio_rustls::TlsAcceptor::from(config),
-        ),
-        None => iotadb::resp::pg_serve((bind.as_str(), pg_port), pg_db, access),
+        )),
+        None => Box::pin(iotadb::resp::pg_serve(pg_addr, pg_db, access)),
     };
 
     tokio::select! {
