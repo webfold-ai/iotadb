@@ -60,7 +60,7 @@
         exe = "iotadb-server";
         user = "10001:10001";
         dirs = [ "/data" ];
-        env = { IOTADB_DATA_DIR = "/data"; IOTADB_BIND = "0.0.0.0"; };
+        env = { IOTADB_DATA_DIR = "/data"; };
         labels."org.opencontainers.image.source" = "https://github.com/webfold-ai/iotadb";
       };
     in {

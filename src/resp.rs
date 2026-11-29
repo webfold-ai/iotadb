@@ -901,7 +901,34 @@ fn purge_expired(sl: &mut RowTable, ll: &mut ListTable, zl: &mut ZSetTable, hl: 
     for k in &expired_keys { hl.remove(k); }
 }
 
-async fn handle_connection(mut stream: TcpStream, state: Arc<RespState>) {
+/// Checks a secret presented on a wire face (the RESP `AUTH` argument, the Postgres password message).
+/// The server implements it over the kleis credential store; this crate stays free of that dependency.
+pub trait Authenticator: Send + Sync {
+    /// True iff `secret` is a currently valid credential.
+    fn accepts(&self, secret: &str) -> bool;
+}
+
+/// Who may use a wire face. There is deliberately no `Default`: every caller picks one, and `Open` is
+/// spelled out so an unauthenticated listener is never the result of leaving something out.
+#[derive(Clone)]
+pub enum Access {
+    /// Every connection must present a credential the authenticator accepts before any command runs.
+    Keyed(Arc<dyn Authenticator>),
+    /// No authentication at all. Reached only through the server's explicit `IOTADB_ALLOW_UNAUTHENTICATED`
+    /// opt-in, or by tests of a RAM-only state.
+    Open,
+}
+
+/// The last argument of `AUTH <password>` / `AUTH <user> <password>` (the Redis 6 form); the user is ignored.
+fn auth_secret(args: &[Vec<u8>]) -> Option<&str> {
+    if !(2..=3).contains(&args.len()) {
+        return None;
+    }
+    args.last().and_then(|b| std::str::from_utf8(b).ok())
+}
+
+async fn handle_connection(mut stream: TcpStream, state: Arc<RespState>, access: Access) {
+    let mut authed = matches!(access, Access::Open);
     loop {
         // Peek: check if this is a BRPOP/BLPOP (blocking) command
         // We read one line to check the command, then decide.
@@ -910,6 +937,30 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<RespState>) {
         match read_command(&mut stream).await {
             Ok(Some(args)) => {
                 let cmd_lower = args.first().and_then(|b| std::str::from_utf8(b).ok()).map(str::to_ascii_uppercase);
+                // The gate sits before every command, including the blocking pops handled below (they run
+                // outside `dispatch`). Until a connection has authenticated, only AUTH and QUIT are heard;
+                // anything else, or a wrong secret, is refused and the connection is closed.
+                if !authed {
+                    let Access::Keyed(auth) = &access else { return };
+                    match cmd_lower.as_deref() {
+                        Some("QUIT") => return,
+                        Some("AUTH") if auth_secret(&args).is_some_and(|s| auth.accepts(s)) => {
+                            authed = true;
+                            if stream.write_all(b"+OK\r\n").await.is_err() {
+                                return;
+                            }
+                        }
+                        Some("AUTH") => {
+                            let _ = stream.write_all(b"-WRONGPASS invalid username-password pair or user is disabled.\r\n").await;
+                            return;
+                        }
+                        _ => {
+                            let _ = stream.write_all(b"-NOAUTH Authentication required.\r\n").await;
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 match cmd_lower.as_deref() {
                     Some("BRPOP") | Some("BLPOP") => {
                         let is_right = cmd_lower.as_deref() == Some("BRPOP");
@@ -1011,13 +1062,14 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<RespState>) {
     }
 }
 
-/// Bind and serve the row face's RESP2 wire — one accept loop, one spawned task per connection.
-pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>) -> io::Result<()> {
+/// Bind and serve the row face's RESP2 wire — one accept loop, one spawned task per connection. `access` is
+/// required: a keyed face refuses every command until `AUTH` succeeds.
+pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>, access: Access) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     loop {
         let (stream, _) = listener.accept().await?;
         let state = state.clone();
-        tokio::spawn(handle_connection(stream, state));
+        tokio::spawn(handle_connection(stream, state, access.clone()));
     }
 }
 
@@ -1076,6 +1128,17 @@ fn command_complete(tag: &str) -> Vec<u8> {
 }
 fn empty_query() -> Vec<u8> {
     pmsg(b'I', &[])
+}
+/// A FATAL `ErrorResponse` with an explicit SQLSTATE; the server closes the connection after sending it.
+fn fatal_response(code: &str, msg: &str) -> Vec<u8> {
+    let mut body = vec![b'S'];
+    body.extend(strz("FATAL"));
+    body.push(b'C');
+    body.extend(strz(code));
+    body.push(b'M');
+    body.extend(strz(msg));
+    body.push(0);
+    pmsg(b'E', &body)
 }
 fn error_response(msg: &str) -> Vec<u8> {
     let mut body = vec![b'S'];
@@ -1166,7 +1229,7 @@ async fn pg_reply(db: &crate::SharedSqlDb, sql: &str) -> Vec<u8> {
 }
 
 /// The startup handshake + query loop for one PG connection — `Sang.lean::pgServe`/`pgLoop`.
-async fn pg_connection(mut stream: TcpStream, db: crate::SharedSqlDb) {
+async fn pg_connection(mut stream: TcpStream, db: crate::SharedSqlDb, access: Access) {
     let mut buf = vec![0u8; 65536];
     let n = match stream.read(&mut buf).await {
         Ok(0) | Err(_) => return,
@@ -1188,6 +1251,31 @@ async fn pg_connection(mut stream: TcpStream, db: crate::SharedSqlDb) {
     }
     // The StartupMessage itself carries params (user/database/…) we don't need to honor to
     // complete a real handshake — matching `Sang.lean::pgServe`, which reads it and moves on.
+    // A keyed face asks for a cleartext password (the credential), and nothing is served until it checks out.
+    // Any wrong secret, or any message other than a password message, ends the connection with a FATAL 28P01.
+    if let Access::Keyed(auth) = &access {
+        if stream.write_all(&pmsg(b'R', &enc32(3))).await.is_err() {
+            return;
+        }
+        let mut head = [0u8; 5];
+        let accepted = async {
+            stream.read_exact(&mut head).await.ok()?;
+            let len = i32::from_be_bytes([head[1], head[2], head[3], head[4]]);
+            if head[0] != b'p' || !(5..=4100).contains(&len) {
+                return None;
+            }
+            let mut body = vec![0u8; len as usize - 4];
+            stream.read_exact(&mut body).await.ok()?;
+            let secret = body.split(|&b| b == 0).next().unwrap_or(&body);
+            std::str::from_utf8(secret).ok().map(|s| auth.accepts(s))
+        }
+        .await
+        .unwrap_or(false);
+        if !accepted {
+            let _ = stream.write_all(&fatal_response("28P01", "password authentication failed")).await;
+            return;
+        }
+    }
     let mut hello = auth_ok();
     hello.extend(param_status("server_version", "16.0 (iotadb)"));
     hello.extend(param_status("client_encoding", "UTF8"));
@@ -1224,12 +1312,12 @@ async fn pg_connection(mut stream: TcpStream, db: crate::SharedSqlDb) {
 /// Bind and serve the PG wire — one accept loop, one spawned task per connection, the same shape
 /// as [`serve`] above. `db` is the named table registry `Query` messages resolve against
 /// ([`crate::new_sql_db`]).
-pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb) -> io::Result<()> {
+pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb, access: Access) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     loop {
         let (stream, _) = listener.accept().await?;
         let db = db.clone();
-        tokio::spawn(pg_connection(stream, db));
+        tokio::spawn(pg_connection(stream, db, access.clone()));
     }
 }
 
@@ -1258,7 +1346,7 @@ mod tests {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let state = state.clone();
-                tokio::spawn(handle_connection(stream, state));
+                tokio::spawn(handle_connection(stream, state, Access::Open));
             }
         });
         addr
@@ -1271,7 +1359,7 @@ mod tests {
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                tokio::spawn(handle_connection(stream, state.clone()));
+                tokio::spawn(handle_connection(stream, state.clone(), Access::Open));
             }
         });
         addr
@@ -1649,6 +1737,10 @@ mod tests {
     // ── PG wire — real socket, real Postgres v3 bytes, no libpq/psql dependency in the test ──────
 
     async fn spawn_pg_server() -> std::net::SocketAddr {
+        spawn_pg_server_with(Access::Open).await
+    }
+
+    async fn spawn_pg_server_with(access: Access) -> std::net::SocketAddr {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let db = crate::new_sql_db();
@@ -1668,7 +1760,7 @@ mod tests {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let db = db.clone();
-                tokio::spawn(pg_connection(stream, db));
+                tokio::spawn(pg_connection(stream, db, access.clone()));
             }
         });
         addr
@@ -1778,5 +1870,129 @@ mod tests {
         let mut buf = [0u8; 16];
         let n = c.read(&mut buf).await.unwrap();
         assert_eq!(n, 0, "the server must close after Terminate, not keep the socket open");
+    }
+
+    // ── Authentication: every face refuses an unauthenticated connection ───────────────────────────
+
+    struct OneKey(&'static str);
+    impl Authenticator for OneKey {
+        fn accepts(&self, secret: &str) -> bool {
+            secret == self.0
+        }
+    }
+
+    fn keyed() -> Access {
+        Access::Keyed(Arc::new(OneKey("good-key")))
+    }
+
+    async fn spawn_resp_with(access: Access) -> std::net::SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = std::sync::Arc::new(new_ephemeral_state());
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(handle_connection(stream, state.clone(), access.clone()));
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn resp_refuses_commands_before_auth_and_closes() {
+        let addr = spawn_resp_with(keyed()).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["SET", "k", "v"]).await, b"-NOAUTH Authentication required.\r\n");
+        let mut b = [0u8; 8];
+        assert_eq!(c.read(&mut b).await.unwrap(), 0, "the connection must be closed after a refusal");
+        // A blocking pop runs outside `dispatch`; it is gated all the same.
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["BRPOP", "q", "1"]).await, b"-NOAUTH Authentication required.\r\n");
+    }
+
+    #[tokio::test]
+    async fn resp_refuses_a_wrong_key_and_accepts_the_right_one() {
+        let addr = spawn_resp_with(keyed()).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert!(send(&mut c, &["AUTH", "bad-key"]).await.starts_with(b"-WRONGPASS"));
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["AUTH", "good-key"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["SET", "k", "v"]).await, b"+OK\r\n");
+        assert_eq!(send(&mut c, &["GET", "k"]).await, b"$1\r\nv\r\n");
+        // The two-argument form (`AUTH user key`) works too.
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["AUTH", "anyone", "good-key"]).await, b"+OK\r\n");
+    }
+
+    /// Negative control: with the explicit `Open` access the same unauthenticated command succeeds, so the
+    /// refusal above is the guard's doing and not an artefact of the test.
+    #[tokio::test]
+    async fn resp_open_access_serves_without_auth() {
+        let addr = spawn_resp_with(Access::Open).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        assert_eq!(send(&mut c, &["SET", "k", "v"]).await, b"+OK\r\n");
+    }
+
+    async fn pg_password(c: &mut ClientStream, secret: &str) -> Vec<u8> {
+        let mut msg = vec![b'p'];
+        let body = strz(secret);
+        msg.extend(enc32(body.len() as i32 + 4));
+        msg.extend(body);
+        c.write_all(&msg).await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = c.read(&mut buf).await.unwrap();
+        buf.truncate(n);
+        buf
+    }
+
+    async fn pg_expect_password_request(c: &mut ClientStream) {
+        c.write_all(&startup_message()).await.unwrap();
+        let mut buf = [0u8; 9];
+        c.read_exact(&mut buf).await.unwrap();
+        assert_eq!(buf[0], b'R');
+        assert_eq!(i32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]), 3, "expected AuthenticationCleartextPassword");
+    }
+
+    #[tokio::test]
+    async fn pg_demands_a_password_and_refuses_a_wrong_one_with_fatal_28p01() {
+        let addr = spawn_pg_server_with(keyed()).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        pg_expect_password_request(&mut c).await;
+        let reply = pg_password(&mut c, "bad-key").await;
+        assert_eq!(reply[0], b'E');
+        assert!(reply.windows(5).any(|w| w == b"FATAL") && reply.windows(5).any(|w| w == b"28P01"));
+        assert!(!reply.contains(&b'Z'), "no ReadyForQuery before authentication");
+        let mut b = [0u8; 8];
+        assert_eq!(c.read(&mut b).await.unwrap(), 0, "closed after the refusal");
+    }
+
+    #[tokio::test]
+    async fn pg_refuses_a_query_sent_in_place_of_the_password() {
+        let addr = spawn_pg_server_with(keyed()).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        pg_expect_password_request(&mut c).await;
+        let reply = query(&mut c, "SELECT COUNT(*) FROM orders").await;
+        assert_eq!(reply[0], b'E', "a query is not a credential");
+        assert!(!reply.windows(4).any(|w| w == b"coun"));
+    }
+
+    #[tokio::test]
+    async fn pg_accepts_the_right_password_and_serves() {
+        let addr = spawn_pg_server_with(keyed()).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        pg_expect_password_request(&mut c).await;
+        let ok = pg_password(&mut c, "good-key").await;
+        assert_eq!(ok[0], b'R');
+        assert_eq!(*ok.last().unwrap(), b'I', "authenticated, then ReadyForQuery");
+        let reply = query(&mut c, "SELECT COUNT(*) FROM orders").await;
+        assert_eq!(reply[0], b'T');
+    }
+
+    /// Negative control: `Open` goes straight to AuthenticationOk with no password round-trip.
+    #[tokio::test]
+    async fn pg_open_access_skips_the_password_request() {
+        let addr = spawn_pg_server_with(Access::Open).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        handshake(&mut c).await;
     }
 }

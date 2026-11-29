@@ -34,6 +34,7 @@ impl Server {
     async fn start(lake_dir: Option<&Path>) -> Server {
         let (http, resp, pg) = (free_port(), free_port(), free_port());
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
+        cmd.env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open");
         cmd.args([http.to_string(), resp.to_string(), pg.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null());

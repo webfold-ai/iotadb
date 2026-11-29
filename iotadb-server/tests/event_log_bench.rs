@@ -47,7 +47,7 @@ impl Server {
     async fn start(dir: &Path) -> (Server, Duration) {
         let (http, resp, pg) = (free_port(), free_port(), free_port());
         let t0 = Instant::now();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_iotadb-server"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_iotadb-server")).env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open")
             .args([http.to_string(), resp.to_string(), pg.to_string()])
             .env("IOTADB_DATA_DIR", dir)
             .env_remove("IOTADB_EPHEMERAL")

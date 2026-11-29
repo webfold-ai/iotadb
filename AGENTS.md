@@ -32,8 +32,10 @@ below was read from the source at 5b4b587 (checked 2026-11-22), `iotadb-server/s
   live there. The server REFUSES to start without it.
 - `IOTADB_EPHEMERAL=1`: opt in to a RAM-only run (tests only). It also seeds the demo corpus, which never mixes into a
   real data directory.
-- `IOTADB_BIND`: listener address, default `0.0.0.0`. The store is unauthenticated: an embedded or per-user instance sets
-  `127.0.0.1`, and a deployed one is reachable only from the API.
+- Every face (HTTP, RESP2, Postgres wire) requires a kleis key with scope `iotadb:access` (`IOTADB_KLEIS_DIR` +
+  `IOTADB_AUTH_TENANT`), and `IOTADB_BIND` defaults to `127.0.0.1`. The server refuses to start otherwise. Tests that start
+  the binary set `IOTADB_ALLOW_UNAUTHENTICATED=i-understand-every-face-is-open` (exact value; loopback only); a non-loopback
+  bind needs `IOTADB_ALLOW_NON_LOOPBACK_BIND=<the bind address>`. Details: `SECURITY.md`.
 - Only the RESP row face and the posting face are durable at this revision; the column/fold, vector, stream, S3, Meili,
   rel-graph and SQL faces are RAM-only (README, "Durable faces now"). `iotadb-server/README.md` lists the details.
 - The Docker image mounts a volume at `/data` (`ENV IOTADB_DATA_DIR=/data`) and runs as uid 10001.
