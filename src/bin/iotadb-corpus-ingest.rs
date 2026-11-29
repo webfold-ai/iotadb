@@ -70,11 +70,61 @@ Options:
   --s3-region <region>     S3 region (default: auto or env IOTADB_S3_REGION)
   --s3-access-key <key>    S3 access key (or env IOTADB_S3_ACCESS_KEY)
   --s3-secret-key <key>    S3 secret key (or env IOTADB_S3_SECRET_KEY)
+  --s3-key-file <path>     File holding an iotaDB key, used as both S3 access key id and secret against an iotaDB
+                           server's /s3 face (or env IOTADB_S3_KEY_FILE); not with --s3-access-key/--s3-secret-key
+A failed S3 publish (including 401/403) exits non-zero.
 "#;
 
 fn fail(msg: &str) -> ExitCode {
     eprintln!("iotadb-corpus-ingest error: {msg}");
     ExitCode::from(2)
+}
+
+/// The S3 access key and secret. `key_file` is an iotaDB key kept in a file (`--s3-key-file` / `IOTADB_S3_KEY_FILE`):
+/// the server's `/s3` face reads the SigV4 access key id as the iotaDB key, so the key is both the id and the secret.
+/// It cannot be combined with explicit keys (that would be ambiguous), and a missing or empty file is an error.
+/// With neither, the historical `test-key`/`test-secret` pair is kept (an unauthenticated local test server).
+fn resolve_s3_keys(
+    access: Option<String>,
+    secret: Option<String>,
+    key_file: Option<&str>,
+) -> Result<(String, String), String> {
+    match key_file {
+        Some(path) => {
+            if access.is_some() || secret.is_some() {
+                return Err("--s3-key-file (IOTADB_S3_KEY_FILE) cannot be combined with --s3-access-key/--s3-secret-key".into());
+            }
+            let raw = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read the S3 key file {path}: {e}"))?;
+            let key = raw.trim().to_string();
+            if key.is_empty() {
+                return Err(format!("the S3 key file {path} is empty"));
+            }
+            Ok((key.clone(), key))
+        }
+        None => Ok((
+            access.unwrap_or_else(|| "test-key".to_string()),
+            secret.unwrap_or_else(|| "test-secret".to_string()),
+        )),
+    }
+}
+
+/// Publish every shard ref. Any failure (client, a refused request such as 401/403, a failed chunk) is an `Err`.
+fn publish_corpus(
+    corpus: &iotadb::corpus_ingest::ShardedCorpus,
+    endpoint: &str,
+    bucket: &str,
+    access_key: &str,
+    secret_key: &str,
+    region: &str,
+) -> Result<S3Stats, String> {
+    let client = S3Client::from_endpoint(endpoint, bucket.to_string(), access_key, secret_key, region, 4)
+        .map_err(|e| format!("cannot create the S3 client for {endpoint}: {e}"))?;
+    let mut stats = S3Stats::default();
+    corpus
+        .publish_to_s3(&client, &mut stats)
+        .map_err(|e| format!("S3 publish to {endpoint}/{bucket} failed: {e}"))?;
+    Ok(stats)
 }
 
 fn main() -> ExitCode {
@@ -257,27 +307,26 @@ fn main() -> ExitCode {
         let region = arg(&args, "--s3-region")
             .or_else(|| std::env::var("IOTADB_S3_REGION").ok())
             .unwrap_or_else(|| "auto".to_string());
-        let access_key = arg(&args, "--s3-access-key")
-            .or_else(|| std::env::var("IOTADB_S3_ACCESS_KEY").ok())
-            .unwrap_or_else(|| "test-key".to_string());
-        let secret_key = arg(&args, "--s3-secret-key")
-            .or_else(|| std::env::var("IOTADB_S3_SECRET_KEY").ok())
-            .unwrap_or_else(|| "test-secret".to_string());
+        let key_file = arg(&args, "--s3-key-file").or_else(|| std::env::var("IOTADB_S3_KEY_FILE").ok());
+        let (access_key, secret_key) = match resolve_s3_keys(
+            arg(&args, "--s3-access-key").or_else(|| std::env::var("IOTADB_S3_ACCESS_KEY").ok()),
+            arg(&args, "--s3-secret-key").or_else(|| std::env::var("IOTADB_S3_SECRET_KEY").ok()),
+            key_file.as_deref(),
+        ) {
+            Ok(k) => k,
+            Err(e) => return fail(&e),
+        };
 
         println!("Publishing to S3 ({endpoint}/{bucket})...");
-        match S3Client::from_endpoint(&endpoint, bucket, &access_key, &secret_key, &region, 4) {
-            Ok(client) => {
-                let mut s3_stats = S3Stats::default();
-                match corpus.publish_to_s3(&client, &mut s3_stats) {
-                    Ok(reports) => {
-                        println!("S3 publish complete ({} refs published):", reports.len());
-                        println!("  Bytes uploaded:   {} bytes", s3_stats.bytes_uploaded);
-                        println!("  Wall time:        {} ms", s3_stats.wall_ms);
-                    }
-                    Err(e) => eprintln!("warning: S3 publish failed: {e}"),
-                }
+        // A failed publish is a failed run: the lake is sealed locally, but a caller that checks the exit status
+        // (the tier-1 ingest script does, through `set -e`) must not record this input as done.
+        match publish_corpus(&corpus, &endpoint, &bucket, &access_key, &secret_key, &region) {
+            Ok(s3_stats) => {
+                println!("S3 publish complete:");
+                println!("  Bytes uploaded:   {} bytes", s3_stats.bytes_uploaded);
+                println!("  Wall time:        {} ms", s3_stats.wall_ms);
             }
-            Err(e) => eprintln!("warning: cannot create S3 client: {e}"),
+            Err(e) => return fail(&e),
         }
     }
 
@@ -300,4 +349,115 @@ fn main() -> ExitCode {
     println!("  Throughput:          {:.1} docs/s", docs_per_sec);
 
     ExitCode::from(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    use iotadb::corpus_ingest::{ingest_records, RawRecord};
+
+    /// A server that answers every request with `status` (a stand-in for an iotaDB server that refuses the key).
+    fn refusing_server(status: u16) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for conn in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut rd = BufReader::new(conn.try_clone().unwrap());
+                    let mut out = conn;
+                    loop {
+                        let mut len = 0usize;
+                        let mut got_any = false;
+                        loop {
+                            let mut line = String::new();
+                            match rd.read_line(&mut line) {
+                                Ok(0) | Err(_) => return,
+                                Ok(_) => {}
+                            }
+                            got_any = true;
+                            if line == "\r\n" {
+                                break;
+                            }
+                            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        if !got_any {
+                            return;
+                        }
+                        let mut body = vec![0u8; len];
+                        if rd.read_exact(&mut body).is_err() {
+                            return;
+                        }
+                        let resp = format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\n\r\n");
+                        if out.write_all(resp.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn tiny_corpus() -> iotadb::corpus_ingest::ShardedCorpus {
+        let docs = vec![RawRecord {
+            url: "https://bom.gov.au/cyclone/forecast".to_string(),
+            warc_record_id: "urn:uuid:w1".to_string(),
+            warc_date: "2026-11-28T05:00:00Z".to_string(),
+            html_or_text: "<html><head><title>Cyclone</title></head><body><p>Severe tropical cyclone warning for the coast.</p></body></html>".to_string(),
+            is_html: true,
+            title: None,
+        }];
+        let config = IngestConfig {
+            tld: Some(".au".to_string()),
+            host_allowlist: None,
+            n_shards: 1,
+            shard_prefix: "crawl_shard".to_string(),
+        };
+        ingest_records(docs, &config)
+    }
+
+    #[test]
+    fn a_publish_the_server_refuses_with_401_or_403_is_an_error_not_a_warning() {
+        let corpus = tiny_corpus();
+        for status in [401u16, 403] {
+            let endpoint = refusing_server(status);
+            let err = publish_corpus(&corpus, &endpoint, "b", "k", "k", "auto")
+                .expect_err("a refused publish must be an Err (exit non-zero)");
+            assert!(err.contains(&endpoint), "names the endpoint: {err}");
+            assert!(
+                err.contains(&status.to_string()),
+                "names the status {status}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_key_file_is_the_access_key_id_and_the_secret_and_a_bad_file_is_an_error() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("ingest-keytest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("keyfile");
+        std::fs::write(&f, "tc_example\n").unwrap();
+        let p = f.to_str().unwrap();
+        assert_eq!(
+            resolve_s3_keys(None, None, Some(p)).unwrap(),
+            ("tc_example".to_string(), "tc_example".to_string())
+        );
+        assert!(
+            resolve_s3_keys(Some("a".into()), None, Some(p)).is_err(),
+            "ambiguous with an explicit key"
+        );
+        std::fs::write(&f, "  \n").unwrap();
+        assert!(resolve_s3_keys(None, None, Some(p)).is_err(), "empty file");
+        assert!(resolve_s3_keys(None, None, Some("/no/such/keyfile")).is_err());
+        assert_eq!(
+            resolve_s3_keys(None, None, None).unwrap(),
+            ("test-key".to_string(), "test-secret".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
