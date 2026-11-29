@@ -28,9 +28,10 @@ use std::sync::{Arc, Mutex};
 use iotadb_log::writer::{Writer, WriterError};
 
 /// The fault armed on the writer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Armed {
     /// No fault armed.
+    #[default]
     None,
     /// The next write is refused with `ENOSPC`.
     Enospc,
@@ -300,7 +301,7 @@ mod tests {
         w.sync().expect("sync");
         w.write(b"lost").expect("write");
         w.simulate_crash();
-        assert_eq!(w.current_len(), 6);
+        assert_eq!(w.current_len(), 7);
         assert_eq!(std::fs::read(&path).expect("read"), b"durable");
     }
 

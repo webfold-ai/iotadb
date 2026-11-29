@@ -207,7 +207,7 @@ pub fn run(scenario: &Scenario, dir: &Path, policy: FsyncPolicy) -> std::io::Res
     // ── the restart ────────────────────────────────────────────────────────
     let writer2 = SimWriter::open(&path)?;
     let clock2 = ManualClock::new(0);
-    let (mut log2, report) = Log::open_with_clock(writer2, path.clone(), policy, clock2)?;
+    let (log2, report) = Log::open_with_clock(writer2, path.clone(), policy, clock2)?;
     trace.push(format!(
         "restart: recovery kept {} bytes, dropped {}",
         report.valid_bytes, report.bytes_dropped
@@ -267,23 +267,16 @@ pub fn check(scenario: &Scenario, outcome: &Outcome) -> Result<(), Vec<Violation
             acknowledged: outcome.acknowledged,
         });
     }
-    // The records are a prefix of the operations: no hole, no reordering, no corruption.
-    for (i, (record, op)) in outcome
-        .records
-        .iter()
-        .zip(scenario.ops.iter())
-        .enumerate()
-    {
-        match model::replay(std::slice::from_ref(record)) {
-            Err(_) => problems.push(Violation::TornRecord { index: i }),
-            Ok(m) => {
-                let expected = Model::of_prefix(&scenario.ops, i + 1);
-                if m != expected {
+    // The records are exactly the operations, in order: no hole, no reordering, no rewriting.
+    for (i, record) in outcome.records.iter().enumerate() {
+        match model::Op::decode(record) {
+            None => problems.push(Violation::TornRecord { index: i }),
+            Some(op) => {
+                if scenario.ops.get(i) != Some(&op) {
                     problems.push(Violation::NotAPrefix { index: i });
                 }
             }
         }
-        let _ = op;
     }
     // The state matches the independent model.
     if outcome.recovered != outcome.expected {

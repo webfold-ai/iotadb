@@ -1,3 +1,4 @@
+-- enospc.txtar --
 -- iotadb-sim scenario: a full disk in the middle of a write burst.
 --
 seed = 4242

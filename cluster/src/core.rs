@@ -127,7 +127,9 @@ pub enum CoreMessage {
 }
 
 /// The durable side of a node: the log, the snapshot and the persistent term/vote.
-pub trait Storage {
+///
+/// The bound is `Send` because a node's storage is shared with the async tasks that drive it.
+pub trait Storage: Send {
     /// The index of the last entry in the log.
     fn last_log_index(&self) -> LogIndex;
     /// The term of the last entry in the log.
@@ -213,7 +215,7 @@ impl Raft {
     ///
     /// The membership is taken from the storage's log (the last configuration command that was
     /// appended), so a restart rejoins with the membership it had.
-    pub fn new(config: Config, mut storage: Box<dyn Storage>) -> io::Result<Raft> {
+    pub fn new(config: Config, storage: Box<dyn Storage>) -> io::Result<Raft> {
         let mut members: BTreeSet<NodeId> = BTreeSet::new();
         members.insert(config.id);
         for p in &config.peers {
@@ -361,6 +363,11 @@ impl Raft {
     ///
     /// It is randomised per round, deterministically: the same node, term and round always get
     /// the same timeout, so a test can replay a schedule exactly and two nodes rarely collide.
+    ///
+    /// The mix **separates** the nodes: the seed and the id are mixed independently, because a
+    /// plain XOR of the two cancels when they are equal — and a test's seeds are often the
+    /// node's own id. With the XOR, every node then picked the same timeout, every node
+    /// campaigned in the same tick, and no election ever completed.
     #[must_use]
     pub fn election_timeout(&self) -> u64 {
         let (lo, hi) = self.config.election_timeout;
@@ -368,7 +375,15 @@ impl Raft {
             return lo;
         }
         let span = hi - lo;
-        lo + (splitmix64(self.config.seed ^ self.id ^ self.term ^ self.round) % span)
+        let mixed = splitmix64(
+            self.config
+                .seed
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(self.id.wrapping_mul(0xBF58_476D_1CE4_E5B9))
+                ^ self.term.wrapping_mul(0x94D0_49BB_1331_11EB)
+                ^ self.round,
+        );
+        lo + (mixed % span)
     }
 
     /// Handle an incoming message.

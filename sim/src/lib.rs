@@ -49,7 +49,7 @@
 //! );
 //! let dir = std::env::temp_dir().join("iotadb-sim-example");
 //! let outcome = iotadb_sim::runner::run(&scenario, &dir, FsyncPolicy::EveryRecord)?;
-//! iotadb_sim::runner::check(&scenario, &outcome)?;
+//! iotadb_sim::runner::check(&scenario, &outcome).expect("the invariants hold");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 

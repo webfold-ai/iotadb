@@ -123,14 +123,13 @@ impl Node {
     ///
     /// # Errors
     /// When the listener cannot be bound.
-    pub async fn run(self) -> std::io::Result<()> {
+    pub async fn run(self: Arc<Self>) -> std::io::Result<()> {
         let listener = TcpListener::bind(self.listen).await?;
         let acceptor = match &self.tls {
             Some(files) => Some(build_tls(files)?),
             None => None,
         };
-        let this = Arc::new(self);
-        let accept_node = Arc::clone(&this);
+        let accept_node = Arc::clone(&self);
         tokio::spawn(async move {
             loop {
                 let (stream, _peer) = match listener.accept().await {
@@ -156,15 +155,19 @@ impl Node {
 
     /// One tick: advance the core, ship what it produced, and answer the calls that committed.
     pub async fn tick(self: &Arc<Self>) {
-        let (outbox, committed) = {
+        let (outbox, committed, term, role) = {
             let mut raft = self.raft.lock().await;
             raft.tick();
             let outbox = raft.take_outbox();
             let committed = raft.commit_index();
-            (outbox, committed)
+            let term = raft.term();
+            let role = raft.role().as_str().to_string();
+            (outbox, committed, term, role)
         };
-        // Answer the client calls whose entries are committed.
-        let ready: Vec<(u64, Envelope)> = {
+        // Answer the client calls whose entries are committed. The answer goes back through the
+        // call's own connection: the call was parked with its sender when the entry was
+        // proposed, and it is answered here, once the entry is committed.
+        let ready: Vec<(u64, Envelope, mpsc::Sender<Envelope>)> = {
             let mut pending = self.pending.lock().await;
             let ids: Vec<u64> = pending
                 .iter()
@@ -178,17 +181,17 @@ impl Node {
                         ok: true,
                         value: None,
                         error: None,
-                        term: 0,
-                        role: "leader".to_string(),
+                        term,
+                        role: role.clone(),
                         leader: Some(self.id),
                     };
-                    ready.push((id, Envelope::reply(&self.token, response)));
+                    ready.push((id, Envelope::reply(&self.token, response), p.tx));
                 }
             }
             ready
         };
-        for (_, envelope) in ready {
-            let _ = envelope;
+        for (_, envelope, tx) in ready {
+            let _ = tx.send(envelope).await;
         }
         // Ship the consensus messages.
         for (peer, msg) in outbox {
@@ -240,7 +243,7 @@ impl Node {
                 Some(config) => {
                     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::clone(config));
                     let tls = acceptor.accept(stream).await?;
-                    let (r, w) = tls.into_split();
+                    let (r, w) = tokio::io::split(tls);
                     (Box::new(r), Box::new(w))
                 }
             };
@@ -361,12 +364,14 @@ impl Node {
 /// Build a TLS server configuration from PEM files.
 fn build_tls(files: &TlsFiles) -> std::io::Result<Arc<rustls::ServerConfig>> {
     let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut std::fs::File::open(&files.cert)?)
+        rustls_pemfile::certs(&mut std::io::BufReader::new(std::fs::File::open(&files.cert)?))
             .collect::<Result<_, _>>()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-    let key = rustls_pemfile::private_key(&mut std::fs::File::open(&files.key)?)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no private key"))?;
+    let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(std::fs::File::open(
+        &files.key,
+    )?))
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?
+    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "no private key"))?;
     let config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(certs, key)

@@ -196,6 +196,12 @@ impl Machine {
         self.map.get(key).map(String::as_str)
     }
 
+    /// The whole state, as key/value pairs.
+    #[must_use]
+    pub fn state(&self) -> &BTreeMap<String, String> {
+        &self.map
+    }
+
     /// The number of live keys.
     #[must_use]
     pub fn len(&self) -> usize {

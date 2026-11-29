@@ -95,7 +95,7 @@ impl Scenario {
     pub fn generate(spec: &Spec) -> Scenario {
         let mut rng = Rng::new(spec.seed);
         let mut ops = Vec::with_capacity(spec.ops);
-        for i in 0..spec.ops {
+        for _ in 0..spec.ops {
             let key = format!("key{:04}", rng.below(spec.keys.max(1) as u64));
             let is_delete = rng.chance(spec.delete_percent, 100);
             let op = if is_delete {

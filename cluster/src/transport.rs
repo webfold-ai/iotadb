@@ -139,6 +139,9 @@ pub fn secrets_match(a: &str, b: &str) -> bool {
         for x in b.iter().skip(a.len()) {
             diff |= *x;
         }
+        // The mismatch is already known; the walk above is the point, so it must not be
+        // optimised away.
+        let _ = std::hint::black_box(diff);
         return false;
     }
     let mut diff = 0u8;

@@ -140,7 +140,7 @@ impl DiskStorage {
             // so the empty case is written directly — with the same temp/fsync/rename dance.
             let tmp = self.log_path.with_extension("empty.tmp");
             {
-                let mut f = OpenOptions::new()
+                let f = OpenOptions::new()
                     .create(true)
                     .write(true)
                     .truncate(true)
@@ -229,7 +229,9 @@ impl Storage for DiskStorage {
             let payload = encode_entry(entry);
             // `Log::append` takes one payload at a time; the fsync policy is `EveryRecord`, so
             // each entry is durable before the next one is written.
-            self.log.append(&payload)?;
+            self.log
+                .append(&payload)
+                .map_err(|e| io::Error::other(e.to_string()))?;
             self.entries.push(entry.clone());
         }
         Ok(())
@@ -256,7 +258,9 @@ impl Storage for DiskStorage {
             last_included_term,
             data,
         };
-        write_atomic(&self.dir.join(SNAPSHOT_FILE), snapshot.to_string().as_bytes())?;
+        let text = serde_json::to_string(&snapshot)
+            .map_err(|e| io::Error::other(format!("the snapshot cannot be written: {e}")))?;
+        write_atomic(&self.dir.join(SNAPSHOT_FILE), text.as_bytes())?;
         self.snapshot = Some(snapshot.clone());
         let keep: Vec<Entry> = self
             .entries
@@ -269,7 +273,9 @@ impl Storage for DiskStorage {
     }
 
     fn restore(&mut self, snapshot: &Snapshot) -> io::Result<()> {
-        write_atomic(&self.dir.join(SNAPSHOT_FILE), snapshot.to_string().as_bytes())?;
+        let text = serde_json::to_string(snapshot)
+            .map_err(|e| io::Error::other(format!("the snapshot cannot be written: {e}")))?;
+        write_atomic(&self.dir.join(SNAPSHOT_FILE), text.as_bytes())?;
         self.snapshot = Some(snapshot.clone());
         self.rewrite(&[])
     }
