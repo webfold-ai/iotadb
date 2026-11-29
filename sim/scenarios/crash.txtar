@@ -1,0 +1,17 @@
+-- iotadb-sim scenario: a crash in the middle of a write burst.
+--
+-- The format is the caretaker `.txtar` scenario format (caretaker-harness, lifted from
+-- testscript-rs): a `-- name --` marker opens a file block, and the lines after it are that
+-- file's content. The runner reads the spec out of the file.
+--
+-- seed      the generator's seed
+-- ops       how many operations to generate
+-- keys      how many distinct keys to touch
+-- fault     none | crash | enospc | torn-write
+-- fault_at  where the fault fires; "auto" derives it from the seed
+--
+seed = 42
+ops = 64
+keys = 8
+fault = crash
+fault_at = auto

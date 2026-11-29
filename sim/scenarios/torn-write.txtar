@@ -1,0 +1,7 @@
+-- iotadb-sim scenario: a flush that is cut short, leaving a torn frame on the disk.
+--
+seed = 777
+ops = 32
+keys = 4
+fault = torn-write
+fault_at = auto
