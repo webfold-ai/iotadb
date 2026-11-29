@@ -28,6 +28,24 @@ use crate::lex_bm25::{lex_bm25_tokenize, Bm25Index, Bm25Searcher, LexBm25Segment
 use crate::partition::PartitionStats;
 use crate::{seal_to_dir, IndexInput, IndexKind, Lorelake, SealReport};
 
+/// Truncate `s` to at most `max_bytes` bytes WITHOUT splitting a UTF-8 character.
+///
+/// `String::truncate` panics when the byte index is not a character boundary, and so
+/// does a byte-index slice. The `.au` ingest hit exactly that on multibyte titles and
+/// excerpts: a title whose 120th byte fell inside a multi-byte character panicked at
+/// `title.truncate(120)` and killed the whole ingest run, which is why the Tier-1
+/// service crash-looped instead of advancing through the WARC list.
+fn truncate_at_char_boundary(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 // ─── URL Canonicalisation ────────────────────────────────────────────────────────
 
 /// Canonicalize a web URL:
@@ -311,6 +329,41 @@ pub struct ExtractedDoc {
     pub simhash: u64,
 }
 
+/// Longest title the fallback (first text line) may produce, in bytes.
+pub const MAX_FALLBACK_TITLE_BYTES: usize = 120;
+/// Excerpt length, in chars.
+pub const EXCERPT_CHARS: usize = 500;
+/// Longest entity body (between `&` and `;`) that `decode_html_entities` will look at.
+/// The longest real one we decode is `#x10FFFF` (8 bytes); the bound keeps a run of bare `&`
+/// from turning the decoder quadratic.
+const MAX_ENTITY_BYTES: usize = 16;
+
+/// Truncate `s` to at most `max_bytes` bytes without splitting a UTF-8 scalar.
+/// (`String::truncate` panics when the cut is not on a char boundary; this was the
+/// `tier1-au-ingest` crash loop.)
+pub fn truncate_to_char_boundary(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
+}
+
+/// Excerpt of `text`: the whole text up to [`EXCERPT_CHARS`] chars, else the first
+/// [`EXCERPT_CHARS`] chars (cut on a char boundary), right-trimmed, plus `...`.
+pub fn make_excerpt(text: &str) -> String {
+    if text.len() <= EXCERPT_CHARS {
+        return text.to_string();
+    }
+    match text.char_indices().nth(EXCERPT_CHARS) {
+        Some((idx, _)) => format!("{}...", text[..idx].trim_end()),
+        None => text.to_string(),
+    }
+}
+
 /// Decode basic HTML entities.
 pub fn decode_html_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -318,7 +371,8 @@ pub fn decode_html_entities(s: &str) -> String {
     let b = s.as_bytes();
     while i < b.len() {
         if b[i] == b'&' {
-            if let Some(semi) = s[i..].find(';') {
+            let window_end = (i + 2 + MAX_ENTITY_BYTES).min(b.len());
+            if let Some(semi) = b[i..window_end].iter().position(|&c| c == b';') {
                 let entity = &s[i + 1..i + semi];
                 match entity {
                     "nbsp" => {
@@ -373,8 +427,16 @@ pub fn decode_html_entities(s: &str) -> String {
                 }
             }
         }
-        out.push(b[i] as char);
-        i += 1;
+        // Copy the literal run up to the next '&' as a str slice. (This used to push
+        // `b[i] as char` per byte, which turned every UTF-8 continuation byte into a
+        // Latin-1 char: mojibake in titles/excerpts/index text and ~2x the bytes.)
+        // `i` is on a char boundary here (start of text, or just after an ASCII '&' or ';').
+        let run_end = b[i + 1..]
+            .iter()
+            .position(|&c| c == b'&')
+            .map_or(b.len(), |p| i + 1 + p);
+        out.push_str(&s[i..run_end]);
+        i = run_end;
     }
     out
 }
@@ -490,9 +552,9 @@ pub fn extract_html(
     // Fallback title to first line if title tag was absent
     if title.is_empty() {
         title = text.lines().next().unwrap_or("Untitled").trim_start_matches('#').trim().to_string();
-        if title.len() > 120 {
-            title.truncate(120);
-        }
+        truncate_to_char_boundary(&mut title, MAX_FALLBACK_TITLE_BYTES);
+        // The cut may leave trailing whitespace; keep the title tidy.
+        title.truncate(title.trim_end().len());
     }
 
     // Compute content sha256
@@ -501,14 +563,7 @@ pub fn extract_html(
     let content_sha256 = format!("{:x}", hasher.finalize());
 
     // Generate clean excerpt (up to 500 chars)
-    let excerpt = if text.len() <= 500 {
-        text.clone()
-    } else {
-        match text.char_indices().nth(500) {
-            Some((idx, _)) => format!("{}...", &text[..idx].trim_end()),
-            None => text.clone(),
-        }
-    };
+    let excerpt = make_excerpt(&text);
 
     let simhash = compute_simhash(&text);
 
@@ -658,8 +713,20 @@ pub struct RawRecord {
 /// Reads streaming Common Crawl WARC (either member-aware gzip or uncompressed).
 pub struct WarcStreamReader<R: Read> {
     reader: BufReader<Box<dyn Read + Send>>,
+    line_buf: Vec<u8>,
+    skipped_records: u64,
     _marker: std::marker::PhantomData<R>,
 }
+
+/// Longest WARC/HTTP header line we will buffer; a longer one is cut (the rest is read as the next "line", i.e. junk).
+const MAX_HEADER_LINE_BYTES: u64 = 64 * 1024;
+/// Most header lines one WARC record may carry before we call it malformed.
+const MAX_WARC_HEADER_LINES: usize = 512;
+/// Largest `Content-Length` we will allocate for. Common Crawl truncates bodies at 1 MiB, so
+/// anything bigger is hostile or corrupt: it is skipped (and counted), never allocated.
+const MAX_WARC_RECORD_BYTES: usize = 64 * 1024 * 1024;
+/// HTTP headers are searched for the blank line only in this prefix of the payload.
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 
 impl<R: Read + Send + 'static> WarcStreamReader<R> {
     pub fn new(mut stream: R) -> io::Result<Self> {
@@ -677,94 +744,149 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
         };
         Ok(Self {
             reader: BufReader::new(boxed),
+            line_buf: Vec::with_capacity(512),
+            skipped_records: 0,
             _marker: std::marker::PhantomData,
         })
     }
 
+    /// Records that were malformed or oversized and were skipped (not an error, not fatal).
+    pub fn skipped_records(&self) -> u64 {
+        self.skipped_records
+    }
+
+    /// Read one `\n`-terminated line of at most [`MAX_HEADER_LINE_BYTES`] bytes into `line`,
+    /// replacing invalid UTF-8 (a binary junk line used to make `read_line` return `InvalidData`
+    /// and abort the whole WARC). Returns the bytes consumed; 0 means EOF.
+    fn read_line_lossy(&mut self, line: &mut String) -> io::Result<usize> {
+        self.line_buf.clear();
+        let n = (&mut self.reader)
+            .take(MAX_HEADER_LINE_BYTES)
+            .read_until(b'\n', &mut self.line_buf)?;
+        line.clear();
+        line.push_str(&String::from_utf8_lossy(&self.line_buf));
+        Ok(n)
+    }
+
+    /// Discard `n` payload bytes without allocating them.
+    fn skip_bytes(&mut self, n: usize) -> io::Result<()> {
+        let copied = io::copy(&mut (&mut self.reader).take(n as u64), &mut io::sink())?;
+        if copied < n as u64 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "WARC payload truncated"));
+        }
+        Ok(())
+    }
+
     /// Read next `WARC-Type: response` record with HTTP 200 payload.
+    ///
+    /// Hostile or corrupt input never panics and never aborts the stream by itself: junk between
+    /// records, non-UTF-8 header bytes, absurd `Content-Length`, and HTTP payloads without a header
+    /// terminator are skipped and counted in [`Self::skipped_records`]. Only a real I/O error
+    /// (truncated payload, corrupt gzip member) is returned as `Err`.
     pub fn next_record(&mut self) -> io::Result<Option<RawRecord>> {
         let mut line = String::new();
         loop {
-            line.clear();
-            let bytes_read = self.reader.read_line(&mut line)?;
-            if bytes_read == 0 {
+            if self.read_line_lossy(&mut line)? == 0 {
                 return Ok(None);
             }
 
             let trimmed = line.trim();
-            if trimmed.starts_with("WARC/1.0") || trimmed.starts_with("WARC/1.1") {
-                // Parse WARC headers
-                let mut warc_type = String::new();
-                let mut warc_uri = String::new();
-                let mut warc_date = String::new();
-                let mut warc_record_id = String::new();
-                let mut content_length: usize = 0;
+            if !(trimmed.starts_with("WARC/1.0") || trimmed.starts_with("WARC/1.1")) {
+                continue;
+            }
 
-                loop {
-                    line.clear();
-                    if self.reader.read_line(&mut line)? == 0 {
-                        break;
-                    }
-                    let hline = line.trim();
-                    if hline.is_empty() {
-                        break;
-                    }
-                    if let Some((k, v)) = hline.split_once(':') {
-                        let key = k.trim().to_ascii_lowercase();
-                        let val = v.trim();
-                        match key.as_str() {
-                            "warc-type" => warc_type = val.to_string(),
-                            "warc-target-uri" => warc_uri = val.to_string(),
-                            "warc-date" => warc_date = val.to_string(),
-                            "warc-record-id" => {
-                                warc_record_id = val.trim_matches(['<', '>']).to_string();
-                            }
-                            "content-length" => content_length = val.parse::<usize>().unwrap_or(0),
-                            _ => {}
+            // Parse WARC headers
+            let mut warc_type = String::new();
+            let mut warc_uri = String::new();
+            let mut warc_date = String::new();
+            let mut warc_record_id = String::new();
+            let mut content_length: usize = 0;
+            let mut header_lines = 0usize;
+            let mut header_overflow = false;
+
+            loop {
+                if self.read_line_lossy(&mut line)? == 0 {
+                    break;
+                }
+                let hline = line.trim();
+                if hline.is_empty() {
+                    break;
+                }
+                header_lines += 1;
+                if header_lines > MAX_WARC_HEADER_LINES {
+                    header_overflow = true;
+                    break;
+                }
+                if let Some((k, v)) = hline.split_once(':') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    match key.as_str() {
+                        "warc-type" => warc_type = val.to_string(),
+                        "warc-target-uri" => warc_uri = val.to_string(),
+                        "warc-date" => warc_date = val.to_string(),
+                        "warc-record-id" => {
+                            warc_record_id = val.trim_matches(['<', '>']).to_string();
                         }
+                        "content-length" => content_length = val.parse::<usize>().unwrap_or(0),
+                        _ => {}
                     }
                 }
+            }
 
-                if content_length == 0 {
-                    continue;
+            if header_overflow {
+                // Not a WARC header block; resync on the next "WARC/1.x" line.
+                self.skipped_records += 1;
+                continue;
+            }
+            if content_length == 0 {
+                continue;
+            }
+
+            let wanted = warc_type == "response" && !warc_uri.is_empty();
+            if !wanted {
+                // warcinfo / request / metadata / revisit: not needed, do not allocate or copy.
+                self.skip_bytes(content_length)?;
+                continue;
+            }
+            if content_length > MAX_WARC_RECORD_BYTES {
+                self.skip_bytes(content_length)?;
+                self.skipped_records += 1;
+                continue;
+            }
+
+            // Read exact payload bytes
+            let mut payload = vec![0u8; content_length];
+            self.reader.read_exact(&mut payload)?;
+
+            // Split HTTP headers and body
+            let scan = &payload[..payload.len().min(MAX_HTTP_HEADER_BYTES)];
+            let mut body_start = None;
+            for i in 0..scan.len().saturating_sub(3) {
+                if scan[i..i + 4] == [b'\r', b'\n', b'\r', b'\n'] {
+                    body_start = Some(i + 4);
+                    break;
+                } else if scan[i..i + 2] == [b'\n', b'\n'] {
+                    body_start = Some(i + 2);
+                    break;
                 }
+            }
 
-                // Read exact payload bytes
-                let mut payload = vec![0u8; content_length];
-                self.reader.read_exact(&mut payload)?;
-
-                // Only response records
-                if warc_type == "response" && !warc_uri.is_empty() {
-                    // Split HTTP headers and body
-                    let mut body_start = None;
-                    for i in 0..payload.len().saturating_sub(3) {
-                        if payload[i..i + 4] == [b'\r', b'\n', b'\r', b'\n'] {
-                            body_start = Some(i + 4);
-                            break;
-                        } else if payload[i..i + 2] == [b'\n', b'\n'] {
-                            body_start = Some(i + 2);
-                            break;
-                        }
-                    }
-
-                    if let Some(start) = body_start {
-                        let header_slice = &payload[..start];
-                        let header_str = String::from_utf8_lossy(header_slice);
-                        let first_line = header_str.lines().next().unwrap_or("");
-                        if first_line.contains("200") {
-                            let body_bytes = &payload[start..];
-                            let html_str = String::from_utf8_lossy(body_bytes).to_string();
-                            return Ok(Some(RawRecord {
-                                url: warc_uri,
-                                warc_record_id,
-                                warc_date,
-                                html_or_text: html_str,
-                                is_html: true,
-                                title: None,
-                            }));
-                        }
-                    }
-                }
+            let Some(start) = body_start else {
+                self.skipped_records += 1;
+                continue;
+            };
+            let header_str = String::from_utf8_lossy(&payload[..start]);
+            let first_line = header_str.lines().next().unwrap_or("");
+            if first_line.contains("200") {
+                let html_str = String::from_utf8_lossy(&payload[start..]).into_owned();
+                return Ok(Some(RawRecord {
+                    url: warc_uri,
+                    warc_record_id,
+                    warc_date,
+                    html_or_text: html_str,
+                    is_html: true,
+                    title: None,
+                }));
             }
         }
     }
@@ -852,6 +974,16 @@ pub struct IngestStats {
     pub docs_host_filtered: u64,
     pub docs_simhash_deduped: u64,
     pub docs_indexed: u64,
+    /// WARC records skipped as malformed/oversized by the reader (see `WarcStreamReader::skipped_records`).
+    pub warc_records_skipped: u64,
+    /// Records whose extraction panicked and were skipped (defence in depth; should stay 0).
+    pub docs_extract_panicked: u64,
+    /// Input lines/records dropped as unparseable (e.g. bad JSONL).
+    pub input_records_malformed: u64,
+    /// Stage timers (ns): all of process_record; extract_html incl. simhash; Bm25 build + lake commit.
+    pub ns_process_total: u64,
+    pub ns_extract: u64,
+    pub ns_flush: u64,
     pub lxs3_bytes: u64,
     pub metadata_bytes: u64,
     pub elapsed_ms: u64,
@@ -976,6 +1108,13 @@ impl StreamingIngester {
 
     /// Process a single raw record. Returns false if `max_docs` limit is reached.
     pub fn process_record(&mut self, rec: RawRecord) -> bool {
+        let t0 = Instant::now();
+        let keep_going = self.process_record_inner(rec);
+        self.stats.ns_process_total += t0.elapsed().as_nanos() as u64;
+        keep_going
+    }
+
+    fn process_record_inner(&mut self, rec: RawRecord) -> bool {
         self.stats.docs_seen += 1;
         let raw_len = rec.html_or_text.len() as u64;
         self.stats.raw_bytes_processed += raw_len;
@@ -1004,13 +1143,24 @@ impl StreamingIngester {
         // Extract clean text (immediately dropping raw HTML)
         let extracted = if rec.is_html {
             self.stats.raw_html_bytes_dropped += raw_len;
-            let mut doc = extract_html(
-                &rec.html_or_text,
-                &canonical_url,
-                &canonical_host,
-                &rec.warc_record_id,
-                &rec.warc_date,
-            );
+            // extract_html is pure, so a panic in it (a bug on hostile input) costs only this
+            // record: skip it, count it, and keep the WARC going instead of crash-looping.
+            let t_ex = Instant::now();
+            let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                extract_html(
+                    &rec.html_or_text,
+                    &canonical_url,
+                    &canonical_host,
+                    &rec.warc_record_id,
+                    &rec.warc_date,
+                )
+            }));
+            self.stats.ns_extract += t_ex.elapsed().as_nanos() as u64;
+            let Ok(mut doc) = extracted else {
+                self.stats.docs_extract_panicked += 1;
+                eprintln!("warning: extract_html panicked; skipped record {} ({})", rec.warc_record_id, canonical_url);
+                return true;
+            };
             if let Some(t) = rec.title {
                 doc.title = t;
             }
@@ -1019,11 +1169,7 @@ impl StreamingIngester {
             let mut hasher = Sha256::new();
             hasher.update(rec.html_or_text.as_bytes());
             let content_sha256 = format!("{:x}", hasher.finalize());
-            let excerpt = if rec.html_or_text.len() <= 500 {
-                rec.html_or_text.clone()
-            } else {
-                format!("{}...", &rec.html_or_text[..500])
-            };
+            let excerpt = make_excerpt(&rec.html_or_text);
             let simhash = compute_simhash(&rec.html_or_text);
             ExtractedDoc {
                 canonical_url,
@@ -1086,6 +1232,7 @@ impl StreamingIngester {
         if self.batch_docs_accumulated == 0 {
             return;
         }
+        let t_fl = Instant::now();
         for shard_idx in 0..self.shard_buckets.len() {
             if self.shard_buckets[shard_idx].is_empty() {
                 continue;
@@ -1120,6 +1267,7 @@ impl StreamingIngester {
             self.lake.commit_indexed(ref_name, &metadata_tsv, &indexes);
             self.shard_doc_offsets[shard_idx] += count;
         }
+        self.stats.ns_flush += t_fl.elapsed().as_nanos() as u64;
         self.batch_docs_accumulated = 0;
     }
 
@@ -1365,6 +1513,52 @@ pub fn search_sharded_lake(
 
 #[cfg(test)]
 mod tests {
+    /// The ingest path itself must not panic on a multibyte fallback title: the old
+    /// code called `title.truncate(120)` on a byte index that could fall inside a
+    /// multi-byte character. That panic is what crash-looped the Tier-1 `.au` ingest
+    /// (204 panics in 6 h, every one at corpus_ingest.rs:494).
+    #[test]
+    fn extract_html_does_not_panic_on_a_multibyte_fallback_title() {
+        let body = format!("{}\u{00e9} and more text", "a".repeat(119));
+        let html = format!("<html><body><p>{}</p></body></html>", body);
+        let doc = extract_html(
+            &html,
+            "https://example.au/story",
+            "example.au",
+            "warc-record-1",
+            "2026-11-29",
+        );
+        assert!(doc.title.len() <= 120, "title is {} bytes", doc.title.len());
+        assert!(doc.title.is_char_boundary(doc.title.len()));
+    }
+
+    /// A multibyte title and a multibyte excerpt must be cut on a character
+    /// boundary, not panic (the panic is what crash-looped the Tier-1 ingest).
+    #[test]
+    fn truncation_never_splits_a_multibyte_character() {
+        // 119 ASCII bytes, then a 2-byte 'e-acute' (bytes 119..121): byte 120 is
+        // INSIDE that character, so a naive truncate(120) panics on it.
+        let title = format!("{}\u{00e9}x", "a".repeat(119));
+        assert!(!title.is_char_boundary(120), "the test input must straddle the boundary");
+        let cut = truncate_at_char_boundary(&title, 120);
+        assert!(cut.len() <= 120, "cut is {} bytes", cut.len());
+        assert!(title.is_char_boundary(cut.len()), "cut is not on a char boundary");
+        assert_eq!(cut, "a".repeat(119));
+
+        // 499 ASCII bytes, then a 3-byte euro sign (bytes 499..502): byte 500 is
+        // inside that character, so a byte-index slice at 500 panics.
+        let body = format!("{}\u{20ac}", "b".repeat(499));
+        assert!(body.len() > 500);
+        let cut2 = truncate_at_char_boundary(&body, 500);
+        assert!(cut2.len() <= 500, "cut is {} bytes", cut2.len());
+        assert!(body.is_char_boundary(cut2.len()), "cut is not on a char boundary");
+        assert_eq!(cut2, "b".repeat(499));
+
+        // ASCII input is unchanged, and a string already inside the limit is returned whole.
+        assert_eq!(truncate_at_char_boundary("hello", 120), "hello");
+        assert_eq!(truncate_at_char_boundary(&"x".repeat(120), 120), "x".repeat(120));
+    }
+
     use super::*;
 
     #[test]
@@ -1948,5 +2142,228 @@ mod tests {
         let hits_weather = search_sharded_lake(&combined_lake, "crawl_shard", "melbourne forecast", 5, None).unwrap();
         assert!(!hits_weather.is_empty(), "must find weather doc");
         assert_eq!(hits_weather[0].canonical_url, "https://bom.gov.au/forecast/melbourne");
+    }
+
+    // ─── Hostile-input regression tests (tier1-au-ingest crash loop, Orca item 45) ───
+
+    /// Lines whose multibyte scalar straddles byte 120 at every possible offset.
+    fn edge_lines() -> Vec<(String, String)> {
+        let units: [(&str, &str); 4] = [
+            ("cjk", "日"),             // 3 bytes
+            ("emoji", "😀"),           // 4 bytes
+            ("combining", "e\u{301}"), // 1 + 2 bytes
+            ("mixed", "ü日😀"),        // 2 + 3 + 4 bytes
+        ];
+        let mut out = Vec::new();
+        for (name, unit) in units {
+            for pad in 0..5 {
+                let mut line = "a".repeat(pad);
+                while line.len() < 200 {
+                    line.push_str(unit);
+                }
+                out.push((format!("{name}/pad{pad}"), line));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn truncate_to_char_boundary_every_offset() {
+        for (name, line) in edge_lines() {
+            for max in 0..=line.len() + 2 {
+                let mut s = line.clone();
+                truncate_to_char_boundary(&mut s, max);
+                assert!(s.len() <= max.max(0), "{name}: len {} > {max}", s.len());
+                assert!(line.starts_with(&s), "{name}: not a prefix at {max}");
+                // Maximal: the next char would not have fit.
+                if let Some(next) = line[s.len()..].chars().next() {
+                    assert!(s.len() + next.len_utf8() > max, "{name}: cut too early at {max}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn extract_html_fallback_title_multibyte_at_120_byte_edge() {
+        for (name, line) in edge_lines() {
+            // No <title>: the fallback title is the first text line, cut at 120 bytes.
+            let html = format!("<html><body><p>{line}</p><p>second</p></body></html>");
+            let doc = extract_html(&html, "https://x.au/", "x.au", "id", "2026-11-29T00:00:00Z");
+            assert!(doc.title.len() <= MAX_FALLBACK_TITLE_BYTES, "{name}: title {} bytes", doc.title.len());
+            assert!(!doc.title.is_empty(), "{name}");
+            assert!(line.starts_with(&doc.title), "{name}: title is not a prefix of the line");
+            // Whole scalars were kept: the cut lost fewer than 4 bytes.
+            assert!(MAX_FALLBACK_TITLE_BYTES - doc.title.len() < 4, "{name}: cut too early");
+            // The text itself survived intact (no mojibake).
+            assert!(doc.clean_text.starts_with(&line), "{name}: text mangled");
+        }
+    }
+
+    #[test]
+    fn extract_html_fallback_title_ascii_and_short_unchanged() {
+        let exact = "x".repeat(120);
+        let doc = extract_html(&format!("<p>{exact}</p>"), "https://x.au/", "x.au", "i", "d");
+        assert_eq!(doc.title, exact);
+        let long = "y".repeat(121);
+        let doc = extract_html(&format!("<p>{long}</p>"), "https://x.au/", "x.au", "i", "d");
+        assert_eq!(doc.title, "y".repeat(120));
+        let doc = extract_html("<p></p>", "https://x.au/", "x.au", "i", "d");
+        assert_eq!(doc.title, "Untitled");
+    }
+
+    #[test]
+    fn excerpt_is_char_safe_for_html_and_plain_text() {
+        for (name, line) in edge_lines() {
+            let html = format!("<p>{}</p>", line.repeat(20)); // > 500 chars, multibyte
+            let doc = extract_html(&html, "https://x.au/", "x.au", "i", "d");
+            assert!(doc.excerpt.ends_with("..."), "{name}");
+            assert!(doc.excerpt.chars().count() <= EXCERPT_CHARS + 3, "{name}");
+
+            // Plain-text (JSONL) path used to slice `[..500]` on bytes.
+            let rec = RawRecord {
+                url: "https://x.au/p".to_string(),
+                warc_record_id: "urn:uuid:t".to_string(),
+                warc_date: "2026-11-29T00:00:00Z".to_string(),
+                html_or_text: line.repeat(20),
+                is_html: false,
+                title: None,
+            };
+            let mut ing = StreamingIngester::new(IngestConfig::default(), 10, None, None);
+            assert!(ing.process_record(rec));
+            assert_eq!(ing.stats.docs_indexed, 1, "{name}");
+            let bucket = ing.shard_buckets.iter().find(|b| !b.is_empty()).unwrap();
+            assert!(bucket[0].0.excerpt.ends_with("..."), "{name}");
+        }
+    }
+
+    #[test]
+    fn decode_html_entities_keeps_multibyte_and_is_linear() {
+        assert_eq!(
+            decode_html_entities("日本語 &amp; 😀 e\u{301} &#x65e5; &#26412; &bogus; &"),
+            "日本語 & 😀 e\u{301} 日 本 &bogus; &"
+        );
+        assert_eq!(decode_html_entities("a&b;c"), "a&b;c");
+        assert_eq!(decode_html_entities("é&amp;é"), "é&é");
+        // A run of bare '&' with a far-away ';' must not go quadratic.
+        let hostile = format!("{};", "&".repeat(300_000));
+        let t = Instant::now();
+        let out = decode_html_entities(&hostile);
+        assert_eq!(out.len(), hostile.len());
+        assert!(t.elapsed().as_secs() < 2, "entity decoder is not linear: {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn warc_reader_skips_malformed_records_and_keeps_going() {
+        let good1 = make_warc_response_record(
+            "https://one.au/a", "urn:uuid:g1", "2026-11-29T00:00:00Z",
+            "<html><head><title>One</title></head><body>first good page</body></html>",
+        );
+        let good2 = make_warc_response_record(
+            "https://two.au/日本", "urn:uuid:g2", "2026-11-29T00:00:01Z",
+            "<html><body><p>日本語のページ 😀 second good page</p></body></html>",
+        );
+
+        let mut stream: Vec<u8> = Vec::new();
+        stream.extend_from_slice(&good1);
+        // 1. Binary junk with invalid UTF-8 between records (read_line used to error out here).
+        stream.extend_from_slice(b"\r\n\r\n\xff\xfe\x00\x80\xc3\x28junk\xf0\x28\x8c\xbc\n\n");
+        // 2. A WARC header block with an invalid-UTF-8 header value.
+        stream.extend_from_slice(b"WARC/1.0\r\nWARC-Type: response\r\nX-Bad: \xff\xfe\r\nContent-Length: 0\r\n\r\n");
+        // 3. A response with an absurd Content-Length (must not be allocated); its real body is
+        //    shorter than claimed, so it is followed directly by the next record's bytes. Use a
+        //    payload that matches the claimed size only for the *skippable* case below instead:
+        let big_len = MAX_WARC_RECORD_BYTES + 1;
+        stream.extend_from_slice(
+            format!(
+                "WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: https://big.au/\r\nContent-Length: {big_len}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        stream.extend(std::iter::repeat(b'x').take(big_len));
+        // 4. A response whose HTTP payload has no header terminator.
+        let no_term = b"HTTP/1.1 200 OK\r\nContent-Type: text/html no blank line here";
+        stream.extend_from_slice(
+            format!(
+                "WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: https://noterm.au/\r\nContent-Length: {}\r\n\r\n",
+                no_term.len()
+            )
+            .as_bytes(),
+        );
+        stream.extend_from_slice(no_term);
+        // 5. Non-response record is skipped without being read into memory.
+        stream.extend_from_slice(b"WARC/1.0\r\nWARC-Type: request\r\nContent-Length: 5\r\n\r\nGET /");
+        // 6. A header block that never ends (more than MAX_WARC_HEADER_LINES lines).
+        stream.extend_from_slice(b"WARC/1.0\r\n");
+        for i in 0..(MAX_WARC_HEADER_LINES + 10) {
+            stream.extend_from_slice(format!("X-H{i}: v\r\n").as_bytes());
+        }
+        stream.extend_from_slice(b"\r\n");
+        stream.extend_from_slice(&good2);
+
+        for gz in [false, true] {
+            let bytes = if gz { gzip_compress(&stream) } else { stream.clone() };
+            let mut reader = WarcStreamReader::new(io::Cursor::new(bytes)).unwrap();
+            let mut got = Vec::new();
+            while let Some(r) = reader.next_record().expect("malformed records must not be errors") {
+                got.push(r);
+            }
+            assert_eq!(got.len(), 2, "gz={gz}: both good records must survive the bad ones");
+            assert_eq!(got[0].url, "https://one.au/a");
+            assert_eq!(got[1].url, "https://two.au/日本");
+            // oversized + no-terminator + endless-header block
+            assert_eq!(reader.skipped_records(), 3, "gz={gz}");
+
+            let corpus = ingest_records(got, &IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() });
+            assert_eq!(corpus.stats.docs_indexed, 2, "gz={gz}");
+        }
+    }
+
+    #[test]
+    fn warc_reader_truncated_payload_is_an_error_after_good_records() {
+        let good = make_warc_response_record(
+            "https://one.au/a", "urn:uuid:g1", "2026-11-29T00:00:00Z", "<p>fine</p>",
+        );
+        let cut = make_warc_response_record(
+            "https://two.au/b", "urn:uuid:g2", "2026-11-29T00:00:01Z", "<p>this one is cut short</p>",
+        );
+        let mut stream = good.clone();
+        stream.extend_from_slice(&cut[..cut.len() - 10]);
+        let mut reader = WarcStreamReader::new(io::Cursor::new(stream)).unwrap();
+        assert!(reader.next_record().unwrap().is_some());
+        assert!(reader.next_record().is_err(), "truncated payload is a stream error, not a panic");
+    }
+
+    /// The exact shape of the production crash: a page with no <title> whose first text line is
+    /// Chinese (3-byte scalars), so byte 120 is mid-scalar. Through the real reader + ingester.
+    #[test]
+    fn crash_loop_regression_cjk_first_line_without_title_through_warc() {
+        let line = "澳大利亚".repeat(40); // 480 bytes, byte 120 is a boundary but 121 is not
+        let line = format!("a{line}"); // shift by one so 120 lands mid-scalar
+        let rec = make_warc_response_record(
+            "https://site.com.au/", "urn:uuid:cjk", "2026-11-06T12:00:00Z",
+            &format!("<html><body><p>{line}</p></body></html>"),
+        );
+        let mut reader = WarcStreamReader::new(io::Cursor::new(gzip_compress(&rec))).unwrap();
+        let raw = reader.next_record().unwrap().unwrap();
+        let corpus = ingest_records(vec![raw], &IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() });
+        assert_eq!(corpus.stats.docs_indexed, 1);
+        assert_eq!(corpus.stats.docs_extract_panicked, 0);
+    }
+
+    #[test]
+    fn jsonl_hostile_lines_do_not_panic() {
+        for l in ["", "{", "[]", "null", "{\"url\": 5}", "{\"url\":\"http://x.au\"}", "\u{0}\u{1}"] {
+            assert!(parse_jsonl_line(l).is_none(), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn canonicalize_url_hostile_inputs_do_not_panic() {
+        for u in [
+            "http://", "http://:", "http://:80", "://", "日本://x", "http://[::1", "http://@@@/", "http://x.au:99999/",
+            "http://x.au:/?&&&=&=#", "http://ex\u{301}ample.au/\u{1F600}?q=日本", "\u{0}", "http://a:b:c:d",
+        ] {
+            let _ = canonicalize_url(u);
+        }
     }
 }

@@ -34,7 +34,30 @@ cargo build --release -p iotadb-server
 IOTADB_DATA_DIR=./data IOTADB_BIND=127.0.0.1 ./target/release/iotadb-server 8080 6379 5432
 ```
 
-The three arguments are the HTTP, Redis and Postgres ports (defaults 8080, 6379, 5432). `IOTADB_DATA_DIR` is required unless you set `IOTADB_EPHEMERAL=1` for a RAM-only run.
+| Argument | Default | Wire | Face | Backing code |
+|---|---|---|---|---|
+| 1st | 8080 | HTTP | column/fold, vector (RAM) and posting (durable) | `iotadb::http` |
+| 2nd | 6379 | RESP2 | row face (`redis-cli`/`ioredis` compatible) | `iotadb::resp::serve` |
+| 3rd | 5432 | Postgres wire | SQL face | `iotadb::resp::pg_serve` |
+
+Plus, on the HTTP port: `/rel/write`, `/rel/check`, `/rel/delete` (authzed-shaped
+rel-graph, `iotadb::RelGraph`).
+
+| Environment variable | Meaning |
+|---|---|
+| `IOTADB_DATA_DIR` | **required** unless `IOTADB_EPHEMERAL=1`; the durable root (row journal, posting log, event log, chunks) |
+| `IOTADB_EPHEMERAL=1` | RAM-only run; the demo corpus exists only here and is never mixed into a real data directory |
+| `IOTADB_KLEIS_DIR`, `IOTADB_AUTH_TENANT` | **required** unless `IOTADB_ALLOW_UNAUTHENTICATED` is given: the kleis store and tenant whose keys (scope `iotadb:access`) every face checks |
+| `IOTADB_BIND` | bind address, an IP literal; defaults to `127.0.0.1`. A non-loopback address also needs `IOTADB_ALLOW_NON_LOOPBACK_BIND=<that address>` |
+| `IOTADB_ALLOW_UNAUTHENTICATED` | `i-understand-every-face-is-open` runs every face with no authentication (loopback only; logged and in the banner). See `SECURITY.md` |
+
+**Durable today:** the RESP row face and the posting face (documents + BM25).
+**RAM-only in this build:** column/fold, vector, stream, S3, Meilisearch (`/meili`),
+rel-graph and SQL faces (per `README.md` and `iotadb-server/README.md`).
+
+---
+
+## 6 · The credential plane (`auth/kleis/`)
 
 To use the engine as a library:
 

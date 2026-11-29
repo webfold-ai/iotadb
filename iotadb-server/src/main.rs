@@ -19,7 +19,7 @@
 //! per-table `space: Option<&'static str>` ontology annotation, neither of which is a server-side
 //! tenancy/deployment mode). Real gap, disclosed rather than invented.
 
-use iotadb_server::{geo, plan_api};
+use iotadb_server::{face_auth, geo, plan_api};
 
 use iotadb::http_stack::{Method, Request, Response, Router, StatusCode};
 use iotadb::rel_store::DurableRel;
@@ -127,27 +127,30 @@ fn rel_router(state: RelState) -> Router {
         })
 }
 
-/// The planner API, when it is configured. It is mounted only with a credential store, because its
-/// approvals and runs mean nothing without knowing who made them. Half a configuration is an error.
-fn plan_surface() -> Option<plan_api::PlanApi> {
+/// The planner API, when it is configured. It is mounted only with the credential store (the one the listener
+/// faces also check), because its approvals and runs mean nothing without knowing who made them. Half a
+/// configuration is an error.
+fn plan_surface(kleis: Option<Arc<std::sync::Mutex<kleis::CredentialStore>>>) -> Option<plan_api::PlanApi> {
     let get = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let (kleis_dir, tenant, executors) = (get("IOTADB_KLEIS_DIR"), get("IOTADB_PLAN_TENANT"), get("IOTADB_PLAN_EXECUTORS"));
-    if kleis_dir.is_none() && tenant.is_none() && executors.is_none() {
+    let (tenant, executors) = (get("IOTADB_PLAN_TENANT"), get("IOTADB_PLAN_EXECUTORS"));
+    if tenant.is_none() && executors.is_none() {
         return None;
     }
     let die = |msg: String| -> ! {
         eprintln!("iotadb-server: {msg}");
         std::process::exit(2);
     };
-    let (Some(kleis_dir), Some(tenant), Some(executors)) = (kleis_dir, tenant, executors) else {
-        die("the plan API needs all of IOTADB_KLEIS_DIR, IOTADB_PLAN_TENANT and IOTADB_PLAN_EXECUTORS".into());
+    let (Some(tenant), Some(executors)) = (tenant, executors) else {
+        die("the plan API needs both IOTADB_PLAN_TENANT and IOTADB_PLAN_EXECUTORS".into());
+    };
+    let Some(kleis) = kleis else {
+        die("the plan API needs the kleis credential store and cannot run with IOTADB_ALLOW_UNAUTHENTICATED".into());
     };
     let Some(data) = get("IOTADB_DATA_DIR") else {
         die("the plan API keeps its store under IOTADB_DATA_DIR; set it".into());
     };
     let dir = std::path::Path::new(&data).join("ontology");
     let store = iotadb::open(64, 256, 4096, &dir).unwrap_or_else(|e| die(format!("cannot open the plan store in {}: {e}", dir.display())));
-    let kleis = kleis::CredentialStore::open(&kleis_dir).unwrap_or_else(|e| die(format!("cannot open the credential store in {kleis_dir}: {e}")));
     let timeout = get("IOTADB_PLAN_STEP_TIMEOUT_SECS").and_then(|s| s.parse().ok()).unwrap_or(60);
     let executor = plan_api::HttpExecutor::load(
         std::path::Path::new(&executors),
@@ -155,7 +158,7 @@ fn plan_surface() -> Option<plan_api::PlanApi> {
         tokio::runtime::Handle::current(),
     )
     .unwrap_or_else(|e| die(format!("cannot load the executor table: {e}")));
-    Some(plan_api::PlanApi::new(store, Some(dir), kleis, tenant, Arc::new(executor)))
+    Some(plan_api::PlanApi::new_shared(store, Some(dir), kleis, tenant, Arc::new(executor)))
 }
 
 fn empty_sql_db() -> SharedSqlDb {
@@ -168,9 +171,32 @@ async fn main() {
     let http_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(8080);
     let resp_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(6379);
     let pg_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(5432);
-    // Where the three listeners bind. Default 0.0.0.0 (the Docker/server deployment); an embedded or per-user instance
-    // sets IOTADB_BIND=127.0.0.1 so an unauthenticated store is never reachable from the network.
-    let bind = std::env::var("IOTADB_BIND").ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty()).unwrap_or_else(|| "0.0.0.0".to_string());
+    // Where the listeners bind and who may use them, decided before any store is opened. The default is closed:
+    // 127.0.0.1, every face behind a kleis key. See `face_auth` and SECURITY.md for the two explicit opt-ins.
+    let policy = face_auth::Policy::from_lookup(|k| std::env::var(k).ok()).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: {e}");
+        std::process::exit(2);
+    });
+    for w in policy.warnings() {
+        eprintln!("{w}");
+    }
+    let bind = policy.bind.clone();
+    // The credential store is opened once (kleis locks its directory) and shared by the faces' guard and the plan API.
+    let (kleis_store, face_guard) = match &policy.auth {
+        face_auth::AuthMode::Kleis { dir, tenant } => {
+            let store = kleis::CredentialStore::open(dir).unwrap_or_else(|e| {
+                eprintln!("iotadb-server: cannot open the credential store in {dir}: {e}");
+                std::process::exit(2);
+            });
+            let store = Arc::new(std::sync::Mutex::new(store));
+            (Some(store.clone()), Some(Arc::new(face_auth::FaceAuth::new(store, tenant.clone()))))
+        }
+        face_auth::AuthMode::Unauthenticated => (None, None),
+    };
+    let access = match &face_guard {
+        Some(g) => iotadb::resp::Access::Keyed(g.clone()),
+        None => iotadb::resp::Access::Open,
+    };
 
     // Column/fold and vector faces — the monolith's own demo_state so the same `curl` examples iotadb_server.rs documents
     // still work unmodified. The posting face is durable: it replays `posting.log` from IOTADB_DATA_DIR, and its demo
@@ -237,7 +263,9 @@ async fn main() {
     println!(
         "  HTTP  :{http_port}  (column/fold, vector, posting (durable) faces + /rel/* + /geo/*)"
     );
-    println!("  bind  :{bind}");
+    for line in policy.banner() {
+        println!("{line}");
+    }
     println!("  RESP2 :{resp_port}  (row face — real redis-cli/ioredis compatible)");
     println!("  PG    :{pg_port}  (SQL face — real psql-compatible wire protocol)");
 
@@ -285,15 +313,20 @@ async fn main() {
         println!("  LAKE  /s3/* object store + POST/GET /lake/:collection/search multi-segment LXS3 (durable: {:?})", durable_dir);
     }
 
-    if let Some(plan) = plan_surface() {
-        println!("  PLAN  /plan/v1/* (kleis-authenticated; scopes plan:read plan:write plan:approve plan:run)");
+    if let Some(plan) = plan_surface(kleis_store) {
+        println!("  PLAN  /plan/v1/* (kleis-authenticated; scopes plan:read plan:write plan:approve plan:run, plus {})", face_auth::ACCESS_SCOPE);
         http_router = http_router.merge(plan.router());
     } else {
-        println!("  PLAN  not mounted (set IOTADB_KLEIS_DIR, IOTADB_PLAN_TENANT and IOTADB_PLAN_EXECUTORS to enable /plan/v1/*)");
+        println!("  PLAN  not mounted (set IOTADB_PLAN_TENANT and IOTADB_PLAN_EXECUTORS to enable /plan/v1/*)");
+    }
+    // The gate goes on the FINAL router: `merge`/`nest` drop a merged router's middlewares, and the fallback makes
+    // an unmatched path answer 401 to an unauthenticated caller instead of the bare 404 that would skip the gate.
+    if let Some(guard) = &face_guard {
+        http_router = http_router.fallback(face_auth::not_found).layer(face_auth::http_gate(guard.clone()));
     }
     let http = iotadb::http_stack::serve((bind.as_str(), http_port), http_router);
-    let resp = iotadb::resp::serve((bind.as_str(), resp_port), resp_state);
-    let pg = iotadb::resp::pg_serve((bind.as_str(), pg_port), pg_db);
+    let resp = iotadb::resp::serve((bind.as_str(), resp_port), resp_state, access.clone());
+    let pg = iotadb::resp::pg_serve((bind.as_str(), pg_port), pg_db, access);
 
     tokio::select! {
         r = http => r.expect("iotadb HTTP server"),

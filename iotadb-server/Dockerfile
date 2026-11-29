@@ -37,13 +37,16 @@ COPY --from=bin /out/iotadb-server /usr/local/bin/iotadb-server
 EXPOSE 8080 6379 5432
 
 # The RESP row face and the posting face are journaled here and replayed on start. Mount a volume on it; without
-# IOTADB_DATA_DIR the server refuses to start (IOTADB_EPHEMERAL=1 opts in to a RAM-only run).
+# IOTADB_DATA_DIR the server refuses to start (IOTADB_EPHEMERAL=1 opts in to a RAM-only run). It also refuses to start without
+# IOTADB_KLEIS_DIR + IOTADB_AUTH_TENANT (every face needs a kleis key) and listens on loopback unless
+# IOTADB_BIND plus IOTADB_ALLOW_NON_LOOPBACK_BIND say otherwise: pass those at run time, they are not baked in. The health
+# check below accepts any HTTP answer (an unauthenticated GET / is a 401 by design).
 ENV IOTADB_DATA_DIR=/data
 VOLUME /data
 USER iotadb
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q '^HTTP/'"]
 
 ENTRYPOINT ["/usr/local/bin/iotadb-server"]
 CMD ["8080", "6379", "5432"]
