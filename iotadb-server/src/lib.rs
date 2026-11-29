@@ -5,3 +5,5 @@ pub mod face_auth;
 pub mod geo;
 pub mod lake_api;
 pub mod plan_api;
+/// The server's TLS configuration: the certificate and key the remote faces are served with.
+pub mod tls;

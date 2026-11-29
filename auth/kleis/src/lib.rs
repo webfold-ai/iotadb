@@ -49,6 +49,7 @@
 
 
 pub mod anchor;
+pub mod crypto;
 #[cfg(feature = "delegation")]
 pub mod delegation;
 pub mod epoch;
@@ -408,10 +409,9 @@ pub struct OidcCode {
 }
 
 pub(crate) fn urandom_bytes(n: usize) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    let mut buf = vec![0u8; n];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
-    Ok(buf)
+    // Through the installed provider, so a FIPS deployment's tokens come from the validated
+    // module's DRBG rather than from the operating system's pool.
+    crate::crypto::random_bytes(n)
 }
 pub(crate) fn urandom_hex(n: usize) -> std::io::Result<String> {
     Ok(sha256::hex(&urandom_bytes(n)?))

@@ -20,6 +20,13 @@ path = "src/main.rs"
 name = "iotadb-mint-key"
 path = "src/mint_key_main.rs"
 
+[features]
+default = []
+# The FIPS 140-3 module: forwards to the engine's `fips` feature, so the server can be built
+# with AWS-LC-FIPS and the integration tests can see whether they are. The build is
+# `cargo build --release -p iotadb-server --features iotadb-server/fips`.
+fips = ["iotadb/fips"]
+
 [dependencies]
 # The engine and the wire modules are one crate now (this repo's root package), by path.
 iotadb = { path = ".." }
@@ -29,3 +36,14 @@ tokio = { version = "1", default-features = false, features = ["net", "time", "i
 serde_json = "1"
 # The credential plane: API keys with scopes, revoke and expiry. Gates the /plan/v1/* routes.
 kleis = { path = "../auth/kleis", default-features = false }
+# TLS for the server's own faces. The crypto provider behind it is the one the process
+# installed — the validated module in a `fips` build — so the handshake is part of the FIPS
+# boundary and not a separate story.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pemfile = "2"
+
+[dev-dependencies]
+# The integration test generates its own certificate at run time, so no key material is
+# committed to the repository.
+rcgen = "0.13"

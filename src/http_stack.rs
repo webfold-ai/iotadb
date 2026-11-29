@@ -9,5 +9,6 @@
 pub use servelet_client::Client;
 pub use servelet_core::{oneshot, Error, Method, Request, Response, Result, Service, StatusCode, Uri};
 pub use servelet_h1::serve;
+pub use servelet_tls::serve_tls;
 pub use servelet_router::{BoxHandler, PathParams, Router};
 pub use transport::load_balance::{consistent_ring_index, CONSISTENT_HASH_VNODES};
