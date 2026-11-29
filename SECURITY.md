@@ -38,6 +38,15 @@ listens, and it exits with status 2 on anything ambiguous.
   - Both together (open and on the network) is refused outright.
   Either one logs a `WARNING` on stderr at startup and prints a `NON-LOOPBACK` / `DISABLED` line in the startup
   banner.
+- **The `/s3` face takes SigV4.** S3 clients cannot send a Bearer, so on `/s3` paths (and only there) the SigV4
+  `Authorization` header's access key id is read as the key: configure the S3 client with the iotaDB key as BOTH access
+  key id and secret. The id is checked against kleis exactly like a Bearer key (tenant, scope, revoked, expired); the
+  SigV4 signature itself is not verified, so the trust is that of a Bearer key. `iotadb-corpus-ingest` reads such a key
+  from a file (`--s3-key-file` / `IOTADB_S3_KEY_FILE`), and its S3 publish exits non-zero on any refusal.
+- **Minting.** `iotadb-mint-key <kleis-dir> <tenant> <name> <out-file>` mints a key with scope `iotadb:access` into a new
+  0600 file and never prints it (server stopped: kleis locks the directory).
+- **An unreadable lake stops the server.** `IOTADB_LAKE_DIR` that cannot be loaded exits with status 2 instead of starting
+  with an empty lake.
 - **Limits that remain.** No TLS: keys travel in cleartext (the Postgres face declines SSL), so a non-loopback bind
   needs a trusted network or a tunnel. There is no pre-authentication connection timeout or per-IP throttle yet.
   The server holds an exclusive lock on `IOTADB_KLEIS_DIR` and reads the keys when it starts: mint or revoke keys
