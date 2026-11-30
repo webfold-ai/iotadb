@@ -51,6 +51,10 @@
       server = tas-nix.lib.mkRustPipeline (common // {
         name = "iotadb-server";
         bins.iotadb-server = { };
+        # The key minting helper ships with the server: a consumer that runs its own store mints the key for its
+        # own service identity ON the host that runs the store (the server takes an exclusive lock on it), and the
+        # helper is the only way to do that. Without it in the package the key had to be built by hand.
+        bins.iotadb-mint-key = { };
         cargoExtraArgs = "--locked -p iotadb-server";
       });
       serverImage = tas-nix.lib.mkOciImage {
@@ -58,6 +62,10 @@
         name = "iotadb-server";
         package = server.bins.iotadb-server;
         exe = "iotadb-server";
+        # The mint helper is IN the image, next to the server: `docker run --rm --entrypoint
+        # /bin/iotadb-mint-key <image> <kleis-dir> <tenant> <name> <out-file>` mints a key against the store the
+        # server opens, on the host that runs it, without a toolchain and without a second artifact to ship.
+        extraContents = [ server.bins.iotadb-mint-key ];
         user = "10001:10001";
         dirs = [ "/data" ];
         env = { IOTADB_DATA_DIR = "/data"; };
@@ -66,6 +74,9 @@
     in {
       packages.${system} = (builtins.removeAttrs p.packages [ "default" ]) // {
         iotadb-server = server.bins.iotadb-server;
+        # The mint helper on its own: the same binary the image carries, for a host that runs the store without
+        # the image.
+        iotadb-mint-key = server.bins.iotadb-mint-key;
         iotadb-server-oci = serverImage.archive;
         iotadb-server-oci-layout = serverImage.layout;
       };

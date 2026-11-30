@@ -44,7 +44,10 @@ listens, and it exits with status 2 on anything ambiguous.
   SigV4 signature itself is not verified, so the trust is that of a Bearer key. `iotadb-corpus-ingest` reads such a key
   from a file (`--s3-key-file` / `IOTADB_S3_KEY_FILE`), and its S3 publish exits non-zero on any refusal.
 - **Minting.** `iotadb-mint-key <kleis-dir> <tenant> <name> <out-file>` mints a key with scope `iotadb:access` into a new
-  0600 file and never prints it (server stopped: kleis locks the directory).
+  0600 file and never prints it (server stopped: kleis locks the directory). The helper ships in two places: as the
+  flake output `.#iotadb-mint-key`, and IN the server image next to the server, so a host that runs the store can
+  mint on the spot without a toolchain and without a second artifact:
+  `docker run --rm --entrypoint /bin/iotadb-mint-key -v <kleis-dir>:/kleis -v <out-dir>:/out <image> /kleis <tenant> <name> /out/<name>.key`.
 - **An unreadable lake stops the server.** `IOTADB_LAKE_DIR` that cannot be loaded exits with status 2 instead of starting
   with an empty lake.
 - **Limits that remain.** No TLS: keys travel in cleartext (the Postgres face declines SSL), so a non-loopback bind
