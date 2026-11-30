@@ -103,8 +103,12 @@ The **relation face (`/rel/*`)** is durable: each `(namespace, object#relation)`
 `$IOTADB_DATA_DIR/rel` (a `Lorelake`), sealed to disk before the reply; a write that cannot be made durable is a 500 and is
 not visible afterwards. Its write cost grows with the number of sets (measured: 7 ms at 100 sets, 73 ms at 20 000).
 
-**Not durable yet:** the column/fold, vector, stream, S3 (`/s3`) and Meilisearch (`/meili`) faces behind the HTTP port and
-the SQL face; they are RAM-only and are lost on restart. Without `IOTADB_DATA_DIR` the server exits;
+The **event log face** is durable too (`$IOTADB_DATA_DIR/events/<table>.log`, `src/event_log.rs`).
+
+**Not durable yet:** the column/fold, vector, stream (queue) and Meilisearch (`/meili`) faces behind the HTTP port and
+the SQL face; they are RAM-only and are lost on restart. `/s3` is only half durable: with `IOTADB_LAKE_DIR` it loads a
+sealed lake at start, but an S3 PUT is committed in memory and never sealed back, so it is lost on restart
+(`src/s3.rs` commits without `seal_to_dir`; the startup banner's `durable:` refers to the read side only). Without `IOTADB_DATA_DIR` the server exits;
 `IOTADB_EPHEMERAL=1` opts in to a RAM-only run (and seeds the demo corpus).
 
 ## Authentication and binding

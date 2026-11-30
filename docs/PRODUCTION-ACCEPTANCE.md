@@ -56,9 +56,12 @@ is an open item, not a claim.
 
 ### The RAM-only faces — a production blocker
 
-The server build holds these in memory: **column/fold, vector, stream, S3, Meilisearch,
-rel-graph and SQL** (`README.md`, "Durable faces now"). Their code is tested in process, but a
-restart loses them. Making them durable is a production blocker for "all features done"; it is
+The server build holds these in memory: **column/fold, vector, stream (queue), Meilisearch
+and SQL**, and the **`/s3` write path** (the lake is loaded from `IOTADB_LAKE_DIR` at start but
+S3 PUTs are never sealed back). The rel-graph is **not** in this list: it is durable
+(`src/rel_store.rs`, `iotadb-server/tests/rel_restart.rs`); an earlier version of this section
+listed it wrongly (corrected from code at f6c4d33). Their code is tested in process, but a
+restart loses them. The plan is `docs/design/faces-on-chunks.md`. Making them durable is a production blocker for "all features done"; it is
 **not** in this session's scope, and it is listed as open in §9.
 
 ## 3. Versions, merge, CRDT
@@ -179,7 +182,7 @@ they can establish acceptance of that revision.
 | 2 | the server's write path on replicated state | the cluster exists; the server does not use it yet |
 | 3 | the client-invocation-history checker | the checker reads replica logs |
 | 4 | joint-consensus membership | the membership change is single-server (Raft §6) |
-| 5 | the RAM-only faces' persistence | column/fold, vector, stream, S3, Meili, rel-graph, SQL |
+| 5 | the RAM-only faces' persistence | column/fold, vector, stream, Meili, SQL and the `/s3` write path (rel-graph is already durable); design: `docs/design/faces-on-chunks.md` |
 | 6 | backup/restore and recovery rehearsal | no such gate exists |
 | 7 | rolling upgrade compatibility | no such gate exists |
 | 8 | Charon/Aeneas refinement receipt, S1 BM25 proof and anti-vacuity witness | the S2 Journal Lean model exists, but extraction/refinement and a receipt are absent; S1 BM25 remains open |
