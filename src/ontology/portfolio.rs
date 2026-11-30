@@ -1783,7 +1783,7 @@ mod fused_graph {
             assert!(!t.contains(&o.object_type_id) && !b.contains(&o.object_type_id));
             assert_eq!(o.space_id, "portfolio");
         }
-        assert_eq!(p.object_types.len(), 54, "12 original + 42 fused");
+        assert_eq!(p.object_types.len(), 54, "11 original + 43 fused");
     }
 
     /// Every value type used by a property is registered once, and no id is declared with two
