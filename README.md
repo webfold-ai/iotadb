@@ -1,5 +1,7 @@
 # iotadb
 
+![iotadb](assets/social-card.png)
+
 A data store written in Rust. One engine keeps rows, columns, documents with full-text search, vectors and relationship graphs on top of versioned, durable storage. A server binary speaks the Redis, Postgres and HTTP protocols.
 
 ## Status
