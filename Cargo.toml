@@ -18,6 +18,9 @@ license = "Apache-2.0"
 default = ["native"]
 native = []
 wasm = []
+# Run-time mutation switches for the durability tests (`IOTADB_MUTANT=<name>`, see `src/mutant.rs`). Debug builds only: enabling it
+# without debug assertions is a `compile_error!`.
+mutants = []
 # FIPS 140-3 candidate support. This enables rustls/AWS-LC's FIPS feature; it does not prove
 # that the resolved source/build is the module covered by a CMVP certificate. The current
 # aws-lc-fips-sys 0.14.4 tree identifies as 4.2.0 while NIST #5595 names 4.0.0, so `required`

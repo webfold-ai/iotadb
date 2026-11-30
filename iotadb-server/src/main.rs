@@ -357,13 +357,24 @@ async fn main() {
         };
 
         // Mount /s3/*
-        let s3_router = iotadb::s3::router(shared_lake.clone());
+        // With a lake directory every S3 write is sealed (fsynced) before it is acknowledged; without one the face is RAM-only and
+        // says so. `IOTADB_ENABLE_S3=1` alone is the RAM-only form.
+        let s3_router = match &durable_dir {
+            Some(dir) => iotadb::s3::router_durable(shared_lake.clone(), dir.clone()),
+            None => {
+                eprintln!("iotadb-server: the /s3 face has no IOTADB_LAKE_DIR, it is RAM-only and is lost on exit");
+                iotadb::s3::router(shared_lake.clone())
+            }
+        };
         http_router = http_router.nest("/s3", s3_router);
         // Mount /lake/:collection/search routes
         let lake_router = iotadb_server::lake_api::lake_search_router(shared_lake.clone(), s3_client);
         http_router = http_router.merge(lake_router);
 
-        println!("  LAKE  /s3/* object store + POST/GET /lake/:collection/search multi-segment LXS3 (durable: {:?})", durable_dir);
+        match &durable_dir {
+            Some(d) => println!("  LAKE  /s3/* object store (every write sealed to {} before it is acknowledged) + POST/GET /lake/:collection/search multi-segment LXS3", d.display()),
+            None => println!("  LAKE  /s3/* object store (RAM-only) + POST/GET /lake/:collection/search multi-segment LXS3"),
+        }
     }
 
     if let Some(plan) = plan_surface(kleis_store) {

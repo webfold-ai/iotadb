@@ -34,6 +34,59 @@ use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCod
 /// for concurrent readers that never block on a writer (see the module doc).
 pub type SharedLake = Versioned<Lorelake>;
 
+/// The directory an S3 write is sealed to before it is acknowledged. `None` is the RAM-only form: nothing reaches disk and
+/// the face is named so at its call site ([`router`]).
+type Dir = Option<std::sync::Arc<std::path::PathBuf>>;
+
+/// Why a write was refused: the caller's precondition, or the write could not be made durable (ours).
+enum WriteError {
+    Precondition(&'static str),
+    Durability(std::io::Error),
+}
+
+/// Seal `lake` to `dir` over `fs`, with the refs file written from memory (single writer), so a DELETE stays deleted.
+/// The mutants are the run-time switches `IOTADB_MUTANT=s3-skip-seal` (ACK without sealing) and `s3-union-refs` (the shared-directory
+/// union rule, under which a deleted object comes back).
+fn seal_with<F: crate::durable_fs::FsOps>(fs: &mut F, lake: &Lorelake, dir: &Dir) -> std::io::Result<()> {
+    let Some(dir) = dir else { return Ok(()) };
+    if crate::mutant::active("s3-skip-seal") {
+        return Ok(());
+    }
+    let authoritative = !crate::mutant::active("s3-union-refs");
+    crate::seal_to_dir_refs_with(fs, lake, dir, crate::durable_fs::Defect::None, authoritative).map(|_| ())
+}
+
+/// One S3 mutation made durable before it is visible: run `f` on a private clone, seal the clone, and publish it only if
+/// both succeeded. `f` returns its result and whether it changed anything (an unchanged lake is not sealed).
+async fn mutate_durable<F, R>(
+    state: &SharedLake,
+    dir: &Dir,
+    fs: &mut F,
+    f: impl FnOnce(&mut Lorelake) -> Result<(R, bool), &'static str>,
+) -> Result<R, WriteError>
+where
+    F: crate::durable_fs::FsOps,
+{
+    state
+        .try_write(|lake| {
+            let (out, changed) = f(lake).map_err(WriteError::Precondition)?;
+            if changed {
+                seal_with(fs, lake, dir).map_err(WriteError::Durability)?;
+            }
+            Ok(out)
+        })
+        .await
+}
+
+fn write_error(e: WriteError) -> Response {
+    match e {
+        WriteError::Precondition(why) => s3_error(precondition_failed(), "PreconditionFailed", why),
+        WriteError::Durability(io) => {
+            s3_error(StatusCode::INTERNAL_SERVER_ERROR, "InternalError", &format!("the write could not be made durable: {io}"))
+        }
+    }
+}
+
 fn bucket_param(req: &Request) -> Option<String> {
     req.extensions()
         .get::<PathParams>()
@@ -115,18 +168,23 @@ async fn list_buckets(state: SharedLake, _req: Request) -> Response {
 }
 
 /// `PUT /s3/:bucket` — ensure a bucket exists by committing an empty marker.
-async fn create_bucket(state: SharedLake, req: Request) -> Response {
+async fn create_bucket(state: SharedLake, dir: Dir, req: Request) -> Response {
     let Some(bucket) = bucket_param(&req) else {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing bucket name\"}\n".to_string());
     };
-    state
-        .write(|lake| {
-            // If bucket doesn't exist, commit an empty marker so list_refs picks it up
-            if lake.resolve_ref(&bucket).is_none() {
-                lake.commit(&bucket, b"");
-            }
-        })
-        .await;
+    let made = mutate_durable(&state, &dir, &mut crate::durable_fs::RealFs, |lake| {
+        // If bucket doesn't exist, commit an empty marker so list_refs picks it up
+        if lake.resolve_ref(&bucket).is_none() {
+            lake.commit(&bucket, b"");
+            Ok(((), true))
+        } else {
+            Ok(((), false))
+        }
+    })
+    .await;
+    if let Err(e) = made {
+        return write_error(e);
+    }
     ndjson(StatusCode::OK, format!("{{\"bucket\":{}}}\n", crate::http::json_escape(&bucket)))
 }
 
@@ -368,7 +426,7 @@ async fn head_object(state: SharedLake, req: Request) -> Response {
 ///
 /// The `etag` RESPONSE HEADER is the other half of the same gap: `object_store`'s `get_put_result`
 /// rejects any `PUT` whose response lacks one, so even a plain overwrite used to fail client-side.
-async fn put_object(state: SharedLake, req: Request) -> Response {
+async fn put_object(state: SharedLake, dir: Dir, req: Request) -> Response {
     let Some(bucket) = bucket_param(&req) else {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing bucket\"}\n".to_string());
     };
@@ -382,32 +440,33 @@ async fn put_object(state: SharedLake, req: Request) -> Response {
 
     // One closure = one critical section: resolve, test, commit, publish, with no other writer
     // able to observe or interleave the intermediate state.
-    let written = state
-        .write(|lake| -> Result<String, &'static str> {
-            let current = lake.resolve_ref(&ref_name);
-            if if_none_match.as_deref() == Some("*") && current.is_some() {
-                return Err("the object already exists (If-None-Match: *)");
+    // The ACK below is sent only after `mutate_durable` has sealed the clone (chunks and directories fsynced, then the
+    // index files) and published it; a refused seal is a 500 and the lake is unchanged.
+    let written = mutate_durable(&state, &dir, &mut crate::durable_fs::RealFs, |lake| -> Result<(String, bool), &'static str> {
+        let current = lake.resolve_ref(&ref_name);
+        if if_none_match.as_deref() == Some("*") && current.is_some() {
+            return Err("the object already exists (If-None-Match: *)");
+        }
+        if let Some(wanted) = &if_match {
+            let wanted = wanted.trim_matches('"');
+            match &current {
+                Some(hash) if hash == wanted => {}
+                _ => return Err("the object's ETag no longer matches (If-Match)"),
             }
-            if let Some(wanted) = &if_match {
-                let wanted = wanted.trim_matches('"');
-                match &current {
-                    Some(hash) if hash == wanted => {}
-                    _ => return Err("the object's ETag no longer matches (If-Match)"),
-                }
-            }
-            Ok(lake.commit(&ref_name, &data))
-        })
-        .await;
+        }
+        Ok((lake.commit(&ref_name, &data), true))
+    })
+    .await;
 
     match written {
         Ok(hash) => ndjson(StatusCode::OK, format!("{{\"etag\":{}}}\n", crate::http::json_escape(&hash)))
             .with_header("etag", hash),
-        Err(why) => s3_error(precondition_failed(), "PreconditionFailed", why),
+        Err(e) => write_error(e),
     }
 }
 
 /// `DELETE /s3/:bucket/:key` — delete an object (remove the ref; chunks remain content-addressed).
-async fn delete_object(state: SharedLake, req: Request) -> Response {
+async fn delete_object(state: SharedLake, dir: Dir, req: Request) -> Response {
     let Some(bucket) = bucket_param(&req) else {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing bucket\"}\n".to_string());
     };
@@ -415,12 +474,37 @@ async fn delete_object(state: SharedLake, req: Request) -> Response {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing key\"}\n".to_string());
     };
     let ref_name = format!("{bucket}/{key}");
-    state.write(|lake| { lake.delete_ref(&ref_name); }).await;
+    let deleted = mutate_durable(&state, &dir, &mut crate::durable_fs::RealFs, |lake| Ok(((), lake.delete_ref(&ref_name)))).await;
+    if let Err(e) = deleted {
+        return write_error(e);
+    }
     ndjson(StatusCode::OK, "{\"deleted\":true}\n".to_string())
 }
 
 /// S3-compatible object store router — nestable under any prefix (e.g. `/s3/`).
+/// The S3 face with **no disk behind it**: every write is lost on exit. Named so at the call site, like `PostingStore::ephemeral()`.
+/// A server with `IOTADB_LAKE_DIR` uses [`router_durable`].
 pub fn router(state: SharedLake) -> Router {
+    router_with_dir(state, None)
+}
+
+/// The S3 face whose every write is sealed to `dir` (chunks and directories fsynced, then the index, refs written from memory)
+/// before it is acknowledged. A refused seal is a 500 and nothing is visible.
+pub fn router_durable(state: SharedLake, dir: std::path::PathBuf) -> Router {
+    router_with_dir(state, Some(std::sync::Arc::new(dir)))
+}
+
+fn router_with_dir(state: SharedLake, dir: Dir) -> Router {
+    macro_rules! bind_d {
+        ($handler:expr) => {{
+            let s = state.clone();
+            let d = dir.clone();
+            move |req: Request| {
+                let (s, d) = (s.clone(), d.clone());
+                async move { $handler(s, d, req).await }
+            }
+        }};
+    }
     macro_rules! bind {
         ($handler:expr) => {{
             let s = state.clone();
@@ -432,16 +516,16 @@ pub fn router(state: SharedLake) -> Router {
     }
     Router::new()
         .get("/", bind!(list_buckets))
-        .route(Method::PUT, "/:bucket", bind!(create_bucket))
+        .route(Method::PUT, "/:bucket", bind_d!(create_bucket))
         .get("/:bucket", bind!(list_objects))
         // Nested keys: S3 keys are full paths — `*key` captures the remaining segments.
         .get("/:bucket/*key", bind!(get_object))
         .route(Method::HEAD, "/:bucket/*key", bind!(head_object))
-        .route(Method::PUT, "/:bucket/*key", bind!(put_or_upload_part))
-        .route(Method::DELETE, "/:bucket/*key", bind!(delete_or_abort_upload))
+        .route(Method::PUT, "/:bucket/*key", bind_d!(put_or_upload_part))
+        .route(Method::DELETE, "/:bucket/*key", bind_d!(delete_or_abort_upload))
         // POST on an object path is one of two S3 operations, told apart by the query:
         // `?uploads` opens a multipart upload, `?uploadId` completes one.
-        .route(Method::POST, "/:bucket/*key", bind!(multipart_create_or_complete))
+        .route(Method::POST, "/:bucket/*key", bind_d!(multipart_create_or_complete))
 }
 
 // ── multipart upload ─────────────────────────────────────────────────────────────────────────
@@ -478,32 +562,32 @@ fn with_uploads<R>(f: impl FnOnce(&mut std::collections::HashMap<String, Pending
 
 /// POST on an object path is one of two S3 operations, told apart by the query: `?uploads`
 /// opens a multipart upload, `?uploadId` completes one.
-async fn multipart_create_or_complete(state: SharedLake, req: Request) -> Response {
+async fn multipart_create_or_complete(state: SharedLake, dir: Dir, req: Request) -> Response {
     let query = query_pairs(&req);
     if query_has(&query, "uploads") {
         create_multipart_upload(state, req).await
     } else {
-        complete_multipart_upload(state, req).await
+        complete_multipart_upload(state, dir, req).await
     }
 }
 
 /// PUT on an object path with `partNumber` and `uploadId` uploads a part; without them it is a
 /// plain object write.
-async fn put_or_upload_part(state: SharedLake, req: Request) -> Response {
+async fn put_or_upload_part(state: SharedLake, dir: Dir, req: Request) -> Response {
     let query = query_pairs(&req);
     if query_has(&query, "partNumber") && query_has(&query, "uploadId") {
         upload_part(state, req).await
     } else {
-        put_object(state, req).await
+        put_object(state, dir, req).await
     }
 }
 
 /// DELETE on an object path with `uploadId` aborts an upload; without it, it deletes an object.
-async fn delete_or_abort_upload(state: SharedLake, req: Request) -> Response {
+async fn delete_or_abort_upload(state: SharedLake, dir: Dir, req: Request) -> Response {
     if query_has(&query_pairs(&req), "uploadId") {
         abort_multipart_upload(state, req).await
     } else {
-        delete_object(state, req).await
+        delete_object(state, dir, req).await
     }
 }
 
@@ -564,7 +648,7 @@ async fn upload_part(_state: SharedLake, req: Request) -> Response {
 /// `POST /:bucket/*key?uploadId=…` — concatenate the parts in part-number order, commit them as
 /// one object, and answer with the multipart ETag (`<hash of the part ETags>-<part count>`, which
 /// is S3's shape and what a client reads as "assembled from parts").
-async fn complete_multipart_upload(state: SharedLake, req: Request) -> Response {
+async fn complete_multipart_upload(state: SharedLake, dir: Dir, req: Request) -> Response {
     let Some(key) = key_param(&req) else {
         return s3_error(StatusCode::BAD_REQUEST, "InvalidRequest", "missing key");
     };
@@ -598,17 +682,16 @@ async fn complete_multipart_upload(state: SharedLake, req: Request) -> Response 
     let etag = format!("{}-{}", crate::digest(&fingerprint), wanted.len());
     let body = assembled.concat();
 
-    // One `write` closure again: the optional If-None-Match test and the commit cannot be split.
-    let written = state
-        .write(|lake| -> Result<String, &'static str> {
-            if if_none_match.as_deref() == Some("*") && lake.resolve_ref(&ref_name).is_some() {
-                return Err("the object already exists (If-None-Match: *)");
-            }
-            Ok(lake.commit(&ref_name, &body))
-        })
-        .await;
-    if written.is_err() {
-        return s3_error(precondition_failed(), "PreconditionFailed", "the object already exists (If-None-Match: *)");
+    // One closure again: the optional If-None-Match test and the commit cannot be split, and the ACK waits for the seal.
+    let written = mutate_durable(&state, &dir, &mut crate::durable_fs::RealFs, |lake| -> Result<(String, bool), &'static str> {
+        if if_none_match.as_deref() == Some("*") && lake.resolve_ref(&ref_name).is_some() {
+            return Err("the object already exists (If-None-Match: *)");
+        }
+        Ok((lake.commit(&ref_name, &body), true))
+    })
+    .await;
+    if let Err(e) = written {
+        return write_error(e);
     }
 
     let (bucket, object_key) = ref_name.split_once('/').unwrap_or((ref_name.as_str(), ""));
@@ -764,6 +847,100 @@ mod tests {
         tokio::spawn(async move { crate::http_stack::serve(addr, router(state)).await.unwrap() });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         format!("http://{addr}")
+    }
+
+
+    // ── durability (slice 0): every acknowledged write is sealed first ───────────────────────────
+
+    fn durable_scratch(tag: &str) -> std::path::PathBuf {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("s3-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    /// A filesystem whose `fsync` of a file fails, the crash-between-write-and-fsync case: the bytes were written, the
+    /// durability barrier was not crossed.
+    struct SyncFails(crate::durable_fs::RealFs);
+    impl crate::durable_fs::FsOps for SyncFails {
+        fn create_dir_all(&mut self, d: &std::path::Path) -> std::io::Result<()> { self.0.create_dir_all(d) }
+        fn write_file(&mut self, p: &std::path::Path, b: &[u8]) -> std::io::Result<()> { self.0.write_file(p, b) }
+        fn sync_file(&mut self, _p: &std::path::Path) -> std::io::Result<()> { Err(std::io::Error::other("injected: fsync failed")) }
+        fn rename(&mut self, a: &std::path::Path, b: &std::path::Path) -> std::io::Result<()> { self.0.rename(a, b) }
+        fn sync_dir(&mut self, d: &std::path::Path) -> std::io::Result<()> { self.0.sync_dir(d) }
+        fn file_len(&self, p: &std::path::Path) -> Option<u64> { self.0.file_len(p) }
+    }
+
+    fn dir_of(p: &std::path::Path) -> Dir {
+        Some(std::sync::Arc::new(p.to_path_buf()))
+    }
+
+    #[tokio::test]
+    async fn a_put_is_acknowledged_only_after_its_seal_and_is_there_after_a_reload() {
+        let dir = durable_scratch("put-reload");
+        let state: SharedLake = Versioned::new(Lorelake::new(64, 256, 1024));
+        mutate_durable(&state, &dir_of(&dir), &mut crate::durable_fs::RealFs, |l| Ok((l.commit("b/k", b"hello"), true)))
+            .await
+            .unwrap_or_else(|_| panic!("a put into a writable directory must be acknowledged"));
+        let reloaded = crate::load_from_dir(64, 256, 1024, &dir).unwrap().expect("a sealed lake is on disk");
+        let head = reloaded.resolve_ref("b/k").expect("the ref survives a reload");
+        assert_eq!(reloaded.checkout(&head).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_seal_that_cannot_fsync_is_a_refusal_and_the_write_is_not_visible() {
+        let dir = durable_scratch("fsync-fails");
+        let state: SharedLake = Versioned::new(Lorelake::new(64, 256, 1024));
+        let refused = mutate_durable(&state, &dir_of(&dir), &mut SyncFails(crate::durable_fs::RealFs), |l| Ok((l.commit("b/k", b"x"), true))).await;
+        assert!(matches!(refused, Err(WriteError::Durability(_))), "a failed fsync must surface as a durability error");
+        assert!(state.pin().await.resolve_ref("b/k").is_none(), "a write that was not made durable must not be visible");
+        // The control: the same write over a healthy filesystem is acknowledged and visible.
+        let ok = mutate_durable(&state, &dir_of(&dir), &mut crate::durable_fs::RealFs, |l| Ok((l.commit("b/k", b"x"), true))).await;
+        assert!(ok.is_ok());
+        assert!(state.pin().await.resolve_ref("b/k").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_delete_stays_deleted_after_a_reload() {
+        let dir = durable_scratch("delete-reload");
+        let state: SharedLake = Versioned::new(Lorelake::new(64, 256, 1024));
+        let d = dir_of(&dir);
+        mutate_durable(&state, &d, &mut crate::durable_fs::RealFs, |l| Ok((l.commit("b/gone", b"x"), true))).await.ok().unwrap();
+        mutate_durable(&state, &d, &mut crate::durable_fs::RealFs, |l| Ok((l.commit("b/kept", b"y"), true))).await.ok().unwrap();
+        mutate_durable(&state, &d, &mut crate::durable_fs::RealFs, |l| Ok(((), l.delete_ref("b/gone")))).await.ok().unwrap();
+        let reloaded = crate::load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
+        assert!(reloaded.resolve_ref("b/gone").is_none(), "the deleted object must not come back");
+        assert!(reloaded.resolve_ref("b/kept").is_some());
+    }
+
+    /// The control for the delete test: the shared-directory union seal (what `seal_to_dir` does) resurrects a deleted ref, which is
+    /// why slice 0 needs the authoritative-refs mode. If this stops failing the way it does, the delete test above proves nothing.
+    #[test]
+    fn control_the_union_seal_resurrects_a_deleted_ref() {
+        let dir = durable_scratch("union-resurrects");
+        let mut lake = Lorelake::new(64, 256, 1024);
+        lake.commit("b/gone", b"x");
+        crate::seal_to_dir(&lake, &dir).unwrap();
+        lake.delete_ref("b/gone");
+        crate::seal_to_dir(&lake, &dir).unwrap();
+        let reloaded = crate::load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
+        assert!(reloaded.resolve_ref("b/gone").is_some(), "the union rule keeps a ref the disk holds: this is the defect the fix removes");
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_chunk_is_refused_on_read_not_served() {
+        let dir = durable_scratch("corrupt-chunk");
+        let state: SharedLake = Versioned::new(Lorelake::new(64, 256, 1024));
+        let payload = vec![7u8; 4096];
+        mutate_durable(&state, &dir_of(&dir), &mut crate::durable_fs::RealFs, |l| Ok((l.commit("b/k", &payload), true))).await.ok().unwrap();
+        let reloaded = crate::load_from_dir(64, 256, 1024, &dir).unwrap().unwrap();
+        let head = reloaded.resolve_ref("b/k").unwrap();
+        let first = reloaded.get_version(&head).unwrap().chunk_hashes[0].clone();
+        let path = dir.join("chunks").join(&first[..2]).join(&first[2..]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 0xFF;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(reloaded.checkout(&head).is_none(), "a chunk that no longer hashes to its name must be refused, never returned");
     }
 
     /// The atomicity claim itself, as a deterministic test rather than a hopeful race: one writer

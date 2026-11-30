@@ -130,6 +130,7 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
 }
 
 pub mod durable_fs;
+pub mod mutant;
 pub mod trace_sink;
 /// FIPS 140-3 candidate identity, runtime indicators, fail-closed checks and a crypto inventory.
 /// The current AWS-LC candidate is not matched to CMVP #5595; see `docs/FIPS.md`.
@@ -1245,6 +1246,18 @@ impl<T: Clone> Versioned<T> {
         let result = mutate(&mut next);
         *self.current.lock().await = Arc::new(next);
         result
+    }
+
+    /// [`write`](Self::write) that publishes ONLY when `mutate` returns `Ok`: an `Err` leaves the pinned snapshot exactly as it
+    /// was. A writer that must make its change durable before it is visible seals the private clone inside `mutate` and
+    /// returns the seal's error, so a refused write is never observable.
+    pub async fn try_write<R, E>(&self, mutate: impl FnOnce(&mut T) -> Result<R, E>) -> Result<R, E> {
+        let _serialize = self.serialize.lock().await;
+        let snapshot = self.pin().await;
+        let mut next = (*snapshot).clone();
+        let result = mutate(&mut next)?;
+        *self.current.lock().await = Arc::new(next);
+        Ok(result)
     }
 }
 
@@ -7251,6 +7264,20 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     dir: &Path,
     defect: durable_fs::Defect,
 ) -> io::Result<SealReport> {
+    seal_to_dir_refs_with(fs, lake, dir, defect, false)
+}
+
+/// [`seal_to_dir_with`] with the choice of how the `refs` file is written. `authoritative_refs == false` is the shared-directory
+/// rule (union with disk: a ref the disk holds and memory lacks is kept, so two writers do not erase each other). `true` is the
+/// SINGLE-WRITER rule: the refs file is exactly the refs in `lake`, so a deleted ref stays deleted after a reopen. Use `true`
+/// only when one process owns the directory (the S3 face); manifests and chunks stay a union either way (they are immutable).
+pub fn seal_to_dir_refs_with<F: durable_fs::FsOps>(
+    fs: &mut F,
+    lake: &Lorelake,
+    dir: &Path,
+    defect: durable_fs::Defect,
+    authoritative_refs: bool,
+) -> io::Result<SealReport> {
     use wirefold::codec::syntax::AsTerm as _;
     let mut dirty = std::collections::BTreeSet::new();
     durable_fs::create_dir_all_staged(fs, &dir.join("chunks"), &mut dirty)?;
@@ -7463,7 +7490,8 @@ pub fn seal_to_dir_with<F: durable_fs::FsOps>(
     // write. Ours wins only when it descends from what is on disk; when neither descends from
     // the other the *disk* is left alone and the divergence is reported, because silently
     // overwriting is precisely the lost update this whole design exists to prevent.
-    let mut refs: BTreeMap<String, String> = read_refs(&dir.join("refs"))?;
+    let mut refs: BTreeMap<String, String> =
+        if authoritative_refs { BTreeMap::new() } else { read_refs(&dir.join("refs"))? };
     for (name, hash) in lake.refs.iter() {
         let name = name.to_string();
         let ours = hash.clone();

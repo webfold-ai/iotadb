@@ -26,6 +26,8 @@ default = []
 # candidate dependency, not a validated-module claim; the current 0.14.4 source is rejected in
 # `required` mode. The build is `cargo build --release -p iotadb-server --features iotadb-server/fips`.
 fips = ["iotadb/fips"]
+# The engine's run-time mutation switches, for the restart tests' mutation controls. Debug builds only.
+mutants = ["iotadb/mutants"]
 
 [dependencies]
 # The engine and the wire modules are one crate now (this repo's root package), by path.
