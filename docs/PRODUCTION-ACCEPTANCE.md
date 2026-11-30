@@ -115,7 +115,7 @@ per-endpoint consistency statement.
 |---|---|---|---|
 | The BM25 specification | `docs/proof/S1-BM25-SPEC.md` | — | a document |
 | S2 journal-fold Lean model and axiom audit | `proofs/lean/Iotadb/Journal.lean`, `proofs/lean/Iotadb/Audit.lean` | Lean v4.31.0 core-only check, before current FIPS correction | **checked**, but does not establish Rust refinement or Charon/Aeneas extraction |
-| Charon/Aeneas extraction, reproducible Mathlib pipeline and proof receipt | `proofs/extract/`, `proofs/runner/`, `tests/proofs_gate.rs` | `cargo test -p iotadb --test proofs_gate` plus pinned extraction/Lean commands | **gap**: no receipt; extraction/refinement has not been run. The gate remains open, not passed. |
+| Charon/Aeneas extraction, reproducible Mathlib pipeline and proof receipt | `proofs/extract/`, `proofs/runner/`, `proofs/runner/tests/receipt.rs` | `cargo test --locked --manifest-path proofs/runner/Cargo.toml --test receipt` plus pinned extraction/Lean commands | **gap**: no receipt; extraction/refinement has not been run. The gate remains open, not passed. |
 | The apeiron dependency's own extraction | `apeiron` at `85b404b8` | — | **stale, and not iotaDB's to fix**: the item-41 worker reports that `proof/ApeironWord.lean` at iotaDB's pin is byte-identical to `origin/main` but was generated from `848a4ea7`, i.e. it does not reflect the later Rust changes. Byte identity is not fresh execution-refinement evidence. iotaDB must **repin to the eventual proof-checked immutable revision after the owner merge**, and must not treat the current extraction as fresh. Open; no renamed apeiron API is used by iotaDB. |
 
 ## 8. The gate itself

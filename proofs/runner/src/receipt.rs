@@ -7,7 +7,7 @@
 //!   hand-written Lean, and **the real Rust sources** the extraction read,
 //! * the theorems the axiom audit covered and the axioms each of them depends on.
 //!
-//! `tests/proofs_gate.rs` recomputes the file digests and compares them with the receipt, so
+//! `tests/receipt.rs` recomputes the file digests and compares them with the receipt, so
 //! editing the verified Rust, the model, the pins or the extraction root makes `cargo test`
 //! fail until the gate has been re-run on a machine with the toolchain.
 

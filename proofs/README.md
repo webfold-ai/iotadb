@@ -14,7 +14,7 @@ writes a receipt that binds the tools and the files. There is no shell glue to t
 | the pins | `PINS` | the Aeneas release archive (sha256), the Charon commit, the Rust and Lean toolchains, the Mathlib revision |
 | the float boundary | `boundary-axioms.txt` | the S1 decision, the float axioms, and what is **not** proved about `f32`/`f64` |
 | the receipt | `RECEIPT` | written only by a green `check --write-receipt`; `cargo test` recomputes the digests |
-| the gate | `../tests/proofs_gate.rs` | the receipt's digests are the precondition of a green `cargo test` |
+| the gate | `runner/tests/receipt.rs` | receipt digests are checked by the standalone runner, without building the engine's benchmark binaries |
 
 ## Commands
 
@@ -85,8 +85,10 @@ The model uses Lean's core only — no Mathlib — and it was checked with the p
    plan is the rationals with `ln := identity`; it needs Mathlib's `ℚ`, so it lands with the
    Mathlib build.
 4. **The receipt.** `proofs/RECEIPT` does not exist yet, because it may only be written by a
-   green `check --write-receipt`, and no run has happened. Until it does, `cargo test --test
-   proofs_gate` fails — deliberately: the gate says the Lean check has not been done.
+   green `check --write-receipt`, and no run has happened. Until it does,
+   `cargo test --locked --manifest-path proofs/runner/Cargo.toml --test receipt` fails: the gate
+   says the Lean check has not been done. It builds only the standalone proof runner, not the
+   root package's benchmark binaries.
 
 ## The rule this directory follows
 

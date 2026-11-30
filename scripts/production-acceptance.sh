@@ -164,7 +164,9 @@ gate_proofs() {
     # The receipt gate: the Lean kernel check is a precondition of a green run. It fails until
     # `iotadb-proofs check --write-receipt` has been run on a machine with the pinned toolchain,
     # and it fails again when any bound file changes. That is the point.
-    run_gate proofs cargo test -p iotadb --test proofs_gate
+    # Keep this in the standalone proof runner: a root-package integration test also builds
+    # the benchmark binaries under src/bin/, exceeding the bounded build lane's disk budget.
+    run_gate proofs cargo test --locked --manifest-path proofs/runner/Cargo.toml --test receipt
 }
 
 gate_build() {
@@ -172,9 +174,8 @@ gate_build() {
 }
 
 gate_build_fips() {
-    # The FIPS build needs the AWS-LC-FIPS module: cmake and a C toolchain, and the module
-    # crate the certificate covers. `build.rs` refuses a module version the certificate does
-    # not cover.
+    # Compile the inspected AWS-LC candidate, not a certificate-coverage claim. The current
+    # source mismatch must still make required mode refuse startup in the server gate.
     if ! command -v cmake >/dev/null 2>&1; then
         skip_gate build-fips "cmake is not installed: the AWS-LC-FIPS module cannot be built here"
         return 0
