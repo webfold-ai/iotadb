@@ -156,7 +156,13 @@ impl MqttClient {
     /// [`Self::next_event`] for CONNACK/PUBLISH/SUBACK/PINGRESP.
     pub async fn connect(opts: MqttOptions) -> Result<MqttClient, MqttError> {
         let mut stream = if opts.tls_ca.is_some() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            // The TLS client uses the SAME policy-filtered provider the rest of iotaDB uses, so
+            // `IOTADB_FIPS=required` cannot be satisfied on one face and quietly broken on
+            // another. `builder_with_provider` also removes the "no default provider installed"
+            // panic that `builder()` carries.
+            let mode = crate::fips::Mode::from_env(|k| std::env::var(k).ok())
+                .map_err(|e| MqttError::Tls(e.to_string()))?;
+            let provider = crate::fips::provider(mode).map_err(|e| MqttError::Tls(e.to_string()))?;
             let mut roots = rustls::RootCertStore::empty();
             let ca = opts.tls_ca.clone().unwrap_or_default();
             if ca.is_empty() {
@@ -171,7 +177,9 @@ impl MqttClient {
                 }
             }
             let server_name = opts.tls_server_name.clone().unwrap_or_else(|| opts.host.clone());
-            let config = rustls::ClientConfig::builder()
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| MqttError::Tls(e.to_string()))?
                 .with_root_certificates(roots)
                 .with_no_client_auth();
             let connector = tokio_rustls::TlsConnector::from(Arc::new(config));

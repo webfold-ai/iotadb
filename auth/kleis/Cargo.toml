@@ -34,6 +34,12 @@ delegation = ["dep:aim-core"]
 columnar = ["dep:wirefold", "wirefold/derive"]
 
 [dependencies]
+# The credential plane's SHA-256 is RustCrypto's `sha2`, not a hand-written hash: the plane is a
+# security boundary, and a home-grown implementation is not a validated module whatever its
+# algorithm. The hash reaches the process through `kleis::crypto`, the seam that lets a FIPS
+# deployment put the whole plane inside a validated module. This is the crate's only
+# unconditional dependency; the crate was "zero-dep" before 2026-11-29.
+sha2 = "0.10"
 # 0.14: elliptic-curve 0.14 pulls crypto-bigint 0.7.x, the patched line (RUSTSEC-2026-0387).
 # The `jwk` feature is gone in 0.14; `oidc.rs` builds the ES256 JWK itself.
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"], optional = true }

@@ -19,7 +19,7 @@
 //! per-table `space: Option<&'static str>` ontology annotation, neither of which is a server-side
 //! tenancy/deployment mode). Real gap, disclosed rather than invented.
 
-use iotadb_server::{face_auth, geo, plan_api};
+use iotadb_server::{face_auth, geo, plan_api, tls};
 
 use iotadb::http_stack::{Method, Request, Response, Router, StatusCode};
 use iotadb::rel_store::DurableRel;
@@ -180,6 +180,42 @@ async fn main() {
     for w in policy.warnings() {
         eprintln!("{w}");
     }
+    // The FIPS mode, decided before any store or socket is opened, like the bind and auth
+    // policy. `IOTADB_FIPS=required` refuses to start unless the crypto provider in this build
+    // reports itself as backed by a FIPS-approved implementation (fail closed); an unknown value
+    // is an error, never a downgrade. See `docs/FIPS.md`.
+    let fips_mode = iotadb::fips::Mode::from_env(|k| std::env::var(k).ok()).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: {e}");
+        std::process::exit(2);
+    });
+    // The credential plane's hashing and token generation go inside the validated module before
+    // a single credential is read or minted.
+    iotadb::fips::install_credential_provider(fips_mode).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: {e}");
+        std::process::exit(2);
+    });
+    // The transport. `required` refuses to serve a remote face in plaintext: a clear socket is
+    // not an approved boundary, and a server that called itself FIPS ready while speaking
+    // plaintext would be lying.
+    let tls_files = tls::TlsFiles::from_env(|k| std::env::var(k).ok()).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: {e}");
+        std::process::exit(2);
+    });
+    let transport = iotadb::fips::decide_transport(fips_mode, tls_files.is_some()).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: {e}");
+        std::process::exit(2);
+    });
+    let tls_config = match &tls_files {
+        Some(files) => Some(tls::server_config(files).unwrap_or_else(|e| {
+            eprintln!("iotadb-server: {e}");
+            std::process::exit(2);
+        })),
+        None => None,
+    };
+    let fips_status = iotadb::fips::install_default(fips_mode).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: {e}");
+        std::process::exit(2);
+    });
     let bind = policy.bind.clone();
     // The credential store is opened once (kleis locks its directory) and shared by the faces' guard and the plan API.
     let (kleis_store, face_guard) = match &policy.auth {
@@ -266,6 +302,10 @@ async fn main() {
     for line in policy.banner() {
         println!("{line}");
     }
+    for line in fips_status.banner() {
+        println!("{line}");
+    }
+    println!("FIPS  : remote faces are served over {transport}");
     println!("  RESP2 :{resp_port}  (row face — real redis-cli/ioredis compatible)");
     println!("  PG    :{pg_port}  (SQL face — real psql-compatible wire protocol)");
 
@@ -330,9 +370,28 @@ async fn main() {
     if let Some(guard) = &face_guard {
         http_router = http_router.fallback(face_auth::not_found).layer(face_auth::http_gate(guard.clone()));
     }
-    let http = iotadb::http_stack::serve((bind.as_str(), http_port), http_router);
-    let resp = iotadb::resp::serve((bind.as_str(), resp_port), resp_state, access.clone());
-    let pg = iotadb::resp::pg_serve((bind.as_str(), pg_port), pg_db, access);
+    let http = match tls_config.clone() {
+        Some(config) => iotadb::http_stack::serve_tls((bind.as_str(), http_port), http_router, config),
+        None => iotadb::http_stack::serve((bind.as_str(), http_port), http_router),
+    };
+    let resp = match tls_config.clone() {
+        Some(config) => iotadb::resp::serve_tls(
+            (bind.as_str(), resp_port),
+            resp_state,
+            access.clone(),
+            tokio_rustls::TlsAcceptor::from(config),
+        ),
+        None => iotadb::resp::serve((bind.as_str(), resp_port), resp_state, access.clone()),
+    };
+    let pg = match tls_config.clone() {
+        Some(config) => iotadb::resp::pg_serve_tls(
+            (bind.as_str(), pg_port),
+            pg_db,
+            access,
+            tokio_rustls::TlsAcceptor::from(config),
+        ),
+        None => iotadb::resp::pg_serve((bind.as_str(), pg_port), pg_db, access),
+    };
 
     tokio::select! {
         r = http => r.expect("iotadb HTTP server"),

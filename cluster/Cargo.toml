@@ -1,0 +1,22 @@
+[package]
+name = "iotadb-cluster"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Distributed replication for iotaDB: a deterministic Raft core, a durable replicated log and a multi-process transport."
+
+[dependencies]
+# The replicated log is the house journal, not a second one: CRC framing, fsync policies and
+# the recovery scan all come from `iotadb-log`.
+iotadb-log = { version = "0.1.0", path = "../iotadb-log" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "macros", "sync"] }
+# TLS for the cluster transport. The provider is the one the process installed, so a cluster in
+# FIPS mode talks through the validated module.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pemfile = "2"
+
+[dev-dependencies]
+tempfile = "3"

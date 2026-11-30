@@ -1,0 +1,18 @@
+[package]
+name = "iotadb-sim"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Deterministic, seeded simulation for iotaDB's durable paths: virtual time, fault schedules, an independent state model, replayable traces and seed minimisation."
+
+# The simulation drives the real journal (`iotadb-log`), not a copy of it: the oracle is the
+# production log's own recovery scan.
+[dependencies]
+iotadb-log = { version = "0.1.0", path = "../iotadb-log" }
+
+[dev-dependencies]
+# The txtar scenario format is caretaker's (lifted by caretaker-harness from testscript-rs,
+# Apache-2.0). Reused here rather than re-implemented: the format is the interchange contract
+# between a scenario file and the runner.
+caretaker-harness = { git = "https://github.com/webfold-ai/caretaker", rev = "d993c1e657241e90e1f5df8a873cd6545b4e77f0" }
+tempfile = "3"

@@ -14,7 +14,7 @@ use wirefold::Table;
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 use tokio::sync::Mutex;
 
@@ -927,7 +927,10 @@ fn auth_secret(args: &[Vec<u8>]) -> Option<&str> {
     args.last().and_then(|b| std::str::from_utf8(b).ok())
 }
 
-async fn handle_connection(mut stream: TcpStream, state: Arc<RespState>, access: Access) {
+async fn handle_connection<S>(mut stream: S, state: Arc<RespState>, access: Access)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut authed = matches!(access, Access::Open);
     loop {
         // Peek: check if this is a BRPOP/BLPOP (blocking) command
@@ -1070,6 +1073,31 @@ pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>, access: Acce
         let (stream, _) = listener.accept().await?;
         let state = state.clone();
         tokio::spawn(handle_connection(stream, state, access.clone()));
+    }
+}
+
+/// Bind and serve the row face's RESP2 wire **over TLS** — the same accept loop and the same
+/// per-connection task as [`serve`], with the handshake in front of them.
+///
+/// The TLS configuration comes from the caller, so the crypto provider behind it is the one the
+/// process installed (the validated module in a `fips` build). A client that cannot complete the
+/// handshake never reaches the command loop.
+pub async fn serve_tls(
+    addr: impl ToSocketAddrs,
+    state: Arc<RespState>,
+    access: Access,
+    acceptor: tokio_rustls::TlsAcceptor,
+) -> io::Result<()> {
+    let listener = TcpListener::bind(addr).await?;
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let acceptor = acceptor.clone();
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Ok(tls) = acceptor.accept(stream).await {
+                handle_connection(tls, state, access.clone()).await;
+            }
+        });
     }
 }
 
@@ -1229,7 +1257,10 @@ async fn pg_reply(db: &crate::SharedSqlDb, sql: &str) -> Vec<u8> {
 }
 
 /// The startup handshake + query loop for one PG connection — `Sang.lean::pgServe`/`pgLoop`.
-async fn pg_connection(mut stream: TcpStream, db: crate::SharedSqlDb, access: Access) {
+async fn pg_connection<S>(mut stream: S, db: crate::SharedSqlDb, access: Access)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let mut buf = vec![0u8; 65536];
     let n = match stream.read(&mut buf).await {
         Ok(0) | Err(_) => return,
@@ -1318,6 +1349,27 @@ pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb, access: 
         let (stream, _) = listener.accept().await?;
         let db = db.clone();
         tokio::spawn(pg_connection(stream, db, access.clone()));
+    }
+}
+
+/// Bind and serve the PG wire **over TLS** — the same shape as [`pg_serve`], with the handshake
+/// in front of the protocol loop.
+pub async fn pg_serve_tls(
+    addr: impl ToSocketAddrs,
+    db: crate::SharedSqlDb,
+    access: Access,
+    acceptor: tokio_rustls::TlsAcceptor,
+) -> io::Result<()> {
+    let listener = TcpListener::bind(addr).await?;
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let acceptor = acceptor.clone();
+        let db = db.clone();
+        tokio::spawn(async move {
+            if let Ok(tls) = acceptor.accept(stream).await {
+                pg_connection(tls, db, access.clone()).await;
+            }
+        });
     }
 }
 

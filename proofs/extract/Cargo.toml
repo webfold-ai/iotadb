@@ -1,0 +1,12 @@
+[package]
+name = "iotadb-extract"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Charon translation unit for iotaDB's BM25 formula and the journal's framing. Development-only; not a member of the iotaDB workspace."
+
+[lib]
+path = "lib.rs"
+
+# Its own workspace root: cargo must not treat it as part of the library workspace.
+[workspace]
