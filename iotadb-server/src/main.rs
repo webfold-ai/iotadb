@@ -316,15 +316,12 @@ async fn main() {
     println!("  RESP2 :{resp_port}  (row face — real redis-cli/ioredis compatible)");
     println!("  PG    :{pg_port}  (SQL face — real psql-compatible wire protocol)");
 
-    let geo_state = geo::GeoState::default();
-    let mut http_router = iotadb::http::router(http_state)
-        .merge(rel_router(rel_state))
-        .merge(geo::geo_router(geo_state));
-
-    // Lorelake / S3 / Sharded LXS3 Search face
+    // Lorelake / S3 / Sharded LXS3 Search face. Loaded BEFORE the HTTP router is built: `iotadb::http::router` mounts `/s3` from
+    // `AppState.lake`, so the lake and its directory must be in the state the router is built from. (A second `/s3` nested
+    // afterwards is shadowed by the first, which is how an earlier version answered S3 from a RAM-only demo lake.)
     let lake_dir = std::env::var("IOTADB_LAKE_DIR").ok().map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
     let enable_s3 = std::env::var("IOTADB_ENABLE_S3").as_deref() == Ok("1");
-    if lake_dir.is_some() || enable_s3 {
+    let lake_state = if lake_dir.is_some() || enable_s3 {
         let (shared_lake, durable_dir) = match &lake_dir {
             Some(dir) => {
                 let p = std::path::Path::new(dir);
@@ -340,7 +337,19 @@ async fn main() {
             }
             None => (iotadb::Versioned::new(iotadb::Lorelake::new(64, 256, 1024)), None),
         };
+        http_state.lake = shared_lake.clone();
+        http_state.s3_dir = durable_dir.clone();
+        Some((shared_lake, durable_dir))
+    } else {
+        None
+    };
 
+    let geo_state = geo::GeoState::default();
+    let mut http_router = iotadb::http::router(http_state)
+        .merge(rel_router(rel_state))
+        .merge(geo::geo_router(geo_state));
+
+    if let Some((shared_lake, durable_dir)) = lake_state {
         let s3_client = match (
             std::env::var("IOTADB_S3_ENDPOINT").ok().filter(|v| !v.trim().is_empty()),
             std::env::var("IOTADB_S3_BUCKET").ok().filter(|v| !v.trim().is_empty()),
@@ -356,17 +365,11 @@ async fn main() {
             _ => None,
         };
 
-        // Mount /s3/*
-        // With a lake directory every S3 write is sealed (fsynced) before it is acknowledged; without one the face is RAM-only and
-        // says so. `IOTADB_ENABLE_S3=1` alone is the RAM-only form.
-        let s3_router = match &durable_dir {
-            Some(dir) => iotadb::s3::router_durable(shared_lake.clone(), dir.clone()),
-            None => {
-                eprintln!("iotadb-server: the /s3 face has no IOTADB_LAKE_DIR, it is RAM-only and is lost on exit");
-                iotadb::s3::router(shared_lake.clone())
-            }
-        };
-        http_router = http_router.nest("/s3", s3_router);
+        // /s3/* is mounted by `iotadb::http::router` from `http_state`: with a lake directory every S3 write is sealed (fsynced)
+        // before it is acknowledged; without one (`IOTADB_ENABLE_S3=1` alone) it is RAM-only.
+        if durable_dir.is_none() {
+            eprintln!("iotadb-server: the /s3 face has no IOTADB_LAKE_DIR, it is RAM-only and is lost on exit");
+        }
         // Mount /lake/:collection/search routes
         let lake_router = iotadb_server::lake_api::lake_search_router(shared_lake.clone(), s3_client);
         http_router = http_router.merge(lake_router);

@@ -106,9 +106,7 @@ not visible afterwards. Its write cost grows with the number of sets (measured: 
 The **event log face** is durable too (`$IOTADB_DATA_DIR/events/<table>.log`, `src/event_log.rs`).
 
 **Not durable yet:** the column/fold, vector, stream (queue) and Meilisearch (`/meili`) faces behind the HTTP port and
-the SQL face; they are RAM-only and are lost on restart. `/s3` is only half durable: with `IOTADB_LAKE_DIR` it loads a
-sealed lake at start, but an S3 PUT is committed in memory and never sealed back, so it is lost on restart
-(`src/s3.rs` commits without `seal_to_dir`; the startup banner's `durable:` refers to the read side only). Without `IOTADB_DATA_DIR` the server exits;
+the SQL face; they are RAM-only and are lost on restart. `/s3` is durable when `IOTADB_LAKE_DIR` is set: PUT, multipart complete, bucket create and DELETE are sealed (fsynced) before the reply, and a deleted object stays deleted (`iotadb-server/tests/s3_restart.rs`, SIGKILL, RAM-only control and mutants; green on the build box 2026-11-30). Without a lake directory `/s3` is RAM-only. Without `IOTADB_DATA_DIR` the server exits;
 `IOTADB_EPHEMERAL=1` opts in to a RAM-only run (and seeds the demo corpus).
 
 ## Authentication and binding

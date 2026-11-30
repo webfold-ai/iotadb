@@ -8,7 +8,7 @@ A data store written in Rust. One engine keeps rows, columns, documents with ful
 
 Research preview, version 0.1.0 (not published on crates.io; it is a git dependency). The repository is private.
 
-- In the server build, the Redis-protocol row store, the document/BM25 search store, the event log and the relationship (`/rel/*`) store are durable. The column/fold, vector, stream (queue), Meilisearch-style and SQL faces are held in memory there, and `/s3` reads a sealed lake at start but does not yet persist its writes. The code for them exists and is tested in-process. The plan to move every face onto the one chunk store is `docs/design/faces-on-chunks.md`.
+- In the server build, the Redis-protocol row store, the document/BM25 search store, the event log and the relationship (`/rel/*`) store are durable. The column/fold, vector, stream (queue), Meilisearch-style and SQL faces are held in memory there. `/s3` is durable when `IOTADB_LAKE_DIR` is set (every write is sealed before it is acknowledged; SIGKILL restart test green on the build box, 2026-11-30) and RAM-only otherwise. The code for them exists and is tested in-process. The plan to move every face onto the one chunk store is `docs/design/faces-on-chunks.md`.
 - The server does not authenticate its HTTP, Redis or Postgres ports. Run it on a trusted network, or set `IOTADB_BIND=127.0.0.1`.
 - A gate run recorded in `docs/NIX.md` (2026-10-23) lists `fmt`, `clippy`, `doc`, `deny` and `audit` failing, and the default `cargo test` failing on one stale example import. Check that file before trusting a green build.
 - This change did not build or run anything (not verified).
@@ -53,10 +53,8 @@ rel-graph, `iotadb::RelGraph`).
 | `IOTADB_BIND` | bind address, an IP literal; defaults to `127.0.0.1`. A non-loopback address also needs `IOTADB_ALLOW_NON_LOOPBACK_BIND=<that address>` |
 | `IOTADB_ALLOW_UNAUTHENTICATED` | `i-understand-every-face-is-open` runs every face with no authentication (loopback only; logged and in the banner). See `SECURITY.md` |
 
-**Durable today:** the RESP row face, the posting face (documents + BM25), the event log and the rel-graph (`/rel/*`).
-**RAM-only in this build:** column/fold, vector, stream (queue), Meilisearch (`/meili`) and SQL faces; `/s3` loads a sealed
-lake from `IOTADB_LAKE_DIR` at start but its writes are not sealed back (checked from code at f6c4d33; see
-`docs/design/faces-on-chunks.md`).
+**Durable today:** the RESP row face, the posting face (documents + BM25), the event log, the rel-graph (`/rel/*`) and `/s3` (with `IOTADB_LAKE_DIR`).
+**RAM-only in this build:** column/fold, vector, stream (queue), Meilisearch (`/meili`) and SQL faces (see `docs/design/faces-on-chunks.md`).
 
 ---
 
