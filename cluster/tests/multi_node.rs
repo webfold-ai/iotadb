@@ -15,10 +15,11 @@
 //!   memory;
 //! * killing the leader (SIGKILL) elects a new one, and the writes that were committed before
 //!   the kill are still there — the durable replication path survives a crash;
-//! * a node that is restarted with its data directory comes back with its log.
+//! * a node's own directory holds the replicated log.
 
 use std::collections::BTreeMap;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iotadb_cluster::node::{Client, Node, NodeConfig};
@@ -62,13 +63,13 @@ async fn node_process() {
         peers,
         token: TOKEN.to_string(),
         tick_ms: 20,
-        election_timeout: (10, 20),
+        election_timeout: (10, 30),
         heartbeat_interval: 3,
-        seed: id * 7,
+        seed: id.wrapping_mul(7).wrapping_add(1),
         tls: None,
     };
     let node = Node::open(config).await.expect("the node opens");
-    node.run().await.expect("the node runs");
+    Arc::new(node).run().await.expect("the node runs");
 }
 
 /// A child node process.
@@ -97,7 +98,10 @@ impl ChildNode {
             .env("IOTADB_CLUSTER_TEST_DIR", dir)
             .env("IOTADB_CLUSTER_TEST_PEERS", peers_raw.join(","))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(
+                std::fs::File::create(dir.join(format!("child-{id}.err")))
+                    .expect("the child's error file"),
+            )
             .spawn()
             .expect("the child node starts");
         ChildNode {
@@ -146,15 +150,46 @@ fn wait_for(what: &str, mut check: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// Wait until `check` produces a value, or give up.
+fn wait_for_value<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if let Some(v) = check() {
+            return Some(v);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("timed out waiting for {what}");
+    None
+}
+
+/// Run a future to completion on its own runtime.
+///
+/// The waiting helpers are plain closures, so they cannot be `async`; this is the bridge.
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(f)
+}
+
 /// The whole cluster, as three processes.
 struct Cluster {
     nodes: Vec<ChildNode>,
-    _dir: tempfile::TempDir,
+    dir: std::path::PathBuf,
 }
 
 impl Cluster {
     fn start(count: usize) -> Cluster {
-        let dir = tempfile::tempdir().expect("a temporary directory");
+        // The scratch directory is inside the package's `.test-data`, not /tmp: /tmp is a tmpfs
+        // on the build box, and the house rule is that nothing is written there.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(".test-data")
+            .join(format!("cluster-mp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the scratch directory");
         let ports: Vec<u16> = (0..count).map(|_| free_port()).collect();
         let peers: Vec<(NodeId, u16)> = ports
             .iter()
@@ -164,11 +199,11 @@ impl Cluster {
         let mut nodes = Vec::new();
         for (i, port) in ports.iter().enumerate() {
             let id = i as NodeId + 1;
-            let node_dir = dir.path().join(format!("node-{id}"));
+            let node_dir = dir.join(format!("node-{id}"));
             std::fs::create_dir_all(&node_dir).expect("the node's directory");
             nodes.push(ChildNode::spawn(id, *port, &node_dir, &peers));
         }
-        Cluster { nodes, _dir: dir }
+        Cluster { nodes, dir }
     }
 
     fn client(&self, id: NodeId) -> Client {
@@ -181,7 +216,7 @@ impl Cluster {
         for node in &self.nodes {
             let mut client = Client::new(node.addr(), TOKEN);
             // The status call is synchronous; a node that is not up yet answers with an error.
-            let Ok(status) = futures_block_on(client.status()) else {
+            let Ok(status) = block_on(client.status()) else {
                 continue;
             };
             if status.role == "leader" {
@@ -190,30 +225,24 @@ impl Cluster {
         }
         None
     }
+
+    /// The value of a key on a node, if the node has it.
+    fn value(&self, id: NodeId, key: &str) -> Option<String> {
+        let mut client = self.client(id);
+        let response = block_on(client.get(key)).ok()?;
+        response.value
+    }
 }
 
-/// A tiny blocking wrapper: the test's own async context cannot be used inside `wait_for`,
-/// which is a plain closure.
-fn futures_block_on<F: std::future::Future>(mut f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime")
-        .block_on(async move { (&mut f).await })
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn three_processes_elect_a_leader_and_replicate_a_write() {
+#[test]
+fn three_processes_elect_a_leader_and_replicate_a_write() {
     let cluster = Cluster::start(3);
-    let leader_id = wait_for("a leader", || cluster.leader()).expect("a leader is elected");
+    let leader_id = wait_for_value("a leader", || cluster.leader()).expect("a leader is elected");
     eprintln!("leader: {leader_id}");
 
     // The write goes to the leader and must be committed by a quorum before it answers.
     let mut leader_client = cluster.client(leader_id);
-    let response = leader_client
-        .put("k", "v")
-        .await
-        .expect("the leader accepts the write");
+    let response = block_on(leader_client.put("k", "v")).expect("the leader accepts the write");
     assert!(response.ok, "the write was refused: {response:?}");
 
     // The other two nodes have it: the replication path is real.
@@ -221,85 +250,64 @@ async fn three_processes_elect_a_leader_and_replicate_a_write() {
         if node.id == leader_id {
             continue;
         }
-        let mut client = cluster.client(node.id);
-        let value = wait_for("the replicated value", || {
-            let mut c = cluster.client(node.id);
-            futures_block_on(async {
-                let r = c.get("k").await.ok()?;
-                if r.value.as_deref() == Some("v") {
-                    Some(true)
-                } else {
-                    None
-                }
-            })
+        let value = wait_for_value("the replicated value", || {
+            let v = cluster.value(node.id, "k")?;
+            (v == "v").then_some(v)
         });
-        assert!(value, "node {} did not receive the write", node.id);
-        let _ = client.status().await;
+        assert!(
+            value.is_some(),
+            "node {} did not receive the write",
+            node.id
+        );
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn killing_the_leader_elects_another_and_keeps_the_committed_writes() {
+#[test]
+fn killing_the_leader_elects_another_and_keeps_the_committed_writes() {
     let mut cluster = Cluster::start(3);
-    let leader_id = wait_for("a leader", || cluster.leader()).expect("a leader is elected");
+    let leader_id = wait_for_value("a leader", || cluster.leader()).expect("a leader is elected");
     let mut leader_client = cluster.client(leader_id);
-    let response = leader_client
-        .put("before", "1")
-        .await
-        .expect("the leader accepts the write");
-    assert!(response.ok);
+    let response =
+        block_on(leader_client.put("before", "1")).expect("the leader accepts the write");
+    assert!(response.ok, "{response:?}");
 
     // SIGKILL the leader: no clean shutdown, no chance to flush anything.
-    let mut killed = None;
     for node in &mut cluster.nodes {
         if node.id == leader_id {
-            killed = Some(node.id);
             node.kill();
         }
     }
-    assert_eq!(killed, Some(leader_id));
 
     // The survivors elect a new leader.
-    let new_leader = wait_for("a new leader", || {
-        cluster
-            .leader()
-            .filter(|id| *id != leader_id)
+    let new_leader = wait_for_value("a new leader", || {
+        let l = cluster.leader()?;
+        (l != leader_id).then_some(l)
     })
     .expect("a new leader is elected");
     eprintln!("new leader: {new_leader}");
 
     // The write that was committed before the kill is still there.
-    let mut client = cluster.client(new_leader);
-    let value = wait_for("the committed write", || {
-        let mut c = cluster.client(new_leader);
-        futures_block_on(async {
-            let r = c.get("before").await.ok()?;
-            if r.value.as_deref() == Some("1") {
-                Some(true)
-            } else {
-                None
-            }
-        })
+    let value = wait_for_value("the committed write", || {
+        let v = cluster.value(new_leader, "before")?;
+        (v == "1").then_some(v)
     });
-    assert!(value, "the committed write did not survive the leader's death");
+    assert!(
+        value.is_some(),
+        "the committed write did not survive the leader's death"
+    );
 
     // And the new leader commits new writes.
-    let response = client
-        .put("after", "2")
-        .await
-        .expect("the new leader accepts the write");
+    let mut client = cluster.client(new_leader);
+    let response = block_on(client.put("after", "2")).expect("the new leader accepts the write");
     assert!(response.ok, "{response:?}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_node_that_restarts_comes_back_with_its_log() {
+#[test]
+fn a_node_that_restarts_comes_back_with_its_log() {
     let cluster = Cluster::start(3);
-    let leader_id = wait_for("a leader", || cluster.leader()).expect("a leader is elected");
+    let leader_id = wait_for_value("a leader", || cluster.leader()).expect("a leader is elected");
     let mut leader_client = cluster.client(leader_id);
-    leader_client
-        .put("persisted", "yes")
-        .await
-        .expect("the leader accepts the write");
+    block_on(leader_client.put("persisted", "yes")).expect("the leader accepts the write");
 
     // The follower that received the write has it on disk.
     let follower = cluster
@@ -307,25 +315,18 @@ async fn a_node_that_restarts_comes_back_with_its_log() {
         .iter()
         .find(|n| n.id != leader_id)
         .expect("a follower");
-    let mut client = cluster.client(follower.id);
-    wait_for("the replicated value", || {
-        let mut c = cluster.client(follower.id);
-        futures_block_on(async {
-            let r = c.get("persisted").await.ok()?;
-            if r.value.as_deref() == Some("yes") {
-                Some(true)
-            } else {
-                None
-            }
-        })
+    let value = wait_for_value("the replicated value", || {
+        let v = cluster.value(follower.id, "persisted")?;
+        (v == "yes").then_some(v)
     });
+    assert!(value.is_some(), "the follower did not receive the write");
 
     // The node's own directory holds the replicated log.
     let log = follower.dir.join("raft.log");
     assert!(log.exists(), "the follower wrote no replicated log");
     let bytes = std::fs::read(&log).expect("the log is readable");
     assert!(
-        bytes.windows(4).any(|w| w == b"S\tp"),
+        bytes.windows(3).any(|w| w == b"S\tp"),
         "the log does not hold the write: {:?}",
         String::from_utf8_lossy(&bytes)
     );

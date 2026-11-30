@@ -181,15 +181,17 @@ async fn main() {
         eprintln!("{w}");
     }
     // The FIPS mode, decided before any store or socket is opened, like the bind and auth
-    // policy. `IOTADB_FIPS=required` refuses to start unless the crypto provider in this build
-    // reports itself as backed by a FIPS-approved implementation (fail closed); an unknown value
-    // is an error, never a downgrade. See `docs/FIPS.md`.
+    // policy. `required` needs an exact CMVP source/identity match plus runtime/provider/TLS
+    // checks; `CryptoProvider::fips()` alone is not sufficient. The currently resolved AWS-LC
+    // candidate does not match CMVP #5595 and is refused. Unknown mode values are errors, never
+    // downgrades. See `docs/FIPS.md`.
     let fips_mode = iotadb::fips::Mode::from_env(|k| std::env::var(k).ok()).unwrap_or_else(|e| {
         eprintln!("iotadb-server: {e}");
         std::process::exit(2);
     });
-    // The credential plane's hashing and token generation go inside the validated module before
-    // a single credential is read or minted.
+    // The credential plane uses the exact candidate module only if its source/identity checks
+    // match. In permitted mode an unmatched candidate explicitly falls back to the system
+    // provider; in required mode it refuses before a credential is opened.
     iotadb::fips::install_credential_provider(fips_mode).unwrap_or_else(|e| {
         eprintln!("iotadb-server: {e}");
         std::process::exit(2);
@@ -205,6 +207,15 @@ async fn main() {
         eprintln!("iotadb-server: {e}");
         std::process::exit(2);
     });
+    // Install the provider BEFORE constructing TLS configs: servelet-tls and the RESP/PG TLS
+    // faces must use the same selected provider. The status separates the module identity,
+    // approved runtime indicators, credential provider, transport, and in-process boundary; it
+    // is not a CMVP certification claim.
+    let mut fips_status = iotadb::fips::install_default(fips_mode).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: {e}");
+        std::process::exit(2);
+    });
+    fips_status.set_transport(transport);
     let tls_config = match &tls_files {
         Some(files) => Some(tls::server_config(files).unwrap_or_else(|e| {
             eprintln!("iotadb-server: {e}");
@@ -212,10 +223,6 @@ async fn main() {
         })),
         None => None,
     };
-    let fips_status = iotadb::fips::install_default(fips_mode).unwrap_or_else(|e| {
-        eprintln!("iotadb-server: {e}");
-        std::process::exit(2);
-    });
     let bind = policy.bind.clone();
     // The credential store is opened once (kleis locks its directory) and shared by the faces' guard and the plan API.
     let (kleis_store, face_guard) = match &policy.auth {
@@ -370,27 +377,44 @@ async fn main() {
     if let Some(guard) = &face_guard {
         http_router = http_router.fallback(face_auth::not_found).layer(face_auth::http_gate(guard.clone()));
     }
-    let http = match tls_config.clone() {
-        Some(config) => iotadb::http_stack::serve_tls((bind.as_str(), http_port), http_router, config),
-        None => iotadb::http_stack::serve((bind.as_str(), http_port), http_router),
+    // The three faces. The futures are boxed so that the TLS and the plaintext variants have
+    // the same type (each `async fn` has its own opaque future type).
+    type HttpFuture = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), iotadb::http_stack::Error>> + Send>,
+    >;
+    type IoFuture =
+        std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>>;
+    // The addresses are owned, so the futures do not borrow `bind`.
+    let http_addr = (bind.clone(), http_port);
+    let resp_addr = (bind.clone(), resp_port);
+    let pg_addr = (bind.clone(), pg_port);
+    let http: HttpFuture = match tls_config.clone() {
+        Some(config) => {
+            Box::pin(iotadb::http_stack::serve_tls(http_addr, http_router, config))
+        }
+        None => Box::pin(iotadb::http_stack::serve(http_addr, http_router)),
     };
-    let resp = match tls_config.clone() {
-        Some(config) => iotadb::resp::serve_tls(
-            (bind.as_str(), resp_port),
+    let resp: IoFuture = match tls_config.clone() {
+        Some(config) => Box::pin(iotadb::resp::serve_tls(
+            resp_addr,
             resp_state,
             access.clone(),
             tokio_rustls::TlsAcceptor::from(config),
-        ),
-        None => iotadb::resp::serve((bind.as_str(), resp_port), resp_state, access.clone()),
+        )),
+        None => Box::pin(iotadb::resp::serve(
+            resp_addr,
+            resp_state,
+            access.clone(),
+        )),
     };
-    let pg = match tls_config.clone() {
-        Some(config) => iotadb::resp::pg_serve_tls(
-            (bind.as_str(), pg_port),
+    let pg: IoFuture = match tls_config.clone() {
+        Some(config) => Box::pin(iotadb::resp::pg_serve_tls(
+            pg_addr,
             pg_db,
             access,
             tokio_rustls::TlsAcceptor::from(config),
-        ),
-        None => iotadb::resp::pg_serve((bind.as_str(), pg_port), pg_db, access),
+        )),
+        None => Box::pin(iotadb::resp::pg_serve(pg_addr, pg_db, access)),
     };
 
     tokio::select! {

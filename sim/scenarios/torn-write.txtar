@@ -1,3 +1,4 @@
+-- torn-write.txtar --
 -- iotadb-sim scenario: a flush that is cut short, leaving a torn frame on the disk.
 --
 seed = 777

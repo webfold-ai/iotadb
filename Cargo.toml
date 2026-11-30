@@ -18,12 +18,10 @@ license = "Apache-2.0"
 default = ["native"]
 native = []
 wasm = []
-# FIPS 140-3 mode. This feature changes the CRYPTOGRAPHIC MODULE, not a flag: it turns on
-# rustls's own `fips` feature, whose provider is AWS-LC-FIPS (`aws_lc_rs::try_fips_mode()`).
-# With it, `IOTADB_FIPS=required` starts only when the installed provider reports
-# `CryptoProvider::fips() == true`, the module's version is the one NIST CMVP certificate #5595
-# covers, and the credential plane's hashing and token generation run inside that module.
-# `docs/FIPS.md` states what this does and does not certify.
+# FIPS 140-3 candidate support. This enables rustls/AWS-LC's FIPS feature; it does not prove
+# that the resolved source/build is the module covered by a CMVP certificate. The current
+# aws-lc-fips-sys 0.14.4 tree identifies as 4.2.0 while NIST #5595 names 4.0.0, so `required`
+# refuses and `permitted` explicitly falls back to ring/system crypto. See docs/FIPS.md.
 fips = ["rustls/fips", "dep:aws-lc-rs", "aws-lc-rs/fips", "aws-lc-rs/alloc"]
 # The citation gate's LIVE clients: Semantic Scholar (authentication) and Crossref (retraction).
 # Off by default, so the default build needs no HTTP stack and the gate's LOGIC — which is what
@@ -88,10 +86,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls-native-certs = "0.8"
 # The PEM reader for the server's own certificate and key (the TLS faces).
 rustls-pemfile = "2"
-# AWS-LC, reached directly so the FIPS mode can ask the MODULE what it is: `awslc_version()`
-# (the version string the CMVP certificate names), `fips_version()` (the FIPS branch), the
-# approved-mode indicator and the self-tests. rustls's provider reports the same facts, but the
-# module's own answers are what a certificate is issued against.
+# AWS-LC, reached directly so the FIPS guard can record the candidate's `awslc_version()`,
+# `fips_version()`, approved-mode indicator and self-test result. These runtime facts do not
+# identify the vendored source or prove CMVP certificate coverage; docs/FIPS.md records the gap.
 aws-lc-rs = { version = "1.19", optional = true, default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

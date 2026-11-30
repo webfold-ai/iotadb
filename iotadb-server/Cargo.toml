@@ -22,9 +22,9 @@ path = "src/mint_key_main.rs"
 
 [features]
 default = []
-# The FIPS 140-3 module: forwards to the engine's `fips` feature, so the server can be built
-# with AWS-LC-FIPS and the integration tests can see whether they are. The build is
-# `cargo build --release -p iotadb-server --features iotadb-server/fips`.
+# AWS-LC FIPS candidate support: forwards to the engine's `fips` feature. This enables the
+# candidate dependency, not a validated-module claim; the current 0.14.4 source is rejected in
+# `required` mode. The build is `cargo build --release -p iotadb-server --features iotadb-server/fips`.
 fips = ["iotadb/fips"]
 
 [dependencies]
@@ -36,9 +36,9 @@ tokio = { version = "1", default-features = false, features = ["net", "time", "i
 serde_json = "1"
 # The credential plane: API keys with scopes, revoke and expiry. Gates the /plan/v1/* routes.
 kleis = { path = "../auth/kleis", default-features = false }
-# TLS for the server's own faces. The crypto provider behind it is the one the process
-# installed — the validated module in a `fips` build — so the handshake is part of the FIPS
-# boundary and not a separate story.
+# TLS for the server's own faces. `iotadb-server` installs its selected provider before building
+# TLS configs; the FIPS feature selects an AWS-LC candidate, not proof that the handshake uses a
+# CMVP-matched module. The current dependency mismatch is documented in docs/FIPS.md.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls-pemfile = "2"

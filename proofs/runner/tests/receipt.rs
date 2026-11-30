@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// The root of the repository (the test lives in `tests/`).
+/// The repository root, two levels above the standalone proof-runner crate.
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// The sha256 of a file.
@@ -81,7 +81,11 @@ fn the_proof_receipt_binds_every_file_it_names() {
 fn the_proof_receipt_binds_the_real_rust_sources() {
     let root = root();
     let bound = receipt(&root.join("proofs/RECEIPT"));
-    for file in ["bm25/src/lib.rs", "iotadb-log/src/crc32.rs", "iotadb-log/src/frame.rs"] {
+    for file in [
+        "bm25/src/lib.rs",
+        "iotadb-log/src/crc32.rs",
+        "iotadb-log/src/frame.rs",
+    ] {
         assert!(
             bound.contains_key(&format!("digest {file}")),
             "the receipt does not bind {file}: the extraction's input is not pinned by the receipt"
@@ -100,7 +104,11 @@ fn the_audited_theorems_depend_only_on_the_standard_axioms() {
             continue;
         }
         count += 1;
-        for axiom in value.split(',').map(str::trim).filter(|s| !s.is_empty() && *s != "-") {
+        for axiom in value
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "-")
+        {
             assert!(
                 allowed.contains(&axiom),
                 "{} depends on {axiom}, which is not one of {allowed:?}",

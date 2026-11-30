@@ -8,18 +8,23 @@
 //! The situations: election, failover, a network partition, a split brain, the loss of the
 //! quorum, a node that rejoins and catches up, a membership change, a snapshot, and a restart.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use iotadb_cluster::checker::{check, History, NodeHistory};
-use iotadb_cluster::core::{Config, Role};
+use iotadb_cluster::core::{Config, Role, Storage};
 use iotadb_cluster::sim::Sim;
 use iotadb_cluster::types::{Command, LogIndex, NodeId, Term};
 
 fn config(id: NodeId, seed: u64) -> Config {
+    config_with(id, seed, &[1, 2, 3])
+}
+
+/// A configuration for a node of a cluster with the given members.
+fn config_with(id: NodeId, seed: u64, members: &[NodeId]) -> Config {
     Config {
         id,
-        peers: (1..=3).map(|p| if p == id { 0 } else { p }).collect(),
-        election_timeout: (10, 20),
+        peers: members.iter().copied().filter(|p| *p != id).collect(),
+        election_timeout: (10, 30),
         heartbeat_interval: 3,
         seed,
         max_entries_per_append: 8,
@@ -27,7 +32,11 @@ fn config(id: NodeId, seed: u64) -> Config {
 }
 
 fn three(seed: u64) -> Sim {
-    Sim::new(vec![config(1, seed), config(2, seed + 1), config(3, seed + 2)])
+    Sim::new(vec![
+        config_with(1, seed, &[1, 2, 3]),
+        config_with(2, seed + 1, &[1, 2, 3]),
+        config_with(3, seed + 2, &[1, 2, 3]),
+    ])
 }
 
 /// Collect the history the checker reads, straight from the nodes' storage.
@@ -50,10 +59,23 @@ fn history(sim: &Sim) -> History {
                 commit_index: node.raft.commit_index(),
                 applied_index: node.raft.applied_index(),
                 machine: node.raft.machine.state().clone(),
+                snapshot: node
+                    .raft
+                    .storage()
+                    .snapshot()
+                    .map(|s| (s.last_included_index, iotadb_cluster::checker::parse_snapshot_data(&s.data))),
             },
         );
     }
     h.leaders = sim.leaders.clone();
+    // The voters, as of the end of the run: the union of what the nodes report.
+    let mut members: BTreeSet<NodeId> = BTreeSet::new();
+    for node in sim.nodes.values() {
+        for m in node.raft.members() {
+            members.insert(m);
+        }
+    }
+    h.members = members.into_iter().collect();
     h
 }
 
@@ -67,7 +89,18 @@ fn assert_safe(sim: &Sim, what: &str) {
 #[test]
 fn a_three_node_cluster_elects_one_leader() {
     let mut sim = three(1);
-    let leader = sim.elect(200).expect("a leader is elected");
+    let elected = sim.elect(200);
+    if elected.is_none() {
+        for (id, node) in &sim.nodes {
+            eprintln!(
+                "node {id}: role={:?} term={} members={:?}",
+                node.raft.role(),
+                node.raft.term(),
+                node.raft.members()
+            );
+        }
+    }
+    let leader = elected.expect("a leader is elected");
     assert!(sim.nodes[&leader].raft.is_leader());
     // Give the heartbeats time to reach the others.
     sim.advance(20);
@@ -115,10 +148,12 @@ fn the_leader_fails_over() {
             sim.cut(leader, other);
         }
     }
-    let new_leader = sim.elect(300).expect("a new leader is elected");
+    let new_leader = sim
+        .elect_among(300, &[1, 2, 3].iter().copied().filter(|id| *id != leader).collect::<Vec<_>>())
+        .expect("a new leader is elected");
     assert_ne!(new_leader, leader);
     sim.advance(20);
-    sim.propose(Command::Set {
+    sim.propose_on(new_leader, Command::Set {
         key: "after".into(),
         value: "2".into(),
     });
@@ -137,37 +172,48 @@ fn a_partition_cannot_make_two_committed_histories() {
     let mut sim = three(4);
     let leader = sim.elect(200).expect("a leader");
     sim.advance(10);
-    // Split the cluster 2 + 1.
-    sim.partition(&[&[leader, 1], &[2, 3]]);
+    // Two on one side (a quorum of three), one alone on the other (no quorum).
+    let follower_a: NodeId = [1, 2, 3]
+        .into_iter()
+        .find(|id| *id != leader)
+        .expect("a follower");
+    let follower_b: NodeId = [1, 2, 3]
+        .into_iter()
+        .find(|id| *id != leader && *id != follower_a)
+        .expect("the other follower");
+    sim.partition(&[&[leader, follower_a], &[follower_b]]);
+
+    // The minority side cannot commit anything: it has no quorum.
+    let minority_before = sim.nodes[&follower_b].raft.commit_index();
+    sim.advance(150);
+    assert_eq!(
+        sim.nodes[&follower_b].raft.commit_index(),
+        minority_before,
+        "the minority side must not be able to commit"
+    );
+
     // The majority side keeps working.
-    let mut majority_leader = None;
-    for _ in 0..300 {
-        sim.step();
-        if let Some(l) = sim.leader() {
-            if l != leader {
-                majority_leader = Some(l);
-                break;
-            }
-        }
-    }
-    assert!(majority_leader.is_some(), "the majority side must elect a leader");
-    sim.advance(20);
-    sim.propose(Command::Set {
+    sim.propose_on(leader, Command::Set {
         key: "majority".into(),
         value: "yes".into(),
     });
-    sim.advance(30);
-    assert_safe(&sim, "during the partition");
-    // The minority side cannot commit anything: it has no quorum.
-    let minority_commit = sim.nodes[&leader].raft.commit_index();
-    assert!(
-        minority_commit < sim.nodes[&leader].raft.storage().last_log_index() + 1,
-        "the minority side must not be able to commit"
+    sim.advance(50);
+    assert_eq!(
+        sim.machine(leader).get("majority"),
+        Some("yes"),
+        "the majority side did not commit its write"
     );
+    assert_safe(&sim, "during the partition");
+
     // Heal: the old leader catches up and agrees.
     sim.heal_all();
-    sim.advance(100);
+    sim.advance(300);
     assert_safe(&sim, "after the partition healed");
+    assert_eq!(
+        sim.machine(follower_b).get("majority"),
+        Some("yes"),
+        "the node that was isolated did not catch up"
+    );
 }
 
 #[test]
@@ -231,7 +277,10 @@ fn a_node_that_rejoins_catches_up() {
 
 #[test]
 fn a_membership_change_takes_effect() {
-    let mut sim = Sim::new(vec![config(1, 7), config(2, 8)]);
+    let mut sim = Sim::new(vec![
+        config_with(1, 7, &[1, 2]),
+        config_with(2, 8, &[1, 2]),
+    ]);
     let leader = sim.elect(200).expect("a leader");
     sim.advance(20);
     assert_eq!(sim.nodes[&leader].raft.members().len(), 2);
@@ -321,7 +370,7 @@ fn the_leaders_history_has_one_leader_per_term() {
 #[test]
 fn a_follower_refuses_to_vote_twice_in_one_term() {
     use iotadb_cluster::core::CoreMessage;
-    let mut sim = three(31);
+    let _sim = three(31);
     // Take node 3 out of the cluster's sight and make it a candidate by hand.
     let mut raft = iotadb_cluster::core::Raft::new(
         config(3, 99),
@@ -393,7 +442,7 @@ fn a_node_that_restarts_keeps_its_term_and_its_log() {
     let term = raft.term();
     let last = raft.storage().last_log_index();
     // A restart: the same storage, a new core.
-    let mut raft2 = Raft::new(
+    let raft2 = Raft::new(
         config(1, 51),
         Box::new(raft.storage_snapshot()),
     )

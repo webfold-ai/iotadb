@@ -837,6 +837,26 @@ pub fn demo_state() -> AppState {
     }
 }
 
+/// Keep the test listener bound from address allocation through serving. Dropping an ephemeral
+/// reservation and then rebinding permits another concurrent test to take the same port.
+#[cfg(test)]
+pub(crate) async fn test_server(
+    state: AppState,
+) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the HTTP test listener");
+    let addr = listener.local_addr().expect("the listener address");
+    let app = router(state);
+    let task = tokio::spawn(async move {
+        loop {
+            let (stream, peer) = listener.accept().await.expect("accept a test connection");
+            tokio::spawn(servelet_h1::serve_connection(stream, app.clone(), Some(peer)));
+        }
+    });
+    (addr, task)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -858,10 +878,7 @@ mod tests {
     #[tokio::test]
     async fn list_and_read_over_real_http() {
         let state = demo_state();
-        let addr = "127.0.0.1:18901";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state.clone()).await;
 
         let base = format!("http://{addr}");
         let client = Client::new();
@@ -887,10 +904,7 @@ mod tests {
     #[tokio::test]
     async fn ingest_folds_incrementally_over_real_http() {
         let state = empty_state();
-        let addr = "127.0.0.1:18902";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state.clone()).await;
 
         let base = format!("http://{addr}");
         let client = Client::new();
@@ -973,10 +987,7 @@ mod tests {
     #[tokio::test]
     async fn posting_ingest_and_search_over_real_http() {
         let state = empty_state();
-        let addr = "127.0.0.1:18903";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state.clone()).await;
 
         let base = format!("http://{addr}");
         let client = Client::new();
@@ -1013,10 +1024,7 @@ mod tests {
     #[tokio::test]
     async fn bm25_auto_mode_plans_operators_and_reports_what_it_ran_over_real_http() {
         let state = empty_state();
-        let addr = "127.0.0.1:18947";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state.clone()).await;
         let base = format!("http://{addr}");
         let client = Client::new();
         client
@@ -1054,10 +1062,7 @@ mod tests {
     #[tokio::test]
     async fn bm25_upsert_delete_and_drop_over_real_http() {
         let state = empty_state();
-        let addr = "127.0.0.1:18931";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state.clone()).await;
         let base = format!("http://{addr}");
         let client = Client::new();
 
@@ -1125,10 +1130,7 @@ mod tests {
     #[tokio::test]
     async fn vector_ingest_and_nearest_over_real_http() {
         let state = empty_state();
-        let addr = "127.0.0.1:18904";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state.clone()).await;
 
         let base = format!("http://{addr}");
         let client = Client::new();
@@ -1157,10 +1159,7 @@ mod tests {
     #[tokio::test]
     async fn push_then_poll_reads_new_records_in_order_over_real_http() {
         let state = empty_state();
-        let addr = "127.0.0.1:18905";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state.clone()).await;
 
         let base = format!("http://{addr}");
         let client = Client::new();
@@ -1199,10 +1198,7 @@ mod tests {
     #[tokio::test]
     async fn poison_records_are_isolated_not_dropped_over_real_http() {
         let state = empty_state();
-        let addr = "127.0.0.1:18906";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state.clone()).await;
 
         let base = format!("http://{addr}");
         let client = Client::new();

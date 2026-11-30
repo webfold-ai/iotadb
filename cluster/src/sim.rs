@@ -146,10 +146,26 @@ impl Sim {
 
     /// Advance until a leader is elected, or `max_ticks` pass. Returns the leader.
     pub fn elect(&mut self, max_ticks: usize) -> Option<NodeId> {
+        self.elect_among(max_ticks, &[])
+    }
+
+    /// Advance until one of `candidates` is the leader, or `max_ticks` pass.
+    ///
+    /// An empty candidate list means "any node". The candidate list matters when a node has
+    /// been isolated: it still believes it leads, and a search over all the nodes would find it
+    /// instead of the new leader on the other side of the partition.
+    pub fn elect_among(&mut self, max_ticks: usize, candidates: &[NodeId]) -> Option<NodeId> {
         for _ in 0..max_ticks {
             self.step();
-            if let Some(leader) = self.leader() {
-                return Some(leader);
+            let leaders: Vec<NodeId> = self
+                .nodes
+                .values()
+                .filter(|n| n.raft.role() == Role::Leader)
+                .map(|n| n.id)
+                .filter(|id| candidates.is_empty() || candidates.contains(id))
+                .collect();
+            if leaders.len() == 1 {
+                return Some(leaders[0]);
             }
         }
         None
@@ -174,7 +190,13 @@ impl Sim {
     /// Propose a command on the leader.
     pub fn propose(&mut self, command: crate::types::Command) -> Option<u64> {
         let leader = self.leader()?;
-        let node = self.nodes.get_mut(&leader)?;
+        self.propose_on(leader, command)
+    }
+
+    /// Propose a command on a particular node — the one that is the leader of its own side of a
+    /// partition, when the cluster is split.
+    pub fn propose_on(&mut self, id: NodeId, command: crate::types::Command) -> Option<u64> {
+        let node = self.nodes.get_mut(&id)?;
         node.raft.propose(command).ok().flatten()
     }
 

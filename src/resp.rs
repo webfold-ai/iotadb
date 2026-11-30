@@ -1080,8 +1080,9 @@ pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>, access: Acce
 /// per-connection task as [`serve`], with the handshake in front of them.
 ///
 /// The TLS configuration comes from the caller, so the crypto provider behind it is the one the
-/// process installed (the validated module in a `fips` build). A client that cannot complete the
-/// handshake never reaches the command loop.
+/// process installed. Enabling the `fips` feature selects an AWS-LC candidate, not proof of a
+/// CMVP-matched module; a client that cannot complete the handshake never reaches the command
+/// loop.
 pub async fn serve_tls(
     addr: impl ToSocketAddrs,
     state: Arc<RespState>,
@@ -1094,6 +1095,7 @@ pub async fn serve_tls(
         let acceptor = acceptor.clone();
         let access = access.clone();
         let state = state.clone();
+        let access = access.clone();
         tokio::spawn(async move {
             if let Ok(tls) = acceptor.accept(stream).await {
                 handle_connection(tls, state, access).await;
@@ -1367,6 +1369,7 @@ pub async fn pg_serve_tls(
         let acceptor = acceptor.clone();
         let access = access.clone();
         let db = db.clone();
+        let access = access.clone();
         tokio::spawn(async move {
             if let Ok(tls) = acceptor.accept(stream).await {
                 pg_connection(tls, db, access).await;

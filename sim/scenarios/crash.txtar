@@ -1,3 +1,4 @@
+-- crash.txtar --
 -- iotadb-sim scenario: a crash in the middle of a write burst.
 --
 -- The format is the caretaker `.txtar` scenario format (caretaker-harness, lifted from

@@ -20,8 +20,10 @@
 //!
 //! # The provider
 //!
-//! The server configuration is built **with the provider the process installed**, so in a `fips`
-//! build the handshake runs inside the validated module. The provider is not chosen here.
+//! The server configuration is built **with the provider iotaDB installed before TLS setup**.
+//! Enabling the `fips` feature selects an AWS-LC candidate, not proof of a CMVP-matched module;
+//! the currently resolved source is rejected in `required` mode and explicitly falls back to
+//! ring in `permitted` mode. This module does not make a validation claim.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,13 +71,13 @@ impl TlsFiles {
 /// A message naming what could not be read or parsed.
 pub fn server_config(files: &TlsFiles) -> Result<Arc<rustls::ServerConfig>, String> {
     let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut open(&files.cert)?)
+        rustls_pemfile::certs(&mut std::io::BufReader::new(open(&files.cert)?))
             .collect::<Result<_, _>>()
             .map_err(|e| format!("{}: {e}", files.cert.display()))?;
     if certs.is_empty() {
         return Err(format!("{} holds no certificate", files.cert.display()));
     }
-    let key = rustls_pemfile::private_key(&mut open(&files.key)?)
+    let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(open(&files.key)?))
         .map_err(|e| format!("{}: {e}", files.key.display()))?
         .ok_or_else(|| format!("{} holds no private key", files.key.display()))?;
     let provider = rustls::crypto::CryptoProvider::get_default()

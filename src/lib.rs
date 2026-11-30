@@ -131,8 +131,8 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
 
 pub mod durable_fs;
 pub mod trace_sink;
-/// FIPS 140-3 mode: the runtime boundary (validated module, approved algorithms, fail-closed)
-/// and the inventory of every cryptographic primitive iotaDB uses. See `docs/FIPS.md`.
+/// FIPS 140-3 candidate identity, runtime indicators, fail-closed checks and a crypto inventory.
+/// The current AWS-LC candidate is not matched to CMVP #5595; see `docs/FIPS.md`.
 pub mod fips;
 pub mod ontology;
 pub mod ontology_manifest;

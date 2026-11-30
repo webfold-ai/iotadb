@@ -32,6 +32,8 @@ pub struct NodeHistory {
     pub applied_index: LogIndex,
     /// The state machine the node reports, as key -> value.
     pub machine: BTreeMap<String, String>,
+    /// The snapshot the node holds, if any: the index it covers and the state it carries.
+    pub snapshot: Option<(LogIndex, BTreeMap<String, String>)>,
 }
 
 /// The whole history of a run.
@@ -41,21 +43,32 @@ pub struct History {
     pub nodes: BTreeMap<NodeId, NodeHistory>,
     /// The leader history: `(term, leader)`.
     pub leaders: Vec<(Term, NodeId)>,
+    /// The voters, as of the end of the run. The quorum is computed from this set.
+    pub members: Vec<NodeId>,
 }
 
 impl History {
-    /// The committed prefix shared by every node that has committed it: index -> (term, command).
+    /// The number of voters that make a majority.
+    #[must_use]
+    pub fn quorum(&self) -> usize {
+        self.members.len() / 2 + 1
+    }
+
+    /// The committed prefix: the longest prefix a **quorum** of the voters has committed, and on
+    /// which every voter that has committed it agrees.
     ///
-    /// The checker's own derivation of "what was committed": the longest prefix on which every
-    /// node that has committed that index agrees. A node that is behind simply does not
-    /// constrain the prefix.
+    /// The checker's own derivation of "what was committed": an index is committed when a
+    /// majority of the voters hold it as committed and none of them disagrees about it. A voter
+    /// that is behind does not constrain the prefix; a voter that disagrees stops it.
     #[must_use]
     pub fn committed_prefix(&self) -> BTreeMap<LogIndex, (Term, String)> {
         let mut prefix: BTreeMap<LogIndex, (Term, String)> = BTreeMap::new();
+        let quorum = self.quorum();
         let mut agreed_upto = 0u64;
         loop {
             let next = agreed_upto + 1;
             let mut agreed: Option<(Term, String)> = None;
+            let mut holders = 0usize;
             let mut conflict = false;
             for node in self.nodes.values() {
                 if node.commit_index < next {
@@ -65,6 +78,7 @@ impl History {
                     conflict = true;
                     break;
                 };
+                holders += 1;
                 match &agreed {
                     None => agreed = Some(entry.clone()),
                     Some(existing) if existing == entry => {}
@@ -74,12 +88,15 @@ impl History {
                     }
                 }
             }
-            match (conflict, agreed) {
-                (false, Some(entry)) => {
+            if conflict || holders < quorum {
+                return prefix;
+            }
+            match agreed {
+                Some(entry) => {
                     prefix.insert(next, entry);
                     agreed_upto = next;
                 }
-                _ => return prefix,
+                None => return prefix,
             }
         }
     }
@@ -129,13 +146,15 @@ pub fn check(history: &History) -> CheckResult {
                 // Everything before it must match too.
                 for prev in 1..*index {
                     match (a.log.get(&prev), b.log.get(&prev)) {
-                        (Some(x), Some(y)) if x != y => {
-                            problems.push(format!(
-                                "log matching: nodes {} and {} diverge at index {prev} although \
-                                 they agree at index {index}",
-                                ids[i], ids[j]
-                            ));
-                            break;
+                        (Some(x), Some(y)) => {
+                            if x != y {
+                                problems.push(format!(
+                                    "log matching: nodes {} and {} diverge at index {prev} \
+                                     although they agree at index {index}",
+                                    ids[i], ids[j]
+                                ));
+                                break;
+                            }
                         }
                         (None, None) => {}
                         _ => {
@@ -154,25 +173,27 @@ pub fn check(history: &History) -> CheckResult {
 
     let committed = history.committed_prefix();
 
-    // 3. Leader completeness: a node whose log contradicts a committed entry must never become
-    //    a leader in a later term.
+    // 3. Leader completeness: a node that became a leader after a term must hold every entry
+    //    that was committed before that term.
     for (node_id, node) in &history.nodes {
         for (index, (term, _)) in &committed {
-            let Some((node_term, _)) = node.log.get(index) else {
-                continue;
-            };
-            if node_term == term {
-                continue;
-            }
             let later_leader = history
                 .leaders
                 .iter()
                 .any(|(leader_term, leader)| *leader == *node_id && leader_term > term);
-            if later_leader {
-                problems.push(format!(
-                    "leader completeness: node {node_id} became a leader after term {term} but its \
-                     log contradicts the committed entry at index {index}"
-                ));
+            if !later_leader {
+                continue;
+            }
+            match node.log.get(index) {
+                None => problems.push(format!(
+                    "leader completeness: node {node_id} became a leader after term {term} but \
+                     its log does not hold the committed entry at index {index}"
+                )),
+                Some((node_term, _)) if node_term != term => problems.push(format!(
+                    "leader completeness: node {node_id} became a leader after term {term} but \
+                     its log contradicts the committed entry at index {index}"
+                )),
+                Some(_) => {}
             }
         }
     }
@@ -200,7 +221,7 @@ pub fn check(history: &History) -> CheckResult {
     // 5. State machine safety: a node's applied state equals what its own log says, and the
     //    applied states agree on everything they have both applied.
     for (node_id, node) in &history.nodes {
-        let expected = apply_prefix(&node.log, node.applied_index);
+        let expected = state_of(node);
         if expected != node.machine {
             problems.push(format!(
                 "state machine safety: node {node_id} reports a state that its own log does not \
@@ -213,8 +234,8 @@ pub fn check(history: &History) -> CheckResult {
             let a = &history.nodes[&ids[i]];
             let b = &history.nodes[&ids[j]];
             let upto = a.applied_index.min(b.applied_index);
-            let expected = apply_prefix(&a.log, upto);
-            let got = apply_prefix(&b.log, upto);
+            let expected = state_upto(a, upto);
+            let got = state_upto(b, upto);
             if expected != got {
                 problems.push(format!(
                     "state machine safety: nodes {} and {} applied different states up to index {upto}",
@@ -231,29 +252,76 @@ pub fn check(history: &History) -> CheckResult {
     }
 }
 
+/// The state a node has applied: its snapshot (if it has one) and the entries after it, up to
+/// the index it has applied.
+///
+/// Written here, independently of the state machine the nodes use.
+fn state_of(node: &NodeHistory) -> BTreeMap<String, String> {
+    state_upto(node, node.applied_index)
+}
+
+/// The state a node has applied **up to a given index**: its snapshot (if it has one) and the
+/// entries after it.
+fn state_upto(node: &NodeHistory, upto: LogIndex) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let from = match &node.snapshot {
+        Some((index, state)) => {
+            map.extend(state.clone());
+            index + 1
+        }
+        None => 1,
+    };
+    for (index, (_, command)) in &node.log {
+        if *index < from || *index > upto {
+            continue;
+        }
+        apply_command(&mut map, command);
+    }
+    map
+}
+
+/// Apply one command to a state map.
+fn apply_command(map: &mut BTreeMap<String, String>, command: &str) {
+    let line = command.trim_end_matches('\n');
+    let mut parts = line.split('\t');
+    match parts.next() {
+        Some("S") => {
+            let key = parts.next().unwrap_or_default().to_string();
+            let value = parts.next().unwrap_or_default().to_string();
+            map.insert(key, value);
+        }
+        Some("D") => {
+            if let Some(key) = parts.next() {
+                map.remove(key);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Apply a log prefix into a state map — written here, independently of the state machine the
 /// nodes use.
+#[cfg(test)]
 fn apply_prefix(log: &BTreeMap<LogIndex, (Term, String)>, upto: LogIndex) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for (index, (_, command)) in log {
         if *index > upto {
             break;
         }
-        let line = command.trim_end_matches('\n');
-        let mut parts = line.split('\t');
-        match parts.next() {
-            Some("S") => {
-                let key = parts.next().unwrap_or_default().to_string();
-                let value = parts.next().unwrap_or_default().to_string();
-                map.insert(key, value);
-            }
-            Some("D") => {
-                if let Some(key) = parts.next() {
-                    map.remove(key);
-                }
-            }
-            _ => {}
+        apply_command(&mut map, command);
+    }
+    map
+}
+
+/// Parse a snapshot's `.kvlog` data into a state map.
+#[must_use]
+pub fn parse_snapshot_data(data: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for line in data.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            continue;
         }
+        apply_command(&mut map, line);
     }
     map
 }
@@ -273,12 +341,14 @@ mod tests {
             commit_index: commit,
             applied_index: applied,
             machine,
+            snapshot: None,
         }
     }
 
     #[test]
     fn a_clean_history_passes() {
         let mut h = History::default();
+        h.members = vec![1, 2];
         h.nodes.insert(
             1,
             node(&[(1, 1, "S\tk\tv\n"), (2, 1, "S\tk2\tv2\n")], 2, 2),
@@ -288,12 +358,14 @@ mod tests {
             node(&[(1, 1, "S\tk\tv\n"), (2, 1, "S\tk2\tv2\n")], 2, 2),
         );
         h.leaders.push((1, 1));
-        assert!(check(&h).is_ok());
+        let problems = check(&h).err();
+        assert!(problems.is_none(), "{problems:?}");
     }
 
     #[test]
     fn two_leaders_in_one_term_is_caught() {
         let mut h = History::default();
+        h.members = vec![1, 2];
         h.leaders.push((1, 1));
         h.leaders.push((1, 2));
         let problems = check(&h).expect_err("two leaders in one term");
@@ -301,19 +373,35 @@ mod tests {
     }
 
     #[test]
-    fn a_node_that_contradicts_a_committed_entry_and_leads_later_is_caught() {
+    fn a_lagging_node_that_leads_later_is_caught() {
+        // Node 3 was behind, and then it became a leader in a later term. It must hold every
+        // entry that was committed before that term.
         let mut h = History::default();
+        h.members = vec![1, 2, 3];
         h.nodes.insert(1, node(&[(1, 1, "S\tk\tv\n")], 1, 1));
-        h.nodes.insert(2, node(&[(1, 2, "S\tk\tother\n")], 0, 0));
+        h.nodes.insert(2, node(&[(1, 1, "S\tk\tv\n")], 1, 1));
+        h.nodes.insert(3, node(&[], 0, 0));
         h.leaders.push((1, 1));
-        h.leaders.push((2, 2));
+        h.leaders.push((2, 3));
         let problems = check(&h).expect_err("leader completeness");
         assert!(problems.iter().any(|p| p.contains("leader completeness")));
     }
 
     #[test]
+    fn two_nodes_that_committed_different_commands_are_caught() {
+        let mut h = History::default();
+        h.members = vec![1, 2];
+        h.nodes.insert(1, node(&[(1, 1, "S\tk\tv\n")], 1, 1));
+        h.nodes.insert(2, node(&[(1, 2, "S\tk\tother\n")], 1, 1));
+        h.leaders.push((1, 1));
+        let problems = check(&h).expect_err("commit agreement");
+        assert!(problems.iter().any(|p| p.contains("commit agreement")));
+    }
+
+    #[test]
     fn a_state_that_does_not_match_the_log_is_caught() {
         let mut h = History::default();
+        h.members = vec![1];
         let mut n = node(&[(1, 1, "S\tk\tv\n")], 1, 1);
         n.machine.insert("k".into(), "wrong".into());
         h.nodes.insert(1, n);
@@ -324,9 +412,11 @@ mod tests {
     #[test]
     fn the_committed_prefix_is_the_agreed_one() {
         let mut h = History::default();
+        h.members = vec![1, 2];
         h.nodes.insert(1, node(&[(1, 1, "A\n"), (2, 1, "B\n")], 2, 2));
         h.nodes.insert(2, node(&[(1, 1, "A\n")], 1, 1));
         let prefix = h.committed_prefix();
+        // Index 1 is committed by both; index 2 only by one, so it is not committed.
         assert_eq!(prefix.len(), 1);
         assert_eq!(prefix.get(&1).map(|(_, c)| c.as_str()), Some("A\n"));
     }

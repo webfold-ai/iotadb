@@ -14,8 +14,8 @@
 //!
 //! The secret is *authentication*, not *confidentiality*: the transport may be plain TCP or TLS.
 //! When TLS is configured, the cluster's traffic is encrypted as well as authenticated, and the
-//! provider is the one `iotadb::fips` selects — so a cluster in FIPS mode talks through the
-//! validated module.
+//! provider is the one `iotadb::fips` selects. That selection is not a CMVP identity proof: with
+//! the current AWS-LC candidate, `required` refuses and `permitted` explicitly falls back to ring.
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -139,6 +139,9 @@ pub fn secrets_match(a: &str, b: &str) -> bool {
         for x in b.iter().skip(a.len()) {
             diff |= *x;
         }
+        // The mismatch is already known; the walk above is the point, so it must not be
+        // optimised away.
+        let _ = std::hint::black_box(diff);
         return false;
     }
     let mut diff = 0u8;
