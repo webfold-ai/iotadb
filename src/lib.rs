@@ -184,6 +184,7 @@ pub mod s3;
 pub mod geo_embed;
 pub mod resp_durable;
 pub mod posting_durable;
+pub mod vector_durable;
 pub mod event_log;
 
 /// Landing a Prisma/Neon/Upstash/Vercel SaaS app on iotadb: the shared 95% of that migration

@@ -252,6 +252,13 @@ async fn main() {
                 std::process::exit(2);
             });
             http_state.posting = Arc::new(std::sync::Mutex::new(store));
+            // The vector face: vectors are chunks in a lake under the data directory, sealed before the ACK. The demo corpus never
+            // mixes into a real data directory.
+            let vectors = std::path::Path::new(&dir).join("lake").join("vector");
+            http_state.vector = iotadb::vector_durable::VectorStore::open(&vectors).unwrap_or_else(|e| {
+                eprintln!("iotadb-server: cannot open the vector store in {}: {e}", vectors.display());
+                std::process::exit(2);
+            });
             // The event log face: replays `<dir>/events/<table>.log`, refusing a history with a hole or mid-file damage.
             let events = iotadb::event_log::EventStore::open(std::path::Path::new(&dir)).unwrap_or_else(|e| {
                 eprintln!("iotadb-server: cannot open the event log in {dir}: {e}");
@@ -261,6 +268,7 @@ async fn main() {
         }
         None if std::env::var("IOTADB_EPHEMERAL").as_deref() == Ok("1") => {
             eprintln!("iotadb-server: IOTADB_EPHEMERAL=1, the posting face is RAM-only and is lost on exit");
+            eprintln!("iotadb-server: IOTADB_EPHEMERAL=1, the vector face is RAM-only and is lost on exit");
         }
         None => {} // the RESP block below refuses to start without a directory
     }

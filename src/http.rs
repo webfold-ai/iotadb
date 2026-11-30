@@ -75,7 +75,7 @@ pub type SharedFold = Versioned<HashMap<String, Table<String, i64>>>;
 pub type SharedPosting = Arc<std::sync::Mutex<PostingStore>>;
 /// The vector face's raw corpora, keyed by table name: each table is the accumulated
 /// `(id, embedding)` pairs `POST /<table>/vector/ingest` has appended.
-pub type SharedVector = Versioned<HashMap<String, Vec<(u64, Vec<f32>)>>>;
+pub type SharedVector = crate::vector_durable::VectorStore;
 /// The stream face's logs, one per topic — each `push` appends, each `poll` reads a named
 /// consumer group's unread records forward.
 pub type SharedStream = Arc<Mutex<HashMap<String, Log<String>>>>;
@@ -587,13 +587,13 @@ async fn ingest_vector(state: SharedVector, req: Request) -> Response {
     if rows.is_empty() && !body.trim().is_empty() {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"no parseable {\\\"id\\\":..,\\\"vector\\\":[..]} lines\"}\n".to_string());
     }
-    let points_len = state
-        .write(|tables| {
-            let table = tables.entry(name.clone()).or_default();
-            table.extend(rows);
-            table.len()
-        })
-        .await;
+    // With a data directory the append is sealed (fsynced) before this returns; a refusal is a 500 and nothing was stored.
+    let points_len = match state.ingest(&name, rows).await {
+        Ok(n) => n,
+        Err(e) => {
+            return ndjson(StatusCode::INTERNAL_SERVER_ERROR, format!("{{\"error\":{}}}\n", json_escape(&format!("the write could not be made durable: {e}"))));
+        }
+    };
     ndjson(StatusCode::OK, format!("{{\"table\":{},\"points\":{}}}\n", json_escape(&name), points_len))
 }
 
@@ -829,7 +829,7 @@ pub fn demo_state() -> AppState {
         fold: Versioned::new(fold),
         posting: Arc::new(std::sync::Mutex::new(posting)),
         events: Arc::new(std::sync::Mutex::new(EventStore::unavailable())),
-        vector: Versioned::new(vector),
+        vector: crate::vector_durable::VectorStore::ephemeral(vector),
         stream: Arc::new(Mutex::new(stream)),
         stream_groups: Arc::new(Mutex::new(HashMap::new())),
         lake: Versioned::new(Lorelake::new(64, 256, 4096)),
@@ -867,7 +867,7 @@ mod tests {
             fold: Versioned::new(HashMap::new()),
             posting: Arc::new(std::sync::Mutex::new(PostingStore::ephemeral())),
             events: Arc::new(std::sync::Mutex::new(EventStore::unavailable())),
-            vector: Versioned::new(HashMap::new()),
+            vector: crate::vector_durable::VectorStore::ephemeral(HashMap::new()),
             stream: Arc::new(Mutex::new(HashMap::new())),
             stream_groups: Arc::new(Mutex::new(HashMap::new())),
             lake: Versioned::new(Lorelake::new(64, 256, 4096)),
