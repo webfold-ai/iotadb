@@ -7,21 +7,22 @@
 //!
 //! * **the algorithm** — SHA-256 (FIPS 180-4) and a cryptographically secure random source;
 //! * **the implementation** — a hand-written hash is not a validated module, whatever its
-//!   algorithm. So the SHA-256 here is [RustCrypto's `sha2`](https://crates.io/crates/sha2),
-//!   which is audited and reviewed, and the provider can be replaced at run time by one that
-//!   *is* a validated module (see `iotadb::fips`).
+//!   algorithm. So the default SHA-256 here is [RustCrypto's `sha2`](https://crates.io/crates/sha2),
+//!   which is audited and reviewed. `iotadb::fips` can select an AWS-LC candidate only when its
+//!   exact module/source identity and runtime checks pass; the current resolved candidate does
+//!   not match CMVP #5595.
 //!
 //! # The seam
 //!
 //! [`Provider`] is the whole surface: a SHA-256 and a random source. The process installs one
 //! provider at start-up ([`install`]); everything else calls [`sha256`] and [`random_bytes`].
-//! When iotaDB runs in FIPS mode it installs a provider backed by the validated module, and
-//! the credential plane's hashing and token generation then happen *inside* that module's
-//! approved boundary — not merely next to it.
+//! A source-matched provider could put the credential plane's hashing and token generation inside
+//! the exact module boundary. With the current crate pin, `required` refuses and `permitted`
+//! explicitly uses [`SystemProvider`]; neither mode claims that this candidate is validated.
 //!
 //! The default provider is [`SystemProvider`]: `sha2` for the hash and the operating system's
-//! CSPRNG for randomness. The operating system's random source is outside the module; a
-//! deployment that claims a validated boundary replaces it.
+//! CSPRNG for randomness. The operating system's random source is outside a crypto module. A
+//! future deployment must establish exact module/build identity before claiming otherwise.
 
 use std::io;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -53,8 +54,8 @@ pub trait Provider: Send + Sync + std::fmt::Debug {
 ///
 /// The hash is an audited implementation of FIPS 180-4 SHA-256. The random source is
 /// `/dev/urandom`, which is the operating system's entropy pool — it is **not** inside a
-/// validated module, and a deployment that claims a validated boundary installs a different
-/// provider.
+/// crypto module. A deployment claiming a validated boundary must install and verify an exact
+/// source-matched provider; the current iotaDB candidate is not sufficient.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemProvider;
 
@@ -95,7 +96,10 @@ pub fn install(provider: Arc<dyn Provider>) -> Arc<dyn Provider> {
 /// The installed provider.
 #[must_use]
 pub fn provider() -> Arc<dyn Provider> {
-    slot().read().expect("the provider lock is poisoned").clone()
+    slot()
+        .read()
+        .expect("the provider lock is poisoned")
+        .clone()
 }
 
 /// SHA-256 through the installed provider.
@@ -125,12 +129,11 @@ mod tests {
     fn sha256_matches_the_published_vector() {
         // FIPS 180-4 / NIST: SHA-256("abc").
         let digest = SystemProvider.sha256(b"abc");
-        let expected = [
-            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22,
-            0x3b, 0x00, 0x34, 0xac, 0x9b, 0x4e, 0x41, 0x99, 0x4d, 0x2f, 0x2f, 0x06, 0xd6, 0x28, 0xd3,
-            0x52, 0xbb, 0x91, 0x21, 0x8d, 0x99, 0x6f,
-        ];
-        assert_eq!(digest, expected);
+        assert_eq!(
+            crate::sha256::hex(&digest),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(digest.len(), 32);
     }
 
     #[test]

@@ -409,8 +409,8 @@ pub struct OidcCode {
 }
 
 pub(crate) fn urandom_bytes(n: usize) -> std::io::Result<Vec<u8>> {
-    // Through the installed provider, so a FIPS deployment's tokens come from the validated
-    // module's DRBG rather than from the operating system's pool.
+    // Through the installed provider. The current AWS-LC candidate is not matched to CMVP #5595;
+    // `required` refuses it and `permitted` explicitly keeps the system CSPRNG.
     crate::crypto::random_bytes(n)
 }
 pub(crate) fn urandom_hex(n: usize) -> std::io::Result<String> {

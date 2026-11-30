@@ -7,11 +7,11 @@
 //! # The implementation
 //!
 //! The hash itself is [RustCrypto's `sha2`](https://crates.io/crates/sha2) — an audited,
-//! reviewed implementation — and it is reached through [`crate::crypto`], the seam that lets a
-//! deployment put the whole credential plane inside a FIPS-validated module (see
-//! `iotadb::fips`). An earlier revision of this file carried a hand-written SHA-256; that was
-//! removed: a home-grown hash is not a validated module, whatever its algorithm, and the
-//! credential plane is a security boundary.
+//! reviewed implementation — and it is reached through [`crate::crypto`], the seam for a future
+//! exact source-matched provider (see `iotadb::fips`). The current AWS-LC candidate does not
+//! match CMVP #5595; required mode refuses and permitted mode uses the system provider. An
+//! earlier revision of this file carried a hand-written SHA-256; that was removed because a
+//! home-grown hash is not a validated module, whatever its algorithm.
 
 /// SHA-256 digest of `data` → 32 bytes.
 #[must_use]

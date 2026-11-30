@@ -1,212 +1,160 @@
-# FIPS 140-3 in iotaDB
+# FIPS cryptography status in iotaDB
 
-*What iotaDB does about FIPS, what it checks at run time, what it cannot check, and what the
-operator still has to do.*
+**Current result: iotaDB has no demonstrated mapping to a cryptographic module covered by the
+CMVP certificate referenced below.** Enabling the `fips` Cargo feature selects an AWS-LC FIPS
+candidate, but the exact source tree in the resolved crate does not match the source named by
+certificate #5595. `IOTADB_FIPS=required` therefore fails closed for the current dependency pin;
+`permitted` uses an explicit non-FIPS fallback. Do not describe the current build or deployment as
+FIPS-validated or FIPS-ready.
 
-Verified against the source at **a5392c151af13e6dc3e8086d11ceab0440604987** (2026-11-29).
+This page records the evidence, runtime behavior, limitations and next gates. A crate version,
+provider marker, approved-mode indicator, self-test, KAT, successful TLS handshake, or green test
+is not a CMVP certification.
 
----
+## 1. The CMVP reference artifact
 
-## 1. The claim
+The official record is [NIST CMVP certificate #5595](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595),
+“AWS-LC 4 Cryptographic Module (dynamic),” FIPS 140-3, Overall Level 1. Its companion static
+record is [certificate #5596](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596).
+The relevant document is the [#5595 Security Policy, version 1.5](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5595.pdf),
+particularly §11.1 (installation, initialization and startup) and §2.2 (tested environment).
+The record was checked on 2026-11-29; use the live NIST record for current status.
 
-**iotaDB can confine the cryptography that matters — the TLS on its remote faces and the
-hashing and token generation of its credential plane — inside a FIPS 140-3 validated
-cryptographic module, and it refuses to start when it cannot.**
+The #5595 Security Policy identifies **AWS-LC FIPS 4.0.0**, source commit
+`1276fc7d9cd0f509000294e9657914c3a23e65d2`, and source-archive SHA-256
+`33b5443d2213bfca45071b300daeb45decf13e3b46f726890b48d6267968f049`. That archive identity is
+a property of the NIST-referenced source; it is not the checksum of the Rust crate below.
 
-It does **not** claim that iotaDB is certified, and it does not claim that a deployment is
-certified because the process started. Section 6 is the list of what is left to the operator.
+## 2. Exact resolved candidate and comparison
 
----
+`Cargo.lock` resolves `aws-lc-fips-sys` **0.14.4** (with `aws-lc-rs` 1.19.0 and `aws-lc-sys`
+0.47.0). The downloaded crates.io archive
+[`aws-lc-fips-sys-0.14.4.crate`](https://static.crates.io/crates/aws-lc-fips-sys/aws-lc-fips-sys-0.14.4.crate)
+has SHA-256
+`b744eed18cd75d814effdf2aba2880f912abe0fe1c327b361341d31aba9a7005`, matching the checksum
+recorded for this package in `Cargo.lock`.
 
-## 2. The module
+The relevant vendored source is the `aws-lc/` directory inside that crate, especially
+`aws-lc/CMakeLists.txt`. It declares `SOFTWARE_VERSION "4.2.0"`, not 4.0.0. A source-tree
+comparison against the official AWS-LC archive for commit
+[`1276fc7d9cd0f509000294e9657914c3a23e65d2`](https://github.com/aws/aws-lc/tree/1276fc7d9cd0f509000294e9657914c3a23e65d2)
+found **83 differing file pairs**, **7 vendor-only entries** and **306 official-only entries**;
+the `diff -qr` report contains 396 lines. This is not just a version-string discrepancy. For
+example, in `crypto/fipsmodule/cipher/cipher.c`, a bounded unified-diff hunk changes how the
+final block is withheld and processed:
 
-| fact | value | where it comes from |
-|---|---|---|
-| Module | AWS-LC 4 Cryptographic Module (dynamic) | NIST CMVP certificate **#5595** |
-| Companion record | AWS-LC 4 Cryptographic Module (static), **#5596** | the same list |
-| Standard | FIPS 140-3, Overall Level 1, Status Active | certificate #5595 |
-| Validated | 2026-11-19, sunset 2031-11-18 | certificate #5595 |
-| Module version | **`AWS-LC FIPS 4.0.0`** | Security Policy §11.1 and §2.2 |
-| FIPS branch number | `4` | `awslc_rs::fips_version()` |
-| Security Policy | document version 1.5, 2026-11-02 (atsec information security) | [140sp5595.pdf](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5595.pdf) |
-| Validated source | AWS-LC tree at commit `1276fc7d9cd0f509000294e9657914c3a23e65d2`, archive sha256 `33b5443d2213bfca45071b300daeb45decf13e3b46f726890b48d6267968f049` | Security Policy §11.1 |
-| Build | `cmake -DFIPS=1 -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=1` | Security Policy §11.1 |
-| Rust crate | `aws-lc-fips-sys 0.14.2` (the crate that vendors the validated source) | `build.rs` pins it |
-
-The CMVP list and the certificate page were retrieved on **2026-11-29**; the Security Policy PDF
-was downloaded and read on the same day. The exact URLs are in the source of truth,
-`src/fips.rs` (`CERTIFICATE`, `SECURITY_POLICY`, `VALIDATED_SOURCE_COMMIT`,
-`EXPECTED_MODULE_VERSION`).
-
-### The version is a build constraint, not a comment
-
-`build.rs` reads the resolved versions out of `Cargo.lock` and **fails the build** when the
-`fips` feature is on and `aws-lc-fips-sys` is not `0.14.2` — the version that was verified
-against certificate #5595. A dependency bump therefore cannot silently move the module under a
-certificate that does not cover it: the build stops and says why.
-
----
-
-## 3. The mode
-
-`IOTADB_FIPS` has exactly three values. An unknown value is an **error**, never a downgrade —
-a typo in a deployment's configuration must not quietly turn a required deployment into an
-unvalidated one.
-
-| value | what the server does |
-|---|---|
-| `off` (default) | the provider is used as built; the banner says the mode is off |
-| `permitted` | the validated module is used when this build has one; otherwise the server runs and the banner says the module is **not** validated |
-| `required` | the server **refuses to start** unless every condition in §4 holds |
-
----
-
-## 4. What `required` checks, and what it refuses
-
-In `required` mode the server refuses to start unless **all** of these hold:
-
-1. **The module is the one the certificate covers.** `awslc_version()` must report `4.0.0` and
-   `fips_version()` must report `4`. A module under a certificate that does not cover it is not
-   a validated module, whatever the provider says.
-2. **The module is in approved mode.** The module's own status indicator
-   (`FIPS_mode() == 1`, which is what `rustls`'s `CryptoProvider::fips()` asks) must be true.
-3. **The module's self-tests pass** (`BORINGSSL_self_test()`).
-4. **The crypto provider is the validated one.** `CryptoProvider::fips()` must be true for the
-   installed provider — every cipher suite, key-exchange group, signature algorithm, random
-   source and key provider in it must be FIPS-approved.
-5. **The algorithm policy is enforced, not merely documented.** The provider that is installed
-   has its cipher suites and key-exchange groups **filtered** to the approved set, so a
-   non-approved suite (ChaCha20-Poly1305) or group (X25519) cannot be negotiated even though
-   the underlying module offers it.
-6. **The credential plane is inside the module.** The API-key digest and the token generator
-   are replaced with the module's SHA-256 and the module's DRBG before a single credential is
-   read or minted.
-7. **No remote face is served in plaintext.** A clear socket is not an approved boundary. With
-   no `IOTADB_TLS_CERT`/`IOTADB_TLS_KEY`, the server refuses to start in `required` mode.
-
-Anything less is refused with a message that names what failed.
-
-### The negative controls
-
-| control | what it proves |
-|---|---|
-| `IOTADB_FIPS=requried` (a typo) | the server exits; it does not fall back to `off` |
-| `IOTADB_FIPS=1` / `true` / `on` | the same — the vocabulary is three words, not a truthy flag |
-| `required` in a build without the `fips` feature | the server exits: there is no validated module |
-| `required` with no certificate and key | the server exits: it would have served plaintext |
-| `required` with a module whose version is not `4.0.0` | the server exits: the certificate does not cover it |
-| `permitted` in a build without the module | the server runs and the banner says `validated=no` |
-| `off` | the server runs, the banner says `mode=off` |
-
----
-
-## 5. The whole boundary, not just TLS
-
-`iotadb::fips::inventory()` is the machine-readable list of every cryptographic primitive
-iotaDB uses, where it is used, and which of three classes it falls in. It is checked by tests
-against the policy table.
-
-| primitive | where | class in `required` mode |
-|---|---|---|
-| SHA-256 | the credential plane's API-key digest (`auth/kleis`) | **inside the module** — the module's SHA-256 is installed |
-| SHA-256 | record digests (`src/memory`), ontology and codeface digests | approved algorithm, `sha2` — **outside** the module |
-| DRBG | TLS | **inside the module** |
-| DRBG | API-key and secret tokens | **inside the module** |
-| AES-GCM, ECDH-P256, ECDSA-P256 | TLS | **inside the module** |
-| ECDSA-P256 | ES256 OIDC tokens (the `oidc` feature) | approved algorithm, the `p256` crate — **outside** the module |
-| BLAKE3 | the lake's content addressing | **outside the security boundary** — a content address, not a security primitive |
-| CRC-32 | the journal's framing | **outside the security boundary** — a checksum that catches truncation, not forgery |
-
-Two things this table says plainly:
-
-* the credential plane used to hash API keys with a **hand-written SHA-256**; that was replaced
-  with RustCrypto's `sha2`, and in `required` mode with the module's own SHA-256. A home-grown
-  hash is not a validated module whatever its algorithm;
-* the OIDC signature path (the `oidc` feature) is **not** inside the module. A deployment that
-  needs that inside the boundary must not enable the feature, or must extend the inventory.
-
----
-
-## 6. What is left to the operator — the evidence gap
-
-These are **not** things iotaDB can check from inside the process. A deployment that needs
-them has to satisfy them itself; iotaDB names them so they are not assumed.
-
-1. **The platform.** Certificate #5595 was tested on Amazon Linux 2023 on the EC2 platforms
-   listed in Security Policy §2.2, with and without PAA/PAI. A deployment on a different
-   operating system or a different processor is outside the tested configuration; the operator
-   must justify it (or run on a listed platform).
-2. **The build.** The module must be built from the validated source tree, with the flags in
-   §11.1, and the executable code set must be the one the certificate names. The Rust crates
-   `aws-lc-fips-sys`/`aws-lc-sys` do the build; the operator must satisfy the toolchain the
-   Security Policy names (`cmake3`, `golang`, a C toolchain) and must keep the built artefact
-   traceable to the pinned crate version.
-3. **The operating mode.** The module enters approved mode by default and leaves it when a
-   non-approved service is called. iotaDB checks the indicator at start-up; an operator that
-   calls a non-approved service later (or links a library that does) breaks the mode. The
-   Security Policy's non-approved services table (§2.5) is the list.
-4. **The entropy source.** The module's own DRBG is inside the boundary; the operating
-   system's CSPRNG is not. iotaDB's `required` mode replaces `/dev/urandom` with the module's
-   DRBG, so the operator's remaining obligation is the platform's own entropy health, which the
-   certificate's §2.8 addresses.
-5. **Key management.** Keys, key storage and key ceremonies are the operator's. The
-   certificate's caveat says it plainly: *"No assurance of minimum security of SSPs (e.g. keys,
-   bit strings) that are externally loaded."*
-6. **The policy documents.** A FIPS-140-3 deployment also needs an organisation's own security
-   policy, key management policy and incident response plan. iotaDB is a component of such a
-   system, not the system.
-
-### The gap, stated in one sentence
-
-**iotaDB can prove, from inside the process, that the module it is running is the module
-certificate #5595 covers, that the module is in approved mode, that its self-tests pass, that
-the provider's algorithms are approved, that the credential plane runs inside the module, and
-that no remote face is served in plaintext; it cannot prove that the binary was built from the
-validated source on a validated platform, that the platform's entropy is healthy, or that the
-operator's key management satisfies the certificate's caveat.**
-
----
-
-## 7. How to run it
-
-```sh
-# a FIPS build
-cargo build --release -p iotadb-server --features iotadb/fips
-
-# a FIPS deployment
-export IOTADB_FIPS=required
-export IOTADB_TLS_CERT=/etc/iotadb/tls/server.pem
-export IOTADB_TLS_KEY=/etc/iotadb/tls/server.key
-export IOTADB_DATA_DIR=/var/lib/iotadb
-./iotadb-server 8080 6379 5432
+```diff
+- if (!EVP_EncryptUpdate(ctx, out, out_len, in, in_len)) {
++ int hold = 0;
++ if (b > 1 && block_remainder(ctx, ctx->buf_len + in_len) == 0) {
++   hold = in_len < (int)b ? in_len : (int)b;
++ }
++ if (!EVP_EncryptUpdate(ctx, out, out_len, in, in_len - hold)) {
 ```
 
-The startup banner states the mode, the provider, whether the module is validated, the module's
-version and branch, the approved-mode flag, the self-test flag, the certificate number, the
-module crate versions, the credential plane's provider, the cipher suites and the key-exchange
-groups, and the transport the remote faces use.
+The vendor tree used for that comparison was recorded as 1,970 files with an auxiliary tree
+identity value `c7a4e2dcfce9d9b49d342fef4f5d3b4cf5f5c76f329eadb3b7ec796a6e1e7e0b`. The hash recipe
+for that auxiliary value was not preserved, so it is **not** used as a reproducible build gate.
+The reproducible package identity for this patch is the crates.io archive SHA-256 above, checked
+against `Cargo.lock`; the per-file comparison and the NIST source-archive digest are separate
+evidence. Neither proves the candidate is covered by #5595.
 
-```
-FIPS  : mode=required provider=aws-lc-rs (AWS-LC-FIPS) validated=yes transport=TLS
-FIPS  : module AWS-LC FIPS 4.0.0 branch=4 approved-mode=true self-test=true
-FIPS  : certificate NIST CMVP #5595 (https://csrc.nist.gov/.../140sp5595.pdf)
-FIPS  : module crates aws-lc-rs=1.19.0 aws-lc-sys=0.47.0 aws-lc-fips-sys=0.14.2
-FIPS  : credential plane: AWS-LC-FIPS (validated module) (validated=true)
-FIPS  : cipher suites: TLS13_AES_256_GCM_SHA384, TLS13_AES_128_GCM_SHA256, ...
-FIPS  : key exchange: secp256r1, secp384r1
-FIPS  : remote faces are served over TLS
-```
+**Conclusion:** package `aws-lc-fips-sys 0.14.4` is an inspected candidate, not the module
+covered by #5595 on the evidence available here. Its package version, `CMakeLists.txt` version,
+`CryptoProvider::fips()` result, runtime FIPS marker and self-test result must not be promoted to
+certificate equivalence.
 
----
+## 3. Runtime modes and status fields
 
-## 8. Where the code is
+`IOTADB_FIPS` accepts exactly `off`, `permitted` and `required`; an unknown value is an error.
 
-| what | where |
+| mode | behavior |
 |---|---|
-| the mode, the policy, the inventory, the module check | `src/fips.rs` |
-| the dependency pin | `build.rs` |
-| the credential plane's provider seam | `auth/kleis/src/crypto.rs` |
-| the credential plane's hash (now `sha2`, or the module's) | `auth/kleis/src/sha256.rs` |
-| the server's startup gate | `iotadb-server/src/main.rs` |
-| the server's TLS configuration | `iotadb-server/src/tls.rs` |
-| the TLS faces | `iotadb::resp::serve_tls`, `iotadb::resp::pg_serve_tls`, `iotadb::http_stack::serve_tls` |
+| `off` (default) | use the provider compiled into the binary. This makes no FIPS claim. |
+| `permitted` | use the AWS-LC candidate only if the exact module/source and runtime checks pass. Otherwise explicitly use ring for TLS and the system credential provider, and report the fallback. The current 0.14.4 candidate takes this fallback. |
+| `required` | refuse startup unless exact module identity/source, runtime, credential-provider, TLS-provider, transport and complete crypto-path inventory checks pass. The current 0.14.4 candidate is rejected, even if TLS files are supplied. |
+
+`build.rs` pins the inspected `aws-lc-fips-sys 0.14.4` **archive checksum** and emits
+`IOTADB_AWS_LC_FIPS_SOURCE_MATCH=false` for the current inspected candidate. That pin detects
+unreviewed dependency drift. It does not map a crate to a CMVP certificate or validate its build.
+A FIPS-feature build without the repository lockfile is refused, rather than skipping this check.
+A future dependency/source change requires a fresh comparison; it must not simply change the
+source-match flag to `true`.
+
+`src/fips.rs` keeps distinct facts in the status and startup banner:
+
+- module-reported version/branch versus certificate identity;
+- whether the source tree matches the Security Policy artifact;
+- the provider's `fips()` marker, approved-mode indicator and self-test indicator;
+- whether iotaDB installed the selected TLS provider before TLS configuration;
+- the credential provider and whether it is backed by the exact candidate;
+- whether the full security-relevant crypto-path inventory is reviewed;
+- actual transport (`plaintext` or `TLS`); and
+- `in-process-boundary-satisfied`.
+
+The in-process result is true only when those independent module, source, runtime, provider,
+credential, TLS and complete crypto-path inventory conditions hold. A preinstalled rustls provider is reported as identity
+unverified; `required` refuses it rather than trusting `CryptoProvider::fips()` alone. The server
+installs its provider before constructing HTTP, RESP2 or Postgres-wire TLS configs. The
+`crypto-paths-reviewed` field is also hard-false: `src/s3_loop.rs` constructs a ring TLS client
+directly, and the full security-relevant crypto path inventory has not been reconciled. Therefore
+`required` would still refuse after a future source-match fix until that path is handled and the
+inventory is complete. None of these fields establishes that the binary, build flags, platform or
+deployment is covered by a CMVP certificate. For the current candidate, the source-match field is
+false, so the in-process result cannot be true.
+
+## 4. What this boundary does not establish
+
+- The feature-gated AWS-LC candidate is **not** proven to be the #5595 module.
+- The complete crypto call-path inventory is not reviewed; `src/s3_loop.rs` directly configures a
+  ring TLS client. A future source-matched provider will not be sufficient until this and every
+  other security-relevant call path is either routed through the exact module or explicitly
+  scoped outside the boundary with evidence.
+- A passing self-test or an approved-mode indicator describes runtime behavior of the loaded
+  candidate; neither identifies its source tree or certificate.
+- TLS on every server face, when configured, proves transport encryption only. A TLS handshake
+  does not prove the cryptographic module identity.
+- `inventory()` is an algorithm/location inventory, not proof that every use is inside a
+  validated module. RustCrypto SHA-256 for record/ontology/codeface digests and the `p256` OIDC
+  path are outside the AWS-LC candidate; BLAKE3 content addressing and CRC-32 framing are
+  non-security uses and are listed separately. Their deployment scope still needs an explicit
+  boundary assessment.
+- A future source-matched in-process result would still not certify iotaDB or its deployment.
+  The CMVP Security Policy's tested platform, build procedure, linked code, operational mode,
+  entropy source, key management and organisation-level policies need separate evidence.
+
+## 5. Required work before making a FIPS claim
+
+1. Resolve and review a dependency/build artifact whose exact source, patch set, build flags,
+   linking and module version are demonstrably the artifact covered by an active CMVP record.
+   Do not infer that from a crate version or from an AWS-LC FIPS version string.
+2. Preserve an immutable source/archive identity and a reproducible comparison to the certificate's
+   Security Policy. Update the build-time identity gate only from that evidence.
+3. On the approved build lane, build the exact feature configuration and record the source
+   revision, dependency/archive hashes, binary hash, target platform and build configuration.
+4. Audit and reconcile all crypto consumers first (including `src/s3_loop.rs`); only then run
+   feature-enabled tests for refusal on mismatches/incomplete paths, refusal on plaintext,
+   credential-provider routing, TLS provider initialization order, approved suites/groups and a
+   real TLS handshake.
+   A test against the current unmatched candidate must continue to prove refusal, not success.
+5. Complete the separate platform, entropy, operations, key-management and product-boundary
+   assessment. Do not equate the in-process status with CMVP certification.
+
+This source-only correction has **not** been built or tested. Previously recorded default-build
+and non-FIPS tests predate this correction and do not validate the changed FIPS code. The feature-
+enabled build, feature-enabled server tests, real approved-module handshake and external
+CMVP/platform evidence remain open.
+
+## 6. Source map
+
+| concern | source |
+|---|---|
+| CMVP reference, expected identity, runtime status and algorithm inventory | `src/fips.rs` |
+| candidate crate version/checksum pin and negative source-match marker | `build.rs` |
+| credential provider seam | `auth/kleis/src/crypto.rs` |
+| credential provider selection | `src/fips.rs` (`install_credential_provider`) |
+| server startup, provider-before-TLS ordering and banner | `iotadb-server/src/main.rs` |
+| TLS files and server TLS config | `iotadb-server/src/tls.rs` |
+| TLS faces | `iotadb::http_stack::serve_tls`, `iotadb::resp::serve_tls`, `iotadb::resp::pg_serve_tls` |
+| known unreviewed outbound TLS path | `src/s3_loop.rs::tls_client_config` (direct ring provider) |
+| refusal/fallback regression gates | `iotadb-server/tests/fips_gate.rs`, `src/fips.rs` unit tests |

@@ -12,8 +12,9 @@ iotadb-log = { version = "0.1.0", path = "../iotadb-log" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "macros", "sync"] }
-# TLS for the cluster transport. The provider is the one the process installed, so a cluster in
-# FIPS mode talks through the validated module.
+# TLS for the cluster transport. The provider is the one the process installed. Enabling the
+# FIPS candidate does not establish CMVP source identity; the current 0.14.4 candidate is rejected
+# in required mode and the permitted mode uses its explicit ring fallback (docs/FIPS.md).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rustls-pemfile = "2"

@@ -20,8 +20,10 @@
 //!
 //! # The provider
 //!
-//! The server configuration is built **with the provider the process installed**, so in a `fips`
-//! build the handshake runs inside the validated module. The provider is not chosen here.
+//! The server configuration is built **with the provider iotaDB installed before TLS setup**.
+//! Enabling the `fips` feature selects an AWS-LC candidate, not proof of a CMVP-matched module;
+//! the currently resolved source is rejected in `required` mode and explicitly falls back to
+//! ring in `permitted` mode. This module does not make a validation claim.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

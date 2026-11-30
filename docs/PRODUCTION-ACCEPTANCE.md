@@ -77,7 +77,7 @@ restart loses them. Making them durable is a production blocker for "all feature
 | Credential plane | `auth/kleis/` | `cargo test -p kleis --lib` | written |
 | Tenant isolation | `auth/kleis/src/tenant.rs`, `iotadb-server/src/face_auth.rs` | the same | written |
 | **TLS on the remote faces** | `iotadb-server/src/tls.rs`, `src/resp.rs` (`serve_tls`, `pg_serve_tls`), `src/http_stack.rs` (`serve_tls`) | the server's integration tests | **written in this session** — see §9; the faces had **no TLS at all** before |
-| **FIPS 140-3 mode** | `src/fips.rs`, `build.rs` | `cargo test -p iotadb --lib` (the `fips` module's tests); `cargo build --release -p iotadb-server --features iotadb/fips` | **written in this session** — 12 unit tests passed in an isolated crate before the module was extended; the extended module is **not yet run** |
+| **FIPS 140-3 mode** | `src/fips.rs`, `build.rs`, `iotadb-server/src/tls.rs` | source-match refusal, permitted fallback, status separation, provider-before-TLS order and feature-enabled server gate | **source correction written; unverified** — the resolved `aws-lc-fips-sys 0.14.4` vendor tree identifies as 4.2.0 and differs from the 4.0.0 source named by CMVP #5595. `required` refuses this candidate; `permitted` explicitly falls back to ring/system crypto. The full crypto-path inventory is also incomplete (`src/s3_loop.rs` configures ring TLS directly), so required mode remains blocked even after any future source-match fix. No build/test has run after this source-only correction. See `docs/FIPS.md`. |
 
 ## 5. Replication, sharding, clustering
 
@@ -114,7 +114,8 @@ per-endpoint consistency statement.
 | feature | source | what exercises it | status |
 |---|---|---|---|
 | The BM25 specification | `docs/proof/S1-BM25-SPEC.md` | — | a document |
-| The Lean model, the Charon/Aeneas extraction, the axiom audit and the receipt gate | — | — | **gap**: iotaDB has no `proofs/` tree. The reusable pattern is wirefold's (`proofs/{PINS,RECEIPT,extract,lean,runner}`, 15 theorems, receipt gate in `cargo test`), at wirefold main `75d43ff`. Open. |
+| S2 journal-fold Lean model and axiom audit | `proofs/lean/Iotadb/Journal.lean`, `proofs/lean/Iotadb/Audit.lean` | Lean v4.31.0 core-only check, before current FIPS correction | **checked**, but does not establish Rust refinement or Charon/Aeneas extraction |
+| Charon/Aeneas extraction, reproducible Mathlib pipeline and proof receipt | `proofs/extract/`, `proofs/runner/`, `tests/proofs_gate.rs` | `cargo test -p iotadb --test proofs_gate` plus pinned extraction/Lean commands | **gap**: no receipt; extraction/refinement has not been run. The gate remains open, not passed. |
 | The apeiron dependency's own extraction | `apeiron` at `85b404b8` | — | **stale, and not iotaDB's to fix**: the item-41 worker reports that `proof/ApeironWord.lean` at iotaDB's pin is byte-identical to `origin/main` but was generated from `848a4ea7`, i.e. it does not reflect the later Rust changes. Byte identity is not fresh execution-refinement evidence. iotaDB must **repin to the eventual proof-checked immutable revision after the owner merge**, and must not treat the current extraction as fresh. Open; no renamed apeiron API is used by iotaDB. |
 
 ## 8. The gate itself
@@ -125,26 +126,40 @@ code if any gate was skipped.
 
 | what | when | result |
 |---|---|---|
-| `cargo metadata --locked --format-version 1` | this session, at the baseline | **exit 0** — the lockfile was current at `a5392c1` |
-| `cargo metadata --format-version 1` (after this session's dependency additions) | this session | **exit 0**; the lock gained `rustls-pemfile 2.2.0` and `servelet-tls 0.1.0` |
-| `cargo test -p iotadb-log --lib` | this session | **74 passed, 0 failed, 12 ignored** |
-| The FIPS module's unit tests, in an isolated crate | this session | **12 passed, 0 failed** (the module's first revision; it has since been extended with the module-version check, the credential-plane provider and the transport decision — **not yet run**) |
-| Every other gate | — | **not run**: no build-box slot (queued behind the dev-stack refresh, Home paths11, the Terra release checkpoint, the QA3 retry and the engine module-loader), and the local cargo lane gate was closed for the whole session |
+| `cargo metadata --locked --format-version 1` | baseline and dependency update | **exit 0** at the checked baseline; metadata also exited 0 after dependency additions |
+| `cargo test -p iotadb --lib --offline` | before current FIPS correction | **1,287 passed, 0 failed, 6 ignored**; not evidence for the current FIPS patch |
+| `cargo test -p kleis --lib --offline` | before current FIPS correction | **79 passed, 0 failed** |
+| `cargo test -p iotadb-log --lib` | before current FIPS correction | **74 passed, 0 failed, 12 ignored** |
+| `cargo test -p iotadb-bm25 --lib --offline` | before current FIPS correction | **5 passed, 0 failed** |
+| `cargo test -p iotadb-cluster -p iotadb-sim --offline` | before current FIPS correction | cluster: **22 library + 15 deterministic + 3 multi-process passed, 1 ignored**; simulation: **24 library + 11 integration + 1 doctest passed** |
+| Server restart and face-auth integration gates | before current FIPS correction | event log **7**, posting **1**, relation **3**, lake **3**, face auth **5**, lake face auth **2** passed |
+| `cargo test -p iotadb-server --test fips_gate --offline` | before current FIPS correction, default non-FIPS build | **6 passed, 0 failed**; this does not test the `fips` feature or a validated module |
+| `cargo check -p iotadb --lib --offline` | before current FIPS correction | no errors after a RESP generic fix; not evidence for the current patch |
+| Lean v4.31.0 core-only Journal/Audit check | before current FIPS correction | no Lean errors; nine audited theorems report only `propext` and `Quot.sound`, no `sorryAx`; no Charon/Aeneas/Mathlib receipt |
+| Current source-only FIPS correction | current worktree | **not built or tested**; no test result is claimed for the changed FIPS implementation |
+| FIPS-feature build/handshake, Charon/Aeneas extraction, receipt gate and remaining acceptance gates | pending authorization | **not run**; the current FIPS source mismatch remains a blocker, and no build-box Phase A/B grant is in effect |
+
+The historical counts above are recorded from the previous worker checkpoint. They are not
+source-bound receipts for this correction and must be reproduced at its committed revision before
+they can establish acceptance of that revision.
 
 ## 9. What this session changed, and what is still open
 
 ### Changed (in the worktree, not merged)
 
-1. **`src/fips.rs`** (new) + **`build.rs`** (new) + the `fips` cargo feature: the FIPS 140-3
-   mode. The mode vocabulary is three words and an unknown value is an error; `required` checks
-   the module's exact version against NIST CMVP certificate #5595, the module's approved-mode
-   indicator, the module's self-tests, the provider's `fips()` marker, the approved-algorithm
-   policy (enforced by filtering the provider's suites and groups), the credential plane's
-   provider, and that no remote face is served in plaintext. `build.rs` fails the build when the
-   module crate is not the version the certificate covers.
+1. **`src/fips.rs`** + **`build.rs`** + the `fips` cargo feature: FIPS mode/status guardrails.
+   Unknown modes are errors. The current resolved `aws-lc-fips-sys 0.14.4` candidate is **not**
+   mapped to CMVP #5595: its vendor tree identifies as AWS-LC FIPS 4.2.0 and differs from the
+   certificate's 4.0.0 source archive. `required` fails closed on the exact-source mismatch;
+   `permitted` explicitly uses ring/system providers and reports the unsatisfied boundary. The
+   build script pins the inspected archive checksum for drift detection, not certification. The
+   direct ring TLS client remains in `src/s3_loop.rs`, so even a future exact source match
+   cannot satisfy required mode until the complete crypto-path inventory is reviewed. The
+   FIPS-enabled build and server tests for this correction have not run.
 2. **`auth/kleis`**: the hand-written SHA-256 is gone — the credential plane hashes with
-   RustCrypto's `sha2` through a new provider seam (`auth/kleis/src/crypto.rs`), and in FIPS
-   mode with the module's own SHA-256 and DRBG.
+   RustCrypto's `sha2` through a provider seam (`auth/kleis/src/crypto.rs`). The AWS-LC candidate
+   provider is used only after exact source/runtime checks; with the current pin, `required`
+   refuses and `permitted` uses the system provider.
 3. **`iotadb-server`**: TLS for the HTTP, RESP2 and PG faces (`tls.rs`, `serve_tls`,
    `pg_serve_tls`), the fail-closed startup gate, and a banner that states the transport.
 4. **`cluster/`** (new crate): the consensus core, the durable replicated log on `iotadb-log`,
@@ -153,20 +168,23 @@ code if any gate was skipped.
 5. **`sim/`** (new crate): the seeded, replayable simulation with fault injection over a real
    file, the independent state model, the zero-acknowledged-loss check, the delta-debugging
    minimiser and the caretaker `.txtar` scenarios.
-6. **`docs/FIPS.md`** (new) and this document.
+6. **`proofs/`** (S2 Journal Lean model, axiom audit, extraction/receipt gate) and
+   **`docs/FIPS.md`** (corrected to remove a false crate-to-certificate mapping), plus this document.
 
 ### Open
 
 | # | item | why it is open |
 |---|---|---|
-| 1 | every gate except the two that ran | no build-box slot; the local lane gate was closed all session |
+| 1 | current FIPS-feature build/tests and the remaining acceptance gates | the source-only FIPS correction has not been built/tested; no build-box Phase A/B grant is in effect |
 | 2 | the server's write path on replicated state | the cluster exists; the server does not use it yet |
 | 3 | the client-invocation-history checker | the checker reads replica logs |
 | 4 | joint-consensus membership | the membership change is single-server (Raft §6) |
 | 5 | the RAM-only faces' persistence | column/fold, vector, stream, S3, Meili, rel-graph, SQL |
 | 6 | backup/restore and recovery rehearsal | no such gate exists |
 | 7 | rolling upgrade compatibility | no such gate exists |
-| 8 | the `proofs/` tree (S1 BM25, S2 journal fold) | not written in this session; wirefold's pattern is the template |
+| 8 | Charon/Aeneas refinement receipt, S1 BM25 proof and anti-vacuity witness | the S2 Journal Lean model exists, but extraction/refinement and a receipt are absent; S1 BM25 remains open |
 | 9 | the apeiron repin | wait for the item-41 proof-checked revision and the owner merge |
 | 10 | `iotadb-corpus-ingest --s3-publish` | transport's `s3_loop` drops the URL path |
 | 11 | the `docs/NIX.md` gate table | it records the 2026-10-23 state (fmt, clippy, doc, deny, audit red); it must be re-measured, not quoted |
+| 12 | exact FIPS module/source mapping | `aws-lc-fips-sys 0.14.4` vendors 4.2.0 source; CMVP #5595 names 4.0.0 and its distinct source archive |
+| 13 | complete FIPS crypto-call-path inventory | `src/s3_loop.rs` directly configures a ring TLS client; all security-relevant paths must be reconciled before required mode can pass |

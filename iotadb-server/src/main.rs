@@ -181,15 +181,17 @@ async fn main() {
         eprintln!("{w}");
     }
     // The FIPS mode, decided before any store or socket is opened, like the bind and auth
-    // policy. `IOTADB_FIPS=required` refuses to start unless the crypto provider in this build
-    // reports itself as backed by a FIPS-approved implementation (fail closed); an unknown value
-    // is an error, never a downgrade. See `docs/FIPS.md`.
+    // policy. `required` needs an exact CMVP source/identity match plus runtime/provider/TLS
+    // checks; `CryptoProvider::fips()` alone is not sufficient. The currently resolved AWS-LC
+    // candidate does not match CMVP #5595 and is refused. Unknown mode values are errors, never
+    // downgrades. See `docs/FIPS.md`.
     let fips_mode = iotadb::fips::Mode::from_env(|k| std::env::var(k).ok()).unwrap_or_else(|e| {
         eprintln!("iotadb-server: {e}");
         std::process::exit(2);
     });
-    // The credential plane's hashing and token generation go inside the validated module before
-    // a single credential is read or minted.
+    // The credential plane uses the exact candidate module only if its source/identity checks
+    // match. In permitted mode an unmatched candidate explicitly falls back to the system
+    // provider; in required mode it refuses before a credential is opened.
     iotadb::fips::install_credential_provider(fips_mode).unwrap_or_else(|e| {
         eprintln!("iotadb-server: {e}");
         std::process::exit(2);
@@ -205,6 +207,15 @@ async fn main() {
         eprintln!("iotadb-server: {e}");
         std::process::exit(2);
     });
+    // Install the provider BEFORE constructing TLS configs: servelet-tls and the RESP/PG TLS
+    // faces must use the same selected provider. The status separates the module identity,
+    // approved runtime indicators, credential provider, transport, and in-process boundary; it
+    // is not a CMVP certification claim.
+    let mut fips_status = iotadb::fips::install_default(fips_mode).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: {e}");
+        std::process::exit(2);
+    });
+    fips_status.set_transport(transport);
     let tls_config = match &tls_files {
         Some(files) => Some(tls::server_config(files).unwrap_or_else(|e| {
             eprintln!("iotadb-server: {e}");
@@ -212,10 +223,6 @@ async fn main() {
         })),
         None => None,
     };
-    let fips_status = iotadb::fips::install_default(fips_mode).unwrap_or_else(|e| {
-        eprintln!("iotadb-server: {e}");
-        std::process::exit(2);
-    });
     let bind = policy.bind.clone();
     // The credential store is opened once (kleis locks its directory) and shared by the faces' guard and the plan API.
     let (kleis_store, face_guard) = match &policy.auth {
