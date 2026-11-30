@@ -42,8 +42,7 @@ ignore = [
 
 [licenses]
 version = 2
-# Allowed licenses — broad but excluding strong copyleft (we ship
-# server-side binaries, not redistributable libraries with mixed licensing).
+# Permissive license allowlist for iotaDB's release policy.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -54,7 +53,6 @@ allow = [
     "Unicode-3.0",
     "Unicode-DFS-2016",
     "Zlib",
-    "MPL-2.0", # weak copyleft on file basis — acceptable for server binaries
     "CDLA-Permissive-2.0",
     "CC0-1.0",
     "OpenSSL",

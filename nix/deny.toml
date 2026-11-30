@@ -1,14 +1,6 @@
-# cargo-deny policy for the Nix `deny` gate (tas-nix-build). Derived from the repository's deny.toml,
-# which is not valid TOML (`unknown-git` is defined twice under [sources], and `allow-org` is a
-# string where cargo-deny wants a table), so neither `cargo deny` nor the Nix evaluator can read it.
-# Differences from deny.toml, and only these: the duplicate key and `allow-org` are gone, and
-# `allow-git` is empty because the flake fills it with exactly the git repositories that are flake
-# inputs (a git dependency that is not pinned there cannot build and cannot pass this gate either),
-# instead of the wildcard `https://github.com/webfold-ai/*`. Licences, bans and advisories are unchanged.
-#
-# (original header follows)
-#
-# cargo-deny configuration for webfold-coding-agent.
+# cargo-deny policy for iotaDB's Nix `deny` gate.
+# The flake fills allow-git with the exact Git repositories from its pinned inputs.
+# Keep the license allowlist aligned with the repository policy in ../deny.toml.
 #
 # Run with: cargo deny check
 #
@@ -44,8 +36,7 @@ ignore = [
 
 [licenses]
 version = 2
-# Allowed licenses — broad but excluding strong copyleft (we ship
-# server-side binaries, not redistributable libraries with mixed licensing).
+# Permissive license allowlist for iotaDB's release policy.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -56,15 +47,10 @@ allow = [
     "Unicode-3.0",
     "Unicode-DFS-2016",
     "Zlib",
-    "MPL-2.0", # weak copyleft on file basis — acceptable for server binaries
     "CDLA-Permissive-2.0",
     "CC0-1.0",
     "OpenSSL",
     "Unlicense",
-    "FSL-1.1-ALv2", # Functional Source License — Webfold substrate (memoryfold,
-                    # modelfold, etc.) is FSL-1.1-Apache-2.0. After 2 years
-                    # each FSL release converts to Apache-2.0; safe to ship
-                    # Webfold substrate as binaries while still under FSL.
 ]
 confidence-threshold = 0.93
 
