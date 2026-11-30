@@ -6,7 +6,7 @@
 //! compile to nothing. Enabling the feature without debug assertions is a compile error, so a build that carries a mutant
 //! switch cannot be a release build.
 //!
-//! Names in use: `s3-skip-seal`, `s3-union-refs` (src/s3.rs).
+//! Names in use: `s3-skip-seal`, `s3-union-refs` (src/s3.rs); `vec-skip-seal`, `vec-lossy-bits` (src/vector_durable.rs).
 
 #[cfg(all(feature = "mutants", not(debug_assertions)))]
 compile_error!("the `mutants` feature is for debug test builds only: it must not be enabled with debug assertions off");

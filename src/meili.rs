@@ -526,7 +526,7 @@ mod tests {
             fold: crate::Versioned::new(Map::new()),
             posting: Arc::new(std::sync::Mutex::new(crate::posting_durable::PostingStore::ephemeral())),
             events: Arc::new(std::sync::Mutex::new(crate::event_log::EventStore::unavailable())),
-            vector: crate::Versioned::new(Map::new()),
+            vector: crate::vector_durable::VectorStore::ephemeral(Map::new()),
             stream: Arc::new(Mutex::new(Map::new())),
             stream_groups: Arc::new(Mutex::new(Map::new())),
             lake: crate::Versioned::new(crate::Lorelake::new(64, 256, 4096)),
