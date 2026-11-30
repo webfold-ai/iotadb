@@ -643,6 +643,23 @@ pub fn tracker_ontology() -> Ontology {
             Vec::new(),
         )
     };
+    // Owner-decided (2026-11-30) check-in / project health vocabulary: three judged states and
+    // three lifecycle states.
+    let health = || {
+        value_type(
+            "vt.health",
+            "Health",
+            FieldType::Enum(vec![
+                "on_track".into(),
+                "caution".into(),
+                "off_track".into(),
+                "pending".into(),
+                "paused".into(),
+                "closed".into(),
+            ]),
+            Vec::new(),
+        )
+    };
     // `FieldType::Enum` already *is* the constrained-value mechanism — the allowed set lives in
     // the type, so a team adding a sixth level edits this row and every filter, grouping and
     // validation follows.
@@ -695,6 +712,13 @@ pub fn tracker_ontology() -> Ontology {
                 property("ot.team.position", "position", number(), false),
                 property("ot.team.private", "private", boolean(), false),
                 property("ot.team.archived", "archived", boolean(), false),
+                // Kaneo 2.50: a project's board can roll subtasks up into the parent's view.
+                property(
+                    "ot.team.include_subtasks",
+                    "include_subtasks",
+                    boolean(),
+                    false,
+                ),
             ],
             &["lt.team_issues"],
             &[],
@@ -725,6 +749,10 @@ pub fn tracker_ontology() -> Ontology {
                 property("ot.issue.customer", "customer", text(), false),
                 // Who last wrote to the issue through a handler.
                 property("ot.issue.author", "author", text(), false),
+                // Kaneo 2.50 recurrence: an RFC 5545 RRULE string (empty = not recurring), and
+                // the day the next occurrence is due. Shared with the calendar feed (S16).
+                property("ot.issue.recurrence", "recurrence", text(), false),
+                property("ot.issue.next_occurrence_day", "next_occurrence_day", day(), false),
             ],
             &[
                 "lt.issue_assignee",
@@ -774,6 +802,10 @@ pub fn tracker_ontology() -> Ontology {
                     false,
                 ),
                 property("ot.project.private", "private", boolean(), false),
+                // Health is the latest judged check-in health (or pending/paused/closed); the
+                // pause day is set while state is `paused`. Reviewer is `lt.project_reviewer`.
+                property("ot.project.health", "health", health(), false),
+                property("ot.project.paused_day", "paused_day", day(), false),
             ],
             &[],
             &[],
@@ -916,6 +948,7 @@ pub fn tracker_ontology() -> Ontology {
             boolean(),
             cycle_kind(),
             project_state(),
+            health(),
             priority(),
             group(),
         ],

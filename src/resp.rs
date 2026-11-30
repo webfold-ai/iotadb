@@ -248,7 +248,7 @@ fn encode(reply: &Reply, out: &mut Vec<u8>) {
 /// Read one RESP multi-bulk command (`*N\r\n$len\r\n<bytes>\r\n...`) — the only request shape a
 /// real client library sends (inline commands are a `redis-cli`-only convenience, not needed for
 /// `ioredis`/`node-redis` compatibility). Returns `Ok(None)` on a clean EOF at a command boundary.
-async fn read_command(stream: &mut TcpStream) -> io::Result<Option<Vec<Vec<u8>>>> {
+async fn read_command<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Option<Vec<Vec<u8>>>> {
     let Some(first) = read_line(stream).await? else { return Ok(None) };
     if first.first() != Some(&b'*') {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "expected RESP array"));
@@ -280,7 +280,7 @@ async fn read_command(stream: &mut TcpStream) -> io::Result<Option<Vec<Vec<u8>>>
 /// Read one `\r\n`-terminated line, byte by byte (commands are short — a handful of header lines
 /// per request — so this isn't a hot-path concern; a `BufReader` would fight `read_exact`'s
 /// buffer-consuming reads for the bulk-string bodies above).
-async fn read_line(stream: &mut TcpStream) -> io::Result<Option<Vec<u8>>> {
+async fn read_line<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -1092,10 +1092,11 @@ pub async fn serve_tls(
     loop {
         let (stream, _) = listener.accept().await?;
         let acceptor = acceptor.clone();
+        let access = access.clone();
         let state = state.clone();
         tokio::spawn(async move {
             if let Ok(tls) = acceptor.accept(stream).await {
-                handle_connection(tls, state, access.clone()).await;
+                handle_connection(tls, state, access).await;
             }
         });
     }
@@ -1364,10 +1365,11 @@ pub async fn pg_serve_tls(
     loop {
         let (stream, _) = listener.accept().await?;
         let acceptor = acceptor.clone();
+        let access = access.clone();
         let db = db.clone();
         tokio::spawn(async move {
             if let Ok(tls) = acceptor.accept(stream).await {
-                pg_connection(tls, db, access.clone()).await;
+                pg_connection(tls, db, access).await;
             }
         });
     }

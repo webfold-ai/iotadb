@@ -41,9 +41,15 @@
 //!
 //! - `created_at` and `updated_at`: audit timestamps come from the event stream and the Lorelake
 //!   revision log, not from a property on every type.
-//! - Discussions, retrospectives, templates, reminders: found in Operately, not added in this pass.
-//! - Check-in `health` is free text. No live Operately check-in was available to read its
-//!   vocabulary, and an invented enum would be a false claim.
+//! - Operately access levels (view, comment, edit, full) are not mapped; roles stay
+//!   viewer, member, admin, owner.
+//!
+//! ## Fused additions (`fused.rs`)
+//!
+//! Check-in health is the owner-decided enum. Retrospectives, goal checks, KPIs, inline threads,
+//! task boards, discussions, Kaneo 2.50 entities, templates and mail types live in `fused.rs`.
+//! Instance-scope types (`ot.instance_*`) are in this catalogue, not a separate one: see
+//! `docs/ontology/portfolio-mail.md` and the PR notes.
 
 use crate::ontology::{
     Cardinality, FieldType, LinkType, ObjectType, Ontology, PropertyType, Space, ValueType,
@@ -101,6 +107,24 @@ fn lnk(id: &str, name: &str, from: &str, to: &str, card: Cardinality) -> LinkTyp
     }
 }
 
+mod fused;
+
+/// Workspace and membership roles: nexus's viewer, member and admin, plus `owner` (the
+/// workspace owner role Kaneo 2.50 and Operately both have). Operately's richer access levels
+/// (view, comment, edit, full) are not mapped.
+fn role() -> ValueType {
+    vt(
+        "vt.role",
+        "Role",
+        FieldType::Enum(vec![
+            "viewer".into(),
+            "member".into(),
+            "admin".into(),
+            "owner".into(),
+        ]),
+    )
+}
+
 /// The portfolio ontology: goals, check-ins, spaces, workspaces, folders, attachments, custom
 /// fields, and every cross-link that joins them to the tracker and the board.
 #[must_use]
@@ -111,15 +135,6 @@ pub fn portfolio_ontology() -> Ontology {
     let number = || vt("vt.number", "Number", FieldType::Number);
     let bool_ = || vt("vt.bool", "Boolean", FieldType::Boolean);
     let day = || vt("vt.day", "Day", FieldType::Date);
-    // The three roles nexus enforces (viewer, member, admin for delete). Operately's access levels
-    // are richer (view, comment, edit, full) and are not mapped in this pass.
-    let role = || {
-        vt(
-            "vt.role",
-            "Role",
-            FieldType::Enum(vec!["viewer".into(), "member".into(), "admin".into()]),
-        )
-    };
 
     let mut object_types = vec![
         obj(
@@ -129,6 +144,7 @@ pub fn portfolio_ontology() -> Ontology {
                 prop("ot.workspace.id", "id", text(), true),
                 prop("ot.workspace.name", "name", text(), true),
                 prop("ot.workspace.slug", "slug", text(), false),
+                prop("ot.workspace.archived", "archived", bool_(), false),
             ],
         ),
         obj(
@@ -140,6 +156,18 @@ pub fn portfolio_ontology() -> Ontology {
                 prop("ot.space.mission", "mission", text(), false),
                 prop("ot.space.private", "private", bool_(), false),
                 prop("ot.space.company_wide", "company_wide", bool_(), false),
+                // Tool toggles: which of goals, projects, discussions, docs, kpis, task board
+                // the space shows.
+                prop(
+                    "ot.space.enabled_tools",
+                    "enabled_tools",
+                    vt(
+                        "vt.text_list",
+                        "Text list",
+                        FieldType::Array(vec![FieldType::String]),
+                    ),
+                    false,
+                ),
             ],
         ),
         obj(
@@ -148,6 +176,13 @@ pub fn portfolio_ontology() -> Ontology {
             vec![
                 prop("ot.membership.id", "id", text(), true),
                 prop("ot.membership.role", "role", role(), true),
+                // all projects, or only those linked by `lt.membership_projects`
+                prop(
+                    "ot.membership.project_access",
+                    "project_access",
+                    fused::access(),
+                    false,
+                ),
             ],
         ),
         obj(
@@ -191,8 +226,9 @@ pub fn portfolio_ontology() -> Ontology {
                 prop("ot.milestone.completed_day", "completed_day", day(), false),
             ],
         ),
-        // `health` is free text on purpose: no live check-in was available to read the
-        // vocabulary from. Make it an enum once one has been read.
+        // `health` is the owner-decided vocabulary (2026-11-30): on_track, caution, off_track,
+        // plus pending, paused, closed. `state` is the draft/published lifecycle; the
+        // acknowledgement time is a timestamp beside the existing acknowledged day.
         obj(
             "ot.check_in",
             "Check-in",
@@ -200,11 +236,27 @@ pub fn portfolio_ontology() -> Ontology {
                 prop("ot.check_in.id", "id", text(), true),
                 prop("ot.check_in.description", "description", text(), false),
                 prop("ot.check_in.day", "day", day(), true),
-                prop("ot.check_in.health", "health", text(), false),
+                prop("ot.check_in.health", "health", fused::health(), false),
                 prop(
                     "ot.check_in.acknowledged_day",
                     "acknowledged_day",
                     day(),
+                    false,
+                ),
+                prop(
+                    "ot.check_in.acknowledged_at",
+                    "acknowledged_at",
+                    vt("vt.timestamp", "Timestamp", FieldType::String),
+                    false,
+                ),
+                prop(
+                    "ot.check_in.state",
+                    "state",
+                    vt(
+                        "vt.check_in_state",
+                        "Check-in state",
+                        FieldType::Enum(vec!["draft".into(), "published".into()]),
+                    ),
                     false,
                 ),
             ],
@@ -217,6 +269,7 @@ pub fn portfolio_ontology() -> Ontology {
                 prop("ot.attachment.kind", "kind", text(), true),
                 prop("ot.attachment.name", "name", text(), false),
                 prop("ot.attachment.url", "url", text(), true),
+                prop("ot.attachment.position", "position", number(), false),
             ],
         ),
         obj(
@@ -235,6 +288,13 @@ pub fn portfolio_ontology() -> Ontology {
                 ),
                 prop("ot.custom_field.options", "options", text(), false),
                 prop("ot.custom_field.position", "position", number(), false),
+                // Kaneo 2.50: select options hidden from pickers but kept on existing values.
+                prop(
+                    "ot.custom_field.hidden_options",
+                    "hidden_options",
+                    text(),
+                    false,
+                ),
             ],
         ),
         obj(
@@ -251,12 +311,15 @@ pub fn portfolio_ontology() -> Ontology {
             vec![
                 prop("ot.folder.id", "id", text(), true),
                 prop("ot.folder.name", "name", text(), true),
+                prop("ot.folder.position", "position", number(), false),
             ],
         ),
     ];
 
     // `entity` is the ontology's generic target (board.rs uses it for `lt.issue_subject`).
-    let link_types = vec![
+    object_types.extend(fused::object_types());
+
+    let mut link_types = vec![
         // containers
         lnk(
             "lt.team_workspace",
@@ -514,6 +577,19 @@ pub fn portfolio_ontology() -> Ontology {
         ),
     ];
 
+    link_types.extend(fused::link_types());
+
+    // Every value type any property uses, once, in first-use order.
+    let mut value_types: Vec<ValueType> = Vec::new();
+    for p in object_types.iter().flat_map(|o| o.property_types.iter()) {
+        if !value_types
+            .iter()
+            .any(|v| v.value_type_id == p.value_type.value_type_id)
+        {
+            value_types.push(p.value_type.clone());
+        }
+    }
+
     // Each object lists the links that start or end at it, computed from the list above so the two
     // can never disagree.
     for ot in &mut object_types {
@@ -541,7 +617,7 @@ pub fn portfolio_ontology() -> Ontology {
             created_at: String::new(),
         }],
         object_types,
-        value_types: vec![text(), number(), bool_(), day(), role()],
+        value_types,
         link_types,
         action_types: Vec::new(),
         functions: Vec::new(),
@@ -1040,9 +1116,7 @@ mod coverage {
             "operately.goal.timeframe_start" => vec![Prop("ot.goal.start_day")],
             "operately.goal.timeframe_end" => vec![Prop("ot.goal.due_day")],
             "operately.goal.targets" => vec![Link("lt.goal_targets")],
-            "operately.goal.checklist" => vec![NotMapped(
-                "shape unknown: the list was empty in the live payload",
-            )],
+            "operately.goal.checklist" => vec![Link("lt.goal_checks")],
             "operately.goal.progress_percentage" => {
                 vec![Derived("mean progress of the goal's targets")]
             }
@@ -1050,9 +1124,7 @@ mod coverage {
             "operately.goal.closed_at" => vec![Prop("ot.goal.closed_day")],
             "operately.goal.closed_by" => vec![Derived("the closing event in the activity stream")],
             "operately.goal.success" => vec![Prop("ot.goal.success")],
-            "operately.goal.retrospective" => {
-                vec![NotMapped("shape unknown: null in the live payload")]
-            }
+            "operately.goal.retrospective" => vec![Link("lt.retrospective_goal")],
             "operately.goal.last_check_in_id" => {
                 vec![Derived("the latest ot.check_in on the goal, by day")]
             }
@@ -1086,9 +1158,7 @@ mod coverage {
             "operately.project.next_check_in_scheduled_at" => {
                 vec![Prop("ot.project.next_check_in_day")]
             }
-            "operately.project.retrospective" => {
-                vec![NotMapped("shape unknown: null in the live payload")]
-            }
+            "operately.project.retrospective" => vec![Link("lt.retrospective_project")],
             "operately.project.privacy" => vec![Prop("ot.project.private")],
             "operately.project.space_id" => vec![Link("lt.project_space")],
             "operately.project.tasks_view" => vec![NotMapped("a UI preference, not domain data")],
@@ -1147,9 +1217,7 @@ mod coverage {
             "operately.check_in.health" => vec![Prop("ot.check_in.health")],
             "operately.check_in.acknowledged_by" => vec![Link("lt.checkin_acknowledged_by")],
             "operately.check_in.acknowledged_day" => vec![Prop("ot.check_in.acknowledged_day")],
-            "operately.check_in.target_values" => {
-                vec![NotMapped("shape unverified: no live goal check-in to read")]
-            }
+            "operately.check_in.target_values" => vec![Link("lt.checkin_target_values")],
 
             _ => return None,
         })
@@ -1266,13 +1334,7 @@ mod coverage {
         unmapped.sort();
         assert_eq!(
             unmapped,
-            vec![
-                "operately.check_in.target_values",
-                "operately.goal.checklist",
-                "operately.goal.retrospective",
-                "operately.project.retrospective",
-                "operately.project.tasks_view",
-            ]
+            vec!["operately.project.tasks_view"]
         );
     }
 
@@ -1390,6 +1452,31 @@ mod coverage {
         }
     }
 
+    /// Every link in the union has a unique id, and every link in this catalogue is declared once.
+    #[test]
+    fn link_ids_are_unique_across_the_union() {
+        let (t, b, p) = union();
+        let mut seen = BTreeSet::new();
+        for l in t.link_types.iter().chain(&b.link_types).chain(&p.link_types) {
+            assert!(seen.insert(l.link_type_id.clone()), "duplicate link {}", l.link_type_id);
+        }
+    }
+
+    /// A property that names a credential holds a reference or a hash, never the value.
+    #[test]
+    fn credential_properties_hold_references_not_values() {
+        let p = portfolio_ontology();
+        for pr in p.object_types.iter().flat_map(|o| o.property_types.iter()) {
+            let id = &pr.property_type_id;
+            let sensitive = ["secret", "token", "password", "credential", "api_key"]
+                .iter()
+                .any(|w| id.contains(w));
+            if sensitive {
+                assert!(id.ends_with("_ref") || id.ends_with("_hash"), "{id} may hold a secret value");
+            }
+        }
+    }
+
     /// The whole union loads into a store as rows, and the new types are found by id.
     #[cfg(feature = "native")]
     #[test]
@@ -1414,5 +1501,305 @@ mod coverage {
                 "{id} did not land"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod fused_graph {
+    use super::*;
+    use crate::ontology::{board_ontology, tracker_ontology};
+    use std::collections::BTreeSet;
+
+    fn all_links() -> Vec<LinkType> {
+        let mut v = tracker_ontology().link_types;
+        v.extend(board_ontology().link_types);
+        v.extend(portfolio_ontology().link_types);
+        v
+    }
+
+    fn has_link(id: &str, from: &str, to: &str) {
+        let links = all_links();
+        let l = links
+            .iter()
+            .find(|l| l.link_type_id == id)
+            .unwrap_or_else(|| panic!("missing link {id}"));
+        assert_eq!(l.from_object_type_id, from, "{id} from");
+        assert_eq!(l.to_object_type_id, to, "{id} to");
+    }
+
+    fn enum_values(ont: &Ontology, prop_id: &str) -> Vec<String> {
+        let p = ont
+            .object_types
+            .iter()
+            .flat_map(|o| o.property_types.iter())
+            .find(|p| p.property_type_id == prop_id)
+            .unwrap_or_else(|| panic!("missing property {prop_id}"));
+        match &p.value_type.base_type {
+            FieldType::Enum(v) => v.clone(),
+            other => panic!("{prop_id} is not an enum: {other:?}"),
+        }
+    }
+
+    fn type_ids(o: &Ontology) -> BTreeSet<String> {
+        o.object_types
+            .iter()
+            .map(|t| t.object_type_id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn s0_health_enum_is_the_owner_decision() {
+        let p = portfolio_ontology();
+        let want = [
+            "on_track",
+            "caution",
+            "off_track",
+            "pending",
+            "paused",
+            "closed",
+        ];
+        assert_eq!(enum_values(&p, "ot.check_in.health"), want);
+        // the project property (foundry) uses the same vocabulary
+        let f = crate::ontology::tracker_ontology();
+        assert_eq!(enum_values(&f, "ot.project.health"), want);
+    }
+
+    #[test]
+    fn s0_links() {
+        has_link("lt.goal_reviewer", "ot.goal", "ot.person");
+        has_link("lt.project_reviewer", "ot.project", "ot.person");
+        has_link("lt.comment_check_in", "ot.comment", "ot.check_in");
+        has_link("lt.retrospective_project", "ot.retrospective", "ot.project");
+        has_link("lt.retrospective_goal", "ot.retrospective", "ot.goal");
+        has_link("lt.goal_checks", "ot.goal", "ot.goal_check");
+        has_link(
+            "lt.checkin_target_values",
+            "ot.check_in",
+            "ot.check_in_target_value",
+        );
+        let p = portfolio_ontology();
+        let ids: BTreeSet<_> = p
+            .object_types
+            .iter()
+            .flat_map(|o| o.property_types.iter().map(|x| x.property_type_id.clone()))
+            .collect();
+        for id in [
+            "ot.check_in.acknowledged_at",
+            "ot.check_in.state",
+            "ot.goal.next_update_day",
+        ] {
+            assert!(ids.contains(id), "{id}");
+        }
+        let t = tracker_ontology();
+        let tp: BTreeSet<_> = t
+            .object_types
+            .iter()
+            .flat_map(|o| o.property_types.iter().map(|x| x.property_type_id.clone()))
+            .collect();
+        for id in [
+            "ot.project.next_check_in_day",
+            "ot.project.paused_day",
+            "ot.issue.recurrence",
+            "ot.team.include_subtasks",
+        ] {
+            assert!(tp.contains(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn kaneo_250_links_and_access() {
+        has_link("lt.time_entry_issue", "ot.time_entry", "ot.issue");
+        has_link("lt.time_entry_person", "ot.time_entry", "ot.person");
+        has_link("lt.membership_projects", "ot.membership", "ot.team");
+        has_link("lt.invitation_projects", "ot.invitation", "ot.team");
+        has_link("lt.notification_workspace", "ot.notification", "ot.workspace");
+        has_link("lt.sync_rule_integration", "ot.sync_rule", "ot.integration");
+        has_link("lt.feed_person", "ot.calendar_feed", "ot.person");
+        let p = portfolio_ontology();
+        assert_eq!(
+            enum_values(&p, "ot.membership.project_access"),
+            ["all", "selected"]
+        );
+        assert_eq!(
+            enum_values(&p, "ot.invitation.project_access"),
+            ["all", "selected"]
+        );
+        assert!(enum_values(&p, "ot.membership.role").contains(&"owner".to_string()));
+        for id in [
+            "ot.workspace.archived",
+            "ot.custom_field.hidden_options",
+            "ot.person_profile.locale",
+            "ot.notification.read",
+        ] {
+            assert!(
+                p.object_types
+                    .iter()
+                    .flat_map(|o| &o.property_types)
+                    .any(|x| x.property_type_id == id),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn operately_gap_types_are_linked() {
+        has_link("lt.task_board_space", "ot.task_board", "ot.space");
+        has_link("lt.task_board_project", "ot.task_board", "ot.project");
+        has_link("lt.kpi_goals", "ot.kpi", "ot.goal");
+        has_link("lt.kpi_entries", "ot.kpi", "ot.kpi_entry");
+        has_link("lt.kpi_annotations", "ot.kpi", "ot.kpi_annotation");
+        has_link("lt.kpi_entry_edits", "ot.kpi_entry", "ot.kpi_entry_edit");
+        has_link("lt.thread_anchor", "ot.inline_thread", "ot.thread_anchor");
+        has_link("lt.thread_page", "ot.inline_thread", "ot.page");
+        has_link("lt.message_board_goal", "ot.message_board", "ot.goal");
+        has_link("lt.discussion_board", "ot.discussion", "ot.message_board");
+        has_link("lt.page_resource_hub", "ot.page", "ot.resource_hub");
+        has_link("lt.space_default_board", "ot.space", "ot.task_board");
+        let p = portfolio_ontology();
+        assert_eq!(enum_values(&p, "ot.task_board.owner_kind"), ["space", "project"]);
+        assert_eq!(
+            enum_values(&p, "ot.message_board.owner_kind"),
+            ["space", "project", "goal"]
+        );
+    }
+
+    /// The three template kinds share one lifecycle and one auditable version history.
+    #[test]
+    fn templates_have_state_version_history_and_duplicate_links() {
+        let p = portfolio_ontology();
+        for ty in [
+            "ot.project_template",
+            "ot.curated_template",
+            "ot.email_template",
+        ] {
+            assert_eq!(
+                enum_values(&p, &format!("{ty}.state")),
+                ["draft", "published", "archived"],
+                "{ty}"
+            );
+            let versions = format!(
+                "lt.{}_versions",
+                ty.trim_start_matches("ot.")
+            );
+            has_link(&versions, ty, "ot.template_version");
+            has_link(
+                &format!("lt.{}_source", ty.trim_start_matches("ot.")),
+                ty,
+                ty,
+            );
+        }
+        has_link(
+            "lt.template_version_previous",
+            "ot.template_version",
+            "ot.template_version",
+        );
+        // curated template shape from the task
+        let curated = p
+            .object_types
+            .iter()
+            .find(|o| o.object_type_id == "ot.curated_template")
+            .unwrap();
+        for f in [
+            "type",
+            "state",
+            "slug",
+            "category",
+            "title",
+            "summary",
+            "definition",
+            "preview_data",
+            "language",
+        ] {
+            assert!(
+                curated
+                    .property_types
+                    .iter()
+                    .any(|x| x.property_type_id == format!("ot.curated_template.{f}")),
+                "curated {f}"
+            );
+        }
+        // project template parts
+        for (id, to) in [
+            ("lt.project_template_tasks", "ot.template_task"),
+            ("lt.project_template_milestones", "ot.template_milestone"),
+            ("lt.project_template_people", "ot.template_person"),
+            ("lt.project_template_resources", "ot.template_resource"),
+            ("lt.project_template_discussions", "ot.template_discussion"),
+        ] {
+            has_link(id, "ot.project_template", to);
+        }
+        has_link("lt.template_task_assignees", "ot.template_task", "ot.template_person");
+        has_link("lt.project_from_template", "ot.project", "ot.project_template");
+        // email template: key, locale, subject, body parts, variables
+        for f in ["key", "locale", "subject", "body_html", "body_text", "variables", "version"] {
+            assert!(
+                p.object_types
+                    .iter()
+                    .find(|o| o.object_type_id == "ot.email_template")
+                    .unwrap()
+                    .property_types
+                    .iter()
+                    .any(|x| x.property_type_id == format!("ot.email_template.{f}")),
+                "email {f}"
+            );
+        }
+        has_link("lt.email_template_workspace", "ot.email_template", "ot.workspace");
+    }
+
+    /// What the Stalwart worker needs, and the guard that no secret value is a property.
+    #[test]
+    fn mail_types_cover_the_stalwart_worker() {
+        has_link("lt.mail_account_provider", "ot.mail_account", "ot.mail_provider");
+        has_link("lt.mail_account_team", "ot.mail_account", "ot.team");
+        has_link("lt.mail_account_workspace", "ot.mail_account", "ot.workspace");
+        has_link("lt.mail_message_issue", "ot.mail_message", "ot.issue");
+        has_link("lt.mail_message_comment", "ot.mail_message", "ot.comment");
+        has_link("lt.mail_message_parent", "ot.mail_message", "ot.mail_message");
+        has_link("lt.mail_event_message", "ot.mail_delivery_event", "ot.mail_message");
+        has_link("lt.mail_message_template_version", "ot.mail_message", "ot.template_version");
+        let p = portfolio_ontology();
+        assert_eq!(enum_values(&p, "ot.mail_message.direction"), ["inbound", "outbound"]);
+        assert!(enum_values(&p, "ot.mail_message.status").contains(&"bounced".to_string()));
+        assert!(enum_values(&p, "ot.mail_message.status").contains(&"delivered".to_string()));
+        let provider = p
+            .object_types
+            .iter()
+            .find(|o| o.object_type_id == "ot.mail_provider")
+            .unwrap();
+        assert!(provider
+            .property_types
+            .iter()
+            .any(|x| x.property_type_id == "ot.mail_provider.webhook_secret_ref"));
+    }
+
+    /// The fused types are new: they do not collide with tracker or board, and they are all in
+    /// the portfolio space.
+    #[test]
+    fn fused_types_are_new_and_in_the_portfolio_space() {
+        let p = portfolio_ontology();
+        let t = type_ids(&tracker_ontology());
+        let b = type_ids(&board_ontology());
+        for o in &p.object_types {
+            assert!(!t.contains(&o.object_type_id) && !b.contains(&o.object_type_id));
+            assert_eq!(o.space_id, "portfolio");
+        }
+        assert_eq!(p.object_types.len(), 54, "11 original + 43 fused");
+    }
+
+    /// Every value type used by a property is registered once, and no id is declared with two
+    /// different definitions.
+    #[test]
+    fn value_types_are_consistent() {
+        let p = portfolio_ontology();
+        let mut by_id: std::collections::BTreeMap<String, ValueType> = Default::default();
+        for pr in p.object_types.iter().flat_map(|o| &o.property_types) {
+            let v = &pr.value_type;
+            if let Some(prev) = by_id.get(&v.value_type_id) {
+                assert_eq!(prev.base_type, v.base_type, "{} defined twice", v.value_type_id);
+            } else {
+                by_id.insert(v.value_type_id.clone(), v.clone());
+            }
+        }
+        assert_eq!(by_id.len(), p.value_types.len());
     }
 }
