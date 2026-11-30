@@ -1,6 +1,6 @@
 # iotaDB: every face persists through the one chunk store (Lorelake)
 
-**Status: DESIGN FOR OWNER APPROVAL. No code in this PR.** Owner direction, 2026-11-30: "we already have object storage
+**Status: DESIGN FOR OWNER APPROVAL. No code in this PR** (slice 0 and slice 1 code are separate draft PRs, written and not built). Owner direction, 2026-11-30: "we already have object storage
 not in memory; look at the storage; make all faces use the same storage chunks." This is step 3 of the owner's
 checklist, Operately task `iotadb-production-fips-HWnkbJKZmf0kqaRgRby5G2` ("persist and recover the currently
 RAM-only server faces"). It is not a new task tree.
@@ -111,28 +111,153 @@ Recovery replays the journal's commit records over the chunk store, verifying ea
 A commit record whose chunks are missing is a bug, never a guess: refuse to open (same rule as `event_log.rs` for a
 hole in the revs). Chunks that no committed record references are garbage (section 6), not corruption.
 
-This replaces `seal_to_dir`'s whole-index rewrite with an O(record) append, and it is the missing piece that lets the
-cluster crate treat "the log" and "the data" as separate things (section 5). It is **not in slice 1**: slice 1 uses
+This replaces `seal_to_dir`'s whole-index rewrite with an O(record) append, and it is the ordered, small record that section 5 replicates (the data itself replicates by hash,
+without a log). It is **not in slice 0 or 1**: they use
 `seal_to_dir` exactly as `DurableRel` does, states its cost, and is replaced when the journal-of-ref-moves slice lands.
 The journal's on-disk format does not change (section 7).
 
-## 5. Replication for the cluster crate (`cluster/`)
+## 5. Replication: content addressing and sharding, with consensus only where a point needs it
 
-`cluster/src/storage.rs` is a durable replicated log on `iotadb-log` (`DiskStorage`, `:55`); `docs/PRODUCTION-ACCEPTANCE.md`
-section 5 records that the server's write path does not use it yet. With faces on chunks the replicated payload becomes
-small and uniform:
+*Rewritten after owner review. The first draft of this section built replication on the `cluster/` Raft log. That was the
+wrong design: the stack has content addressing, a transport and sharding precisely so that most of what Raft solves does not
+arise. This section states the design and then says, point by point, what is avoided and what is not.*
 
-* **Replicate the commit records** through the consensus log (a record is a few hundred bytes: ref moves, index entries).
-  Total order and the ACK (majority durable) are then the existing cluster properties.
-* **Fetch chunks by hash.** A follower applying a commit record asks any peer (or the S3 store) for each chunk hash it
-  lacks, and **re-hashes on receipt** (`s3_loop::verify_chunk`, `s3_loop.rs:1719-1731`: refuses on mismatch), exactly as
-  `s3_loop::replicate` (`s3_loop.rs:1462`) already does. Idempotent: refetching is harmless. A follower may apply the
-  record only after every referenced chunk is local and verified.
-* Nothing face-specific crosses the wire. A new face needs no new replication code.
+### 5.1 What is immutable replicates with no consensus
 
-Not claimed: this design does not change the consensus core, and it does not make the cluster crate the server's write
-path (that is open item 2 in `docs/PRODUCTION-ACCEPTANCE.md` section 9). `s3_loop`'s ref update is last-writer-wins when the
-store lacks compare-and-swap (`s3_loop.rs:93-97`); a replicated ref must come from the consensus log, not from that path.
+A chunk is `BLAKE3(bytes)` and a manifest (`Version`) is the `content_hash()` of its chunk hashes, parents and TOC
+(`lib.rs:3415-3500`). Both are immutable. Putting one twice is a no-op (`ChunkStore::put_chunk`, `lib.rs:3201`), so copying is
+**idempotent and order-free**, and the receiver can **re-hash on receipt**. No agreement between peers is needed to copy
+immutable data; the union of every peer's chunks is the state (the federation comment above `Lorelake::put_chunk`, about
+`lib.rs:4230`). The primitives already exist:
+
+| need | where it is today (read at f6c4d33) |
+|---|---|
+| what do you have / what am I missing | `Lorelake::missing_chunks` (`lib.rs:4342`), `get_inventory` (`:4358`), `has_all_chunks` |
+| fetch from a peer, falling back to external storage | `Lorelake::peer_fetch` (`lib.rs:4381`) |
+| the raw batch protocol: length-prefixed TCP `LIST` / `GET` / batch `PUT`, the name IS the hash | `src/raw_sync.rs:1-12` |
+| push/pull to a remote S3 store with re-hash | `s3_loop::replicate` (`s3_loop.rs:1462`), `s3_loop::verify_chunk` (`:1719`, refuses on mismatch) |
+| accept a manifest only if its hash matches and its chunks are present | `Lorelake::receive` (`lib.rs:4273`) |
+
+**A gap in `receive`, found while writing this:** it checks `has_all_chunks(&version.chunk_hashes)` only. It does not check
+the **TOC segment hashes** (`Version.toc[i].hash`). A replicated version can therefore be accepted while one of its
+`Lex`/`Vec`/`Time` index segments is absent. Every face that ships an index segment (slice 1 onward) needs this fixed:
+`receive` must verify `toc` segments too. This is a change to existing code and is a prerequisite of replicating any
+TOC-carrying face.
+
+### 5.2 Sharding and placement decide where copies live
+
+Chunks are named by hash, so a **shard is a hash-prefix range** (for example the first byte of the BLAKE3 hash; `chunk_path`
+already buckets on the first two hex digits, `lib.rs:7168`). Which peers hold a shard, and how many copies, is placement:
+
+* `src/placement.rs` is the model: `Blob`, `Location`, `LocationState`, `Backend`, `FailureDomain`, `Policy`
+  (`required_copies`, `failure_domains`, `cache_rules`, `placement.rs:236-246`), `BoundPolicy`, `CopyVerdict`,
+  `ProtectionStatus`, and a `LocationIndex`. **It is read-only and RAM-resident today** (`placement.rs:48-56`, `:595-619`,
+  "P1"): there is no durable writer for the location index. Making it durable is part of this work, and the durable form is
+  itself a face on chunks: a location record is a row (`(kind,id)->hash`), and the index is the resident `(kind,id)->hash` table.
+* `src/partition.rs` is **column partitioning with min/max zone maps for pruning** (`partition.rs:1-25`); it reuses the lake's
+  content-defined chunker. It is not a shard-placement scheme: it is the model for *pruning by zone*, not for *where a copy
+  lives*. `src/query_plan/` is the order-free per-shard merge for queries (`query_plan/mod.rs:32-40`: per-shard partials merge
+  commutatively), which is how a read fans out over shards. Hash-prefix placement is new code on top of `placement.rs`.
+* Policy evaluation (ZEN bundle, Cedar) is **not** in the tree (`placement.rs:41-46`); this design does not assume it.
+
+### 5.3 The only mutable thing is the ref, and it has one home
+
+A **ref** (`Lorelake.refs`, `lib.rs:3604`) is a mutable pointer to a version hash. The **commit record** is the thing that
+moves it (section 4). Everything else is immutable. So the whole mutable surface of the database is the set of refs plus the
+`(kind,id)->hash` row index that each commit record updates. Rules:
+
+1. **Single home.** Each ref (and each shard's ref table) has exactly one home node at a time; only the home accepts writes to
+   it. Home assignment is placement (5.2), advertised over the transport (5.4).
+2. **Move by compare-and-swap.** The commit record carries `(ref, expected_old, new)`. The home applies it only if the ref still
+   equals `expected_old`. `s3_loop` already treats this as a capability: `StoreCapabilities.compare_and_swap` via `If-Match` on
+   the ETag, and it says what happens without it (last-writer-wins, `s3_loop.rs:74-97`). A ref on a remote store without CAS is
+   therefore **not** safe for concurrent writers, and the design must not place a contended ref there.
+3. **Divergence is merged, not totally ordered.** `Lorelake::receive` reports `Received::Diverged { ours, theirs }` instead of
+   rewinding (`lib.rs:3568-3578`, `:4273-4310`); `merge_base` finds the common ancestor (`:4008`); `merge` fast-forwards or
+   records a two-parent version (`:4052`); `merge_from` folds a fork's tables in (`:3649`). **Limits, stated:** `merge` takes the
+   reconciled `data` from the caller (`lib.rs:4040-4047`), so every face must supply its own merge function (vector: union by
+   id; rows: last-write-wins by `(kind,id)`, which is what `merge_from` does, `:3677`). `merge_from` is last-write-wins on key
+   collision, not a general three-way merge for rows; whether LWW is acceptable is a per-face decision for the owner.
+
+### 5.4 Finding peers and carrying bytes: transport, servelet, relayfold
+
+Read from the three repositories' READMEs on 2026-11-30; none was built or run.
+
+* **`webfold-ai/transport`** (0.4.0, research preview): network building blocks. `dialkey` is an Ed25519 signature over the
+  target's key and address, verified before connecting, so you know who the peer is. `gossip`, `discovery` and `pkarr` do
+  publish and subscribe discovery; `meshd` runs a key-record relay and a DNS zone so services find each other by dial key. It
+  also has TLS, DNS, edge proxying and a `sync` module. iotaDB already depends on it (`Cargo.toml:67`, feature `syncfold`), and
+  `src/gossip.rs` is the stream face over `transport::gossip`, which states it gives no total order (`gossip.rs:8-9`).
+  *Use here:* peer discovery, peer identity, chunk-transfer connections.
+* **`webfold-ai/servelet`** (0.1.0, preview): small HTTP server crates (core types, router, HTTP/1.1, TLS, SSE, WebSocket,
+  client with pool and retries). It is the HTTP stack `iotadb::http_stack` re-exports. *Use here:* the HTTP surface for chunk
+  and ref endpoints (`s3.rs` already serves an S3-shaped one) and the client side of fetch.
+* **`webfold-ai/relayfold`** (0.1.0, preview): reverse-proxy building blocks: upstream selection with consistent-hash and
+  weighted choice and health information, a Zanzibar-style relationship store, a fleet control plane with heartbeats and signed
+  calls. It forwards no traffic itself. *Use here:* routing a request to the shard or ref home (consistent-hash choice over the
+  placement) and health information for placement. Its README says it depends on `iotadb` by git revision, so the dependency
+  direction must be checked before iotaDB depends back on it (not verified).
+
+### 5.5 What this avoids, and what it does not
+
+Raft is **not** presented as wrong. It solves total ordering of one log across a replica set, and it is a candidate for the
+points in 5.6. Below is each problem, whether this design avoids it, and why.
+
+| Raft-side problem | in this design |
+|---|---|
+| leader election and term churn under partition | **Avoided for data.** Chunks need no leader. A ref has a fixed home; losing the home makes *that ref* unwritable (not the cluster) until the owner-defined failover moves the home, which is a CAS on the placement record |
+| availability loss without a quorum | **Reads of replicated chunks and manifests need no quorum** (any holder serves). **Writes to a ref need its home**, not a majority. A partitioned minority still reads, and still writes the refs it homes |
+| log compaction and snapshots | **Avoided for chunks** (no log; mark and sweep, section 6). The commit-record journal still needs compaction, which is `iotadb-log`'s existing compaction at open, and stays small because a record is a few hundred bytes |
+| single-server membership change, joint consensus | **Avoided for the data plane**: adding a peer is gossip discovery, a placement update and an idempotent re-copy of a hash range. Membership of whoever homes the placement table is the one place it can reappear (5.6) |
+| write amplification from pushing bytes through the log | **Avoided.** Only the commit record (ref, old, new, index entries) goes through any ordered path; bulk bytes move as chunks by hash, once per holder, and a chunk a peer already has is skipped (`missing_chunks`) |
+| stale follower reads | **Not avoided, but bounded and checkable.** A replica serves a ref as of the last record it has applied. A client that needs the latest reads from the home, or presents the version hash it last saw. The staleness is explicit, not hidden |
+| cross-site consensus latency | **Avoided for data**: a chunk copy is asynchronous and needs no round trip to a majority. A synchronous ACK that requires N verified copies (`required_copies`) costs N transfers, not an election |
+
+### 5.6 Where a linearizable point is still needed
+
+| candidate | does single-home + CAS suffice? | what consensus would add |
+|---|---|---|
+| one ref table per shard | **Yes.** One home serialises writes to its refs; CAS gives per-ref atomicity; no cross-ref order is promised | automatic failover of the home with no lost acknowledged write. Today failover needs a placement CAS, and a decision on whether the old home may have acknowledged a write the new home has not seen: **an open question** (criterion A2 below) |
+| the event log's global `rev` (`event_log.rs`: one writer assigns rev 1, 2, 3 per table, gap-free, never reused) | **Yes, per table**: the table's writer is already a single home holding an exclusive lock (`event_log.rs`, "One writer"). The rev is a per-table counter, not an order across tables | a single total order **across** tables or across a failover. Needed only if a consumer reads two tables as one history. Owner decision |
+| a cross-ref transaction (two refs move together) | **No.** Single-home CAS is per ref; refs on two homes cannot move atomically without a coordination step | an ordered commit or two-phase step for exactly these cases. Avoid by keeping data that must change together under one ref (a face keeps its table, rows and index under one ref) |
+| the placement table itself (who is home for what) | **Mostly**: it is a ref like any other, moved by CAS, with one bootstrap home, which is a single point of failure | an ordered, replicated placement table with no single bootstrap node: the most natural place for an **optional** consensus component |
+| unique-name allocation across nodes (keys, usernames) | **No** if two homes may both accept | a linearizable check-and-set; or route all writes for a name to one home by hash (single-home again) |
+
+Decision for the owner, later: whether any of these is served by the `cluster/` Raft core as an *ordering component for that
+point only* (most likely the placement table and, if wanted, cross-table event order), or by single-home + CAS. This document
+does not decide it.
+
+### 5.7 The `cluster/` crate stays
+
+Nothing in `cluster/` or `sim/` is deleted or proposed for deletion. Its consensus core, durable log on `iotadb-log`
+(`cluster/src/storage.rs`), history checker and deterministic simulator remain valid as the optional ordering component of 5.6.
+
+`cluster/src/transport.rs` is **its own transport**: length-prefixed JSON over TCP, a shared secret on every message,
+`MAX_MESSAGE` 8 MiB, optional TLS (`cluster/src/transport.rs:1-30`). If the crate is kept, its transport should be built on
+`webfold-ai/transport` instead. That would change: peer identity (dial keys replace the shared secret, so a peer is known by
+key and a leaked secret no longer admits anyone), discovery (gossip or `meshd` replace a static peer list), TLS and the crypto
+provider (one provider selection shared with the faces, under the rules in `docs/FIPS.md`), and HTTP exposure (servelet). The
+consensus messages and the log do not change. This is a proposal, not done.
+
+### 5.8 Reconciling with `docs/PRODUCTION-ACCEPTANCE.md` section 5
+
+That section says `src/gossip.rs`, `src/raw_sync.rs` and `src/placement.rs` are "none of these is distributed-database
+clustering". That is **the acceptance author's judgement against a Raft-shaped definition of clustering, not the owner's
+design.** Under this design those three are the data plane of the cluster, and what is missing is the durable placement index,
+the ref home and CAS, the per-face merge function and the `receive` TOC check. The acceptance criteria this design needs in
+place of a Raft history checker (all unmet today, none claimed):
+
+* **A1 convergence after partition.** Two or more peers written independently across a cut link converge to identical chunk
+  sets and identical ref values (after merge) once the link heals, in any delivery order, with duplicates.
+* **A2 no acknowledged-write loss per ref.** For every ref, every write the home acknowledged is reachable from the ref's value
+  after any single-node crash and any failover. Checked against an independent model of the acknowledgements, as `sim/` does
+  for the journal. The failover case is where single-home + CAS may need the ordering component (5.6).
+* **A3 chunk re-hash on receipt.** A chunk whose bytes do not hash to its name is refused and never stored; a manifest whose
+  TOC segment is absent is refused (needs the `receive` fix).
+* **A4 placement honours `required_copies` and `failure_domains`.** After placement and after a node loss, every blob has at
+  least `required_copies` **verified** copies spread over the declared domains, or is reported under-protected
+  (`ProtectionStatus`); a copy counts only after a re-hash.
+* **A5 merge is idempotent, order-free on the data it merges, and never silently drops a write** (per-face merge function).
 
 ## 6. Garbage collection of unreferenced chunks
 
@@ -173,86 +298,129 @@ the journal's committed state:
 | missing chunk referenced by a commit | refuse to open |
 | seal fails (disk full, EIO) | roll back the in-memory index to the snapshot, return 500, nothing visible (`rel_store.rs:185`, `:217-220`) |
 | two writers on one directory | exclusive lock as `event_log.rs` does (`<table>.lock`); lake-wide lock added in the journal slice; today `seal_to_dir` is last-writer-wins per index file (`lib.rs` comment at the ontology merge rule) |
-| float in a decision | forbidden in new code: see decision D1 for the vector face |
+| float in a decision | forbidden in new code: see section 11 for the vector face |
 
 ## 9. Slices and the acceptance test of each
 
-Order fixed by the owner. **Only slice 1 is in progress; the rest wait for the owner's go.**
+Order fixed by the owner. **Slice 0 and slice 1 are written (each its own draft PR, stacked in that order) and have not been
+built or run: the box job needs the owner's GO. The rest wait for the owner's go.**
 
 Every slice carries the same five tests, in the style of `iotadb-server/tests/event_log_restart.rs` (real server process on
 three free ports, `IOTADB_DATA_DIR` set, SIGKILL, restart on the same ports):
 
 1. **restart-survives (SIGKILL)**: write through the HTTP/wire face, `kill -9`, restart, read back identical answers.
 2. **RAM-only control that FAILS the same test** (`IOTADB_EPHEMERAL=1`): proves the test can fail.
-3. **crash-between-write-and-fsync**: replay the write's syscall trace into crash images with the `durable_fs::FsOps` seam
-   (the `tests/snapshot_durability.rs` model); an un-fsynced write must not be ACKed as durable. Control: `Defect` that omits
-   the fsync must make the checker report red.
+3. **crash-between-write-and-fsync**: drive the write through the `durable_fs::FsOps` seam with a filesystem that fails or
+   drops the sync; the write must not be ACKed and must not be visible afterwards (the `tests/snapshot_durability.rs`
+   crash-image model is the exhaustive form). Control: `Defect::NoFileFsync` / `NoDirFsync` must make that checker report red.
 4. **corrupt-chunk**: flip a byte in a stored chunk file; the read refuses (re-hash) and the face returns an error, not data.
 5. **mutation control**: a cargo feature (`mutants`) plus a run-time env switch (`IOTADB_MUTANT=<name>`), so **one build
-   serves every mutant**. With the feature enabled and `debug_assertions` off, the crate fails with
-   `compile_error!` so a mutant cannot ship in a release build. Mutants for slice 1: skip-fsync-before-ACK; skip chunk
-   re-hash on read; ACK-before-seal; drop the Vec segment from the TOC. Each must turn the matching test red.
+   serves every mutant**. With the feature enabled and `debug_assertions` off, the crate fails with `compile_error!`, so a
+   mutant cannot ship in a release build (`src/mutant.rs`). Each mutant must turn the matching test red.
 
 | # | slice | acceptance (beyond the five) |
 |---|---|---|
-| 1 | **vector** | vectors as exact-bit chunks + TOC `Vec` segments per ingest delta (`append_indexed`); reopen gives the **same nearest-neighbour answers** on a fixed corpus (same ids, same order, k=1,5,10) as before the kill; ingest is not ACKed until its chunks and the seal are fsynced; docs drop "vector is RAM-only" only for what these tests prove |
+| 0 | **S3 write-through** | `/s3` PUT, multipart complete and DELETE are sealed to `IOTADB_LAKE_DIR` with fsync before the ACK; a deleted object stays deleted after restart; a refused seal is a 5xx and nothing is visible; banner and docs say durable only for this |
+| 1 | **vector** | exact `f32` bits of every vector as chunks + a TOC `Vec` segment per ingest delta; **ranking is today's ranking, unchanged**, so a differential test proves persistence alone: answers after reopen equal answers before the kill, and both equal today's in-memory `KdTree` answers on the same corpus; docs drop "vector is RAM-only" only for what the tests prove |
 | 2 | column / fold | fold accumulators as chunks; `group_sum` totals identical after SIGKILL; order-free merge law (`streaming_law`) still holds on a reopened table |
 | 3 | SQL tables | `CREATE TABLE` + `INSERT` over the Postgres wire survive SIGKILL (`psql`-compatible client in the test); schema and rows; DDL rollback on seal failure |
-| 4 | stream | push/poll, consumer-group offsets survive; at-least-once preserved across a kill; chunked append stream with head ref |
-| 5 | Meilisearch + S3 write path | index settings and documents; `/s3` PUT survives SIGKILL (fixes section 2.3) |
-| 6 | journal of ref moves; GC | sections 4 and 6 |
+| 4 | stream | push/poll and consumer-group offsets survive; at-least-once preserved across a kill; chunked append stream with a head ref |
+| 5 | Meilisearch | index settings and documents survive SIGKILL |
+| 6 | journal of ref moves; GC; `receive` TOC check | sections 4, 5.1 and 6 |
 | 7 | row and posting off private journals | section 7; dual-read fixtures |
+| later, own measurement | integer-only vector ranking | not part of slice 1. Separate slice, baseline = slice 1's float ranking on the same held-out queries, recall@k and latency |
 
-## 10. Slice 1 design (vector), for approval
+## 10. Slice 0 design: the S3 face writes through to the lake directory
 
-* **State.** Replace `SharedVector = Versioned<HashMap<String, Vec<(u64, Vec<f32>)>>>` (`http.rs:78`) with a vector store
-  that owns a `Lorelake` under `$IOTADB_DATA_DIR/lake/vector` and a ref per table `vec/<table>`. Name the RAM form
+Defect, from code (section 1): `put_object` (`s3.rs:371-406`), `complete_multipart_upload` (`s3.rs:607`), `create_bucket`
+(`s3.rs:126`) and `delete_object` (`s3.rs:418`) mutate a `Versioned<Lorelake>` in memory and reply; nothing seals. The banner
+prints `durable: Some(dir)` (`main.rs:366`).
+
+A second defect found while designing the fix: **`seal_to_dir` cannot persist a DELETE.** Its refs file is the union of memory
+and disk (`lib.rs:7466-7490`: "Refs ... get the fast-forward rule rather than a blind write"; a ref present on disk and absent
+in memory is kept). So `delete_ref` followed by `seal_to_dir` leaves the ref on disk, and the object comes back on restart.
+The union rule exists so that two writers sharing a directory do not erase each other (`lib.rs:7450-7456`). The S3 face is one
+process holding the lake, so slice 0 adds a **single-writer seal mode with authoritative refs** (`seal_to_dir_authoritative_refs`,
+the same function with the refs file written from memory), used only by the S3 face. Manifests and chunks stay a union (immutable).
+
+* **Write path.** `Versioned::try_write` (new, `lib.rs`) runs the mutation on the private clone and **publishes only on `Ok`**.
+  Each S3 mutation does: mutate the clone, seal the clone (chunks fsynced, directories fsynced, then the index files), return
+  `Err` if the seal fails. The ACK is sent after `try_write` returns `Ok`; on `Err` the lake is not published, the client gets
+  500, and a retry is safe (chunks are content-addressed, refs are CAS by `If-Match`).
+* **Ordering and idempotence** are the lake's: chunks before the index that names them, the index before the ACK.
+* **Stated costs and limits, not hidden.** (a) The seal rewrites `manifests`, `refs` and `notes` in full on every write, and
+  walks every resident chunk (section 2.5): fine for the object counts this face serves today, wrong for millions of objects;
+  the journal slice (6) removes it. (b) The seal runs inside the writer's critical section, so writes to the S3 face serialise
+  behind an fsync, as `/rel/*` does. (c) A committed object's bytes stay resident in RAM after the seal (the lake does not evict
+  to `backed`), and every `Versioned::write` clones the lake; large objects are therefore RAM-bound until eviction lands.
+  (d) Multipart parts in flight are held in RAM until completion (`s3.rs:469-480`, stated there); an unfinished upload is lost on
+  restart, which is correct (never ACKed as an object). (e) With `IOTADB_LAKE_DIR` unset the face is RAM-only and is named so
+  (`router_ephemeral`); `IOTADB_ENABLE_S3=1` alone is the same.
+* **Banner and docs.** The banner prints `durable (writes sealed)` only when the directory is set; docs change only after the
+  box tests are green.
+* **Mutants (one build, `IOTADB_MUTANT`):** `s3-skip-seal` (ACK without sealing), `s3-union-refs` (use the union seal, so
+  DELETE resurrects). The restart test must go red under each.
+
+## 11. Slice 1 design (vector), for approval
+
+* **State.** Replace `SharedVector = Versioned<HashMap<String, Vec<(u64, Vec<f32>)>>>` (`http.rs:78`) with a vector store that
+  owns a `Lorelake` under `$IOTADB_DATA_DIR/lake/vector` and a ref `vec/<table>` per table. The RAM form is named
   `VectorStore::ephemeral()` at every call site, like `PostingStore::ephemeral()`.
-* **Write path.** `ingest_vector` parses (as today, `http.rs:579-590`), builds the delta's payload bytes (little-endian
-  `id: u64`, `dims: u32`, raw `f32` bits) and its `Vec` segment, calls `append_indexed("vec/<table>", payload, [segment])`
-  (first write: `commit_indexed`), then `seal`; on seal error roll the lake back to the pre-write clone and answer 500
-  (`rel_store.rs:185-220` is the pattern). The reply is sent only after the seal returns.
-* **Read path.** `nearest` / `k_nearest` pin a `Versioned` snapshot, take candidates from the TOC segments (union), and
-  rerank from the exact payload chunks, each re-hashed on the disk read path. The existing per-table dimension check
-  (`http.rs:645-652`) stays.
-* **Open.** `load_from_dir`, then for each `vec/<table>` ref verify every chunk and segment named by the head version
-  exists; refuse to start otherwise.
-* **Cost, stated.** One seal per ingest request rewrites `manifests`/`refs`/`notes` (section 2.5). Batch the NDJSON body
-  into one commit (it already is one request).
+* **Decision D1, decided by the coordinator (2026-11-30):** slice 1 stores the **exact `f32` bits** of every vector (lossless
+  chunks, little-endian) and **keeps today's ranking** (`KdTree` over `f32`, rebuilt per query, `http.rs:603-640`). Answers are
+  therefore identical, and a differential test (before and after reopen, and against today's in-memory `KdTree` on the same
+  corpus) proves persistence independently of any ranking change. The "no float on decision paths" rule applies to **new**
+  decision logic, not to storing the existing vectors; integer-only ranking is a separate later slice with its own measurement
+  (section 9). This replaces the earlier draft's proposal to rank in Q16.16 integers.
+* **Write path.** `ingest_vector` parses as today (`http.rs:579-590`) and appends the delta as one payload chunk
+  (`[id u64 LE][dims u32 LE][dims x f32 bits LE]` repeated), then seals through `try_write` as in slice 0. The version is
+  `append_indexed("vec/<table>", payload, [])` (first write `commit_indexed`). The reply is sent only after the seal returns.
+* **TOC `Vec` segment.** Slice 1 files a `Vec` segment per delta **only if** it can be produced float-free and answers nothing
+  differently; the ranking does not read it. It exists so the version is the TOC-carrying shape section 3 targets and so the
+  zone map (id range) is recorded. Whether `QuantIndex` (`vector.rs:729`) is built float-free is **UNKNOWN** (not read in full);
+  if it is not, slice 1 files the delta's id-range zone with an empty-code segment and says so. The ranking never depends on it.
+* **Read path.** `nearest` / `k_nearest` pin a snapshot, read the payload chunks of the head version (each re-hashed on the disk
+  read path), reassemble `Vec<(u64, Vec<f32>)>` in ingest order (so tie order is unchanged), and call the same `KdTree`.
+  The dimension check (`http.rs:645-652`) stays.
+* **Open.** `load_from_dir`, then for each `vec/<table>` ref verify every chunk named by the head version exists; refuse to
+  start otherwise.
+* **Mutants:** `vec-skip-seal`, `vec-skip-rehash`, `vec-reorder` (reverse the reassembly order, which must change tie order).
 
-### Decision D1 (needs the owner): no float on decision paths
+## 12. Verification: properties to check, per slice (tools not chosen here)
 
-The current decision paths are float: `KdTree` over `f32` (`http.rs:603-640`) and `LshIndex` band codes in `f64`
-(`lsh.rs:46-71`). New code must not add a float decision. Proposal, in order of preference:
+A separate worker plans the tooling (property tests, Lean models, UI and gate tooling). This section only lists the properties.
 
-1. **Store exact `f32` bit patterns (lossless storage is not a decision), and decide in integers**: convert each `f32` to
-   `i32` Q16.16 by integer bit manipulation (sign/exponent/mantissa, saturating), rank by squared distance in `i64`, tie-break
-   by id. The RAM-only control uses the same integer path so "same answers after reopen" compares like with like. Cost: answers
-   may differ from today's float `KdTree` in near-ties; that is a documented behaviour change, measured on a fixed corpus
-   with the float result as the stated baseline (recall@k and latency, same held-out queries).
-2. Keep float ranking and say so in the PR: not recommended, it contradicts the rule.
+| slice | properties |
+|---|---|
+| all (chunk layer) | **put/get round trip:** `get(put(b)) == b`; `put` twice is a no-op; **re-hash on read refuses corruption:** any single-byte change to a stored chunk is detected and the read errors rather than returning bytes; a file named by hash `h` whose bytes do not hash to `h` is never served |
+| 0 | after any acknowledged PUT/DELETE and a crash at any point of the seal, reopen shows exactly the acknowledged state (PUT visible, DELETE stays deleted); a seal that fails leaves the published lake unchanged; `If-Match` CAS never loses an acknowledged write under concurrent PUTs |
+| 1 | reopen is the identity on `(id, f32 bits)` in ingest order; k-nearest after reopen equals k-nearest before and equals the in-memory `KdTree` oracle; ingest of the same payload twice yields the same chunk hash |
+| replication (5) | **replicate converges:** for any set of peers and any delivery order with duplicates and drops that eventually heals, all peers hold the same chunk set and, after merge, the same ref values; a corrupted chunk in transit is refused and never stored; a manifest with a missing TOC segment is refused |
+| merge (5.3) | **merge is idempotent** (`merge(x, x) = x`), **order-free on the data it merges** (`merge(a, b) = merge(b, a)` for the vector union), associative where the face claims it, and never drops an acknowledged write |
+| refs (5.3) | **ref CAS never loses an acknowledged write:** for any interleaving of concurrent `(expected_old, new)` updates, every update the home acknowledged is an ancestor of, or equal to, the final value; a CAS with a stale `expected_old` is refused |
+| placement (5.8) | after any placement and any single node loss, each blob has at least `required_copies` verified copies across the declared failure domains, or is reported under-protected |
+| GC (6) | no live chunk is ever deleted (all roots reachable after sweep); an unreferenced chunk older than the grace period is removed; sweep refuses on a missing root |
 
-Whether `QuantIndex`'s build path is float-free is **UNKNOWN** (`vector.rs:729-1372` was not read in full); slice 1 reads it
-first, and if it is not float-free the `Vec` segment holds a deterministic integer sign-projection code (new, small, in this
-crate) instead of a `QuantIndex` code.
+## 13. Documentation fixes, from code (second commit of this PR)
 
-## 11. Documentation fixes, from code (second commit of this PR)
+Only sentences proved wrong in section 2 change; nothing is promoted: vector stays "RAM-only" everywhere until slice 1's tests
+are green on the box, and `/s3` stays "half durable" until slice 0's are.
 
-Only sentences proved wrong in section 2 change; nothing is promoted: vector stays "RAM-only" everywhere until slice 1's
-tests are green on the box.
-
-* `README.md`: rel-graph is durable; the event log face is durable; the stream (queue) face is RAM; S3 reads a sealed
-  lake at start but its writes are not persisted yet.
+* `README.md`: rel-graph is durable; the event log face is durable; the stream (queue) face is RAM; S3 reads a sealed lake at
+  start but its writes are not persisted yet.
 * `iotadb-server/README.md` "Not durable yet": add the event log to the durable list, name the S3 write defect, split
   "event-stream".
-* `docs/PRODUCTION-ACCEPTANCE.md` section 2 "The RAM-only faces": remove rel-graph; open item 5 likewise.
+* `docs/PRODUCTION-ACCEPTANCE.md` section 2 "The RAM-only faces": remove rel-graph; open item 5 likewise. Section 5 of that
+  document is reconciled with this design in 5.8 above; that document is not edited for it in this PR.
 
-## 12. Not done, not verified
+## 14. Not done, not verified
 
-* No code and no build, test or benchmark was run for this document. No number here is a measurement except the two cost
-  figures quoted from `rel_store.rs:26-27`, which are the author's, unreproduced.
-* Not read: `geo.rs`, `plan_api.rs` tests, `QuantIndex` internals, `cluster/src/node.rs`, `iotadb-log` internals,
-  `meili.rs` beyond its type. Cells above say **UNKNOWN** where that matters.
-* GC retention window, the 1 h grace period and the journal-record layout are proposals, not measurements.
-* The owner's decisions needed: D1 (section 10); the migration marker design (section 7); whether the plan API's separate
-  `ontology/` lake should join the one lake directory (it is already Lorelake; the question is one directory vs two).
+* No cargo, docker or nix was run for anything in this PR or the slice PRs; no test result is claimed. Slice 0 and slice 1 are
+  **written and not built**; they may not compile.
+* Not read: `geo.rs`, `plan_api.rs` tests, `QuantIndex` internals, `cluster/src/node.rs`, `iotadb-log` internals, `meili.rs`
+  beyond its type, `src/query_plan/` beyond its module doc, the three sibling repositories beyond their READMEs.
+* GC retention window, the one hour grace period, the journal-record layout and hash-prefix sharding are proposals, not
+  measurements.
+* Owner decisions still open: the journal and migration marker design (section 7); whether the plan API's separate `ontology/`
+  lake should join the one lake directory; last-write-wins versus a real three-way merge for rows (5.3); which, if any, of the
+  5.6 points get the optional ordering component; the `cluster/` transport move to `webfold-ai/transport` (5.7).
