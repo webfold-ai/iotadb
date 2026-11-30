@@ -166,7 +166,7 @@ impl fmt::Display for Mode {
 }
 
 /// Why iotaDB refuses to run, or refuses a cryptographic operation.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum FipsError {
     /// [`ENV`] held a value that is not one of the three modes.
     InvalidMode {

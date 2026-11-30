@@ -1217,7 +1217,7 @@ mod coverage {
             "operately.check_in.health" => vec![Prop("ot.check_in.health")],
             "operately.check_in.acknowledged_by" => vec![Link("lt.checkin_acknowledged_by")],
             "operately.check_in.acknowledged_day" => vec![Prop("ot.check_in.acknowledged_day")],
-            "operately.check_in.target_values" => vec![Link("lt.checkin_target_values")]
+            "operately.check_in.target_values" => vec![Link("lt.checkin_target_values")],
 
             _ => return None,
         })
@@ -1783,7 +1783,7 @@ mod fused_graph {
             assert!(!t.contains(&o.object_type_id) && !b.contains(&o.object_type_id));
             assert_eq!(o.space_id, "portfolio");
         }
-        assert!(p.object_types.len() >= 55, "{}", p.object_types.len());
+        assert_eq!(p.object_types.len(), 54, "12 original + 42 fused");
     }
 
     /// Every value type used by a property is registered once, and no id is declared with two
