@@ -321,7 +321,7 @@ three free ports, `IOTADB_DATA_DIR` set, SIGKILL, restart on the same ports):
 | # | slice | acceptance (beyond the five) |
 |---|---|---|
 | 0 | **S3 write-through** | `/s3` PUT, multipart complete and DELETE are sealed to `IOTADB_LAKE_DIR` with fsync before the ACK; a deleted object stays deleted after restart; a refused seal is a 5xx and nothing is visible; banner and docs say durable only for this |
-| 1 | **vector** | exact `f32` bits of every vector as chunks + a TOC `Vec` segment per ingest delta; **ranking is today's ranking, unchanged**, so a differential test proves persistence alone: answers after reopen equal answers before the kill, and both equal today's in-memory `KdTree` answers on the same corpus; docs drop "vector is RAM-only" only for what the tests prove |
+| 1 | **vector** | exact `f32` bits of every vector as chunks (a TOC `Vec` segment is deferred, section 11); **ranking is today's ranking, unchanged**, so a differential test proves persistence alone: answers after reopen equal answers before the kill, and both equal today's in-memory `KdTree` answers on the same corpus; docs drop "vector is RAM-only" only for what the tests prove |
 | 2 | column / fold | fold accumulators as chunks; `group_sum` totals identical after SIGKILL; order-free merge law (`streaming_law`) still holds on a reopened table |
 | 3 | SQL tables | `CREATE TABLE` + `INSERT` over the Postgres wire survive SIGKILL (`psql`-compatible client in the test); schema and rows; DDL rollback on seal failure |
 | 4 | stream | push/poll and consumer-group offsets survive; at-least-once preserved across a kill; chunked append stream with a head ref |
@@ -375,16 +375,19 @@ the same function with the refs file written from memory), used only by the S3 f
 * **Write path.** `ingest_vector` parses as today (`http.rs:579-590`) and appends the delta as one payload chunk
   (`[id u64 LE][dims u32 LE][dims x f32 bits LE]` repeated), then seals through `try_write` as in slice 0. The version is
   `append_indexed("vec/<table>", payload, [])` (first write `commit_indexed`). The reply is sent only after the seal returns.
-* **TOC `Vec` segment.** Slice 1 files a `Vec` segment per delta **only if** it can be produced float-free and answers nothing
-  differently; the ranking does not read it. It exists so the version is the TOC-carrying shape section 3 targets and so the
-  zone map (id range) is recorded. Whether `QuantIndex` (`vector.rs:729`) is built float-free is **UNKNOWN** (not read in full);
-  if it is not, slice 1 files the delta's id-range zone with an empty-code segment and says so. The ranking never depends on it.
-* **Read path.** `nearest` / `k_nearest` pin a snapshot, read the payload chunks of the head version (each re-hashed on the disk
-  read path), reassemble `Vec<(u64, Vec<f32>)>` in ingest order (so tie order is unchanged), and call the same `KdTree`.
+* **TOC `Vec` segment: deferred.** The written slice files **no** TOC segment. While ranking is unchanged nothing would read
+  one, and whether `QuantIndex`'s build path (`vector.rs:729`) is float-free is **UNKNOWN** (not read in full). The TOC-carrying
+  shape of section 3 arrives with the slice that changes how vectors are searched.
+* **Read path.** Queries rank over the in-memory table (`Vec<(u64, Vec<f32>)>` in ingest order, the same `KdTree` as today,
+  `http.rs:603-640`). That table is a **cache rebuilt from the chunks at open**, every chunk re-hashed on the disk read path
+  (`checkout` is all-or-nothing); the lake is the source of truth. This replaces the earlier draft's "read chunks per query".
   The dimension check (`http.rs:645-652`) stays.
-* **Open.** `load_from_dir`, then for each `vec/<table>` ref verify every chunk named by the head version exists; refuse to
-  start otherwise.
-* **Mutants:** `vec-skip-seal`, `vec-skip-rehash`, `vec-reorder` (reverse the reassembly order, which must change tie order).
+* **Open.** `crate::open`, then for each `vec/<table>` ref: `checkout` the head version and decode. `load_from_dir` DROPS a
+  version whose chunk is missing, and the ref with it (found while writing this), so the table would silently not be there;
+  `VectorStore::open` therefore compares the loaded refs with the `refs` file as written and refuses to start on any `vec/` ref
+  that was dropped, as on a corrupt chunk or an unparseable payload.
+* **Mutants:** `vec-skip-seal` (ACK without sealing) and `vec-lossy-bits` (drop the low 16 bits when storing). Written as
+  `src/vector_durable.rs` and `iotadb-server/tests/vector_restart.rs`; not run.
 
 ## 12. Verification: properties to check, per slice (tools not chosen here)
 
