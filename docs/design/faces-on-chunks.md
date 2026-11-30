@@ -113,7 +113,7 @@ hole in the revs). Chunks that no committed record references are garbage (secti
 
 This replaces `seal_to_dir`'s whole-index rewrite with an O(record) append, and it is the ordered, small record that section 5 replicates (the data itself replicates by hash,
 without a log). It is **not in slice 0 or 1**: they use
-`seal_to_dir` exactly as `DurableRel` does, states its cost, and is replaced when the journal-of-ref-moves slice lands.
+`seal_to_dir` as `DurableRel` does, state their cost, and are replaced when the journal-of-ref-moves slice lands.
 The journal's on-disk format does not change (section 7).
 
 ## 5. Replication: content addressing and sharding, with consensus only where a point needs it
