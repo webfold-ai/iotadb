@@ -518,7 +518,7 @@ mod tests {
     /// search, getStats, deleteDocument, deleteIndex.
     #[tokio::test]
     async fn open_mercato_round_trip_over_real_http() {
-        use crate::http::{serve, AppState};
+        use crate::http::{test_server, AppState};
         use crate::http_stack::Client;
         use std::collections::HashMap as Map;
 
@@ -532,10 +532,7 @@ mod tests {
             lake: crate::Versioned::new(crate::Lorelake::new(64, 256, 4096)),
             meili: Arc::new(Mutex::new(Map::new())),
         };
-        let addr = "127.0.0.1:18931";
-        let server_state = state.clone();
-        tokio::spawn(async move { serve(addr, server_state).await.unwrap() });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (addr, _server) = test_server(state).await;
 
         let base = format!("http://{addr}/meili");
         let client = Client::new();
