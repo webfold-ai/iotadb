@@ -530,6 +530,7 @@ mod tests {
             stream: Arc::new(Mutex::new(Map::new())),
             stream_groups: Arc::new(Mutex::new(Map::new())),
             lake: crate::Versioned::new(crate::Lorelake::new(64, 256, 4096)),
+            s3_dir: None,
             meili: Arc::new(Mutex::new(Map::new())),
         };
         let (addr, _server) = test_server(state).await;

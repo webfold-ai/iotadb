@@ -356,6 +356,7 @@ the same function with the refs file written from memory), used only by the S3 f
   (d) Multipart parts in flight are held in RAM until completion (`s3.rs:469-480`, stated there); an unfinished upload is lost on
   restart, which is correct (never ACKed as an object). (e) With `IOTADB_LAKE_DIR` unset the face is RAM-only and is named so
   (`router_ephemeral`); `IOTADB_ENABLE_S3=1` alone is the same.
+* **Found on the box (2026-11-30):** `iotadb::http::router` already mounts `/s3` from `AppState.lake`, and the server's own `.nest("/s3", ..)` came after it and was shadowed, so the first slice-0 restart test saw the RAM-only demo lake. The server now loads the lake before building the router and passes it, with `s3_dir`, in `AppState`.
 * **Banner and docs.** The banner prints `durable (writes sealed)` only when the directory is set; docs change only after the
   box tests are green.
 * **Mutants (one build, `IOTADB_MUTANT`):** `s3-skip-seal` (ACK without sealing), `s3-union-refs` (use the union seal, so

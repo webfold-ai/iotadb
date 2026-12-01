@@ -1251,7 +1251,7 @@ impl<T: Clone> Versioned<T> {
     /// [`write`](Self::write) that publishes ONLY when `mutate` returns `Ok`: an `Err` leaves the pinned snapshot exactly as it
     /// was. A writer that must make its change durable before it is visible seals the private clone inside `mutate` and
     /// returns the seal's error, so a refused write is never observable.
-    pub async fn try_write<R, E>(&self, mutate: impl FnOnce(&mut T) -> Result<R, E>) -> Result<R, E> {
+    pub async fn try_write<R, E>(&self, mutate: impl FnOnce(&mut T) -> std::result::Result<R, E>) -> std::result::Result<R, E> {
         let _serialize = self.serialize.lock().await;
         let snapshot = self.pin().await;
         let mut next = (*snapshot).clone();

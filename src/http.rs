@@ -124,6 +124,8 @@ pub struct AppState {
     pub stream: SharedStream,
     pub stream_groups: SharedGroups,
     pub lake: s3::SharedLake,
+    /// Where `/s3` seals every write before acknowledging it (`IOTADB_LAKE_DIR`). `None` is the RAM-only form: `/s3` is lost on exit.
+    pub s3_dir: Option<std::path::PathBuf>,
     /// The posting face under Meilisearch's vocabulary — see `meili.rs`.
     pub meili: meili::SharedMeili,
 }
@@ -785,7 +787,13 @@ pub fn router(state: AppState) -> Router {
             async move { status_stream(s, req).await }
         })
         .post("/:table/clear", bind!(stream, clear_stream))
-        .nest("/s3", s3::router(state.lake))
+        .nest(
+            "/s3",
+            match state.s3_dir {
+                Some(dir) => s3::router_durable(state.lake, dir),
+                None => s3::router(state.lake),
+            },
+        )
         .nest("/meili", meili::router(state.meili))
 }
 
@@ -833,6 +841,7 @@ pub fn demo_state() -> AppState {
         stream: Arc::new(Mutex::new(stream)),
         stream_groups: Arc::new(Mutex::new(HashMap::new())),
         lake: Versioned::new(Lorelake::new(64, 256, 4096)),
+        s3_dir: None,
         meili: Arc::new(Mutex::new(HashMap::new())),
     }
 }
@@ -871,6 +880,7 @@ mod tests {
             stream: Arc::new(Mutex::new(HashMap::new())),
             stream_groups: Arc::new(Mutex::new(HashMap::new())),
             lake: Versioned::new(Lorelake::new(64, 256, 4096)),
+            s3_dir: None,
             meili: Arc::new(Mutex::new(HashMap::new())),
         }
     }
