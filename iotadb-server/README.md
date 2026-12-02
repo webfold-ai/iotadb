@@ -161,21 +161,3 @@ How a run behaves (all of it tested in `src/ontology/plan_exec.rs` and `iotadb-s
 
 Not provided: rate limiting, a list-all-plans route, and executors for any particular system. The executor table is the
 seam: each target is a service that performs the action and answers 2xx.
-
-### Shared task claims over HTTP and MCP
-
-The configured planner serves one task graph for its Kleis tenant. Use the same bearer credential on either interface. Reads need `plan:read`, mutations need `plan:write`, and both need `iotadb:access`. Telos records the verified key owner's subject as the claimant. For a key without an owner subject it records the key ID instead.
-
-| Action | HTTP POST path | MCP tool | JSON arguments |
-| --- | --- | --- | --- |
-| Create a root | `/plan/v1/tasks/create` | `plan_task_create` | `{"task":{"id":"gate","title":"Verify release"}}` |
-| Add children | `/plan/v1/tasks/decompose` | `plan_task_decompose` | `{"parent":"gate","children":[{"id":"check","title":"Check build"}]}` |
-| Read state and blockers | `/plan/v1/tasks/status` | `plan_task_status` | `{"id":"check"}` |
-| Claim | `/plan/v1/tasks/claim` | `plan_task_claim` | `{"id":"check"}` |
-| Complete | `/plan/v1/tasks/complete` | `plan_task_complete` | `{"id":"check"}` |
-
-Each task spec accepts an optional `depends_on` array of task IDs. A claim requires completed dependencies on the task and all its ancestors. Competing claims have one winner. A retry by the same principal returns its existing claim. Only that principal can complete the task.
-
-MCP clients POST JSON-RPC to `/plan/v1/mcp`. The server supports initialization, tool discovery and calls. For example, use `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_task_status","arguments":{"id":"check"}}}`. HTTP returns a `tasks` array. MCP returns it in `result.structuredContent`. A blocked claim returns HTTP 409 or an MCP tool error with `structuredContent.status` equal to 409.
-
-Both interfaces open the same tenant-scoped Telos journal under `$IOTADB_DATA_DIR/ontology/task-graphs`. Telos validates, assigns and syncs each accepted change before the server replies. Task completion records the claimant's decision. The existing plan-run endpoint handles executor actions and approvals separately.

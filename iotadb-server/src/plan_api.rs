@@ -32,8 +32,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-mod task_graph;
-
 use iotadb::http_stack::{Client, Method, PathParams, Request, Response, Router, StatusCode};
 use iotadb::ontology::plan::ActionSpec;
 use iotadb::ontology::plan_exec::{
@@ -45,7 +43,7 @@ use iotadb::ontology::plan_store::{
     records_for, IncidentGoal, StoreError,
 };
 use iotadb::Lorelake;
-use kleis::{CredentialStore, KeyCheck, KeyMeta};
+use kleis::{CredentialStore, KeyCheck};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -275,7 +273,7 @@ impl PlanApi {
     }
 
     /// The principal behind the request, or the response to send instead.
-    fn verified_key(&self, req: &Request) -> Result<KeyMeta, Box<Response>> {
+    fn authorize(&self, req: &Request, scope: &str) -> Result<String, Box<Response>> {
         let unauthorized = || {
             Box::new(
                 Response::new(
@@ -308,11 +306,6 @@ impl PlanApi {
             eprintln!("iotadb-server: plan API refused a key from another tenant");
             return Err(unauthorized());
         }
-        Ok(meta)
-    }
-
-    fn authorize(&self, req: &Request, scope: &str) -> Result<String, Box<Response>> {
-        let meta = self.verified_key(req)?;
         if !meta.scopes.iter().any(|s| s == scope) {
             return Err(Box::new(error(
                 StatusCode::FORBIDDEN,
@@ -359,9 +352,7 @@ impl PlanApi {
         let r = route!(r, Method::POST, "/plan/v1/plans/:id/approve", approve);
         let r = route!(r, Method::POST, "/plan/v1/plans/:id/run", start);
         let r = route!(r, Method::GET, "/plan/v1/runs/:id", get_run);
-        let r = route!(r, Method::POST, "/plan/v1/runs/:id/abandon", abandon);
-        let r = route!(r, Method::POST, "/plan/v1/tasks/:operation", task_http);
-        route!(r, Method::POST, "/plan/v1/mcp", task_mcp)
+        route!(r, Method::POST, "/plan/v1/runs/:id/abandon", abandon)
     }
 
     async fn list_specs(&self, req: Request) -> Response {
