@@ -127,6 +127,13 @@ Commands ran one package at a time through `~/.claude/bin/box-run`, with
 | `cargo test -p iotadb-server` | **66 passed, 0 failed, 1 ignored**, exit 0 (unit, integration and doc targets combined) |
 | `cargo test -p iotadb --bin iotadb-corpus-ingest` | **2 passed, 0 failed**, exit 0 |
 | `cargo build -p iotadb --bin iotadb-corpus-ingest` | exit 0 |
+| `cargo clippy -p iotadb --lib --bin iotadb-corpus-ingest --message-format=json` | **0 errors, 166 library warnings, 0 CLI warnings**, exit 0 |
+| `cargo clippy -p iotadb-server --all-targets --message-format=json` | **0 errors, 8 server-package warning diagnostics**, exit 0 |
+
+Clippy counts are top-level `compiler-message` JSON diagnostics by package/target,
+not a claim of warning-free code; `-D warnings` was not used. The server command
+also repeats the 166 iotaDB library warnings, and both commands include 4 kleis
+dependency warnings. No baseline-relative clippy delta is claimed.
 
 The lone library failure is the untouched FIPS banner test
 `fips::tests::the_banner_separates_module_identity_runtime_and_process_boundary`
@@ -155,8 +162,9 @@ Measured feature evidence:
 - Peer timeout and HTTP-error controls pass without failing a healthy local search.
 
 The owned `/home/user-admin/factory/.target/bocaccio` target (2233 MiB) was
-removed after verification using `find -mindepth 1 -delete` and `rmdir`; final
-`df -m /` reported **28338 MiB available**. No foreign target/mirror was removed.
+removed after tests using `find -mindepth 1 -delete` and `rmdir`. Clippy then
+recreated a 368 MiB owned target, which was also removed; final `df -m /` reported
+**28281 MiB available**. No foreign target/mirror was removed.
 Temporary logs are retained only in the worker's own cache, not the commit.
 
 Final debug-binary SHA256 receipts (recorded before deleting the target):
