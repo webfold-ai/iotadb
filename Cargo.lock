@@ -826,6 +826,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "conduit-mcp"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/conduit?rev=47598013018034aea625ca3d1111e34b60aa69bd#47598013018034aea625ca3d1111e34b60aa69bd"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2099,7 +2107,7 @@ dependencies = [
  "flate2",
  "guardfold",
  "iotadb-bm25",
- "iotadb-log",
+ "iotadb-log 0.1.0",
  "kleis",
  "modelfold 0.1.0 (git+https://github.com/webfold-ai/modelfold?rev=1c19cc8c98b48834e72b325c8a172543190d6ad6)",
  "object_store",
@@ -2157,7 +2165,7 @@ dependencies = [
 name = "iotadb-cluster"
 version = "0.1.0"
 dependencies = [
- "iotadb-log",
+ "iotadb-log 0.1.0",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -2181,9 +2189,15 @@ name = "iotadb-log"
 version = "0.1.0"
 
 [[package]]
+name = "iotadb-log"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/iotadb?rev=d3b8214895e55d2e802be27a9a1aabf293271fb7#d3b8214895e55d2e802be27a9a1aabf293271fb7"
+
+[[package]]
 name = "iotadb-server"
 version = "0.1.0"
 dependencies = [
+ "conduit-mcp",
  "iotadb",
  "kleis",
  "rcgen",
@@ -2191,6 +2205,7 @@ dependencies = [
  "rustls-pemfile",
  "serde",
  "serde_json",
+ "telos-harness",
  "tokio",
  "tokio-rustls",
  "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
@@ -2201,7 +2216,7 @@ name = "iotadb-sim"
 version = "0.1.0"
 dependencies = [
  "caretaker-harness",
- "iotadb-log",
+ "iotadb-log 0.1.0",
  "tempfile",
 ]
 
@@ -4185,6 +4200,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
+
+[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4285,6 +4306,21 @@ name = "tagptr"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
+
+[[package]]
+name = "telos-harness"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/telos?rev=4df11b238dc72b84c9548ae4c58fc8abe6f5e5f4#4df11b238dc72b84c9548ae4c58fc8abe6f5e5f4"
+dependencies = [
+ "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
+ "iotadb-log 0.1.0 (git+https://github.com/webfold-ai/iotadb?rev=d3b8214895e55d2e802be27a9a1aabf293271fb7)",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tree-sitter",
+ "tree-sitter-rust",
+ "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
+]
 
 [[package]]
 name = "tempfile"
@@ -4624,6 +4660,36 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+]
+
+[[package]]
+name = "tree-sitter"
+version = "0.26.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17ebdd3a5a7e28a1890b876fdbd0c3c0fe0a6336cffaa104f11b9f720c9daa29"
+dependencies = [
+ "cc",
+ "regex",
+ "regex-syntax",
+ "serde_json",
+ "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-language"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-rust"
+version = "0.24.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
 ]
 
 [[package]]
@@ -5201,6 +5267,7 @@ version = "0.1.0"
 source = "git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0#28d875794d4541eb952d23984be411348dc3f1c0"
 dependencies = [
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
+ "serde",
  "wirefold_derive",
 ]
 
