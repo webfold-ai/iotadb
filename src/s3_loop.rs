@@ -159,6 +159,8 @@ pub struct Config {
     pub plain: bool,
     /// Region for the SigV4 signature (rustfs ignores it; AWS S3 / R2 needs it).
     pub region: String,
+    /// Optional iotaDB Bearer credential file; contents are never included in diagnostics.
+    pub bearer_key_file: Option<std::path::PathBuf>,
 }
 
 impl Default for Config {
@@ -169,6 +171,7 @@ impl Default for Config {
             verify_tls: false,
             plain: true,
             region: "us-east-1".to_string(),
+            bearer_key_file: None,
         }
     }
 }
@@ -178,8 +181,24 @@ impl Default for Config {
 /// The S3 client handle. Wraps hashtrinity's pure-Rust S3 with the conditional-verb
 /// extensions and parallel keep-alive pool this module needs. Cheap to clone (the
 /// underlying `S3` is `Copy`-shaped; the pool is per-handle).
+struct Endpoint {
+    inner: transport::sync::s3::S3,
+    prefix: String,
+    bearer: Option<String>,
+}
+
+impl std::ops::Deref for Endpoint {
+    type Target = transport::sync::s3::S3;
+    fn deref(&self) -> &Self::Target { &self.inner }
+}
+impl Endpoint {
+    fn clone_handle(&self) -> Self {
+        Self { inner: self.inner.clone_handle(), prefix: self.prefix.clone(), bearer: self.bearer.clone() }
+    }
+}
+
 pub struct Client {
-    s3: transport::sync::s3::S3,
+    s3: Endpoint,
     bucket: String,
     cfg: Config,
     caps: StoreCapabilities,
@@ -208,8 +227,9 @@ impl Client {
             verify: cfg.verify_tls,
             plain: cfg.plain,
         };
+        let bearer = cfg.bearer_key_file.as_deref().map(read_bearer_key_file).transpose()?;
         let client = Client {
-            s3,
+            s3: Endpoint { inner: s3, prefix: String::new(), bearer },
             bucket: bucket.into(),
             cfg,
             caps: StoreCapabilities::UNKNOWN,
@@ -246,8 +266,15 @@ impl Client {
             verify_tls: !plain,
             plain,
             region: region.to_string(),
+            bearer_key_file: None,
         };
-        Self::new(host, port, access_key, secret_key, bucket, cfg)
+        let mut client = Self::new(host, port, access_key, secret_key, bucket, cfg)?;
+        let prefix = without_proto.strip_prefix(host_port).unwrap_or("").trim_end_matches('/');
+        if prefix.contains(['?', '#', '\r', '\n']) {
+            return Err(io::Error::other("endpoint must not contain query, fragment or control characters"));
+        }
+        client.s3.prefix = prefix.to_string();
+        Ok(client)
     }
 
     /// The detected capabilities. `probe` must have been called first; otherwise
@@ -294,7 +321,7 @@ impl Client {
             .map(|s| transport::sync::sigv4::uri_encode(s, false))
             .collect::<Vec<_>>()
             .join("/");
-        let canonical_uri = format!("/{}/{}", self.bucket, enc_key);
+        let canonical_uri = format!("{}/{}/{}", self.s3.prefix, self.bucket, enc_key);
         let payload_hash = "UNSIGNED-PAYLOAD";
         let headers = vec![
             ("host".to_string(), host_hdr.clone()),
@@ -315,6 +342,33 @@ impl Client {
             "{method}\n{canonical_uri}\n\nhost:{host_hdr}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:19700101T000000Z\n\nhost;x-amz-content-sha256;x-amz-date\n{payload_hash}\n--\n{signature}",
             signature = s.signature
         )
+    }
+}
+
+/// Read a credential without leaking its contents through parse errors.
+/// On Unix, require an owner-only regular file (root-owned in a root deployment).
+pub fn read_bearer_key_file(path: &std::path::Path) -> io::Result<String> {
+    let meta = std::fs::symlink_metadata(path)?;
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other("credential file must be owner-only (0600 or 0400)"));
+        }
+    }
+    if !meta.is_file() { return Err(io::Error::other("credential must be a regular file")); }
+    let token = std::fs::read_to_string(path)?.trim().to_string();
+    if token.is_empty() || token.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+        return Err(io::Error::other("invalid credential file"));
+    }
+    Ok(token)
+}
+
+impl Client {
+    /// Configure Bearer authentication in addition to the SigV4 request fields.
+    pub fn set_bearer_key_file(&mut self, path: &std::path::Path) -> io::Result<()> {
+        self.s3.bearer = Some(read_bearer_key_file(path)?);
+        self.cfg.bearer_key_file = Some(path.to_path_buf());
+        Ok(())
     }
 }
 
@@ -436,8 +490,22 @@ fn decode_toc_field(field: &str) -> Vec<IndexSegment> {
 /// folded into the signature, but the parameter is part of the contract that
 /// every call site must provide (and matches the call site for the matched
 /// `write_request_on`).
+pub trait SigningEndpoint {
+    fn connection(&self) -> &transport::sync::s3::S3;
+    fn prefix(&self) -> &str { "" }
+    fn bearer(&self) -> Option<&str> { None }
+}
+impl SigningEndpoint for transport::sync::s3::S3 {
+    fn connection(&self) -> &transport::sync::s3::S3 { self }
+}
+impl SigningEndpoint for Endpoint {
+    fn connection(&self) -> &transport::sync::s3::S3 { &self.inner }
+    fn prefix(&self) -> &str { &self.prefix }
+    fn bearer(&self) -> Option<&str> { self.bearer.as_deref() }
+}
+
 pub fn signed_request_with_headers(
-    s3: &transport::sync::s3::S3,
+    s3: &impl SigningEndpoint,
     bucket: &str,
     method: &str,
     key: &str,
@@ -445,6 +513,9 @@ pub fn signed_request_with_headers(
     _body: &[u8],
     extra_signed_headers: &[(&str, &str)],
 ) -> (String, Vec<(String, String)>, String, String) {
+    let prefix = s3.prefix();
+    let bearer = s3.bearer();
+    let s3 = s3.connection();
     // Match hashtrinity's `S3::signed` (sync.rs ~4167) but inject extra headers into
     // the signed set, not just the wire set. The signature covers them.
     let secs = SystemTime::now()
@@ -470,9 +541,9 @@ pub fn signed_request_with_headers(
         .collect::<Vec<_>>()
         .join("/");
     let canonical_uri = if s3.path_style {
-        format!("/{bucket}/{enc_key}")
+        format!("{prefix}/{bucket}/{enc_key}")
     } else {
-        format!("/{enc_key}")
+        format!("{prefix}/{enc_key}")
     };
 
     let mut sign_headers: Vec<(String, String)> = vec![
@@ -505,6 +576,12 @@ pub fn signed_request_with_headers(
         ("x-amz-content-sha256".to_string(), payload_hash.to_string()),
         ("Authorization".to_string(), s.authorization.clone()),
     ];
+    if let Some(token) = bearer {
+        // HTTP has one Authorization field; retain the SigV4 date/hash fields and use
+        // Bearer for the iotaDB credential gate instead of duplicating Authorization.
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+        headers.push(("Authorization".into(), format!("Bearer {token}")));
+    }
     for (k, v) in extra_signed_headers {
         headers.push((k.to_string(), v.to_string()));
     }
@@ -860,7 +937,7 @@ fn now_nanos() -> u64 {
 
 fn delete_key_plain(
     conn: &mut Conn,
-    s3: &transport::sync::s3::S3,
+    s3: &Endpoint,
     bucket: &str,
     key: &str,
 ) -> io::Result<u16> {
@@ -877,7 +954,7 @@ fn delete_key_plain(
 /// re-dials on a broken connection (a 0-byte read or a non-2xx/404 from
 /// the store means "reconnect and retry").
 struct ConnPool {
-    s3: transport::sync::s3::S3,
+    s3: Endpoint,
     bucket: String,
     conns: Mutex<Vec<Option<Conn>>>,
     bytes_up: AtomicU64,
@@ -888,7 +965,7 @@ struct ConnPool {
 }
 
 impl ConnPool {
-    fn new(s3: transport::sync::s3::S3, bucket: String, concurrency: usize) -> Self {
+    fn new(s3: Endpoint, bucket: String, concurrency: usize) -> Self {
         let conns = (0..concurrency).map(|_| None).collect();
         ConnPool {
             s3,
@@ -1691,7 +1768,7 @@ pub fn replicate(
 
 fn fetch_and_verify(
     pool: &ConnPool,
-    s3: &transport::sync::s3::S3,
+    s3: &Endpoint,
     bucket: &str,
     hash: &str,
 ) -> io::Result<Vec<u8>> {
@@ -1710,6 +1787,12 @@ fn fetch_and_verify(
         return Err(io::Error::other(format!("GET {key} status {_status}")));
     }
     verify_chunk(&body, hash)
+}
+
+/// Fetch one verified chunk without materializing a version's entire payload.
+pub fn fetch_chunk(client: &Client, hash: &str) -> io::Result<Vec<u8>> {
+    let pool = ConnPool::new(client.s3.clone_handle(), client.bucket.clone(), 1);
+    fetch_and_verify(&pool, &client.s3, &client.bucket, hash)
 }
 
 /// Re-derive BLAKE3 on the bytes the wire gave us and compare against the
@@ -2523,6 +2606,37 @@ mod tests {
         assert!(!client.s3.plain, "https endpoint must not be plain");
         assert!(client.s3.verify, "https endpoint must verify TLS");
         assert_eq!(client.cfg.region, "auto");
+    }
+
+    #[test]
+    fn endpoint_prefix_and_bearer_are_used_by_signer() {
+        for (endpoint, expected) in [
+            ("http://localhost:8080/s3/", "/s3/b/a%20b/c"),
+            ("https://host/prefix/nested", "/prefix/nested/b/a%20b/c"),
+            ("https://account.r2.cloudflarestorage.com", "/b/a%20b/c"),
+        ] {
+            let client = Client::from_endpoint(endpoint, "b", "id", "secret", "auto", 1).unwrap();
+            let (path, _, _, _) = signed_request_with_headers(&client.s3, "b", "GET", "a b/c", "", &[], &[]);
+            assert_eq!(path, expected);
+            assert!(client.sign_preview("GET", "a b/c").contains(expected));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("key");
+        std::fs::write(&key, "test-only-token\n").unwrap();
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(read_bearer_key_file(&key).is_err());
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mut client = Client::from_endpoint("http://localhost/s3", "b", "id", "secret", "auto", 1).unwrap();
+        client.set_bearer_key_file(&key).unwrap();
+        let (path, headers, _, _) = signed_request_with_headers(&client.s3, "b", "PUT", "key", "", &[], &[]);
+        assert_eq!(path, "/s3/b/key");
+        assert_eq!(headers.iter().filter(|(k,_)| k.eq_ignore_ascii_case("authorization")).count(), 1);
+        assert!(headers.iter().any(|(k,v)| k == "Authorization" && v == "Bearer test-only-token"));
+        std::fs::write(&key, "injected\r\nheader").unwrap();
+        assert!(client.set_bearer_key_file(&key).is_err());
     }
 
     #[test]

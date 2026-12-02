@@ -173,6 +173,13 @@ async fn main() {
     let pg_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(5432);
     // Where the listeners bind and who may use them, decided before any store is opened. The default is closed:
     // 127.0.0.1, every face behind a kleis key. See `face_auth` and SECURITY.md for the two explicit opt-ins.
+    let role = iotadb_server::node_role::NodeRole::parse(&std::env::var("IOTADB_NODE_ROLE").unwrap_or_else(|_| "all".into()))
+        .unwrap_or_else(|e| { eprintln!("iotadb-server: {e}"); std::process::exit(2) });
+    let mut cluster = iotadb_server::lake_api::ClusterConfig::from_env()
+        .unwrap_or_else(|e| { eprintln!("iotadb-server: cluster configuration refused: {e}"); std::process::exit(2) });
+    cluster.search_only = matches!(role, iotadb_server::node_role::NodeRole::Query | iotadb_server::node_role::NodeRole::Coordinator);
+    let watch_secs = std::env::var("IOTADB_LAKE_WATCH_SECS").map(|v| v.parse::<u64>()
+        .unwrap_or_else(|_| { eprintln!("iotadb-server: invalid IOTADB_LAKE_WATCH_SECS"); std::process::exit(2) })).unwrap_or(0);
     let policy = face_auth::Policy::from_lookup(|k| std::env::var(k).ok()).unwrap_or_else(|e| {
         eprintln!("iotadb-server: {e}");
         std::process::exit(2);
@@ -302,7 +309,7 @@ async fn main() {
         graph: Arc::new(Mutex::new(rel_graph)),
     };
 
-    println!("iotadb-server");
+    println!("iotadb-server (node role: {role:?})");
     println!(
         "  HTTP  :{http_port}  (column/fold, vector, posting (durable) faces + /rel/* + /geo/*)"
     );
@@ -321,13 +328,14 @@ async fn main() {
     // afterwards is shadowed by the first, which is how an earlier version answered S3 from a RAM-only demo lake.)
     let lake_dir = std::env::var("IOTADB_LAKE_DIR").ok().map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
     let enable_s3 = std::env::var("IOTADB_ENABLE_S3").as_deref() == Ok("1");
-    let lake_state = if lake_dir.is_some() || enable_s3 {
+    let lake_state = if lake_dir.is_some() || enable_s3 || !cluster.peers.is_empty() {
         let (shared_lake, durable_dir) = match &lake_dir {
             Some(dir) => {
                 let p = std::path::Path::new(dir);
                 // A lake that cannot be read must stop the server, not start it EMPTY: an empty lake answers every
                 // search with no hits and looks healthy. `Ok(None)` is the only "no lake here yet".
-                let loaded = iotadb::load_from_dir(64, 256, 1024, p)
+                let loaded = if cluster.search_only { iotadb::load_search_from_dir(p) }
+                    else { iotadb::load_from_dir(64, 256, 1024, p) }
                     .unwrap_or_else(|e| {
                         eprintln!("iotadb-server: cannot load the lake in IOTADB_LAKE_DIR={dir}: {e}");
                         std::process::exit(2);
@@ -371,7 +379,10 @@ async fn main() {
             eprintln!("iotadb-server: the /s3 face has no IOTADB_LAKE_DIR, it is RAM-only and is lost on exit");
         }
         // Mount /lake/:collection/search routes
-        let lake_router = iotadb_server::lake_api::lake_search_router(shared_lake.clone(), s3_client);
+        if let Some(dir) = &durable_dir {
+            iotadb_server::lake_api::watch_lake(shared_lake.clone(), dir.clone(), watch_secs, cluster.search_only);
+        }
+        let lake_router = iotadb_server::lake_api::configured_router(shared_lake.clone(), s3_client, cluster, durable_dir.clone());
         http_router = http_router.merge(lake_router);
 
         match &durable_dir {
@@ -388,6 +399,7 @@ async fn main() {
     }
     // The gate goes on the FINAL router: `merge`/`nest` drop a merged router's middlewares, and the fallback makes
     // an unmatched path answer 401 to an unauthenticated caller instead of the bare 404 that would skip the gate.
+    http_router = http_router.fallback(face_auth::not_found).layer(iotadb_server::node_role::gate(role));
     if let Some(guard) = &face_guard {
         http_router = http_router.fallback(face_auth::not_found).layer(face_auth::http_gate(guard.clone()));
     }
@@ -431,6 +443,10 @@ async fn main() {
         None => Box::pin(iotadb::resp::pg_serve(pg_addr, pg_db, access)),
     };
 
+    // RESP and PG expose mixed read/write commands; dedicated roles are HTTP-only
+    // rather than allowing a write bypass around the role's HTTP policy.
+    let resp: IoFuture = if role == iotadb_server::node_role::NodeRole::All { resp } else { Box::pin(std::future::pending()) };
+    let pg: IoFuture = if role == iotadb_server::node_role::NodeRole::All { pg } else { Box::pin(std::future::pending()) };
     tokio::select! {
         r = http => r.expect("iotadb HTTP server"),
         r = resp => r.expect("iotadb RESP server"),

@@ -64,6 +64,8 @@ Options:
   --shards <N>             Number of deterministic shards (default: 4)
   --shard-prefix <name>    Ref prefix for shards (default: crawl_shard)
   --out-dir <dir>          Directory to seal Lorelake to (default: ./lake_data)
+  --compact               Offline manifest compaction (flattens all live batches); no --input needed
+  --s3-bearer-key-file <path> Owner-only Bearer key file (or IOTADB_S3_BEARER_KEY_FILE)
   --s3-publish             Publish sealed chunks and manifests to S3 via s3_loop
   --s3-endpoint <url>      S3 endpoint URL (or env IOTADB_S3_ENDPOINT)
   --s3-bucket <bucket>     S3 bucket name (or env IOTADB_S3_BUCKET)
@@ -117,9 +119,13 @@ fn publish_corpus(
     access_key: &str,
     secret_key: &str,
     region: &str,
+    bearer_file: Option<&Path>,
 ) -> Result<S3Stats, String> {
-    let client = S3Client::from_endpoint(endpoint, bucket.to_string(), access_key, secret_key, region, 4)
+    let mut client = S3Client::from_endpoint(endpoint, bucket.to_string(), access_key, secret_key, region, 4)
         .map_err(|e| format!("cannot create the S3 client for {endpoint}: {e}"))?;
+    if let Some(path) = bearer_file {
+        client.set_bearer_key_file(path).map_err(|_| "cannot read S3 Bearer credential file".to_string())?;
+    }
     let mut stats = S3Stats::default();
     corpus
         .publish_to_s3(&client, &mut stats)
@@ -134,6 +140,13 @@ fn main() -> ExitCode {
         return ExitCode::from(0);
     }
 
+    if has_flag(&args, "--compact") {
+        let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
+        return match iotadb::corpus_ingest::compact_lake_dir(Path::new(&dir)) {
+            Ok(report) => { println!("{}", serde_json::to_string(&report).unwrap()); ExitCode::SUCCESS }
+            Err(e) => fail(&format!("compaction failed: {e}")),
+        };
+    }
     let input_paths = collect_inputs(&args);
     if input_paths.is_empty() {
         return fail("missing required --input parameter");
@@ -345,7 +358,8 @@ fn main() -> ExitCode {
         println!("Publishing to S3 ({endpoint}/{bucket})...");
         // A failed publish is a failed run: the lake is sealed locally, but a caller that checks the exit status
         // (the tier-1 ingest script does, through `set -e`) must not record this input as done.
-        match publish_corpus(&corpus, &endpoint, &bucket, &access_key, &secret_key, &region) {
+        let bearer_file = arg(&args, "--s3-bearer-key-file").or_else(|| std::env::var("IOTADB_S3_BEARER_KEY_FILE").ok());
+        match publish_corpus(&corpus, &endpoint, &bucket, &access_key, &secret_key, &region, bearer_file.as_deref().map(Path::new)) {
             Ok(s3_stats) => {
                 println!("S3 publish complete:");
                 println!("  Bytes uploaded:   {} bytes", s3_stats.bytes_uploaded);
@@ -464,7 +478,7 @@ mod tests {
         let corpus = tiny_corpus();
         for status in [401u16, 403] {
             let endpoint = refusing_server(status);
-            let err = publish_corpus(&corpus, &endpoint, "b", "k", "k", "auto")
+            let err = publish_corpus(&corpus, &endpoint, "b", "k", "k", "auto", None)
                 .expect_err("a refused publish must be an Err (exit non-zero)");
             assert!(err.contains(&endpoint), "names the endpoint: {err}");
             assert!(
