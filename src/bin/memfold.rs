@@ -317,7 +317,7 @@ fn cmd_history(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let mut repo = std::env::current_dir().map_err(|e| e.to_string())?;
-    let mut inventory_file = std::env::var_os("MEMFOLD_ZOETROPE_INVENTORY").map(PathBuf::from);
+    let mut inventory_file = std::env::var_os("PEREGRINE_SESSION_INVENTORY").map(PathBuf::from);
     let mut room = None;
     let mut repo_id = None;
     let mut room_store = None;
