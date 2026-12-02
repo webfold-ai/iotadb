@@ -117,3 +117,7 @@ object_store = { version = "0.14", default-features = false, features = ["aws"] 
 [workspace]
 members = [".", "iotadb-log", "iotadb-server", "auth/kleis", "bm25", "cluster", "crates/iotadb-catalog", "codeindex", "sim"]
 resolver = "2"
+
+# Telos and the server share the CRC journal shipped in this checkout.
+[patch."https://github.com/webfold-ai/iotadb"]
+iotadb-log = { path = "iotadb-log" }
