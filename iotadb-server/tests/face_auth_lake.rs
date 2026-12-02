@@ -106,13 +106,18 @@ fn command(kleis_dir: &Path, lake_dir: &Path, ports: [u16; 3]) -> Command {
         .env("IOTADB_AUTH_TENANT", TENANT)
         .env("IOTADB_LAKE_DIR", lake_dir)
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::inherit());
     cmd
 }
 
 async fn start(kleis_dir: &Path, lake_dir: &Path) -> Server {
+    start_with(kleis_dir, lake_dir, &[]).await
+}
+
+async fn start_with(kleis_dir: &Path, lake_dir: &Path, env: &[(&str, String)]) -> Server {
     let ports = [free_port(), free_port(), free_port()];
     let mut child = command(kleis_dir, lake_dir, ports)
+        .envs(env.iter().map(|(k,v)| (*k,v)))
         .spawn()
         .expect("spawn iotadb-server");
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -142,6 +147,153 @@ async fn status(c: &Client, url: &str, bearer: Option<&str>) -> StatusCode {
         req = req.header("authorization", format!("Bearer {k}").as_str());
     }
     req.send().await.unwrap().status()
+}
+
+fn one_doc(host: &str, word: &str) -> ShardedCorpus {
+    ingest_records(vec![RawRecord {
+        url: format!("https://{host}.au/article"), warc_record_id: format!("urn:{host}"),
+        warc_date: "2026-12-03".into(), html_or_text: format!("Australian cyclone {word} forecast"),
+        is_html: false, title: Some(word.into()),
+    }], &IngestConfig { tld: Some(".au".into()), n_shards: 1, shard_prefix: "crawl_shard".into(), host_allowlist: None })
+}
+
+async fn search_json(c: &Client, server: &Server, key: &str, hop: bool) -> serde_json::Value {
+    let mut req = c.get(format!("{}/lake/crawl_shard/search?q=cyclone&limit=10", server.base))
+        .header("authorization", format!("Bearer {key}"));
+    if hop { req = req.header("x-iotadb-hop", "1"); }
+    let response = req.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&response.bytes().await).unwrap()
+}
+
+#[tokio::test]
+async fn authenticated_cluster_reload_and_offline_peer() {
+    let root = scratch("cluster");
+    let kleis = root.join("kleis");
+    std::fs::create_dir_all(&kleis).unwrap();
+    let keyfile = root.join("peer.key");
+    let key = mint(&kleis, "peer", &keyfile);
+    let a = root.join("a"); let b = root.join("b");
+    one_doc("weather", "queensland").seal_to(&a).unwrap();
+    one_doc("science", "darwin").seal_to(&b).unwrap();
+    // Each process owns its own kleis replica; never share the exclusive LOCK.
+    fn copy_tree(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap(); let dest = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() { copy_tree(&entry.path(), &dest); }
+            else { std::fs::copy(entry.path(), dest).unwrap(); }
+        }
+    }
+    let peer_kleis = root.join("peer-kleis");
+    copy_tree(&kleis, &peer_kleis);
+    let peer = start_with(&peer_kleis, &b, &[("IOTADB_CLUSTER_PEERS", "http://127.0.0.1:1".into())]).await;
+    let coordinator = start_with(&kleis, &a, &[
+        ("IOTADB_NODE_ROLE", "coordinator".into()),
+        ("IOTADB_CLUSTER_PEERS", format!("{},http://127.0.0.1:1", peer.base)),
+        ("IOTADB_PEER_KEY_FILE", keyfile.to_str().unwrap().into()),
+        ("IOTADB_PEER_TIMEOUT_MS", "200".into()),
+    ]).await;
+    let c = Client::new();
+    assert_eq!(status(&c, &format!("{}/lake/search?q=cyclone", coordinator.base), None).await, StatusCode::UNAUTHORIZED);
+    let merged = search_json(&c, &coordinator, &key, false).await;
+    assert_eq!(merged["total"], 2);
+    assert_eq!(merged["peers_queried"], 2);
+    assert_eq!(merged["peers_responded"], 1);
+    assert_eq!(merged["warnings"].as_array().unwrap().len(), 1);
+    let local = search_json(&c, &coordinator, &key, true).await;
+    assert_eq!(local["total"], 1);
+    assert_eq!(local["peers_queried"], 0);
+    // The peer itself is configured with an offline peer: a hop request must not fan out.
+    assert_eq!(search_json(&c, &peer, &key, true).await["peers_queried"], 0);
+    let post = c.post(format!("{}/lake/search", coordinator.base)).header("authorization", format!("Bearer {key}"))
+        .body(r#"{"query":"cyclone","limit":10}"#).send().await.unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&post.bytes().await).unwrap()["total"], 2);
+    let forbidden = c.put(format!("{}/s3/b/k", coordinator.base)).header("authorization", format!("Bearer {key}"))
+        .body("no write").send().await.unwrap();
+    assert_eq!(forbidden.status(), StatusCode::NOT_FOUND);
+
+    // Seal another shard externally, reload without restarting, then corrupt manifests.
+    let mut addition = one_doc("newweather", "brisbane");
+    // Absorb the old snapshot and add a distinct ref so both disjoint shards stay live.
+    let mut old = iotadb::load_from_dir(64, 256, 1024, &a).unwrap().unwrap();
+    let name = addition.lake.list_refs().into_iter().find(|r| r.starts_with("crawl_shard")).unwrap();
+    let head = addition.lake.resolve_ref(&name).unwrap();
+    old.absorb(&addition.lake);
+    assert!(old.fork_ref("crawl_shard_extra", &head));
+    addition.lake = old;
+    addition.seal_to(&a).unwrap();
+    assert_eq!(search_json(&c, &coordinator, &key, true).await["total"], 1);
+    let reload_url = format!("{}/lake/reload", coordinator.base);
+    assert_eq!(c.post(&reload_url).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let reloaded = c.post(&reload_url).header("authorization", format!("Bearer {key}")).send().await.unwrap();
+    assert_eq!(reloaded.status(), StatusCode::OK);
+    let info: serde_json::Value = serde_json::from_slice(&reloaded.bytes().await).unwrap();
+    assert!(info["refs_count"].as_u64().unwrap() >= 2);
+    assert!(info["reload_ms"].is_number());
+    let healthy_hits = search_json(&c, &coordinator, &key, true).await;
+    assert_eq!(healthy_hits["total"], 2);
+    std::fs::write(a.join("manifests"), b"corrupt\n").unwrap();
+    assert_eq!(c.post(&reload_url).header("authorization", format!("Bearer {key}")).send().await.unwrap().status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(search_json(&c, &coordinator, &key, true).await["results"], healthy_hits["results"]);
+    eprintln!("CLUSTER: 2 queried, 1 responded, 2 disjoint hits, 1 offline warning; hop=0 peers; corrupt reload retained healthy results");
+}
+
+#[tokio::test]
+async fn refs_watcher_reloads_without_restart() {
+    let root = scratch("watcher"); let kleis = root.join("kleis"); let lake = root.join("lake");
+    std::fs::create_dir_all(&kleis).unwrap();
+    let key = mint(&kleis, "watch", &root.join("watch.key"));
+    one_doc("original", "queensland").seal_to(&lake).unwrap();
+    let server = start_with(&kleis, &lake, &[("IOTADB_LAKE_WATCH_SECS", "1".into())]).await;
+    // Ensure the watcher has read the baseline refs before changing the directory.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let mut old = iotadb::load_from_dir(64, 256, 1024, &lake).unwrap().unwrap();
+    let extra = one_doc("watched", "darwin");
+    let name = extra.shard_refs[0].clone();
+    let head = extra.lake.resolve_ref(&name).unwrap();
+    old.absorb(&extra.lake);
+    assert!(old.fork_ref("crawl_shard_watched", &head));
+    iotadb::seal_to_dir(&old, &lake).unwrap();
+    let c = Client::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let value = search_json(&c, &server, &key, true).await;
+        if value["total"] == 2 { break; }
+        assert!(Instant::now() < deadline, "watcher did not publish new refs");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    std::fs::write(lake.join("refs"), "bad-ref\tmissing-version\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(search_json(&c, &server, &key, true).await["total"], 2);
+}
+
+#[tokio::test]
+async fn publish_through_authenticated_s3_base_path() {
+    let root = scratch("base-path"); let kleis = root.join("kleis"); let lake = root.join("lake");
+    std::fs::create_dir_all(&kleis).unwrap();
+    let keyfile = root.join("publisher.key");
+    let key = mint(&kleis, "publisher", &keyfile);
+    corpus().seal_to(&lake).unwrap();
+    let server = start(&kleis, &lake).await;
+    let endpoint = format!("{}/s3", server.base);
+    let path = keyfile.clone();
+    let published = tokio::task::spawn_blocking(move || {
+        let mut client = S3Client::from_endpoint(&endpoint, "published", "test-id", "test-secret", "auto", 2).unwrap();
+        client.set_bearer_key_file(&path).unwrap();
+        let mut stats = iotadb::s3_loop::Stats::default();
+        corpus().publish_to_s3(&client, &mut stats).unwrap();
+        assert!(stats.requests > 0);
+        stats.requests
+    }).await.unwrap();
+    let c = Client::new();
+    // Verify LIST after publishing (ref padding is an implementation detail).
+    let response = c.get(format!("{}/s3/published/?list-type=2&prefix=refs/", server.base))
+        .header("authorization", format!("Bearer {key}")).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.bytes().await;
+    assert!(String::from_utf8_lossy(&bytes).contains("crawl_shard"));
+    eprintln!("S3 BASE PATH: authenticated publish issued {published} requests; refs listed through /s3");
 }
 
 #[tokio::test]
@@ -188,8 +340,7 @@ async fn lake_search_and_s3_need_the_key_and_sigv4_with_the_minted_key_works() {
 
     // A real SigV4-signed object PUT/GET (the signer is the ingest's own, `s3_loop`) whose access key id is the key
     // from the key file, sent under the `/s3` mount. A key kleis does not know is refused with 401.
-    // (`s3_loop::Client` drops any URL path from its endpoint, so it cannot dial the `/s3` mount itself; the signed
-    // headers are taken from its signer and the request goes to `/s3/<path>`.)
+    // The low-level signer remains usable independently of endpoint construction.
     async fn signed(
         c: &Client,
         base: &str,

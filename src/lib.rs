@@ -7639,14 +7639,74 @@ pub fn load_from_dir(
     max_size: usize,
     dir: &Path,
 ) -> io::Result<Option<Lorelake>> {
+    load_from_dir_mode(min_size, avg_size, max_size, dir, false)
+}
+
+/// Read-only search snapshot: index only chunks reachable from live refs, never
+/// enumerate orphan blobs or load the ontology's whole-lake row/posting tables.
+/// Before compaction, batch ancestors remain reachable and must be preserved.
+pub fn load_search_from_dir(dir: &Path) -> io::Result<Option<Lorelake>> {
+    load_from_dir_mode(64, 256, 1024, dir, true)
+}
+
+fn read_search_manifests(path: &Path, refs: &BTreeMap<String, String>) -> io::Result<BTreeMap<String, Version>> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+    let mut offsets = BTreeMap::new();
+    let mut offset = 0u64;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let length = reader.read_line(&mut line)?;
+        if length == 0 { break; }
+        if let Some((hash,_)) = line.split_once('\t') { offsets.insert(hash.to_string(), offset); }
+        offset += length as u64;
+    }
+    let mut live = BTreeMap::new();
+    let mut pending: Vec<_> = refs.values().cloned().collect();
+    while let Some(hash) = pending.pop() {
+        if live.contains_key(&hash) { continue; }
+        let offset = offsets.get(&hash).ok_or_else(|| io::Error::other("missing live search manifest"))?;
+        reader.seek(SeekFrom::Start(*offset))?;
+        line.clear(); reader.read_line(&mut line)?;
+        let (claimed, version) = crate::s3_loop::manifest_from_tsv(&line).ok_or_else(|| io::Error::other("malformed live search manifest"))?;
+        if claimed != hash || version.content_hash() != hash { return Err(io::Error::other("invalid live search manifest hash")); }
+        pending.extend(version.parents.iter().cloned());
+        live.insert(hash, version);
+    }
+    Ok(live)
+}
+
+fn load_from_dir_mode(min_size: usize, avg_size: usize, max_size: usize, dir: &Path, search_only: bool) -> io::Result<Option<Lorelake>> {
     let manifests_path = dir.join("manifests");
     if !manifests_path.exists() {
         return Ok(None);
     }
 
+    let disk_refs = if search_only {
+        let raw_refs = std::fs::read_to_string(dir.join("refs"))?;
+        let mut refs = BTreeMap::new();
+        for line in raw_refs.lines().filter(|l| !l.is_empty()) {
+            let (name, hash) = line.split_once('\t').ok_or_else(|| io::Error::other("malformed search ref"))?;
+            if name.is_empty() || hash.is_empty() { return Err(io::Error::other("empty search ref")); }
+            refs.insert(unesc(name), hash.to_string());
+        }
+        refs
+    } else { read_refs(&dir.join("refs"))? };
+    let raw_manifests = if search_only { read_search_manifests(&manifests_path, &disk_refs)? }
+        else { read_manifests(&manifests_path)? };
     let mut chunks = ChunkStore::new();
     let chunks_dir = dir.join("chunks");
-    if chunks_dir.exists() {
+    if search_only {
+        for (version_hash, version) in &raw_manifests {
+            if &version.content_hash() != version_hash { return Err(io::Error::other("invalid search manifest hash")); }
+            for hash in version.chunk_hashes.iter().chain(version.toc.iter().map(|s| &s.hash)) {
+                if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(io::Error::other("invalid search chunk hash")); }
+                if !chunk_path(dir, hash).is_file() { return Err(io::Error::other("missing live search chunk")); }
+                chunks.mark_backed(hash, dir);
+            }
+        }
+    } else if chunks_dir.exists() {
         for bucket in std::fs::read_dir(&chunks_dir)? {
             let bucket = bucket?;
             if !bucket.file_type()?.is_dir() {
@@ -7679,7 +7739,6 @@ pub fn load_from_dir(
 
     let mut manifests: Store<String, Version> = Store::new();
     let mut kept: Vec<String> = Vec::new();
-    let raw_manifests = read_manifests(&manifests_path)?;
     for (hash, version) in &raw_manifests {
         // DATA chunks only, deliberately. A version whose data cannot be reassembled is worse than
         // one that is absent; a version whose *index segment* bytes are missing is not — the TOC's
@@ -7694,12 +7753,16 @@ pub fn load_from_dir(
     }
 
     let mut refs: Store<String, String> = Store::new();
-    for (name, hash) in read_refs(&dir.join("refs"))? {
+    for (name, hash) in disk_refs {
         if kept.iter().any(|k| *k == hash) {
             refs.put(name, hash);
         }
     }
 
+    if search_only {
+        return Ok(Some(Lorelake { chunk_size: (min_size, avg_size, max_size), chunks, manifests, refs,
+            notes: Store::new(), rows: Table::new(), edges: Table::new(), posting: Table::new(), counts: Table::new(), log: crate::Log::new() }));
+    }
     let mut notes: Store<String, Note> = Store::new();
     for (hash, note) in read_notes(&dir.join("notes"))? {
         notes.put(hash, note);

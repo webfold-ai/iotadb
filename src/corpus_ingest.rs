@@ -24,7 +24,9 @@ use std::time::Instant;
 
 use sha2::{Digest, Sha256};
 
-use crate::lex_bm25::{lex_bm25_tokenize, Bm25Index, Bm25Searcher, LexBm25Segment, ScoringParity, SearchMode, TopK};
+use crate::lex_bm25::{lex_bm25_tokenize, Bm25Index, LexBm25Segment};
+#[cfg(test)]
+use crate::lex_bm25::{Bm25Searcher, ScoringParity, SearchMode, TopK};
 use crate::partition::PartitionStats;
 use crate::{seal_to_dir, IndexInput, IndexKind, Lorelake, SealReport};
 
@@ -1307,6 +1309,122 @@ pub fn ingest_records<I: IntoIterator<Item = RawRecord>>(
 
 // ─── Multi-Segment Sharded LXS3 Search Serving ────────────────────────────────────
 
+/// Manifest-only compaction statistics. Chunks are deliberately not garbage-collected.
+#[derive(Debug, serde::Serialize)]
+pub struct CompactionReport {
+    pub manifests_before: usize,
+    pub manifests_after: usize,
+    pub bytes_before: usize,
+    pub bytes_after: usize,
+}
+
+/// Strictly validate a sealed lake before publishing a replacement snapshot.
+/// The legacy loader skips malformed/dangling entries; reload and compaction must not.
+pub fn validate_lake_dir(dir: &std::path::Path) -> io::Result<Lorelake> {
+    validate_lake_dir_mode(dir)
+}
+
+/// Strict read-only live-ref snapshot for dedicated query/coordinator nodes.
+pub fn validate_search_lake_dir(dir: &std::path::Path) -> io::Result<Lorelake> {
+    let refs = std::fs::read(dir.join("refs"))?;
+    let manifest = std::fs::metadata(dir.join("manifests"))?;
+    let lake = crate::load_search_from_dir(dir)?.ok_or_else(|| io::Error::other("missing lake manifests"))?;
+    let after = std::fs::metadata(dir.join("manifests"))?;
+    if refs != std::fs::read(dir.join("refs"))? || manifest.len() != after.len() || manifest.modified()? != after.modified()? {
+        return Err(io::Error::other("lake changed during reload; retry"));
+    }
+    Ok(lake)
+}
+fn validate_lake_dir_mode(dir: &std::path::Path) -> io::Result<Lorelake> {
+    let raw = std::fs::read_to_string(dir.join("manifests"))?;
+    let mut versions = std::collections::BTreeMap::new();
+    for line in raw.lines().filter(|l| !l.is_empty()) {
+        let (hash, version) = crate::s3_loop::manifest_from_tsv(line)
+            .ok_or_else(|| io::Error::other("malformed lake manifest"))?;
+        if version.content_hash() != hash { return Err(io::Error::other("manifest hash mismatch")); }
+        versions.insert(hash, version);
+    }
+    let refs_text = std::fs::read_to_string(dir.join("refs"))?;
+    for line in refs_text.lines().filter(|l| !l.is_empty()) {
+        let (_, hash) = line.split_once('\t').ok_or_else(|| io::Error::other("malformed lake ref"))?;
+        if !versions.contains_key(hash) { return Err(io::Error::other("dangling lake ref")); }
+    }
+    let lake = crate::load_from_dir(64, 256, 1024, dir)?
+        .ok_or_else(|| io::Error::other("missing lake manifests"))?;
+    for version in versions.values() {
+        for parent in &version.parents {
+            if !versions.contains_key(parent) { return Err(io::Error::other("missing lake ancestor")); }
+        }
+        for hash in version.chunk_hashes.iter().chain(version.toc.iter().map(|s| &s.hash)) {
+            // Preserve the disk-backed loader's O(manifest + filenames), zero-corpus-
+            // bytes reload. Payload hashes are checked by read_chunk_into on access.
+            if !lake.has_chunk(hash) { return Err(io::Error::other("missing lake chunk")); }
+        }
+    }
+    if std::fs::read_to_string(dir.join("refs"))? != refs_text || std::fs::read_to_string(dir.join("manifests"))? != raw {
+        return Err(io::Error::other("lake changed during reload; retry"));
+    }
+    Ok(lake)
+}
+
+/// Flatten linear lexical batch histories into one parentless manifest per ref,
+/// preserving every metadata chunk and index TOC in traversal order. Non-lexical
+/// and merge histories retain all ancestors. Run offline with writers stopped.
+pub fn compact_lake_dir(dir: &std::path::Path) -> io::Result<CompactionReport> {
+    compact_lake_dir_with(dir, &mut crate::durable_fs::RealFs)
+}
+fn compact_lake_dir_with<F: crate::durable_fs::FsOps>(dir: &std::path::Path, fs: &mut F) -> io::Result<CompactionReport> {
+    let lake = validate_lake_dir(dir)?;
+    let before = std::fs::read_to_string(dir.join("manifests"))?;
+    let mut pending = Vec::new();
+    let mut live = std::collections::BTreeMap::new();
+    let mut refs = std::collections::BTreeMap::new();
+    for name in lake.list_refs() {
+        let head = lake.resolve_ref(&name).ok_or_else(|| io::Error::other("missing ref"))?;
+        let mut chain = Vec::new();
+        let mut cursor = Some(head.clone());
+        let mut visited = std::collections::HashSet::new();
+        while let Some(hash) = cursor {
+            if !visited.insert(hash.clone()) { return Err(io::Error::other("cyclic manifest ancestry")); }
+            let version = lake.get_version(&hash).ok_or_else(|| io::Error::other("missing ancestor"))?;
+            chain.push(version);
+            cursor = version.parents.first().cloned();
+        }
+        if chain.iter().all(|v| v.parents.len() <= 1) && chain.iter().any(|v| v.toc.iter().any(|s| s.kind == IndexKind::Lex)) {
+            let flattened = crate::Version {
+                parents: Vec::new(),
+                chunk_hashes: chain.iter().flat_map(|v| v.chunk_hashes.iter().cloned()).collect(),
+                total_bytes: chain.iter().map(|v| v.total_bytes).sum(),
+                toc: chain.iter().flat_map(|v| v.toc.iter().cloned()).collect(),
+            };
+            let hash = flattened.content_hash();
+            refs.insert(name, hash.clone());
+            live.insert(hash, flattened);
+        } else {
+            refs.insert(name, head.clone());
+            pending.push(head);
+        }
+    }
+    if let Some((version, _)) = crate::ontology_manifest::read_file(dir)? { pending.push(version); }
+    while let Some(hash) = pending.pop() {
+        if live.contains_key(&hash) { continue; }
+        let version = lake.get_version(&hash).ok_or_else(|| io::Error::other("missing live version"))?;
+        pending.extend(version.parents.iter().cloned());
+        live.insert(hash, version.clone());
+    }
+    let after: String = live.iter().map(|(h, v)| crate::s3_loop::manifest_to_tsv(h, v)).collect();
+    let mut dirty = std::collections::BTreeSet::new();
+    // Three durable phases: old refs always resolve, even if power fails between
+    // the two index-file renames. No chunk files are deleted.
+    let union = format!("{before}\n{after}");
+    let refs_text: String = refs.iter().map(|(n,h)| format!("{}\t{h}\n", crate::esc(n))).collect();
+    for (name, bytes) in [("manifests", union.as_bytes()), ("refs", refs_text.as_bytes()), ("manifests", after.as_bytes())] {
+        crate::durable_fs::write_file_staged(fs, &dir.join(name), bytes, crate::durable_fs::Defect::None, &mut dirty)?;
+        crate::durable_fs::sync_dirs(fs, &mut dirty, crate::durable_fs::Defect::None)?;
+    }
+    Ok(CompactionReport { manifests_before: before.lines().count(), manifests_after: live.len(), bytes_before: before.len(), bytes_after: after.len() })
+}
+
 /// A ranked search hit returned from sharded `LXS3` search.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShardedSearchResult {
@@ -1321,6 +1439,12 @@ pub struct ShardedSearchResult {
     pub shard: String,
 }
 
+fn wanted_metadata(line: &[u8], wanted: &std::collections::HashSet<u64>) -> Option<DocMetadataRecord> {
+    let id = std::str::from_utf8(line.split(|b| *b == b'\t').next()?).ok()?.parse::<u64>().ok()?;
+    if !wanted.contains(&id) { return None; }
+    decode_metadata_tsv(line).into_iter().next()
+}
+
 /// Execute a multi-segment `LXS3` BM25 search across sharded segments in Lorelake.
 ///
 /// Can query local resident/backed chunks or lazy cold-started S3 chunks via `s3_client`.
@@ -1331,8 +1455,24 @@ pub fn search_sharded_lake(
     limit: usize,
     s3_client: Option<&crate::s3_loop::Client>,
 ) -> io::Result<Vec<ShardedSearchResult>> {
+    search_sharded_lake_measured(lake, collection_or_prefix, query, limit, s3_client, &mut SearchMemoryStats::default())
+}
+
+/// Algorithmic working-set measurements, excluding the caller's resident lake.
+#[derive(Default, Debug)]
+pub struct SearchMemoryStats {
+    pub peak_segment_bytes: usize,
+    pub peak_metadata_chunk_bytes: usize,
+    pub metadata_records_retained: usize,
+    pub segment_reads: usize,
+}
+
+pub fn search_sharded_lake_measured(
+    lake: &Lorelake, collection_or_prefix: &str, query: &str, limit: usize,
+    s3_client: Option<&crate::s3_loop::Client>, memory: &mut SearchMemoryStats,
+) -> io::Result<Vec<ShardedSearchResult>> {
     let query_terms = lex_bm25_tokenize(query);
-    if query_terms.is_empty() {
+    if query_terms.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let term_refs: Vec<&str> = query_terms.iter().map(|s| s.as_str()).collect();
@@ -1354,10 +1494,9 @@ pub fn search_sharded_lake(
         return Ok(Vec::new());
     }
 
-    // Collect all Lex segments across shards
-    // Keep buffers alive for the duration of the search
-    let mut segment_buffers: Vec<Vec<u8>> = Vec::new();
-    let mut shard_origins: Vec<String> = Vec::new();
+    // Keep only coordinates, never all segment buffers. Both BM25 passes hold
+    // one batch's LXS3 at a time; metadata retains only the final top-k records.
+    let mut segment_locations = Vec::new();
     let mut shard_versions: Vec<(String, String)> = Vec::new(); // (ref_name, version_hash)
 
     for ref_name in &matching_refs {
@@ -1380,35 +1519,8 @@ pub fn search_sharded_lake(
             shard_versions.push((ref_name.clone(), version_hash.clone()));
 
             // Find IndexKind::Lex in TOC for this version
-            for (toc_idx, seg) in version.toc.iter().enumerate() {
-                if seg.kind == IndexKind::Lex {
-                    let mut buf = Vec::new();
-                    let loaded = if lake.read_chunk_into(&seg.hash, &mut buf) {
-                        true
-                    } else if let Some(client) = s3_client {
-                        // Lazy pull from S3
-                        let mut mut_lake = lake.clone();
-                        let mut stats = crate::s3_loop::Stats::default();
-                        if crate::s3_loop::query_serve(
-                            client,
-                            &mut mut_lake,
-                            &version_hash,
-                            &[(toc_idx, seg.clone())],
-                            &mut stats,
-                        ).is_ok() {
-                            mut_lake.read_chunk_into(&seg.hash, &mut buf)
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-
-                    if loaded && !buf.is_empty() {
-                        segment_buffers.push(buf);
-                        shard_origins.push(ref_name.clone());
-                    }
-                }
+            for seg in &version.toc {
+                if seg.kind == IndexKind::Lex { segment_locations.push(seg.hash.clone()); }
             }
 
             // Walk to parent version (incremental multi-segment batch commit)
@@ -1416,33 +1528,32 @@ pub fn search_sharded_lake(
         }
     }
 
-    if segment_buffers.is_empty() {
-        return Ok(Vec::new());
+    let read_chunk = |hash: &str| -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if lake.read_chunk_into(hash, &mut bytes) { return Ok(bytes); }
+        if let Some(client) = s3_client { return crate::s3_loop::fetch_chunk(client, hash); }
+        Err(io::Error::other("missing or corrupt search chunk"))
+    };
+    let mut corpus_stats = crate::lex_bm25::Bm25CorpusStats::default();
+    for hash in &segment_locations {
+        let bytes = read_chunk(hash)?;
+        memory.peak_segment_bytes = memory.peak_segment_bytes.max(bytes.len());
+        memory.segment_reads += 1;
+        let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
+        corpus_stats.observe(&segment, &term_refs);
     }
-
-    // Open LexBm25Segments borrowing from segment_buffers
-    let mut segments = Vec::new();
-    for buf in &segment_buffers {
-        if let Some(seg) = LexBm25Segment::open(buf) {
-            segments.push(seg);
+    let mut hits = Vec::new();
+    for hash in &segment_locations {
+        let bytes = read_chunk(hash)?;
+        memory.segment_reads += 1;
+        let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
+        if let crate::lex_bm25::SearchOutput::Hits(batch) = corpus_stats.search_segment(segment, &term_refs, limit)
+            .map_err(|e| io::Error::other(format!("BM25 search error: {e}")))? {
+            hits.extend(batch);
+            hits.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            hits.truncate(limit);
         }
     }
-
-    if segments.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Build multi-segment searcher
-    let searcher = Bm25Searcher::with_parity(segments, ScoringParity::RawDl);
-    let output = match searcher.search(&term_refs, SearchMode::Union, TopK::Hits(limit)) {
-        Ok(out) => out,
-        Err(e) => return Err(io::Error::other(format!("BM25 search error: {e}"))),
-    };
-
-    let hits = match output {
-        crate::lex_bm25::SearchOutput::Hits(h) => h,
-        crate::lex_bm25::SearchOutput::Count(_) => return Ok(Vec::new()),
-    };
 
     if hits.is_empty() {
         return Ok(Vec::new());
@@ -1455,26 +1566,28 @@ pub fn search_sharded_lake(
     let mut doc_metadata: std::collections::HashMap<u64, (DocMetadataRecord, String)> =
         std::collections::HashMap::new();
 
+    let wanted: std::collections::HashSet<u64> = hits.iter().map(|(id,_)| *id).collect();
     for (ref_name, version_hash) in &shard_versions {
-        let mut data_bytes = lake.checkout(version_hash);
-        if data_bytes.is_none() && s3_client.is_some() {
-            let mut mut_lake = lake.clone();
-            let mut stats = crate::s3_loop::Stats::default();
-            if crate::s3_loop::query_serve_data(
-                s3_client.unwrap(),
-                &mut mut_lake,
-                version_hash,
-                &mut stats,
-            ).is_ok() {
-                data_bytes = mut_lake.checkout(version_hash);
+        let version = lake.get_version(version_hash).ok_or_else(|| io::Error::other("missing metadata version"))?;
+        let mut line = Vec::new();
+        for hash in &version.chunk_hashes {
+            let bytes = read_chunk(hash)?;
+            memory.peak_metadata_chunk_bytes = memory.peak_metadata_chunk_bytes.max(bytes.len());
+            for part in bytes.split_inclusive(|b| *b == b'\n') {
+                if line.len().saturating_add(part.len()) > 8 * 1024 * 1024 { return Err(io::Error::other("metadata row exceeds 8 MiB")); }
+                line.extend_from_slice(part);
+                if part.last() == Some(&b'\n') {
+                    if let Some(record) = wanted_metadata(&line, &wanted) {
+                        doc_metadata.insert(record.doc_id, (record, ref_name.clone()));
+                    }
+                    line.clear();
+                }
             }
         }
-        if let Some(bytes) = data_bytes {
-            let records = decode_metadata_tsv(&bytes);
-            for rec in records {
-                doc_metadata.insert(rec.doc_id, (rec, ref_name.clone()));
-            }
+        if let Some(record) = wanted_metadata(&line, &wanted) {
+            doc_metadata.insert(record.doc_id, (record, ref_name.clone()));
         }
+        memory.metadata_records_retained = memory.metadata_records_retained.max(doc_metadata.len());
     }
 
     for (doc_id, score) in hits {
@@ -2049,6 +2162,42 @@ mod tests {
     }
 
     #[test]
+    fn compaction_interruption_at_each_publication_phase_keeps_searchable_refs() {
+        use crate::durable_fs::{FsOps, RealFs};
+        use std::path::Path;
+        struct FailRename { real: RealFs, calls: usize, fail: usize }
+        impl FsOps for FailRename {
+            fn create_dir_all(&mut self,p: &Path)->io::Result<()> { self.real.create_dir_all(p) }
+            fn write_file(&mut self,p: &Path,b: &[u8])->io::Result<()> { self.real.write_file(p,b) }
+            fn sync_file(&mut self,p: &Path)->io::Result<()> { self.real.sync_file(p) }
+            fn rename(&mut self,a: &Path,b: &Path)->io::Result<()> {
+                self.calls += 1;
+                if self.calls == self.fail { return Err(io::Error::other("injected crash before rename")); }
+                self.real.rename(a,b)
+            }
+            fn sync_dir(&mut self,p: &Path)->io::Result<()> { self.real.sync_dir(p) }
+            fn file_len(&self,p: &Path)->Option<u64> { self.real.file_len(p) }
+        }
+        for fail in 1..=3 {
+            let dir = tempfile::tempdir().unwrap();
+            let config = IngestConfig { n_shards: 1, ..IngestConfig::default() };
+            let mut ingest = StreamingIngester::new(config, 1, None, None);
+            for i in 0..3 {
+                ingest.process_record(RawRecord { url: format!("https://example.au/{i}"), html_or_text: format!("cyclone unique{i} forecast"),
+                    title: None, is_html: false, warc_record_id: format!("urn:{i}"), warc_date: "2026-12-03".into() });
+            }
+            let corpus = ingest.finish(); corpus.seal_to(dir.path()).unwrap();
+            let before = search_sharded_lake(&corpus.lake, "crawl_shard", "cyclone", 10, None).unwrap();
+            let mut fs = FailRename { real: RealFs, calls: 0, fail };
+            assert!(compact_lake_dir_with(dir.path(), &mut fs).is_err());
+            let restored = validate_lake_dir(dir.path()).unwrap();
+            assert_eq!(before, search_sharded_lake(&restored, "crawl_shard", "cyclone", 10, None).unwrap());
+            // Retrying after an interrupted union/refs/prune sequence is safe.
+            compact_lake_dir(dir.path()).unwrap();
+        }
+    }
+
+    #[test]
     fn test_streaming_batch_ingest_and_resume_search() {
         let tmp = tempfile::tempdir().unwrap();
         let lake_dir = tmp.path().join("lake");
@@ -2142,6 +2291,74 @@ mod tests {
         let hits_weather = search_sharded_lake(&combined_lake, "crawl_shard", "melbourne forecast", 5, None).unwrap();
         assert!(!hits_weather.is_empty(), "must find weather doc");
         assert_eq!(hits_weather[0].canonical_url, "https://bom.gov.au/forecast/melbourne");
+
+        // An orphan is safe to prune; batch parents are NOT. Include duplicate manifest
+        // lines to demonstrate shrinking an append-heavy manifest without changing refs.
+        let before_hits = search_sharded_lake(&combined_lake, "crawl_shard", "weather silicon neural solar", 100, None).unwrap();
+        assert_eq!(before_hits.len(), 5);
+        let orphan = crate::Version { parents: Vec::new(), chunk_hashes: Vec::new(), total_bytes: 0, toc: Vec::new() };
+        let path = lake_dir.join("manifests");
+        let original = std::fs::read_to_string(&path).unwrap();
+        let orphan_line = crate::s3_loop::manifest_to_tsv(&orphan.content_hash(), &orphan);
+        std::fs::write(&path, format!("{original}{original}{orphan_line}")).unwrap();
+        let report = compact_lake_dir(&lake_dir).unwrap();
+        eprintln!("COMPACTION: {} -> {} lines; {} -> {} bytes; {} docs unchanged", report.manifests_before, report.manifests_after, report.bytes_before, report.bytes_after, before_hits.len());
+        assert!(report.manifests_after < report.manifests_before);
+        let compacted = validate_lake_dir(&lake_dir).unwrap();
+        assert_eq!(before_hits, search_sharded_lake(&compacted, "crawl_shard", "weather silicon neural solar", 100, None).unwrap());
+        // Compare the bounded two-pass route with the original all-segments scorer,
+        // not with a private reference ranker or just the route against itself.
+        let mut buffers = Vec::new();
+        for name in compacted.list_refs().iter().filter(|r| r.starts_with("crawl_shard")) {
+            let head = compacted.resolve_ref(name).unwrap();
+            let version = compacted.get_version(&head).unwrap();
+            assert!(version.parents.is_empty(), "compacted search reads heads only");
+            for seg in version.toc.iter().filter(|s| s.kind == IndexKind::Lex) {
+                let mut bytes = Vec::new(); assert!(compacted.read_chunk_into(&seg.hash, &mut bytes)); buffers.push(bytes);
+            }
+        }
+        let searcher = Bm25Searcher::with_parity(buffers.iter().map(|b| LexBm25Segment::open(b).unwrap()).collect(), ScoringParity::RawDl);
+        let terms = ["weather", "silicon", "neural", "solar"];
+        let reference = match searcher.search(&terms, SearchMode::Union, TopK::Hits(3)).unwrap() {
+            crate::lex_bm25::SearchOutput::Hits(h) => h, _ => unreachable!(),
+        };
+        let mut memory = SearchMemoryStats::default();
+        let bounded = search_sharded_lake_measured(&compacted, "crawl_shard", "weather silicon neural solar", 3, None, &mut memory).unwrap();
+        assert_eq!(bounded.iter().map(|h| (h.doc_id,h.score)).collect::<Vec<_>>(), reference);
+        assert!(memory.peak_segment_bytes < buffers.iter().map(Vec::len).sum::<usize>());
+        assert!(memory.metadata_records_retained <= 3);
+        assert_eq!(memory.segment_reads, buffers.len() * 2);
+        // A 128 MiB sparse orphan blob and malformed whole-lake row table must not
+        // be read or indexed by a dedicated search snapshot.
+        let orphan_hash = "a".repeat(64);
+        let orphan_path = lake_dir.join("chunks/aa").join("a".repeat(62));
+        std::fs::create_dir_all(orphan_path.parent().unwrap()).unwrap();
+        std::fs::File::create(&orphan_path).unwrap().set_len(128 * 1024 * 1024).unwrap();
+        let rows = lake_dir.join("rows"); let saved_rows = std::fs::read(&rows).ok();
+        std::fs::write(&rows, "ignored whole-lake table").unwrap();
+        let head_manifests = std::fs::read_to_string(&path).unwrap();
+        let orphan_version = crate::Version { parents: Vec::new(), chunk_hashes: vec![orphan_hash.clone()], total_bytes: 128 * 1024 * 1024, toc: Vec::new() };
+        let orphan_version_hash = orphan_version.content_hash();
+        std::fs::write(&path, format!("{}{}", head_manifests, crate::s3_loop::manifest_to_tsv(&orphan_version_hash, &orphan_version))).unwrap();
+        let search_only = crate::load_search_from_dir(&lake_dir).unwrap().unwrap();
+        assert!(!search_only.has_chunk(&orphan_hash));
+        assert!(search_only.get_version(&orphan_version_hash).is_none(), "orphan versions are not materialized");
+        assert_eq!(bounded, search_sharded_lake(&search_only, "crawl_shard", "weather silicon neural solar", 3, None).unwrap());
+        for buffer in &buffers {
+            assert!(search_only.get_chunk_bytes(&crate::chunk_hash(buffer)).is_none(), "disk-backed chunks stay nonresident");
+        }
+        eprintln!("BOUNDED SEARCH: {} segment reads, peak {} index bytes ({} total), {} retained metadata records; 128 MiB orphan ignored", memory.segment_reads, memory.peak_segment_bytes, buffers.iter().map(Vec::len).sum::<usize>(), memory.metadata_records_retained);
+        std::fs::remove_file(orphan_path).unwrap();
+        std::fs::write(&path, head_manifests).unwrap();
+        if let Some(bytes) = saved_rows { std::fs::write(rows, bytes).unwrap(); } else { std::fs::remove_file(rows).unwrap(); }
+        assert_eq!(hits1, search_sharded_lake(&compacted, "crawl_shard", "silicon cleanrooms", 5, None).unwrap());
+        assert_eq!(hits2, search_sharded_lake(&compacted, "crawl_shard", "renewable solar", 5, None).unwrap());
+        assert_eq!(hits_weather, search_sharded_lake(&compacted, "crawl_shard", "melbourne forecast", 5, None).unwrap());
+        let healthy = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"corrupt\n").unwrap();
+        assert!(compact_lake_dir(&lake_dir).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"corrupt\n");
+        std::fs::write(path, healthy).unwrap();
     }
 
     // ─── Hostile-input regression tests (tier1-au-ingest crash loop, Orca item 45) ───

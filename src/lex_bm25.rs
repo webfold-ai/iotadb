@@ -577,6 +577,37 @@ pub struct Bm25Searcher<'a> {
     /// alongside the length is needed for the multi-segment case where a search loop must look
     /// up `|d|` for an arbitrary doc; the single-segment benchmark case pays for it once.
     seg_doc_lens: Vec<Vec<(u64, u32)>>,
+    /// Optional corpus DFs when scoring one segment of a disjoint-id streaming corpus.
+    corpus_df: Option<std::collections::HashMap<String, usize>>,
+}
+
+/// Query-specific statistics accumulated without retaining segment bytes. Streaming
+/// callers must supply disjoint document-id ranges (the corpus ingester's invariant).
+#[derive(Default)]
+pub struct Bm25CorpusStats {
+    n_docs: usize,
+    total_tokens: u64,
+    df: std::collections::HashMap<String, usize>,
+}
+impl Bm25CorpusStats {
+    pub fn observe(&mut self, segment: &LexBm25Segment<'_>, terms: &[&str]) {
+        self.n_docs += segment.n_docs();
+        self.total_tokens += segment.total_tokens();
+        let mut seen = std::collections::HashSet::new();
+        for term in terms {
+            let key = term.to_lowercase();
+            if !seen.insert(key.clone()) { continue; }
+            let count = segment.find(&key).and_then(|i| segment.postings_at(i)).map(|(ids,_)| ids.len()).unwrap_or(0);
+            *self.df.entry(key).or_default() += count;
+        }
+    }
+    pub fn search_segment(&self, segment: LexBm25Segment<'_>, terms: &[&str], limit: usize) -> std::result::Result<SearchOutput, Bm25Error> {
+        let mut searcher = Bm25Searcher::with_parity(vec![segment], ScoringParity::RawDl);
+        searcher.n_total = self.n_docs;
+        searcher.avgdl = if self.n_docs == 0 { 1.0 } else { self.total_tokens as f32 / self.n_docs as f32 };
+        searcher.corpus_df = Some(self.df.clone());
+        searcher.search(terms, SearchMode::Union, TopK::Hits(limit))
+    }
 }
 
 impl<'a> Bm25Searcher<'a> {
@@ -633,6 +664,7 @@ impl<'a> Bm25Searcher<'a> {
             avgdl,
             parity,
             seg_doc_lens,
+            corpus_df: None,
         }
     }
 
@@ -718,8 +750,9 @@ impl<'a> Bm25Searcher<'a> {
                 // the per-term contributions, looking up `|d|` from the right segment.
                 let mut scores: std::collections::HashMap<u64, f32> =
                     std::collections::HashMap::with_capacity(df_total);
-                for (_term, hits) in terms.iter().zip(per_term.iter()) {
-                    let idf = idf_for(hits.len());
+                for (term, hits) in terms.iter().zip(per_term.iter()) {
+                    let df = self.corpus_df.as_ref().and_then(|dfs| dfs.get(&term.to_lowercase())).copied().unwrap_or(hits.len());
+                    let idf = idf_for(df);
                     if idf == 0.0 {
                         continue;
                     }
@@ -1648,6 +1681,25 @@ mod tests {
             .unwrap();
         // d0, d3 have fox; d3 has sleeps. Union = {0, 3}.
         assert_eq!(r, SearchOutput::Count(2));
+    }
+
+    #[test]
+    fn streaming_corpus_stats_match_the_combined_searcher_exactly() {
+        let a = Bm25Index::build([(0,"alpha beta"), (1,"alpha alpha extra words")]).segment_bytes();
+        let b = Bm25Index::build([(2,"beta gamma gamma"), (3,"gamma"), (4,"alpha beta gamma")]).segment_bytes();
+        let segments = vec![LexBm25Segment::open(&a).unwrap(), LexBm25Segment::open(&b).unwrap()];
+        for terms in [vec!["alpha"], vec!["beta","gamma"], vec!["alpha","alpha"], vec!["ALPHA"], vec!["absent"]] {
+            let mut stats = Bm25CorpusStats::default();
+            for segment in &segments { stats.observe(segment, &terms); }
+            let reference = Bm25Searcher::new(vec![LexBm25Segment::open(&a).unwrap(), LexBm25Segment::open(&b).unwrap()])
+                .search(&terms, SearchMode::Union, TopK::Hits(3)).unwrap();
+            let mut actual = Vec::new();
+            for bytes in [&a, &b] {
+                if let SearchOutput::Hits(hits) = stats.search_segment(LexBm25Segment::open(bytes).unwrap(), &terms, 3).unwrap() { actual.extend(hits); }
+            }
+            let actual = finalise(actual.into_iter(), TopK::Hits(3));
+            assert_eq!(format!("{actual:?}"), format!("{reference:?}"));
+        }
     }
 
     #[test]
