@@ -1,0 +1,130 @@
+{
+  "inputs": {
+    "CC-MAIN-20261106121738-20261106151738-00000.warc.wet.gz": {
+      "bytes": 65862373,
+      "sha256": "d325cd9b73cb6f3a9d0a9cf8bf92aea0f9bf62dd91392658d5786a149a48607f"
+    },
+    "CC-MAIN-20261106121738-20261106151738-00001.warc.wet.gz": {
+      "bytes": 68816842,
+      "sha256": "dbe66de5c82b46825b7b71faab0812a60e6c4afb8d2296940baed3405ec3c5d3"
+    },
+    "CC-MAIN-20261106121738-20261106151738-00002.warc.wet.gz": {
+      "bytes": 68020189,
+      "sha256": "8cd862a1936c05cde45c578203f1a005e17f68bacca522b36b63df501c5d134c"
+    },
+    "CC-MAIN-20261106121738-20261106151738-00003.warc.wet.gz": {
+      "bytes": 65629465,
+      "sha256": "163e11018f1e0ddee9cceb31bb9157d7403a13968fd5abc28710a192f8685054"
+    }
+  },
+  "binaries": {
+    "/home/user-admin/factory/.target/iotadb-300k-clean/baseline/release/iotadb-corpus-ingest": "0bfaa209ec667e35a23e6a5b76a03109fc742921e7fc68fa834926df2b2f89ee",
+    "/home/user-admin/factory/.target/iotadb-300k-clean/release/iotadb-corpus-ingest": "b4bc3dfc08a534ca8be14c41a1eca6bcac2b84ab4894d200ac8bc776f0eea39d",
+    "/home/user-admin/factory/.target/iotadb-300k-clean/release/iotadb-server": "bfce0add3f7bdc9a3efd748285b57beb3633d9407b9c9b3cef57eab12e8b832e"
+  },
+  "runs": [
+    {
+      "name": "before-first",
+      "workers": 8,
+      "effective_readers": 4,
+      "resume": false,
+      "cli_wall_s": 2.7920668092556298,
+      "visible_wall_s": 2.8537745252251625,
+      "search_hits": 5,
+      "docs_seen": 86529,
+      "docs_indexed": 852,
+      "raw_records_s": 94011.673,
+      "au_docs_s": 925.677,
+      "seal_publish_ms": 1868.527,
+      "read_cpu_ms": 2156.234,
+      "chunks_written": 1916,
+      "query_visible_pages_s": 298.55196774271343
+    },
+    {
+      "name": "before-resume",
+      "workers": 8,
+      "effective_readers": 4,
+      "resume": true,
+      "cli_wall_s": 1.7694556880742311,
+      "visible_wall_s": 1.8771481872536242,
+      "search_hits": 3,
+      "docs_seen": 86529,
+      "docs_indexed": 852,
+      "raw_records_s": 92426.465,
+      "au_docs_s": 910.069,
+      "seal_publish_ms": 826.246,
+      "read_cpu_ms": 2242.254,
+      "chunks_written": 823,
+      "query_visible_pages_s": 453.87998975537727
+    },
+    {
+      "name": "after-first",
+      "workers": 8,
+      "effective_readers": 4,
+      "resume": false,
+      "cli_wall_s": 0.8056603539735079,
+      "visible_wall_s": 0.8489513732492924,
+      "search_hits": 5,
+      "docs_seen": 86529,
+      "docs_indexed": 852,
+      "raw_records_s": 117124.441,
+      "au_docs_s": 1153.255,
+      "seal_publish_ms": 64.257,
+      "read_cpu_ms": 1408.625,
+      "chunks_written": 44,
+      "query_visible_pages_s": 1003.5910499078873
+    },
+    {
+      "name": "after-resume",
+      "workers": 8,
+      "effective_readers": 4,
+      "resume": true,
+      "cli_wall_s": 0.8087057070806623,
+      "visible_wall_s": 0.8826472172513604,
+      "search_hits": 3,
+      "docs_seen": 86529,
+      "docs_indexed": 852,
+      "raw_records_s": 116651.432,
+      "au_docs_s": 1148.598,
+      "seal_publish_ms": 63.74,
+      "read_cpu_ms": 1406.742,
+      "chunks_written": 45,
+      "query_visible_pages_s": 965.278067327059
+    },
+    {
+      "name": "after-serial",
+      "workers": 1,
+      "effective_readers": 1,
+      "resume": false,
+      "cli_wall_s": 1.4718854809179902,
+      "visible_wall_s": 1.5143436128273606,
+      "search_hits": 5,
+      "docs_seen": 86529,
+      "docs_indexed": 852,
+      "raw_records_s": 61565.567,
+      "au_docs_s": 606.2,
+      "seal_publish_ms": 64.334,
+      "read_cpu_ms": 1381.31,
+      "chunks_written": 44,
+      "query_visible_pages_s": 562.619997722492
+    },
+    {
+      "name": "after-sixteen",
+      "workers": 16,
+      "effective_readers": 4,
+      "resume": false,
+      "cli_wall_s": 0.7968391068279743,
+      "visible_wall_s": 0.840914451982826,
+      "search_hits": 5,
+      "docs_seen": 86529,
+      "docs_indexed": 852,
+      "raw_records_s": 116978.117,
+      "au_docs_s": 1151.814,
+      "seal_publish_ms": 54.63,
+      "read_cpu_ms": 1403.221,
+      "chunks_written": 44,
+      "query_visible_pages_s": 1013.1827298139959
+    }
+  ],
+  "serial_vs_sixteen_exact_durable_bytes": true
+}
