@@ -712,11 +712,63 @@ pub struct RawRecord {
     pub title: Option<String>,
 }
 
-/// Reads streaming Common Crawl WARC (either member-aware gzip or uncompressed).
+/// Record types accepted by a WARC container reader.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum WarcMode {
+    #[default]
+    Warc,
+    Wet,
+    Auto,
+}
+
+/// URL filters shared by the reader and writer (canonical hosts, exact allowlist matching).
+#[derive(Clone, Debug, Default)]
+pub struct WarcFilter {
+    pub tld: Option<String>,
+    pub host_allowlist: Option<std::sync::Arc<HashSet<String>>>,
+}
+
+impl WarcFilter {
+    pub fn from_config(config: &IngestConfig) -> Self {
+        Self {
+            tld: config.tld.as_deref().map(normalize_tld),
+            host_allowlist: config.host_allowlist.clone().map(std::sync::Arc::new),
+        }
+    }
+
+    fn rejection(&self, url: &str) -> Option<bool> {
+        if self.tld.is_none() && self.host_allowlist.is_none() { return None; }
+        let (_, host) = canonicalize_url(url)?;
+        if let Some(tld) = &self.tld {
+            let tld = normalize_tld(tld);
+            if !host.ends_with(&tld) && host != tld[1..] {
+                return Some(true);
+            }
+        }
+        if self.host_allowlist.as_ref().is_some_and(|hosts| !hosts.contains(&host)) {
+            return Some(false);
+        }
+        None
+    }
+}
+
+fn normalize_tld(tld: &str) -> String {
+    let tld = tld.to_ascii_lowercase();
+    if tld.starts_with('.') { tld } else { format!(".{tld}") }
+}
+
+/// Reads streaming Common Crawl WARC/WET (either member-aware gzip or uncompressed).
 pub struct WarcStreamReader<R: Read> {
     reader: BufReader<Box<dyn Read + Send>>,
     line_buf: Vec<u8>,
     skipped_records: u64,
+    mode: WarcMode,
+    filter: WarcFilter,
+    pub tld_filtered_early: u64,
+    pub host_filtered_early: u64,
+    pub records_seen_early: u64,
+    /// Uncompressed body bytes discarded by URL filtering.
+    pub bytes_filtered_early: u64,
     _marker: std::marker::PhantomData<R>,
 }
 
@@ -731,9 +783,18 @@ const MAX_WARC_RECORD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 
 impl<R: Read + Send + 'static> WarcStreamReader<R> {
-    pub fn new(mut stream: R) -> io::Result<Self> {
+    pub fn new(stream: R) -> io::Result<Self> {
+        Self::with_options(stream, WarcMode::Warc, WarcFilter::default())
+    }
+
+    pub fn with_options(mut stream: R, mode: WarcMode, filter: WarcFilter) -> io::Result<Self> {
         let mut magic = [0u8; 2];
-        let n = stream.read(&mut magic)?;
+        let mut n = 0;
+        while n < magic.len() {
+            let count = stream.read(&mut magic[n..])?;
+            if count == 0 { break; }
+            n += count;
+        }
         let boxed: Box<dyn Read + Send> = if n == 2 && magic == [0x1f, 0x8b] {
             // Reconstruct stream with magic prefix
             let chained = io::Cursor::new(magic).chain(stream);
@@ -745,9 +806,15 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
             Box::new(io::empty())
         };
         Ok(Self {
-            reader: BufReader::new(boxed),
+            reader: BufReader::with_capacity(256 * 1024, boxed),
             line_buf: Vec::with_capacity(512),
             skipped_records: 0,
+            mode,
+            filter,
+            tld_filtered_early: 0,
+            host_filtered_early: 0,
+            records_seen_early: 0,
+            bytes_filtered_early: 0,
             _marker: std::marker::PhantomData,
         })
     }
@@ -772,14 +839,36 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
 
     /// Discard `n` payload bytes without allocating them.
     fn skip_bytes(&mut self, n: usize) -> io::Result<()> {
-        let copied = io::copy(&mut (&mut self.reader).take(n as u64), &mut io::sink())?;
-        if copied < n as u64 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "WARC payload truncated"));
+        let mut remaining = n;
+        let mut scratch = [0u8; 64 * 1024];
+        while remaining > 0 {
+            let count = remaining.min(scratch.len());
+            self.reader.read_exact(&mut scratch[..count])?;
+            remaining -= count;
         }
         Ok(())
     }
 
-    /// Read next `WARC-Type: response` record with HTTP 200 payload.
+    /// Discard a rejected payload without allocating/decoding its body. For responses only,
+    /// inspect a bounded stack prefix so non-200 and malformed HTTP retain legacy statistics.
+    fn skip_filtered_payload(&mut self, n: usize, conversion: bool) -> io::Result<Option<usize>> {
+        if conversion {
+            self.skip_bytes(n)?;
+            return Ok(Some(n));
+        }
+        let mut prefix = [0u8; MAX_HTTP_HEADER_BYTES];
+        let count = n.min(prefix.len());
+        self.reader.read_exact(&mut prefix[..count])?;
+        self.skip_bytes(n - count)?;
+        let Some(start) = http_body_start(&prefix[..count]) else {
+            self.skipped_records += 1;
+            return Ok(None);
+        };
+        let first_line = prefix[..start].split(|b| *b == b'\n').next().unwrap_or_default();
+        Ok(first_line.windows(3).any(|w| w == b"200").then_some(n - start))
+    }
+
+    /// Read the next accepted response (HTTP 200) or conversion record, according to mode.
     ///
     /// Hostile or corrupt input never panics and never aborts the stream by itself: junk between
     /// records, non-UTF-8 header bytes, absurd `Content-Length`, and HTTP payloads without a header
@@ -844,7 +933,12 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
                 continue;
             }
 
-            let wanted = warc_type == "response" && !warc_uri.is_empty();
+            let conversion = warc_type == "conversion";
+            let wanted = !warc_uri.is_empty() && match self.mode {
+                WarcMode::Warc => warc_type == "response",
+                WarcMode::Wet => conversion,
+                WarcMode::Auto => conversion || warc_type == "response",
+            };
             if !wanted {
                 // warcinfo / request / metadata / revisit: not needed, do not allocate or copy.
                 self.skip_bytes(content_length)?;
@@ -856,24 +950,33 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
                 continue;
             }
 
+            if let Some(tld_rejected) = self.filter.rejection(&warc_uri) {
+                if let Some(body_len) = self.skip_filtered_payload(content_length, conversion)? {
+                    self.records_seen_early += 1;
+                    self.bytes_filtered_early += body_len as u64;
+                    if tld_rejected { self.tld_filtered_early += 1; }
+                    else { self.host_filtered_early += 1; }
+                }
+                continue;
+            }
+
             // Read exact payload bytes
             let mut payload = vec![0u8; content_length];
             self.reader.read_exact(&mut payload)?;
 
-            // Split HTTP headers and body
-            let scan = &payload[..payload.len().min(MAX_HTTP_HEADER_BYTES)];
-            let mut body_start = None;
-            for i in 0..scan.len().saturating_sub(3) {
-                if scan[i..i + 4] == [b'\r', b'\n', b'\r', b'\n'] {
-                    body_start = Some(i + 4);
-                    break;
-                } else if scan[i..i + 2] == [b'\n', b'\n'] {
-                    body_start = Some(i + 2);
-                    break;
-                }
+            if conversion {
+                let text = String::from_utf8_lossy(&payload).into_owned();
+                let title = text.lines().map(str::trim).find(|line| !line.is_empty())
+                    .map(|line| truncate_at_char_boundary(line, 120).to_string());
+                return Ok(Some(RawRecord {
+                    url: warc_uri, warc_record_id, warc_date,
+                    html_or_text: text, is_html: false, title,
+                }));
             }
 
-            let Some(start) = body_start else {
+            // Split HTTP headers and body
+            let scan = &payload[..payload.len().min(MAX_HTTP_HEADER_BYTES)];
+            let Some(start) = http_body_start(scan) else {
                 self.skipped_records += 1;
                 continue;
             };
@@ -892,6 +995,14 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
             }
         }
     }
+}
+
+fn http_body_start(scan: &[u8]) -> Option<usize> {
+    for i in 0..scan.len().saturating_sub(3) {
+        if scan[i..i + 4] == *b"\r\n\r\n" { return Some(i + 4); }
+        if scan[i..i + 2] == *b"\n\n" { return Some(i + 2); }
+    }
+    None
 }
 
 /// Reads JSONL records: each line is `{"url": "...", "html": "...", ...}`.
@@ -1084,14 +1195,7 @@ impl StreamingIngester {
             None => Lorelake::new(64, 256, 1024),
         };
 
-        let tld_filter = config.tld.as_deref().map(|t| {
-            let t = t.to_ascii_lowercase();
-            if t.starts_with('.') {
-                t
-            } else {
-                format!(".{t}")
-            }
-        });
+        let tld_filter = config.tld.as_deref().map(normalize_tld);
 
         Self {
             config,
@@ -1168,11 +1272,13 @@ impl StreamingIngester {
             }
             doc
         } else {
+            let t_ex = Instant::now();
             let mut hasher = Sha256::new();
             hasher.update(rec.html_or_text.as_bytes());
             let content_sha256 = format!("{:x}", hasher.finalize());
             let excerpt = make_excerpt(&rec.html_or_text);
             let simhash = compute_simhash(&rec.html_or_text);
+            self.stats.ns_extract += t_ex.elapsed().as_nanos() as u64;
             ExtractedDoc {
                 canonical_url,
                 canonical_host: canonical_host.clone(),
@@ -1275,7 +1381,11 @@ impl StreamingIngester {
 
     /// Finish ingest, flushing any pending batch and ensuring empty markers exist for unused shards.
     pub fn finish(mut self) -> ShardedCorpus {
+        // Final index writes are part of total processing too; otherwise subtracting ns_flush
+        // in the CLI hides filter/dedup time whenever the last batch flushes here.
+        let t_flush = Instant::now();
         self.flush_batch();
+        self.stats.ns_process_total += t_flush.elapsed().as_nanos() as u64;
         for ref_name in &self.shard_refs {
             if self.lake.resolve_ref(ref_name).is_none() {
                 self.lake.commit_indexed(ref_name, b"", &[]);
@@ -2565,6 +2675,119 @@ mod tests {
         let corpus = ingest_records(vec![raw], &IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() });
         assert_eq!(corpus.stats.docs_indexed, 1);
         assert_eq!(corpus.stats.docs_extract_panicked, 0);
+    }
+
+    fn wet_record(url: &str, text: &str) -> Vec<u8> {
+        format!("WARC/1.0\r\nWARC-Type: conversion\r\nWARC-Target-URI: {url}\r\nWARC-Date: 2026-11-06T00:00:00Z\r\nWARC-Record-ID: <urn:uuid:wet>\r\nContent-Length: {}\r\n\r\n{text}\r\n\r\n", text.len()).into_bytes()
+    }
+
+    #[test]
+    fn wet_plain_text_title_dedup_metadata_and_search() {
+        let title = format!("a{}", "澳大利亚".repeat(40));
+        let text = format!("\n  {title}  \nCyclone forecast warning coastal weather emergency shelters.");
+        let mut bytes = wet_record("https://BOM.GOV.AU:443/weather?utm_source=x", &text);
+        bytes.extend(wet_record("https://bom.gov.au/copy", &text));
+        bytes.extend(wet_record("https://foreign.com/weather", "Foreign weather report"));
+        let config = IngestConfig { tld: Some("AU".into()), ..IngestConfig::default() };
+        let mut reader = WarcStreamReader::with_options(io::Cursor::new(gzip_compress(&bytes)),
+            WarcMode::Wet, WarcFilter::from_config(&config)).unwrap();
+        let mut ingest = StreamingIngester::new(config, 1, None, None);
+        let first = reader.next_record().unwrap().unwrap();
+        assert!(!first.is_html);
+        assert_eq!(first.title.as_deref(), Some(truncate_at_char_boundary(&title, 120)));
+        assert_eq!(first.html_or_text, text);
+        assert_eq!(first.warc_record_id, "urn:uuid:wet");
+        ingest.process_record(first);
+        while let Some(rec) = reader.next_record().unwrap() { ingest.process_record(rec); }
+        assert_eq!(reader.records_seen_early, 1);
+        let corpus = ingest.finish();
+        assert_eq!(corpus.stats.docs_indexed, 1);
+        assert_eq!(corpus.stats.docs_simhash_deduped, 1);
+        assert_eq!(corpus.stats.raw_html_bytes_dropped, 0);
+        let hits = search_sharded_lake(&corpus.lake, "crawl_shard", "cyclone", 10, None).unwrap();
+        assert_eq!(hits.len(), 1);
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        corpus.seal_to(dir.path()).unwrap();
+        let restored = crate::load_from_dir(64, 256, 1024, dir.path()).unwrap().unwrap();
+        assert_eq!(hits, search_sharded_lake(&restored, "crawl_shard", "cyclone", 10, None).unwrap());
+        for (_, chunk) in restored.chunks.chunks.iter() {
+            let data = String::from_utf8_lossy(chunk);
+            assert!(!data.contains("<html"));
+            assert!(!data.contains("<script"));
+        }
+    }
+
+    #[test]
+    fn early_filter_warc_and_wet_stats_and_index_parity() {
+        for wet in [false, true] {
+            let mut bytes = Vec::new();
+            for (url, text) in [
+                ("https://BoM.gov.au:443/weather", "Cyclone coastal weather emergency shelters"),
+                ("https://elsewhere.au/", "Solar photovoltaic energy renewable research"),
+                ("https://foreign.com/", "Glaciers polar frozen tundra expedition"),
+                ("https://notau/", "Deep ocean submarine maritime navigation"),
+            ] {
+                bytes.extend(if wet { wet_record(url, text) } else {
+                    make_warc_response_record(url, "urn:uuid:parity", "2026-11-06T00:00:00Z", &format!("<p>{text}</p>"))
+                });
+            }
+            if !wet {
+                let not_found = make_warc_response_record("https://foreign.com/404", "urn:uuid:404", "date", "<p>missing</p>");
+                bytes.extend(String::from_utf8(not_found).unwrap().replace("200 OK", "404 XX").as_bytes());
+                bytes.extend(b"WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: https://foreign.com/bad\r\nContent-Length: 4\r\n\r\njunk");
+            }
+            let config = IngestConfig {
+                tld: Some("AU".into()),
+                host_allowlist: Some(["bom.gov.au".to_string()].into_iter().collect()),
+                ..IngestConfig::default()
+            };
+            let mode = if wet { WarcMode::Wet } else { WarcMode::Warc };
+            let run = |early| {
+                let mut reader = WarcStreamReader::with_options(io::Cursor::new(gzip_compress(&bytes)), mode,
+                    if early { WarcFilter::from_config(&config) } else { WarcFilter::default() }).unwrap();
+                let mut ingest = StreamingIngester::new(config.clone(), 10, None, None);
+                while let Some(rec) = reader.next_record().unwrap() { ingest.process_record(rec); }
+                ingest.stats.docs_seen += reader.records_seen_early;
+                ingest.stats.docs_tld_filtered += reader.tld_filtered_early;
+                ingest.stats.docs_host_filtered += reader.host_filtered_early;
+                ingest.stats.warc_records_skipped += reader.skipped_records();
+                ingest.finish()
+            };
+            let full = run(false);
+            let early = run(true);
+            assert_eq!(early.stats.docs_seen, full.stats.docs_seen);
+            assert_eq!(early.stats.docs_seen, 4);
+            assert_eq!(early.stats.docs_tld_filtered, 2);
+            assert_eq!(early.stats.docs_host_filtered, 1);
+            assert_eq!(early.stats.docs_tld_filtered, full.stats.docs_tld_filtered);
+            assert_eq!(early.stats.docs_host_filtered, full.stats.docs_host_filtered);
+            assert_eq!(early.stats.docs_indexed, full.stats.docs_indexed);
+            assert_eq!(early.stats.warc_records_skipped, full.stats.warc_records_skipped);
+            assert_eq!(early.shard_refs.iter().map(|r| early.lake.resolve_ref(r)).collect::<Vec<_>>(),
+                full.shard_refs.iter().map(|r| full.lake.resolve_ref(r)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn reader_default_response_only_and_auto_accepts_both() {
+        let mut bytes = wet_record("https://one.au", "Wet title\ntext");
+        bytes.extend(make_warc_response_record("https://two.au", "id", "date", "<p>html</p>"));
+        let mut legacy = WarcStreamReader::new(io::Cursor::new(bytes.clone())).unwrap();
+        assert!(legacy.next_record().unwrap().unwrap().is_html);
+        assert!(legacy.next_record().unwrap().is_none());
+        let mut auto = WarcStreamReader::with_options(io::Cursor::new(bytes), WarcMode::Auto, WarcFilter::default()).unwrap();
+        assert!(!auto.next_record().unwrap().unwrap().is_html);
+        assert!(auto.next_record().unwrap().unwrap().is_html);
+        assert!(auto.next_record().unwrap().is_none());
+    }
+
+    #[test]
+    fn early_filtered_truncated_payload_still_errors() {
+        let mut bytes = wet_record("https://foreign.com/", "Title\nPayload");
+        bytes.truncate(bytes.len() - 8);
+        let mut reader = WarcStreamReader::with_options(io::Cursor::new(bytes), WarcMode::Wet,
+            WarcFilter { tld: Some(".au".into()), ..WarcFilter::default() }).unwrap();
+        assert!(reader.next_record().is_err());
     }
 
     #[test]
