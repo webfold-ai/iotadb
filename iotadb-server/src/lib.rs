@@ -2,6 +2,8 @@
 //! planner API. `main.rs` wires them to the listeners.
 
 pub mod face_auth;
+pub mod operations;
+pub mod drain;
 pub mod geo;
 pub mod lake_api;
 pub mod node_role;

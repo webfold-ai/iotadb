@@ -167,6 +167,10 @@ fn empty_sql_db() -> SharedSqlDb {
 
 #[tokio::main]
 async fn main() {
+    let drain_secs = std::env::var("IOTADB_DRAIN_SECS").map(|v| v.parse::<u64>().unwrap_or_else(|_| {
+        eprintln!("iotadb-server: invalid IOTADB_DRAIN_SECS"); std::process::exit(2)
+    })).unwrap_or(15);
+    let metrics = iotadb_server::operations::metrics().clone();
     let mut args = std::env::args().skip(1);
     let http_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(8080);
     let resp_port: u16 = args.next().and_then(|s| s.parse().ok()).unwrap_or(6379);
@@ -341,6 +345,7 @@ async fn main() {
                         std::process::exit(2);
                     });
                 let lake = loaded.unwrap_or_else(|| iotadb::Lorelake::new(64, 256, 1024));
+                metrics.snapshot(&lake, Some(p));
                 (iotadb::Versioned::new(lake), Some(p.to_path_buf()))
             }
             None => (iotadb::Versioned::new(iotadb::Lorelake::new(64, 256, 1024)), None),
@@ -355,7 +360,8 @@ async fn main() {
     let geo_state = geo::GeoState::default();
     let mut http_router = iotadb::http::router(http_state)
         .merge(rel_router(rel_state))
-        .merge(geo::geo_router(geo_state));
+        .merge(geo::geo_router(geo_state))
+        .merge(iotadb_server::operations::router(metrics.clone(), role.as_str()));
 
     if let Some((shared_lake, durable_dir)) = lake_state {
         let s3_client = match (
@@ -399,27 +405,24 @@ async fn main() {
     }
     // The gate goes on the FINAL router: `merge`/`nest` drop a merged router's middlewares, and the fallback makes
     // an unmatched path answer 401 to an unauthenticated caller instead of the bare 404 that would skip the gate.
-    http_router = http_router.fallback(face_auth::not_found).layer(iotadb_server::node_role::gate(role));
+    http_router = http_router.fallback(face_auth::not_found)
+        .layer(iotadb_server::node_role::gate(role))
+        .layer(iotadb_server::operations::admission(metrics.clone()));
     if let Some(guard) = &face_guard {
         http_router = http_router.fallback(face_auth::not_found).layer(face_auth::http_gate(guard.clone()));
     }
     // The three faces. The futures are boxed so that the TLS and the plaintext variants have
     // the same type (each `async fn` has its own opaque future type).
-    type HttpFuture = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), iotadb::http_stack::Error>> + Send>,
-    >;
     type IoFuture =
         std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>>;
     // The addresses are owned, so the futures do not borrow `bind`.
     let http_addr = (bind.clone(), http_port);
     let resp_addr = (bind.clone(), resp_port);
     let pg_addr = (bind.clone(), pg_port);
-    let http: HttpFuture = match tls_config.clone() {
-        Some(config) => {
-            Box::pin(iotadb::http_stack::serve_tls(http_addr, http_router, config))
-        }
-        None => Box::pin(iotadb::http_stack::serve(http_addr, http_router)),
-    };
+    http_router = http_router.layer(iotadb_server::operations::layer(metrics.clone()));
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let http = iotadb_server::drain::serve(http_addr, http_router, tls_config.clone(), stop_rx, std::time::Duration::from_secs(drain_secs));
+    tokio::pin!(http);
     let resp: IoFuture = match tls_config.clone() {
         Some(config) => Box::pin(iotadb::resp::serve_tls(
             resp_addr,
@@ -448,8 +451,17 @@ async fn main() {
     let resp: IoFuture = if role == iotadb_server::node_role::NodeRole::All { resp } else { Box::pin(std::future::pending()) };
     let pg: IoFuture = if role == iotadb_server::node_role::NodeRole::All { pg } else { Box::pin(std::future::pending()) };
     tokio::select! {
-        r = http => r.expect("iotadb HTTP server"),
+        r = &mut http => r.expect("iotadb HTTP server"),
         r = resp => r.expect("iotadb RESP server"),
         r = pg => r.expect("iotadb PG-wire server"),
+        signal = iotadb_server::drain::signal() => {
+            signal.expect("install shutdown signals");
+            metrics.draining.store(true, std::sync::atomic::Ordering::SeqCst);
+            stop_tx.send_replace(true);
+            http.await.expect("drain HTTP server");
+            // Bounded shutdown also applies to spawn_blocking search/reload work: runtime drop
+            // otherwise waits forever for a stuck disk operation after the connection timeout.
+            std::process::exit(0);
+        }
     }
 }

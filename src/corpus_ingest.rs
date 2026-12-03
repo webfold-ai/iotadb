@@ -840,10 +840,13 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
     /// Discard `n` payload bytes without allocating them.
     fn skip_bytes(&mut self, n: usize) -> io::Result<()> {
         let mut remaining = n;
-        let mut scratch = [0u8; 64 * 1024];
         while remaining > 0 {
-            let count = remaining.min(scratch.len());
-            self.reader.read_exact(&mut scratch[..count])?;
+            let available = self.reader.fill_buf()?;
+            if available.is_empty() {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated WARC payload"));
+            }
+            let count = remaining.min(available.len());
+            self.reader.consume(count);
             remaining -= count;
         }
         Ok(())
@@ -876,6 +879,10 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
     /// (truncated payload, corrupt gzip member) is returned as `Err`.
     pub fn next_record(&mut self) -> io::Result<Option<RawRecord>> {
         let mut line = String::new();
+        let mut warc_type = String::new();
+        let mut warc_uri = String::new();
+        let mut warc_date = String::new();
+        let mut warc_record_id = String::new();
         loop {
             if self.read_line_lossy(&mut line)? == 0 {
                 return Ok(None);
@@ -887,10 +894,10 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
             }
 
             // Parse WARC headers
-            let mut warc_type = String::new();
-            let mut warc_uri = String::new();
-            let mut warc_date = String::new();
-            let mut warc_record_id = String::new();
+            warc_type.clear();
+            warc_uri.clear();
+            warc_date.clear();
+            warc_record_id.clear();
             let mut content_length: usize = 0;
             let mut header_lines = 0usize;
             let mut header_overflow = false;
@@ -909,17 +916,18 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
                     break;
                 }
                 if let Some((k, v)) = hline.split_once(':') {
-                    let key = k.trim().to_ascii_lowercase();
+                    let key = k.trim();
                     let val = v.trim();
-                    match key.as_str() {
-                        "warc-type" => warc_type = val.to_string(),
-                        "warc-target-uri" => warc_uri = val.to_string(),
-                        "warc-date" => warc_date = val.to_string(),
-                        "warc-record-id" => {
-                            warc_record_id = val.trim_matches(['<', '>']).to_string();
-                        }
-                        "content-length" => content_length = val.parse::<usize>().unwrap_or(0),
-                        _ => {}
+                    if key.eq_ignore_ascii_case("warc-type") {
+                        warc_type.clear(); warc_type.push_str(val);
+                    } else if key.eq_ignore_ascii_case("warc-target-uri") {
+                        warc_uri.clear(); warc_uri.push_str(val);
+                    } else if key.eq_ignore_ascii_case("warc-date") {
+                        warc_date.clear(); warc_date.push_str(val);
+                    } else if key.eq_ignore_ascii_case("warc-record-id") {
+                        warc_record_id.clear(); warc_record_id.push_str(val.trim_matches(['<', '>']));
+                    } else if key.eq_ignore_ascii_case("content-length") {
+                        content_length = val.parse::<usize>().unwrap_or(0);
                     }
                 }
             }
@@ -1164,7 +1172,7 @@ impl StreamingIngester {
         }
 
         let mut shard_doc_offsets = vec![0u64; n_shards];
-        let lake = match existing_lake {
+        let mut lake = match existing_lake {
             Some(l) => {
                 for (shard_idx, ref_name) in shard_refs.iter().enumerate() {
                     let mut max_id: Option<u64> = None;
@@ -1192,8 +1200,12 @@ impl StreamingIngester {
                 }
                 l
             }
-            None => Lorelake::new(64, 256, 1024),
+            None => Lorelake::new(16 * 1024, 64 * 1024, 256 * 1024),
         };
+        // Corpus metadata is an immutable batch, not a small editable ontology row.
+        // A 256-byte CDC target produced thousands of separately fsynced files per MB.
+        // Apply the same policy to new batches after resume; old chunks stay untouched.
+        lake.chunk_size = (16 * 1024, 64 * 1024, 256 * 1024);
 
         let tld_filter = config.tld.as_deref().map(normalize_tld);
 
@@ -1783,6 +1795,38 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn corpus_batches_bound_chunk_fsyncs_and_resume_preserves_old_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = IngestConfig { n_shards: 4, ..IngestConfig::default() };
+        let records = |start: u64| (start..start + 256).map(|i| {
+            let mut seed = i + 1;
+            let text = (0..80).map(|_| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1); format!("word{seed:x} ") }).collect::<String>();
+            RawRecord { url: format!("https://host{i}.au/page"), warc_record_id: format!("urn:{i}"), warc_date: "2026-12-03".into(), html_or_text: text, is_html: false, title: None }
+        });
+        let mut ingest = StreamingIngester::new(config.clone(), 64, None, None);
+        for doc in records(0) { ingest.process_record(doc); }
+        let corpus = ingest.finish();
+        assert_eq!(corpus.stats.docs_indexed, 256);
+        let first = corpus.seal_to(dir.path()).unwrap();
+        // Regression control: the old 256-byte CDC policy writes hundreds of metadata files.
+        assert!(first.chunks_written < 70, "{} per-chunk fsyncs", first.chunks_written);
+        let old: Vec<_> = corpus.lake.chunks.chunks.iter().map(|(h, b)| (h.clone(), b.clone())).collect();
+        let loaded = crate::load_from_dir(64, 256, 1024, dir.path()).unwrap().unwrap();
+        let mut ingest = StreamingIngester::new(config, 64, None, Some(loaded));
+        for doc in records(256) { ingest.process_record(doc); }
+        let resumed = ingest.finish();
+        assert_eq!(resumed.stats.docs_indexed, 256);
+        let next = resumed.seal_to(dir.path()).unwrap();
+        assert!(next.chunks_written < 70);
+        for (h, bytes) in old { assert_eq!(std::fs::read(crate::chunk_path(dir.path(), &h)).unwrap(), bytes); }
+        let unchanged = resumed.seal_to(dir.path()).unwrap();
+        assert_eq!(unchanged.chunks_written, 0);
+        let loaded = crate::load_from_dir(64, 256, 1024, dir.path()).unwrap().unwrap();
+        assert_eq!(loaded.list_refs(), resumed.lake.list_refs());
+        for name in loaded.list_refs() { assert_eq!(loaded.resolve_ref(&name), resumed.lake.resolve_ref(&name)); }
+    }
 
     #[test]
     fn test_url_canonicalisation() {

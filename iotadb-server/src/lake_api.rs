@@ -86,7 +86,9 @@ async fn reload_lake_mode(
                 iotadb::corpus_ingest::validate_lake_dir(&dir)?
             };
             let count = replacement.list_refs().len();
+            crate::operations::metrics().snapshot(&replacement, Some(&dir));
             *current = replacement;
+            crate::operations::metrics().reloaded();
             Ok::<_, std::io::Error>(count)
         }))
     })

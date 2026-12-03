@@ -6,6 +6,32 @@ onto the `iotadb` engine crate in this workspace (formerly the separate [`iotadb
 [`transport`](https://github.com/webfold-ai/transport) crate, instead of depending on the whole
 monolith.
 
+## Operational endpoints and upgrade drain
+
+`GET /metrics`, `/version` and `/readyz` are mounted on every node role **inside the
+same Kleis authentication gate as every other HTTP route**. Supply the existing
+Bearer credential; there is no public health/metrics exception. `/metrics` uses
+Prometheus text format 0.0.4. Search counters/histograms and refusal counts are
+process-local; lake gauges describe the loaded snapshot, refreshed on startup
+and successful manual/watcher reload. Manifest lines count the on-disk index;
+chunks count the loaded resident/backed objects. RSS is best-effort on Linux.
+
+`/version` reports `git_sha`, `build_timestamp` (Unix epoch seconds), `node_role`
+and `draining`. Builds outside a Git checkout must set `IOTADB_BUILD_GIT_SHA`;
+`SOURCE_DATE_EPOCH` provides a reproducible timestamp. Unknown provenance is
+reported as `unknown`, never inferred from an unrelated installed binary.
+
+Startup loads the configured lake before accepting HTTP. `/readyz` is 200 after
+that load and 503 during drain. On SIGTERM or SIGINT, readiness changes immediately,
+new connections stop, and existing non-operational requests are refused with 503
+(after authentication). Existing HTTP work, including response writes and TLS,
+has up to `IOTADB_DRAIN_SECS` (default 15) to finish; idle keep-alives and stalled
+handshakes may consume that deadline. The process then exits 0, cancelling work
+still outstanding at the deadline. RESP/PG accept loops stop on the signal too;
+the bounded in-flight drain applies to HTTP, not RESP/PG sessions. Scrape version,
+readiness and draining on an existing keep-alive while the listener is stopped.
+These hooks do not perform a cluster rollout or guarantee zero-downtime routing.
+
 ## What's real
 
 Three network faces, all backed by genuinely-implemented code in `iotadb`:
