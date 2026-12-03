@@ -80,8 +80,9 @@ def fields(text):
 def main():
     before, after, server = [str(Path(p).resolve()) for p in sys.argv[1:4]]
     wet, out = [Path(p).resolve() for p in sys.argv[4:6]]
-    files = sorted(wet.glob('*.warc.wet.gz'))
-    assert len(files) >= 4, 'requires real multi-file input'
+    files = sorted(wet.glob('CC-MAIN-*.warc.wet.gz'))
+    assert len(files) >= 4, 'requires real multi-file Common Crawl input'
+    assert len({digest(p) for p in files}) == len(files), 'duplicate WET content invalidates this benchmark'
     assert not out.exists(), 'never reuse or share benchmark output'
     out.mkdir(parents=True)
     receipt = {'inputs': {p.name: {'bytes': p.stat().st_size, 'sha256': digest(p)} for p in files},
