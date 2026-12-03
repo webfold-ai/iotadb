@@ -56,7 +56,7 @@ tempfile = "3"
 sha2 = "0.10"
 chrono = "0.4"
 tracing = "0.1"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zstd = "0.13"
 
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.

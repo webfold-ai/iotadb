@@ -4218,6 +4218,13 @@ impl Lorelake {
         self.refs.get(&ref_name.to_string()).cloned()
     }
 
+    /// Loaded immutable manifests, named refs, and resident/backed chunks (without reading bytes).
+    #[must_use]
+    pub fn storage_counts(&self) -> (usize, usize, usize) {
+        (self.manifests.len(), self.refs.len(), self.chunks.backed_len()
+            + self.chunks.chunks.iter().filter(|(h, _)| self.chunks.backed.get(h).is_none()).count())
+    }
+
     /// Every ref name currently stored — the S3 `ListBuckets`/`ListObjects` primitive. Pure scan
     /// of the `refs` table's keys (the same `Table::keys` the row face already exposes).
     #[must_use]

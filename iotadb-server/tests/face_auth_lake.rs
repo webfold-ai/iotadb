@@ -167,6 +167,93 @@ async fn search_json(c: &Client, server: &Server, key: &str, hop: bool) -> serde
 }
 
 #[tokio::test]
+async fn operational_endpoints_remain_authenticated_and_reload_is_counted() {
+    let root = scratch("operations");
+    let kleis = root.join("kleis");
+    std::fs::create_dir_all(&kleis).unwrap();
+    let key = mint(&kleis, "metrics", &root.join("metrics.key"));
+    let lake = root.join("lake");
+    corpus().seal_to(&lake).unwrap();
+    let server = start_with(&kleis, &lake, &[("IOTADB_NODE_ROLE", "query".into()), ("IOTADB_BIND", "0.0.0.0".into()), ("IOTADB_ALLOW_NON_LOOPBACK_BIND", "0.0.0.0".into())]).await;
+    let c = Client::new();
+    for path in ["/metrics", "/version", "/readyz"] {
+        let url = format!("{}{path}", server.base);
+        assert_eq!(status(&c, &url, None).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status(&c, &url, Some("invalid")).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status(&c, &url, Some(&key)).await, StatusCode::OK);
+    }
+    let _ = search_json(&c, &server, &key, true).await;
+    let reload = c.post(format!("{}/lake/reload", server.base)).header("authorization", format!("Bearer {key}")).send().await.unwrap();
+    assert_eq!(reload.status(), StatusCode::OK);
+    let v = c.get(format!("{}/version", server.base)).header("authorization", format!("Bearer {key}")).send().await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&v.bytes().await).unwrap();
+    assert_eq!(v["draining"], false); assert_eq!(v["node_role"], "query");
+    assert!(v["git_sha"].as_str().unwrap().len() >= 7);
+    let response = c.get(format!("{}/metrics", server.base)).header("authorization", format!("Bearer {key}")).send().await.unwrap();
+    let text = String::from_utf8(response.bytes().await.to_vec()).unwrap();
+    for expected in ["iotadb_draining 0", "iotadb_lake_reload_total 1", "iotadb_http_refused_total 6", "iotadb_search_requests_total{status=\"200\"} 1", "iotadb_search_duration_seconds_count 1", "iotadb_lake_refs_count 2"] { assert!(text.contains(expected), "missing {expected}: {text}"); }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signals_drain_inflight_search_and_exit_zero_by_deadline() {
+    use iotadb::http_stack::{Method, Response, Router};
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn read_response(stream: &mut tokio::net::TcpStream) -> String {
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut byte = [0]; stream.read_exact(&mut byte).await.unwrap(); bytes.push(byte[0]);
+            assert!(bytes.len() < 8192);
+        }
+        let header = String::from_utf8(bytes.clone()).unwrap();
+        let length: usize = header.lines().find_map(|l| l.split_once(':').filter(|(k,_)| k.eq_ignore_ascii_case("content-length")).map(|(_,v)| v.trim().parse().unwrap())).unwrap();
+        let mut body = vec![0; length]; stream.read_exact(&mut body).await.unwrap(); bytes.extend(body);
+        String::from_utf8(bytes).unwrap()
+    }
+    for signal in ["-TERM", "-INT"] {
+        let root = scratch(if signal == "-TERM" { "term" } else { "int" });
+        let kleis = root.join("kleis"); std::fs::create_dir_all(&kleis).unwrap();
+        let key = mint(&kleis, "drain", &root.join("drain.key"));
+        let lake = root.join("lake"); corpus().seal_to(&lake).unwrap();
+        let entered = Arc::new(AtomicBool::new(false));
+        let flag = entered.clone();
+        let peer_port = free_port();
+        let peer = tokio::spawn(iotadb::http_stack::serve(("127.0.0.1", peer_port), Router::new().route(Method::POST, "/lake/crawl_shard/search", move |_| {
+            let flag = flag.clone(); async move { flag.store(true, Ordering::SeqCst); tokio::time::sleep(Duration::from_millis(500)).await; Response::new(StatusCode::OK, b"{\"results\":[]}".to_vec()) }
+        })));
+        let mut server = start_with(&kleis, &lake, &[("IOTADB_CLUSTER_PEERS", format!("http://127.0.0.1:{peer_port}")), ("IOTADB_DRAIN_SECS", "2".into())]).await;
+        // Keep a pre-existing HTTP connection for readiness while the listener is closed.
+        let mut ready = tokio::net::TcpStream::connect(("127.0.0.1", server.http)).await.unwrap();
+        let request = format!("GET /readyz HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {key}\r\n\r\n");
+        ready.write_all(request.as_bytes()).await.unwrap();
+        assert!(read_response(&mut ready).await.starts_with("HTTP/1.1 200"));
+        let base = server.base.clone(); let search_key = key.clone();
+        let search = tokio::spawn(async move { Client::new().get(format!("{base}/lake/crawl_shard/search?q=cyclone")).header("authorization", format!("Bearer {search_key}")).send().await.unwrap().bytes().await });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !entered.load(Ordering::SeqCst) { assert!(Instant::now() < deadline); tokio::time::sleep(Duration::from_millis(10)).await; }
+        assert!(Command::new("kill").args([signal, &server.child.id().to_string()]).status().unwrap().success());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", server.http)).await.is_err(), "listener must stop accepting");
+        ready.write_all(request.as_bytes()).await.unwrap();
+        assert!(read_response(&mut ready).await.starts_with("HTTP/1.1 503"));
+        for (path, expected) in [("/metrics", "iotadb_draining 1"), ("/version", "\"draining\":true")] {
+            ready.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {key}\r\n\r\n").as_bytes()).await.unwrap();
+            assert!(read_response(&mut ready).await.contains(expected));
+        }
+        ready.write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        assert!(read_response(&mut ready).await.starts_with("HTTP/1.1 401"));
+        let body = search.await.unwrap(); let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["peers_responded"], 1);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop { if let Some(status) = server.child.try_wait().unwrap() { assert!(status.success(), "{status}"); break; }
+            assert!(Instant::now() < deadline, "drain exceeded timeout"); tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        peer.abort();
+    }
+}
+
+#[tokio::test]
 async fn authenticated_cluster_reload_and_offline_peer() {
     let root = scratch("cluster");
     let kleis = root.join("kleis");

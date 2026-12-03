@@ -21,7 +21,11 @@ impl NodeRole {
             _ => Err("IOTADB_NODE_ROLE must be all|ingest|query|coordinator|s3-gateway"),
         }
     }
+    pub fn as_str(self) -> &'static str {
+        match self { Self::All => "all", Self::Ingest => "ingest", Self::Query => "query", Self::Coordinator => "coordinator", Self::S3Gateway => "s3-gateway" }
+    }
     pub fn allows(self, method: Method, path: &str) -> bool {
+        if method == Method::GET && matches!(path, "/metrics" | "/version" | "/readyz") { return true; }
         let search =
             path == "/lake/search" || (path.starts_with("/lake/") && path.ends_with("/search"));
         match self {

@@ -437,6 +437,7 @@ fn run(args: Vec<String>) -> ExitCode {
     }
     println!("  Output dir:   {out_dir}");
 
+    let query_visible_start = Instant::now();
     let existing_lake = if resume {
         let p = Path::new(&out_dir);
         if p.exists() {
@@ -450,8 +451,7 @@ fn run(args: Vec<String>) -> ExitCode {
                     None
                 }
                 Err(e) => {
-                    eprintln!("warning: cannot load existing lake from {out_dir} ({e}); starting fresh");
-                    None
+                    return fail(&format!("cannot resume existing lake from {out_dir}: {e}"));
                 }
             }
         } else {
@@ -524,6 +524,8 @@ fn run(args: Vec<String>) -> ExitCode {
         }
     }
 
+    let seal_duration = t_seal.elapsed();
+    let query_visible_duration = query_visible_start.elapsed();
     let docs_per_sec = if duration.as_secs_f64() > 0.0 {
         corpus.stats.docs_indexed as f64 / duration.as_secs_f64()
     } else {
@@ -552,9 +554,11 @@ fn run(args: Vec<String>) -> ExitCode {
         println!("  Records/s (WARC/WET accepted+filtered): {:.3}", s.docs_seen as f64 / secs);
         println!("  Body bytes (including early skips): {}", s.raw_bytes_processed);
         println!("  Body MB/s (uncompressed):     {:.3}", s.raw_bytes_processed as f64 / 1e6 / secs);
+        println!("  Query-visible pages/s (including seal/publish): {:.3}", s.docs_indexed as f64 / query_visible_duration.as_secs_f64().max(1e-9));
+        println!("  Query-visible wall seconds: {:.6}", query_visible_duration.as_secs_f64());
         println!("  Read time is summed across workers; total time is ingest wall time (excludes seal/publish).");
         println!("  Stage ms: read(gunzip+WARC parse)={:.3} filter+dedupe={:.3} extract+simhash={:.3} index_write(bm25+commit)={:.3} seal+publish={:.3}",
-            ms(ns_read), ms(filter_dedupe), ms(s.ns_extract), ms(s.ns_flush), t_seal.elapsed().as_secs_f64() * 1e3);
+            ms(ns_read), ms(filter_dedupe), ms(s.ns_extract), ms(s.ns_flush), seal_duration.as_secs_f64() * 1e3);
     }
 
     ExitCode::from(0)
