@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use iotadb::corpus_ingest::{
-    parse_jsonl_line, IngestConfig, StreamingIngester, WarcStreamReader,
+    parse_jsonl_line, IngestConfig, RawRecord, StreamingIngester, WarcFilter, WarcMode, WarcStreamReader,
 };
 use iotadb::s3_loop::{Client as S3Client, Stats as S3Stats};
 
@@ -55,7 +55,9 @@ const USAGE: &str = r#"usage: iotadb-corpus-ingest --input <file>... [options]
 
 Options:
   --input <path>           Input WARC (.warc, .warc.gz) or JSONL (.jsonl, .jsonl.gz), or - for stdin (can be repeated)
-  --format warc|jsonl      Force input format (default: auto-detect by extension/magic)
+  --format warc|wet|jsonl  Force input format (default: auto-detect by extension)
+  --workers <N>           Parallel file readers (default: available cores, at most 16)
+                           File order is preserved; all streams are validated even after --max-docs
   --batch-docs <N>         Number of documents per immutable batch in Lorelake (default: 25000)
   --max-docs <N>           Stop after indexing N documents
   --resume                 Resume from existing Lorelake directory (monotonically continuing doc_ids)
@@ -133,8 +135,220 @@ fn publish_corpus(
     Ok(stats)
 }
 
+#[derive(Default)]
+struct ReadStats {
+    skipped: u64,
+    malformed: u64,
+    filtered: FilterStats,
+    ns_read: u64,
+}
+
+#[derive(Default)]
+struct FilterStats {
+    tld: u64,
+    host: u64,
+    bytes: u64,
+}
+
+impl FilterStats {
+    fn apply(self, stats: &mut iotadb::corpus_ingest::IngestStats) {
+        stats.raw_bytes_processed += self.bytes;
+        stats.docs_seen += self.tld + self.host;
+        stats.docs_tld_filtered += self.tld;
+        stats.docs_host_filtered += self.host;
+    }
+}
+
+enum InputEvent {
+    Record(RawRecord, FilterStats),
+    Done(io::Result<ReadStats>),
+}
+
+/// Permit enough lookahead to keep gzip workers busy even for sparse TLD matches, without
+/// allowing a queue of hostile 64-MiB records to multiply the memory bound. Each worker may hold
+/// 16 MiB queued (or one oversized record); each worker can additionally hold one pending record.
+#[derive(Default)]
+struct ReadBudget {
+    bytes: std::sync::Mutex<usize>,
+    ready: std::sync::Condvar,
+}
+
+impl ReadBudget {
+    fn reserve(&self, len: usize) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        while *bytes != 0 && bytes.saturating_add(len) > 16 * 1024 * 1024 {
+            bytes = self.ready.wait(bytes).unwrap_or_else(|e| e.into_inner());
+        }
+        *bytes += len;
+    }
+
+    fn release(&self, len: usize) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        *bytes -= len;
+        self.ready.notify_one();
+    }
+}
+
+fn read_input(
+    path: &str,
+    format: Option<&str>,
+    filter: WarcFilter,
+    tx: &std::sync::mpsc::SyncSender<InputEvent>,
+    budget: &ReadBudget,
+) -> io::Result<ReadStats> {
+    let reader: Box<dyn Read + Send> = if path == "-" {
+        Box::new(io::stdin())
+    } else {
+        Box::new(File::open(path)?)
+    };
+    let jsonl = format == Some("jsonl")
+        || (format.is_none() && (path.contains(".jsonl") || path.contains(".json")));
+    let mut stats = ReadStats::default();
+    let send = |rec: RawRecord, filtered| {
+        let len = rec.html_or_text.len();
+        budget.reserve(len);
+        if tx.send(InputEvent::Record(rec, filtered)).is_err() {
+            budget.release(len);
+            false
+        } else { true }
+    };
+    if jsonl {
+        let mut reader = BufReader::with_capacity(256 * 1024, reader);
+        let mut magic = [0; 2];
+        let mut n = 0;
+        while n < magic.len() {
+            let count = reader.read(&mut magic[n..])?;
+            if count == 0 { break; }
+            n += count;
+        }
+        let chained = io::Cursor::new(magic[..n].to_vec()).chain(reader);
+        let decoded: Box<dyn Read + Send> = if n == 2 && magic == [0x1f, 0x8b] {
+            Box::new(flate2::read::MultiGzDecoder::new(chained))
+        } else { Box::new(chained) };
+        let mut reader = BufReader::with_capacity(256 * 1024, decoded);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let start = Instant::now();
+            let count = reader.read_until(b'\n', &mut line)?;
+            stats.ns_read += start.elapsed().as_nanos() as u64;
+            if count == 0 { break; }
+            let line = String::from_utf8_lossy(&line);
+            if line.trim().is_empty() { continue; }
+            match parse_jsonl_line(&line) {
+                Some(rec) => if !send(rec, FilterStats::default()) { break; },
+                None => stats.malformed += 1,
+            }
+        }
+    } else {
+        let mode = match format {
+            Some("warc") => WarcMode::Warc,
+            Some("wet") => WarcMode::Wet,
+            _ if path.contains(".warc.wet") || path.contains(".wet.gz") => WarcMode::Wet,
+            _ => WarcMode::Auto,
+        };
+        let mut reader = WarcStreamReader::with_options(reader, mode, filter)?;
+        let mut reported = FilterStats::default();
+        loop {
+            let start = Instant::now();
+            let record = reader.next_record()?;
+            stats.ns_read += start.elapsed().as_nanos() as u64;
+            match record {
+                Some(rec) => {
+                    let filtered = FilterStats {
+                        tld: reader.tld_filtered_early - reported.tld,
+                        host: reader.host_filtered_early - reported.host,
+                        bytes: reader.bytes_filtered_early - reported.bytes,
+                    };
+                    reported = FilterStats {
+                        tld: reader.tld_filtered_early,
+                        host: reader.host_filtered_early,
+                        bytes: reader.bytes_filtered_early,
+                    };
+                    if !send(rec, filtered) { break; }
+                }
+                None => break,
+            }
+        }
+        stats.skipped = reader.skipped_records();
+        stats.filtered = FilterStats {
+            tld: reader.tld_filtered_early - reported.tld,
+            host: reader.host_filtered_early - reported.host,
+            bytes: reader.bytes_filtered_early - reported.bytes,
+        };
+    }
+    Ok(stats)
+}
+
+/// Bounded per-worker queues preserve input order and therefore dedup winners/doc IDs regardless
+/// of worker scheduling. The writer never shares mutable index/LSH state with reader threads.
+/// Drain every stream even after max-docs, so corruption cannot be reported as successful ingest.
+fn ingest_inputs(
+    paths: &[String], format: Option<&str>, workers: usize, ingester: &mut StreamingIngester,
+) -> Result<u64, String> {
+    use std::sync::mpsc::sync_channel;
+    let n_workers = workers.min(paths.len()).max(1);
+    let (senders, receivers): (Vec<_>, Vec<_>) = (0..n_workers).map(|_| sync_channel(256)).unzip();
+    let budgets: Vec<_> = (0..n_workers).map(|_| ReadBudget::default()).collect();
+    let filter = WarcFilter::from_config(&ingester.config);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for worker in 0..n_workers {
+            let tx = &senders[worker];
+            let budget = &budgets[worker];
+            let filter = &filter;
+            handles.push(scope.spawn(move || for idx in (worker..paths.len()).step_by(n_workers) {
+                // Always send a terminal result, including a panic; otherwise a receiver whose
+                // sender is retained by the pool could wait forever.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    read_input(&paths[idx], format, filter.clone(), tx, budget)
+                })).unwrap_or_else(|_| Err(io::Error::other("input worker panicked")));
+                if tx.send(InputEvent::Done(result)).is_err() { break; }
+            }));
+        }
+        let mut ns_read = 0;
+        let mut hit_max = false;
+        let mut error = None;
+        for (idx, path) in paths.iter().enumerate() {
+            let worker = idx % n_workers;
+            let rx = &receivers[worker];
+            loop {
+                match rx.recv() {
+                    Ok(InputEvent::Record(rec, filtered)) => {
+                        budgets[worker].release(rec.html_or_text.len());
+                        if !hit_max {
+                            filtered.apply(&mut ingester.stats);
+                            hit_max = !ingester.process_record(rec);
+                        }
+                    }
+                    Ok(InputEvent::Done(result)) => {
+                        match result {
+                            Ok(s) => {
+                                ns_read += s.ns_read;
+                                ingester.stats.warc_records_skipped += s.skipped;
+                                ingester.stats.input_records_malformed += s.malformed;
+                                if !hit_max { s.filtered.apply(&mut ingester.stats); }
+                            }
+                            Err(e) => { error.get_or_insert_with(|| format!("input {path}: {e}")); }
+                        }
+                        break;
+                    }
+                    Err(e) => { error.get_or_insert_with(|| e.to_string()); break; }
+                }
+            }
+        }
+        for handle in handles {
+            if handle.join().is_err() { error.get_or_insert_with(|| "input worker panicked".into()); }
+        }
+        match error { Some(e) => Err(e), None => Ok(ns_read) }
+    })
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    run(std::env::args().skip(1).collect())
+}
+
+fn run(args: Vec<String>) -> ExitCode {
     if args.is_empty() || has_flag(&args, "--help") || has_flag(&args, "-h") {
         eprintln!("{USAGE}");
         return ExitCode::from(0);
@@ -166,6 +380,20 @@ fn main() -> ExitCode {
         .unwrap_or(25_000);
     let max_docs: Option<usize> = arg(&args, "--max-docs").and_then(|s| s.parse().ok());
     let forced_format = arg(&args, "--format");
+    if forced_format.as_deref().is_some_and(|f| !matches!(f, "warc" | "wet" | "jsonl")) {
+        return fail("--format must be warc, wet, or jsonl");
+    }
+    let parallel_inputs = input_paths.len() > 1 && !input_paths.iter().any(|p| p == "-");
+    let workers = match arg(&args, "--workers") {
+        Some(n) => match n.parse::<usize>() {
+            Ok(n @ 1..=16) => n,
+            _ => return fail("--workers must be between 1 and 16"),
+        },
+        None if parallel_inputs => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
+            .min(input_paths.len().max(1)).clamp(1, 16),
+        None => 1,
+    };
+    let workers = if parallel_inputs { workers } else { 1 };
 
     let host_allowlist = if let Some(path) = host_allowlist_path {
         let f = match File::open(&path) {
@@ -235,84 +463,11 @@ fn main() -> ExitCode {
 
     let mut ingester = StreamingIngester::new(config, batch_docs, max_docs, existing_lake);
     let t0 = Instant::now();
-    let mut hit_max_docs = false;
-    let mut ns_read: u64 = 0;
-
-    for input_path in &input_paths {
-        if hit_max_docs {
-            break;
-        }
-
-        // Determine reader
-        let (reader, format_hint): (Box<dyn Read + Send>, &str) = if input_path == "-" {
-            (Box::new(io::stdin()), "stream")
-        } else {
-            let file = match File::open(input_path) {
-                Ok(f) => f,
-                Err(e) => return fail(&format!("cannot open input file {input_path}: {e}")),
-            };
-            (Box::new(file), input_path.as_str())
-        };
-
-        let is_jsonl = forced_format.as_deref() == Some("jsonl")
-            || (forced_format.is_none() && (format_hint.contains(".jsonl") || format_hint.contains(".json")));
-
-        if is_jsonl {
-            // Byte lines, lossy UTF-8: `lines().map_while(Result::ok)` stopped the whole file at the
-            // first line with invalid UTF-8. A bad line is skipped and counted instead.
-            let mut buf_reader = BufReader::new(reader);
-            let mut raw_line = Vec::new();
-            loop {
-                raw_line.clear();
-                match buf_reader.read_until(b'\n', &mut raw_line) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(e) => {
-                        eprintln!("warning: JSONL read error in {input_path}: {e}");
-                        break;
-                    }
-                }
-                let line = String::from_utf8_lossy(&raw_line);
-                if line.trim().is_empty() {
-                    continue;
-                }
-                match parse_jsonl_line(&line) {
-                    Some(rec) => {
-                        if !ingester.process_record(rec) {
-                            hit_max_docs = true;
-                            break;
-                        }
-                    }
-                    None => ingester.stats.input_records_malformed += 1,
-                }
-            }
-        } else {
-            // WARC reader
-            let mut warc_reader = match WarcStreamReader::new(reader) {
-                Ok(w) => w,
-                Err(e) => return fail(&format!("cannot initialize WARC stream from {input_path}: {e}")),
-            };
-            loop {
-                let t_read = Instant::now();
-                let next = warc_reader.next_record();
-                ns_read += t_read.elapsed().as_nanos() as u64;
-                match next {
-                    Ok(Some(rec)) => {
-                        if !ingester.process_record(rec) {
-                            hit_max_docs = true;
-                            break;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        eprintln!("warning: WARC stream error in {input_path}: {e}");
-                        break;
-                    }
-                }
-            }
-            ingester.stats.warc_records_skipped += warc_reader.skipped_records();
-        }
-    }
+    println!("  Workers:      {workers}");
+    let ns_read = match ingest_inputs(&input_paths, forced_format.as_deref(), workers, &mut ingester) {
+        Ok(ns) => ns,
+        Err(e) => return fail(&e),
+    };
 
     let corpus = ingester.finish();
     let duration = t0.elapsed();
@@ -387,16 +542,18 @@ fn main() -> ExitCode {
     println!("  Raw HTML dropped:    {} bytes (0 bytes stored)", corpus.stats.raw_html_bytes_dropped);
     println!("  LXS3 index bytes:    {} bytes", corpus.stats.lxs3_bytes);
     println!("  Metadata chunk bytes:{} bytes", corpus.stats.metadata_bytes);
-    println!("  Total time:          {:.3} s", duration.as_secs_f64());
-    println!("  Throughput:          {:.1} docs/s", docs_per_sec);
+    println!("  Total time:          {:.6} s", duration.as_secs_f64());
+    println!("  Throughput:          {:.3} docs/s", docs_per_sec);
     {
         let s = &corpus.stats;
         let secs = duration.as_secs_f64().max(1e-9);
         let ms = |ns: u64| ns as f64 / 1e6;
         let filter_dedupe = s.ns_process_total.saturating_sub(s.ns_extract + s.ns_flush);
-        println!("  Pages/s (200-responses read): {:.1}", s.docs_seen as f64 / secs);
-        println!("  Body MB/s (uncompressed):     {:.1}", s.raw_bytes_processed as f64 / 1e6 / secs);
-        println!("  Stage ms: read(gunzip+WARC parse)={:.0} filter+dedupe={:.0} extract+simhash={:.0} index_write(bm25+commit)={:.0} seal+publish={:.0}",
+        println!("  Records/s (WARC/WET accepted+filtered): {:.3}", s.docs_seen as f64 / secs);
+        println!("  Body bytes (including early skips): {}", s.raw_bytes_processed);
+        println!("  Body MB/s (uncompressed):     {:.3}", s.raw_bytes_processed as f64 / 1e6 / secs);
+        println!("  Read time is summed across workers; total time is ingest wall time (excludes seal/publish).");
+        println!("  Stage ms: read(gunzip+WARC parse)={:.3} filter+dedupe={:.3} extract+simhash={:.3} index_write(bm25+commit)={:.3} seal+publish={:.3}",
             ms(ns_read), ms(filter_dedupe), ms(s.ns_extract), ms(s.ns_flush), t_seal.elapsed().as_secs_f64() * 1e3);
     }
 
@@ -409,7 +566,7 @@ mod tests {
     use std::io::Write;
     use std::net::TcpListener;
 
-    use iotadb::corpus_ingest::{ingest_records, RawRecord};
+    use iotadb::corpus_ingest::ingest_records;
 
     /// A server that answers every request with `status` (a stand-in for an iotaDB server that refuses the key).
     fn refusing_server(status: u16) -> String {
@@ -471,6 +628,124 @@ mod tests {
             shard_prefix: "crawl_shard".to_string(),
         };
         ingest_records(docs, &config)
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(bytes).unwrap();
+        enc.finish().unwrap()
+    }
+
+    fn container_record(kind: &str, url: &str, body: &str) -> Vec<u8> {
+        format!("WARC/1.0\r\nWARC-Type: {kind}\r\nWARC-Target-URI: {url}\r\nContent-Length: {}\r\n\r\n{body}\r\n\r\n", body.len()).into_bytes()
+    }
+
+    #[test]
+    fn parallel_mixed_files_preserve_every_doc_and_serial_search_results() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let inputs = [
+            ("a.warc.wet.gz", gzip(&container_record("conversion", "https://one.au/", "Cyclone coastal evacuation emergency shelters"))),
+            ("b.warc.gz", gzip(&container_record("response", "https://two.au/", "HTTP/1.1 200 OK\r\n\r\n<title>Solar</title><p>Photovoltaic renewable energy battery technology</p>"))),
+            ("c.jsonl", b"{\"url\":\"https://three.au/\",\"text\":\"Quantum superconducting microwave entanglement laboratory\"}\n".to_vec()),
+            ("d.jsonl.gz", gzip(b"{\"url\":\"https://four.au/\",\"text\":\"Archaeology ancient pottery excavation historical settlement\"}\n")),
+        ];
+        let paths: Vec<_> = inputs.iter().map(|(name, bytes)| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_str().unwrap().to_string()
+        }).collect();
+        let ingest = |workers| {
+            let mut ing = StreamingIngester::new(IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() }, 2, None, None);
+            ingest_inputs(&paths, None, workers, &mut ing).unwrap();
+            ing.finish()
+        };
+        let serial = ingest(1);
+        let two_workers = ingest(2);
+        for r in &serial.shard_refs {
+            assert_eq!(serial.lake.resolve_ref(r), two_workers.lake.resolve_ref(r));
+        }
+        let parallel = ingest(4);
+        assert_eq!(parallel.stats.docs_indexed, 4);
+        assert_eq!(parallel.stats.docs_seen, 4);
+        assert_eq!(parallel.stats.docs_extract_panicked, 0);
+        for r in &serial.shard_refs {
+            assert_eq!(serial.lake.resolve_ref(r), parallel.lake.resolve_ref(r));
+        }
+        for query in ["cyclone", "photovoltaic", "quantum", "archaeology"] {
+            let hits = iotadb::corpus_ingest::search_sharded_lake(&parallel.lake, "crawl_shard", query, 10, None).unwrap();
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits, iotadb::corpus_ingest::search_sharded_lake(&serial.lake, "crawl_shard", query, 10, None).unwrap());
+        }
+    }
+
+    #[test]
+    fn max_docs_counts_only_the_consumed_prefix_but_validates_the_tail() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let mut bytes = container_record("conversion", "https://foreign.com/before", "Foreign before");
+        bytes.extend(container_record("conversion", "https://one.au/", "Cyclone emergency warning"));
+        bytes.extend(container_record("conversion", "https://foreign.com/after", "Foreign after"));
+        bytes.extend(container_record("conversion", "https://two.au/", "Quantum entanglement laboratory"));
+        let path = dir.path().join("prefix.warc.wet.gz");
+        std::fs::write(&path, gzip(&bytes)).unwrap();
+        let mut ing = StreamingIngester::new(IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() }, 10, Some(1), None);
+        ingest_inputs(&[path.to_str().unwrap().into()], None, 1, &mut ing).unwrap();
+        assert_eq!(ing.stats.docs_indexed, 1);
+        assert_eq!(ing.stats.docs_seen, 2);
+        assert_eq!(ing.stats.docs_tld_filtered, 1);
+    }
+
+    /// Run explicitly against a release CLI's real-WET output, never counted as synthetic coverage.
+    #[test]
+    #[ignore = "requires IOTADB_WET_BENCH_DIR from the real Common Crawl benchmark"]
+    fn real_wet_benchmark_search_and_zero_html() {
+        let dir = std::env::var("IOTADB_WET_BENCH_DIR").unwrap();
+        let lake = iotadb::load_from_dir(64, 256, 1024, Path::new(&dir)).unwrap().unwrap();
+        let hits = iotadb::corpus_ingest::search_sharded_lake(&lake, "crawl_shard", "australia", 5, None).unwrap();
+        assert!(!hits.is_empty());
+        for hit in &hits {
+            println!("REAL_WET_HIT {} {}", hit.canonical_url, hit.title);
+            assert!(iotadb::corpus_ingest::canonicalize_url(&hit.canonical_url).unwrap().1.ends_with(".au"));
+            assert!(!hit.warc_record_id.is_empty());
+        }
+        fn scan(dir: &Path) -> usize {
+            let mut count = 0;
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { count += scan(&path); }
+                else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    let text = String::from_utf8_lossy(&bytes);
+                    count += ["<html", "<body", "<script"].iter().map(|p| text.matches(p).count()).sum::<usize>();
+                }
+            }
+            count
+        }
+        let html = scan(Path::new(&dir));
+        println!("REAL_WET_SEARCH_HITS={} RAW_HTML_MARKERS={html}", hits.len());
+        assert_eq!(html, 0);
+    }
+
+    #[test]
+    fn corrupt_or_truncated_wet_gzip_exits_nonzero_even_after_max_docs() {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let good = gzip(&container_record("conversion", "https://one.au/", "Cyclone emergency warning"));
+        let good_path = dir.path().join("good.warc.wet.gz");
+        std::fs::write(&good_path, &good).unwrap();
+        for corrupt in [false, true] {
+            let mut bad = good.clone();
+            if corrupt { let end = bad.len() - 8; bad[end] ^= 0xff; }
+            else { bad.truncate(bad.len() - 5); }
+            let path = dir.path().join("bad.warc.wet.gz");
+            std::fs::write(&path, bad).unwrap();
+            for workers in [1, 4] {
+                let out = dir.path().join(format!("lake-{corrupt}-{workers}"));
+                let args = vec!["--input".into(), good_path.to_str().unwrap().into(), path.to_str().unwrap().into(),
+                    "--format".into(), "wet".into(), "--workers".into(), workers.to_string(),
+                    "--max-docs".into(), "1".into(), "--out-dir".into(), out.to_str().unwrap().into()];
+                assert_eq!(run(args), ExitCode::from(2));
+                assert!(!out.exists(), "a failed stream must not seal a partial lake");
+            }
+        }
     }
 
     #[test]
