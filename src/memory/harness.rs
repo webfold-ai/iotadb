@@ -53,13 +53,71 @@ pub fn harness_roots(home: &Path) -> Vec<(&'static str, PathBuf)> {
 /// `limit` bounds how many sessions come back (the newest first); `0` means every one.
 #[must_use]
 pub fn read_harness(harness: &str, root: &Path, limit: usize) -> Vec<HarnessSession> {
-    match harness {
+    let mut sessions = match harness {
         "opencode" => opencode_sessions(root, limit),
         "antigravity" => antigravity_sessions(root),
         "gemini" => gemini_sessions(root),
         "claude" | "codex" | "pi" => transcript_sessions(harness, root, limit),
         _ => Vec::new(),
+    };
+    // The archive counts as the harness's own history: once a harness's scattered memory has
+    // been archived into our store it is still ours, and it must still be importable —
+    // otherwise the archive would be a dead end.
+    if let Ok(home) = std::env::var("HOME") {
+        let home = PathBuf::from(home);
+        let archived = match harness {
+            "antigravity" => archive_stamps(&home, harness)
+                .iter()
+                .flat_map(|stamp| brain_workspaces(stamp))
+                .collect(),
+            "gemini" => archive_stamps(&home, harness)
+                .iter()
+                .flat_map(|stamp| gemini_history(&stamp.join("history.jsonl")))
+                .collect(),
+            _ => Vec::new(),
+        };
+        sessions.extend(archived);
     }
+    sessions
+}
+
+/// Where the durable store lives: `$MEMORYFOLD_STORE` or `$XDG_DATA_HOME/memoryfold` or
+/// `~/.local/share/memoryfold` — the same rule the server uses.
+#[must_use]
+pub fn store_dir(home: &Path) -> PathBuf {
+    if let Ok(p) = std::env::var("MEMORYFOLD_STORE") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    if let Ok(p) = std::env::var("XDG_DATA_HOME") {
+        if !p.is_empty() {
+            return PathBuf::from(p).join("memoryfold");
+        }
+    }
+    home.join(".local/share/memoryfold")
+}
+
+/// The archive of a harness: `<store>/archive/<harness>/<stamp>/…`.
+#[must_use]
+pub fn archive_root(home: &Path, harness: &str) -> PathBuf {
+    store_dir(home).join("archive").join(harness)
+}
+
+/// The archive stamp directories of a harness, newest first.
+#[must_use]
+pub fn archive_stamps(home: &Path, harness: &str) -> Vec<PathBuf> {
+    let mut stamps: Vec<PathBuf> = match std::fs::read_dir(archive_root(home, harness)) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    stamps.sort();
+    stamps.reverse();
+    stamps
 }
 
 /// Render a session as the canonical JSONL transcript shape.
@@ -262,9 +320,13 @@ fn opencode_parts_text(root: &Path, message_id: &str) -> String {
 /// Each workspace becomes one session; each document becomes one turn.
 #[must_use]
 pub fn antigravity_sessions(root: &Path) -> Vec<HarnessSession> {
-    let brain = root.join("brain");
+    brain_workspaces(&root.join("brain"))
+}
+
+/// The workspaces of an Antigravity brain: each child directory of `dir` is one workspace.
+fn brain_workspaces(dir: &Path) -> Vec<HarnessSession> {
     let mut workspaces = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&brain) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             if entry.path().is_dir() {
                 workspaces.push(entry.path());
@@ -321,8 +383,12 @@ pub fn antigravity_sessions(root: &Path) -> Vec<HarnessSession> {
 /// Gemini CLI: `history.jsonl` — the prompt history, one record per line.
 #[must_use]
 pub fn gemini_sessions(root: &Path) -> Vec<HarnessSession> {
-    let path = root.join("history.jsonl");
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    gemini_history(&root.join("history.jsonl"))
+}
+
+/// One Gemini CLI history file as one session.
+fn gemini_history(path: &Path) -> Vec<HarnessSession> {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
     let mut turns = Vec::new();
