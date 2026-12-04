@@ -55,7 +55,8 @@ All Cargo commands ran through `box-run` on `192.0.2.63`, with debug symbols and
 - The explicit RAM-only negative control loses its ontology on SIGKILL/restart, so the durable survival assertion cannot pass on an ephemeral implementation.
 - Clippy on both touched crates and the server binary/integration test: exit 0, zero errors. Existing repository warnings remain.
 - Tested server SHA-256: `83cd1ffc2899eaf996fe61639bfc5c69e9164ba0f2c7e18254149300371082cb`.
-- Owned build target: **1,891 MiB**, below the 6 GB limit; it must be removed after validation.
+- Owned build target: **1,891 MiB**, below the 6 GB limit; removed after validation with `find <owned-target> -mindepth 1 -delete && rmdir <owned-target>`.
+- Final build-box `df -m /`: 722,051 MiB total, 681,962 MiB used, **9,668 MiB available** (99% used). Other lanes share this filesystem.
 
 ### Repaired findings during acceptance
 
