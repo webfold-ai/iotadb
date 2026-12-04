@@ -43,6 +43,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iotadb::memory::doctree::{render_tree, DocTree, WalkParams};
+use iotadb::memory::transcript::{recent_transcripts, transcript_tree};
 use iotadb::memory::journal::{
     Journal, JournalEvent, JsonlJournal, KvlogJournal, RecordDecision, KVLOG_COLL,
 };
@@ -459,6 +460,83 @@ impl Server {
         Ok(reply)
     }
 
+    /// Search the raw agent session transcripts and return only the matching TURNS.
+    ///
+    /// One indexer owns the raw session dirs: the agent never opens a transcript itself, and
+    /// never receives a whole one — only the turns that match. The read per transcript is
+    /// bounded (from the END, so the turns returned are the most recent ones) and the reply
+    /// says when a transcript was cut.
+    fn session_search(&mut self, args: &Value) -> Result<Value, String> {
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .filter(|q| !q.trim().is_empty())
+            .ok_or("`query` is required")?
+            .to_string();
+        let providers: Vec<String> = args
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(|p| vec![p.to_owned()])
+            .unwrap_or_default();
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(25)
+            .clamp(1, 200) as usize;
+        let max_hits = args
+            .get("max_hits")
+            .and_then(Value::as_u64)
+            .unwrap_or(10)
+            .clamp(1, 50) as usize;
+        let max_bytes = args
+            .get("max_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(8 * 1024 * 1024)
+            .clamp(64 * 1024, 64 * 1024 * 1024) as usize;
+        let home = PathBuf::from(env::var("HOME").unwrap_or_default());
+        let files = recent_transcripts(&home, &providers, limit);
+        let mut params = WalkParams::default();
+        params.max_hits = max_hits;
+        let mut hits: Vec<Value> = Vec::new();
+        let mut scanned = 0usize;
+        let mut truncated = 0usize;
+        for file in &files {
+            let Some((text, was_truncated)) = read_tail(file, max_bytes) else {
+                continue;
+            };
+            scanned += 1;
+            if was_truncated {
+                truncated += 1;
+            }
+            let tree = transcript_tree(&text);
+            for hit in tree.search(&query, params) {
+                hits.push(json!({
+                    "session": file.to_string_lossy(),
+                    "score": hit.score,
+                    "title": hit.title,
+                    "heading_path": hit.heading_path,
+                    "truncated": was_truncated,
+                    "text": tree.section_text(hit.node_id),
+                }));
+            }
+        }
+        hits.sort_by(|a, b| {
+            b["score"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .partial_cmp(&a["score"].as_f64().unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        hits.truncate(max_hits);
+        Ok(json!({
+            "hits": hits,
+            "scanned_transcripts": scanned,
+            "truncated_transcripts": truncated,
+            "max_bytes_per_transcript": max_bytes,
+            "providers": providers,
+        }))
+    }
+
     fn forget(&mut self, args: &Value) -> Result<Value, String> {
         let id = args
             .get("id")
@@ -826,9 +904,37 @@ impl Server {
     }
 }
 
+/// Read the last `max_bytes` of a file, as text. Returns `(text, truncated)`.
+///
+/// Reading from the END keeps the read bounded, and the turns it returns are the most recent
+/// ones — which is what a "what did we just decide" question is about. The cut can land
+/// mid-record, so the first partial line is dropped.
+fn read_tail(path: &Path, max_bytes: usize) -> Option<(String, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let (start, truncated) = if len > max_bytes as u64 {
+        (len - max_bytes as u64, true)
+    } else {
+        (0, false)
+    };
+    let mut file = file;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    if truncated {
+        if let Some(idx) = buf.iter().position(|b| *b == b'\n') {
+            buf.drain(..=idx);
+        }
+    }
+    Some((String::from_utf8_lossy(&buf).into_owned(), truncated))
+}
+
 fn build_tree(text: &str, format: &str) -> DocTree {
     if format == "pdf_text" {
         DocTree::from_pdf_text(text)
+    } else if format == "transcript" {
+        transcript_tree(text)
     } else {
         DocTree::from_markdown(text)
     }
@@ -862,8 +968,19 @@ fn tools() -> Value {
                 "doc_id": {"type": "string"},
                 "path": {"type": "string"},
                 "text": {"type": "string"},
-                "format": {"type": "string", "enum": ["markdown", "pdf_text"]}
+                "format": {"type": "string", "enum": ["markdown", "pdf_text", "transcript"]}
             }, "required": ["doc_id"]}
+        },
+        {
+            "name": "session_search",
+            "description": "Search the raw agent session transcripts (Claude Code, Codex, Pi) and return only the matching TURNS — never the whole file. This is the supported way to answer 'what did we decide about X': one indexer owns the raw session dirs, and only the matching turns come back.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string"},
+                "provider": {"type": "string", "description": "claude | codex | pi; omit for all."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "How many transcripts to scan, newest first."},
+                "max_hits": {"type": "integer", "minimum": 1, "maximum": 50},
+                "max_bytes": {"type": "integer", "minimum": 65536, "maximum": 67108864, "description": "Bytes read per transcript, from the END (the most recent turns). Default 8 MiB."}
+            }, "required": ["query"]}
         },
         {
             "name": "doc_search",
@@ -967,6 +1084,7 @@ fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
                 "claim_predict" => server.claim_predict(&args),
                 "doc_index" => server.doc_index(&args),
                 "doc_search" => server.doc_search(&args),
+                "session_search" => server.session_search(&args),
                 "import_orphans" => import_orphans(server, &args),
                 other => Err(format!("unknown tool `{other}`")),
             };
