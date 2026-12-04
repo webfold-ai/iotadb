@@ -363,6 +363,14 @@ async fn main() {
         .merge(geo::geo_router(geo_state))
         .merge(iotadb_server::operations::router(metrics.clone(), role.as_str()));
 
+    let ontology_lake=lake_state.as_ref().map(|(l,_)|l.clone()).unwrap_or_else(||iotadb::Versioned::new(iotadb::Lorelake::with_ontology_defaults()));
+    let explorer=iotadb_server::corpus_explorer::Explorer::new(ontology_lake,cluster.clone());
+    if let Err(e)=explorer.warm().await {eprintln!("iotadb-server: background corpus catalog scheduling failed: {e}; other APIs remain available");}
+    http_router=http_router.merge(explorer.router()).merge(iotadb_server::corpus_transform::router(explorer.clone()));
+    let ontology_dir=std::env::var("IOTADB_DATA_DIR").ok().filter(|d|!d.trim().is_empty()).map(|d|std::path::PathBuf::from(d).join("ontology"));
+    let ontology=iotadb_server::ontology_api::OntologyApi::open(explorer.clone(),ontology_dir).unwrap_or_else(|e|{eprintln!("iotadb-server: ontology store refused: {e}");std::process::exit(1)});
+    http_router=http_router.merge(ontology.router());
+
     if let Some((shared_lake, durable_dir)) = lake_state {
         let s3_client = match (
             std::env::var("IOTADB_S3_ENDPOINT").ok().filter(|v| !v.trim().is_empty()),
@@ -386,9 +394,9 @@ async fn main() {
         }
         // Mount /lake/:collection/search routes
         if let Some(dir) = &durable_dir {
-            iotadb_server::lake_api::watch_lake(shared_lake.clone(), dir.clone(), watch_secs, cluster.search_only);
+            iotadb_server::lake_api::watch_lake_catalog(shared_lake.clone(), dir.clone(), watch_secs, cluster.search_only,Some(explorer.clone()));
         }
-        let lake_router = iotadb_server::lake_api::configured_router(shared_lake.clone(), s3_client, cluster, durable_dir.clone());
+        let lake_router = iotadb_server::lake_api::configured_router_catalog(shared_lake.clone(), s3_client, cluster, durable_dir.clone(),Some(explorer.clone()));
         http_router = http_router.merge(lake_router);
 
         match &durable_dir {

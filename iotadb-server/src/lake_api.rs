@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iotadb::corpus_ingest::{search_sharded_lake, ShardedSearchResult};
+use iotadb::corpus_ingest::{
+    search_sharded_lake, search_sharded_lake_filtered, ShardedSearchResult,
+};
 use iotadb::http_stack::{Client, Method, PathParams, Request, Response, Router, StatusCode};
 use iotadb::s3_loop::Client as S3Client;
 use iotadb::{Lorelake, Versioned};
@@ -12,7 +14,7 @@ use iotadb::{Lorelake, Versioned};
 #[derive(Clone)]
 pub struct ClusterConfig {
     pub peers: Vec<String>,
-    bearer: Option<String>,
+    pub(crate) bearer: Option<String>,
     pub timeout: Duration,
     pub search_only: bool,
 }
@@ -41,6 +43,11 @@ impl ClusterConfig {
             {
                 return Err(std::io::Error::other("invalid cluster peer URL"));
             }
+        }
+        if peers.len() > 16 {
+            return Err(std::io::Error::other(
+                "at most 16 cluster peers are supported",
+            ));
         }
         let bearer = std::env::var_os("IOTADB_PEER_KEY_FILE")
             .map(PathBuf::from)
@@ -99,6 +106,15 @@ async fn reload_lake_mode(
 
 /// Compare refs bytes, not timestamps (batches may share the same mtime).
 pub fn watch_lake(lake: Versioned<Lorelake>, dir: PathBuf, seconds: u64, search_only: bool) {
+    watch_lake_catalog(lake, dir, seconds, search_only, None)
+}
+pub fn watch_lake_catalog(
+    lake: Versioned<Lorelake>,
+    dir: PathBuf,
+    seconds: u64,
+    search_only: bool,
+    explorer: Option<crate::corpus_explorer::Explorer>,
+) {
     if seconds == 0 {
         return;
     }
@@ -109,7 +125,14 @@ pub fn watch_lake(lake: Versioned<Lorelake>, dir: PathBuf, seconds: u64, search_
             let current = std::fs::read(dir.join("refs")).ok();
             if current != previous {
                 match reload_lake_mode(&lake, &dir, search_only).await {
-                    Ok(_) => previous = current,
+                    Ok(_) => {
+                        previous = current;
+                        if let Some(e) = &explorer {
+                            if let Err(error) = e.warm().await {
+                                eprintln!("iotadb catalog refresh refused: {error}");
+                            }
+                        }
+                    }
                     Err(e) => eprintln!("iotadb lake watcher: reload refused: {e}"),
                 }
             }
@@ -123,9 +146,13 @@ struct SearchRequestBody {
     q: Option<String>,
     limit: Option<usize>,
     k: Option<usize>,
+    domain: Option<String>,
+    tld: Option<String>,
+    host: Option<String>,
+    path_prefix: Option<String>,
 }
 
-fn percent_decode(value: &str) -> String {
+pub(crate) fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -183,6 +210,19 @@ async fn handle_search(
         .get::<PathParams>()
         .and_then(|p| p.get("collection").map(str::to_string))
         .unwrap_or_else(|| "crawl_shard".to_string());
+    let filters = if req.method() == Method::POST {
+        serde_json::from_slice::<SearchRequestBody>(req.body())
+            .map(|b| (b.domain, b.tld, b.host, b.path_prefix))
+            .unwrap_or_default()
+    } else {
+        let p = crate::corpus_explorer::params(&req);
+        (
+            p.get("domain").cloned(),
+            p.get("tld").cloned(),
+            p.get("host").cloned(),
+            p.get("path_prefix").cloned(),
+        )
+    };
     let (query, limit) = if req.method() == Method::POST {
         match serde_json::from_slice::<SearchRequestBody>(req.body()) {
             Ok(body) => (
@@ -231,7 +271,9 @@ async fn handle_search(
     let limit = limit.min(10_000);
     let mut tasks = tokio::task::JoinSet::new();
     // Any hop marker suppresses fan-out, including malformed markers: fail safe against cycles.
-    if req.headers().get("x-iotadb-hop").is_none() {
+    if req.headers().get("x-iotadb-hop").is_none()
+        && req.headers().get("x-iotadb-internal-hop").is_none()
+    {
         for (index, peer) in config.peers.iter().enumerate() {
             let path = req
                 .uri()
@@ -240,7 +282,7 @@ async fn handle_search(
                 .next()
                 .unwrap_or("/lake/search");
             let url = format!("{peer}{path}");
-            let body = serde_json::json!({"query": query, "limit": limit}).to_string();
+            let body = serde_json::json!({"query": query, "limit": limit, "domain":filters.0, "tld":filters.1, "host":filters.2, "path_prefix":filters.3}).to_string();
             let bearer = config.bearer.clone();
             let timeout = config.timeout;
             tasks.spawn(async move {
@@ -250,6 +292,7 @@ async fn handle_search(
                         .post(&url)
                         .header("content-type", "application/json")
                         .header("x-iotadb-hop", "1")
+                        .header("x-iotadb-internal-hop", "1")
                         .body(body);
                     if let Some(token) = bearer {
                         request = request.header("authorization", format!("Bearer {token}"));
@@ -277,7 +320,32 @@ async fn handle_search(
     let local = tokio::task::spawn_blocking({
         let collection = collection.clone();
         let query = query.clone();
-        move || search_sharded_lake(&snapshot, &collection, &query, limit, s3_client.as_deref())
+        let filters = filters.clone();
+        move || {
+            if filters.0.is_none()
+                && filters.1.is_none()
+                && filters.2.is_none()
+                && filters.3.is_none()
+            {
+                search_sharded_lake(&snapshot, &collection, &query, limit, s3_client.as_deref())
+            } else {
+                search_sharded_lake_filtered(
+                    &snapshot,
+                    &collection,
+                    &query,
+                    limit,
+                    s3_client.as_deref(),
+                    &|r| {
+                        crate::corpus_explorer::address(&r.canonical_url).is_some_and(|a| {
+                            filters.0.as_ref().is_none_or(|d| d == &a.1)
+                                && filters.1.as_ref().is_none_or(|t| t == &a.2)
+                                && filters.2.as_ref().is_none_or(|h| h == &a.0)
+                                && filters.3.as_ref().is_none_or(|p| a.3.starts_with(p))
+                        })
+                    },
+                )
+            }
+        }
     })
     .await;
     let mut warnings = Vec::new();
@@ -301,6 +369,14 @@ async fn handle_search(
             Err(_) => warnings.push("peer task failed".into()),
         }
     }
+    if filters.0.is_some() || filters.1.is_some() {
+        hits.retain(|h| {
+            crate::corpus_explorer::address(&h.canonical_url).is_some_and(|a| {
+                filters.0.as_ref().is_none_or(|d| &a.1 == d)
+                    && filters.1.as_ref().is_none_or(|t| &a.2 == t)
+            })
+        });
+    }
     let results = merge_hits(hits, limit);
     json_response(
         if local_failed && peers_responded == 0 {
@@ -323,6 +399,15 @@ pub fn configured_router(
     config: ClusterConfig,
     dir: Option<PathBuf>,
 ) -> Router {
+    configured_router_catalog(lake, s3_client, config, dir, None)
+}
+pub fn configured_router_catalog(
+    lake: Versioned<Lorelake>,
+    s3_client: Option<Arc<S3Client>>,
+    config: ClusterConfig,
+    dir: Option<PathBuf>,
+    explorer: Option<crate::corpus_explorer::Explorer>,
+) -> Router {
     let mut router = Router::new();
     for path in ["/lake/:collection/search", "/lake/search"] {
         for method in [Method::GET, Method::POST] {
@@ -337,13 +422,14 @@ pub fn configured_router(
     router.route(Method::POST, "/lake/reload", move |_| {
         let l = lake.clone();
         let dir = dir.clone();
+        let explorer=explorer.clone();
         async move {
             match dir {
                 Some(dir) => match reload_lake_mode(&l, &dir, search_only).await {
-                    Ok((refs_count, reload_ms)) => json_response(
-                        StatusCode::OK,
-                        &serde_json::json!({"refs_count": refs_count, "reload_ms": reload_ms}),
-                    ),
+                    Ok((refs_count, reload_ms)) => {
+                        let catalog_error=if let Some(e)=explorer {e.warm().await.err()}else{None};
+                        json_response(StatusCode::OK,&serde_json::json!({"refs_count":refs_count,"reload_ms":reload_ms,"catalog_error":catalog_error}))
+                    },
                     Err(_) => json_response(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         &serde_json::json!({"error": "reload refused; previous snapshot retained"}),

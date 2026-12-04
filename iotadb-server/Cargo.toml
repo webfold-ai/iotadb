@@ -36,6 +36,7 @@ wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", 
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 serde_json = "1"
+regex = "1"
 # The credential plane: API keys with scopes, revoke and expiry. Gates the /plan/v1/* routes.
 kleis = { path = "../auth/kleis", default-features = false }
 # TLS for the server's own faces. `iotadb-server` installs its selected provider before building

@@ -2187,6 +2187,7 @@ dependencies = [
  "iotadb",
  "kleis",
  "rcgen",
+ "regex",
  "rustls",
  "rustls-pemfile",
  "serde",

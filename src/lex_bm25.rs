@@ -602,11 +602,15 @@ impl Bm25CorpusStats {
         }
     }
     pub fn search_segment(&self, segment: LexBm25Segment<'_>, terms: &[&str], limit: usize) -> std::result::Result<SearchOutput, Bm25Error> {
+        self.search_segment_filtered(segment,terms,limit,&|_|true)
+    }
+    /// Apply metadata membership before top-k, preserving corpus-wide BM25 statistics.
+    pub fn search_segment_filtered(&self, segment: LexBm25Segment<'_>, terms: &[&str], limit: usize, allowed: &impl Fn(u64)->bool) -> std::result::Result<SearchOutput,Bm25Error> {
         let mut searcher = Bm25Searcher::with_parity(vec![segment], ScoringParity::RawDl);
         searcher.n_total = self.n_docs;
         searcher.avgdl = if self.n_docs == 0 { 1.0 } else { self.total_tokens as f32 / self.n_docs as f32 };
         searcher.corpus_df = Some(self.df.clone());
-        searcher.search(terms, SearchMode::Union, TopK::Hits(limit))
+        searcher.search_filtered(terms, SearchMode::Union, TopK::Hits(limit),allowed)
     }
 }
 
@@ -710,6 +714,9 @@ impl<'a> Bm25Searcher<'a> {
         mode: SearchMode,
         top: TopK,
     ) -> std::result::Result<SearchOutput, Bm25Error> {
+        self.search_filtered(terms,mode,top,&|_|true)
+    }
+    fn search_filtered(&self,terms:&[&str],mode:SearchMode,top:TopK,allowed:&impl Fn(u64)->bool)->std::result::Result<SearchOutput,Bm25Error> {
         if terms.is_empty() {
             return Ok(empty_output(top));
         }
@@ -757,6 +764,7 @@ impl<'a> Bm25Searcher<'a> {
                         continue;
                     }
                     for (doc_id, tf) in hits {
+                        if !allowed(*doc_id) {continue;}
                         let dl = self.doc_len(*doc_id);
                         let eff_dl = self.length_for_score(dl);
                         let s = bm25_term_score(*tf as f32, eff_dl, avgdl, idf);
@@ -799,6 +807,7 @@ impl<'a> Bm25Searcher<'a> {
                     let tf_map: std::collections::HashMap<u64, u32> =
                         hits.iter().map(|(id, tf)| (*id, *tf)).collect();
                     for doc_id in &current {
+                        if !allowed(*doc_id) {continue;}
                         if let Some(tf) = tf_map.get(doc_id) {
                             let dl = self.doc_len(*doc_id);
                             let eff_dl = self.length_for_score(dl);
