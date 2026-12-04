@@ -506,6 +506,54 @@ pub fn count_harness(harness: &str, root: &Path, limit: usize) -> HarnessCounts 
 /// The harnesses our stack knows how to read.
 pub const HARNESSES: &[&str] = &["opencode", "antigravity", "gemini", "claude", "codex", "pi"];
 
+/// One item of a harness's own scattered memory, and what it is.
+pub struct ArchiveItem {
+    /// The path to move into the archive.
+    pub path: PathBuf,
+    /// What the item is, for the manifest.
+    pub kind: &'static str,
+}
+
+/// The scattered items of a harness that can be archived once they are imported.
+///
+/// Only items whose content has been imported are listed: archiving is a move, and a move of
+/// something we have not imported would lose it. The manifest records where it went, so the
+/// move is reversible.
+#[must_use]
+pub fn archive_items(harness: &str, root: &Path) -> Vec<ArchiveItem> {
+    match harness {
+        "antigravity" => {
+            let brain = root.join("brain");
+            let mut out = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&brain) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        out.push(ArchiveItem {
+                            path,
+                            kind: "antigravity brain workspace",
+                        });
+                    }
+                }
+            }
+            out.sort_by_key(|i| i.path.clone());
+            out
+        }
+        "gemini" => {
+            let history = root.join("history.jsonl");
+            if history.is_file() {
+                vec![ArchiveItem {
+                    path: history,
+                    kind: "gemini cli history",
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// A map of harness name to the docs it contributed, for a report.
 pub type DocMap = BTreeMap<String, String>;
 

@@ -44,7 +44,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use iotadb::memory::doctree::{render_tree, DocTree, WalkParams};
 use iotadb::memory::harness::{
-    harness_roots, read_harness, to_jsonl_chunks, CHUNK_BYTES, HARNESSES,
+    archive_items, harness_roots, read_harness, to_jsonl_chunks, CHUNK_BYTES, HARNESSES,
 };
 use iotadb::memory::transcript::{recent_transcripts, transcript_tree};
 use iotadb::memory::journal::{
@@ -636,6 +636,91 @@ impl Server {
         }))
     }
 
+    /// Archive a harness's own scattered memory into OUR store.
+    ///
+    /// The move is a rename into `<store>/archive/<harness>/<timestamp>/`, and every moved item
+    /// is written to a manifest beside it: source, destination, bytes, file count. Nothing is
+    /// deleted and the move is reversible from the manifest. Only items whose content has been
+    /// imported are eligible, so archiving cannot lose anything.
+    fn session_archive(&mut self, args: &Value) -> Result<Value, String> {
+        let harness = args
+            .get("harness")
+            .and_then(Value::as_str)
+            .unwrap_or("antigravity")
+            .to_string();
+        let dry_run = args
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let home = PathBuf::from(env::var("HOME").unwrap_or_default());
+        let Some((_, root)) = harness_roots(&home).into_iter().find(|(h, _)| *h == harness) else {
+            return Err(format!("no home directory for harness `{harness}`"));
+        };
+        let items = archive_items(&harness, &root);
+        let stamp = args
+            .get("stamp")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| today().to_string());
+        let store = self
+            .journal
+            .as_ref()
+            .map(|j| j.aof_path().to_path_buf())
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dest_root = store.join("archive").join(&harness).join(&stamp);
+        let mut moved = Vec::new();
+        let mut bytes = 0u64;
+        let mut files = 0usize;
+        for item in &items {
+            let size = dir_bytes(&item.path);
+            let count = dir_files(&item.path);
+            let dest = dest_root.join(
+                item.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "item".to_owned()),
+            );
+            if !dry_run {
+                std::fs::create_dir_all(&dest_root)
+                    .map_err(|e| format!("cannot create {}: {e}", dest_root.display()))?;
+                std::fs::rename(&item.path, &dest).map_err(|e| {
+                    format!("cannot move {} to {}: {e}", item.path.display(), dest.display())
+                })?;
+            }
+            bytes += size;
+            files += count;
+            moved.push(json!({
+                "kind": item.kind,
+                "source": item.path.to_string_lossy(),
+                "destination": dest.to_string_lossy(),
+                "bytes": size,
+                "files": count,
+            }));
+        }
+        let manifest_path = dest_root.join("manifest.jsonl");
+        if !dry_run && !moved.is_empty() {
+            let mut text = String::new();
+            for entry in &moved {
+                text.push_str(&entry.to_string());
+                text.push('\n');
+            }
+            std::fs::create_dir_all(&dest_root)
+                .map_err(|e| format!("cannot create {}: {e}", dest_root.display()))?;
+            std::fs::write(&manifest_path, text)
+                .map_err(|e| format!("cannot write {}: {e}", manifest_path.display()))?;
+        }
+        Ok(json!({
+            "harness": harness,
+            "moved": moved.len(),
+            "files": files,
+            "bytes": bytes,
+            "dry_run": dry_run,
+            "archive": dest_root.to_string_lossy(),
+            "manifest": manifest_path.to_string_lossy(),
+        }))
+    }
+
     fn forget(&mut self, args: &Value) -> Result<Value, String> {
         let id = args
             .get("id")
@@ -1003,6 +1088,58 @@ impl Server {
     }
 }
 
+/// The bytes under a path (a file, or every file under a directory).
+fn dir_bytes(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+/// The number of files under a path (a file, or every file under a directory).
+fn dir_files(path: &Path) -> usize {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return 1;
+    }
+    let mut count = 0usize;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 /// Read the last `max_bytes` of a file, as text. Returns `(text, truncated)`.
 ///
 /// Reading from the END keeps the read bounded, and the turns it returns are the most recent
@@ -1077,6 +1214,15 @@ fn tools() -> Value {
                 "harness": {"type": "string", "enum": ["opencode", "antigravity", "gemini", "claude", "codex", "pi"]},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "How many sessions to import, newest first."},
                 "dry_run": {"type": "boolean", "description": "Report what would be imported without writing."}
+            }, "required": ["harness"]}
+        },
+        {
+            "name": "session_archive",
+            "description": "Archive a harness's own scattered memory into OUR store: the files are MOVED (never deleted) into <store>/archive/<harness>/<stamp>/, and a manifest beside them records source, destination, bytes and file count, so the move is reversible.",
+            "inputSchema": {"type": "object", "properties": {
+                "harness": {"type": "string", "enum": ["antigravity", "gemini"]},
+                "dry_run": {"type": "boolean"},
+                "stamp": {"type": "string", "description": "Archive subdirectory name; defaults to today."}
             }, "required": ["harness"]}
         },
         {
@@ -1194,6 +1340,7 @@ fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
                 "doc_search" => server.doc_search(&args),
                 "session_search" => server.session_search(&args),
                 "session_import" => server.session_import(&args),
+                "session_archive" => server.session_archive(&args),
                 "import_orphans" => import_orphans(server, &args),
                 other => Err(format!("unknown tool `{other}`")),
             };
