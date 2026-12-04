@@ -43,6 +43,9 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iotadb::memory::doctree::{render_tree, DocTree, WalkParams};
+use iotadb::memory::harness::{
+    harness_roots, read_harness, to_jsonl_chunks, CHUNK_BYTES, HARNESSES,
+};
 use iotadb::memory::transcript::{recent_transcripts, transcript_tree};
 use iotadb::memory::journal::{
     Journal, JournalEvent, JsonlJournal, KvlogJournal, RecordDecision, KVLOG_COLL,
@@ -537,6 +540,102 @@ impl Server {
         }))
     }
 
+    /// Import a harness's own history into OUR store.
+    ///
+    /// One indexer owns the raw session dirs: a harness's history is read once, normalised into
+    /// the canonical JSONL transcript shape, and written into the durable store as a document —
+    /// so the history lives in one consistent place instead of in a directory only that harness
+    /// knows about. The reply says what was imported, in bytes and in turns.
+    fn session_import(&mut self, args: &Value) -> Result<Value, String> {
+        let harness = args
+            .get("harness")
+            .and_then(Value::as_str)
+            .unwrap_or("opencode")
+            .to_string();
+        if !HARNESSES.contains(&harness.as_str()) {
+            return Err(format!(
+                "unknown harness `{harness}`; known: {}",
+                HARNESSES.join(", ")
+            ));
+        }
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 5000) as usize;
+        let dry_run = args
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let home = PathBuf::from(env::var("HOME").unwrap_or_default());
+        let Some((_, root)) = harness_roots(&home).into_iter().find(|(h, _)| *h == harness) else {
+            return Err(format!("no home directory for harness `{harness}`"));
+        };
+        let sessions = read_harness(&harness, &root, limit);
+        let mut imported = 0usize;
+        let mut turns = 0usize;
+        let mut bytes = 0usize;
+        let mut skipped = 0usize;
+        let mut chunks = 0usize;
+        let mut truncated = 0usize;
+        let mut last_seq = 0u64;
+        if !dry_run {
+            // Refresh first so the journal's next seq is current.
+            self.refresh_and_apply()?;
+        }
+        for session in &sessions {
+            let (pieces, cut) = to_jsonl_chunks(session, CHUNK_BYTES);
+            truncated += cut;
+            if pieces.is_empty() {
+                skipped += 1;
+                continue;
+            }
+            turns += session.turns.len();
+            for (index, jsonl) in pieces.iter().enumerate() {
+                bytes += jsonl.len();
+                // A long session becomes several documents; the first keeps the plain id.
+                let doc_id = if pieces.len() == 1 {
+                    format!("{harness}:{}", session.id)
+                } else {
+                    format!("{harness}:{}#{index}", session.id)
+                };
+                let tree = transcript_tree(jsonl);
+                chunks += 1;
+                if dry_run {
+                    imported += 1;
+                    continue;
+                }
+                let (seq, _id) = match self.journal.as_mut() {
+                    Some(j) => j.append(JournalEvent::Doc {
+                        doc_id: doc_id.clone(),
+                        text: Some(jsonl.clone()),
+                        path: Some(session.source.clone()),
+                        format: "transcript".to_string(),
+                    })?,
+                    None => (0, 0),
+                };
+                last_seq = seq;
+                self.docs.insert(doc_id, (tree, Some(session.source.clone())));
+                imported += 1;
+            }
+        }
+        Ok(json!({
+            "harness": harness,
+            "root": root.to_string_lossy(),
+            "imported": imported,
+            "chunks": chunks,
+            "truncated_turns": truncated,
+            "skipped": skipped,
+            "turns": turns,
+            "bytes": bytes,
+            "dry_run": dry_run,
+            "durable": self.durable(),
+            "seq": last_seq,
+            "store_path": self.store_path_for_reply(),
+            "documents": self.docs.len(),
+        }))
+    }
+
     fn forget(&mut self, args: &Value) -> Result<Value, String> {
         let id = args
             .get("id")
@@ -972,6 +1071,15 @@ fn tools() -> Value {
             }, "required": ["doc_id"]}
         },
         {
+            "name": "session_import",
+            "description": "Import a harness's own history (opencode, antigravity, gemini, claude, codex, pi) into OUR store, normalised into one shape. The history stops living in a directory only that harness knows about and becomes a document in the durable store, searchable with doc_search.",
+            "inputSchema": {"type": "object", "properties": {
+                "harness": {"type": "string", "enum": ["opencode", "antigravity", "gemini", "claude", "codex", "pi"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 5000, "description": "How many sessions to import, newest first."},
+                "dry_run": {"type": "boolean", "description": "Report what would be imported without writing."}
+            }, "required": ["harness"]}
+        },
+        {
             "name": "session_search",
             "description": "Search the raw agent session transcripts (Claude Code, Codex, Pi) and return only the matching TURNS — never the whole file. This is the supported way to answer 'what did we decide about X': one indexer owns the raw session dirs, and only the matching turns come back.",
             "inputSchema": {"type": "object", "properties": {
@@ -1085,6 +1193,7 @@ fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
                 "doc_index" => server.doc_index(&args),
                 "doc_search" => server.doc_search(&args),
                 "session_search" => server.session_search(&args),
+                "session_import" => server.session_import(&args),
                 "import_orphans" => import_orphans(server, &args),
                 other => Err(format!("unknown tool `{other}`")),
             };

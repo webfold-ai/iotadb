@@ -204,7 +204,15 @@ fn content_text(content: &Value) -> String {
 /// back the turn's words and the BM25 index sees words rather than JSON punctuation.
 #[must_use]
 pub fn transcript_tree(text: &str) -> DocTree {
-    let turns = parse_turns(text);
+    turns_to_tree(&parse_turns(text))
+}
+
+/// Build a document tree whose sections are the given turns.
+///
+/// The tree's source is the turns rendered as a readable document, so `section_text` gives back
+/// the turn's words and the BM25 index sees words rather than JSON punctuation.
+#[must_use]
+pub fn turns_to_tree(turns: &[Turn]) -> DocTree {
     let mut rendered = String::new();
     let mut nodes: Vec<DocNode> = vec![DocNode {
         id: 0,
@@ -218,7 +226,7 @@ pub fn transcript_tree(text: &str) -> DocTree {
         text_range: (0, 0),
         subtree_pages: 0,
     }];
-    for turn in &turns {
+    for turn in turns {
         let heading = turn.heading();
         let start = rendered.len();
         rendered.push_str(&heading);
