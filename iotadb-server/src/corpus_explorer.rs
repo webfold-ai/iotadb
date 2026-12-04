@@ -9,8 +9,28 @@ use std::sync::{Arc, Mutex};
 
 pub const MAX_LIMIT: usize = 2000;
 const MAX_WINDOW: usize = 10_000;
-const MAX_DOMAINS: usize = 50_000;
-const MAX_HOSTS: usize = 100_000;
+const MAX_DOMAINS: usize = 2_000_000;
+const MAX_HOSTS: usize = 4_000_000;
+#[derive(Clone, Copy)]
+struct CatalogLimits {
+    domains: usize,
+    hosts: usize,
+}
+impl CatalogLimits {
+    fn from_env() -> Self {
+        fn limit(name: &str, default: usize) -> usize {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(default)
+        }
+        Self {
+            domains: limit("IOTADB_CATALOG_MAX_DOMAINS", MAX_DOMAINS),
+            hosts: limit("IOTADB_CATALOG_MAX_HOSTS", MAX_HOSTS),
+        }
+    }
+}
 const MAX_ROW: usize = 1024 * 1024;
 type Result<T> = std::result::Result<T, String>;
 
@@ -48,6 +68,11 @@ pub fn now() -> u64 {
 }
 fn clipped(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
+}
+fn sample_text(s: &str, n: usize) -> String {
+    let mut value = s.to_string();
+    iotadb::corpus_ingest::truncate_to_char_boundary(&mut value, n);
+    value
 }
 
 /// Australian public suffixes, including state namespaces and state education/government.
@@ -206,7 +231,8 @@ struct Domain {
     domain: String,
     tld: String,
     page_count: u64,
-    hosts: BTreeSet<String>,
+    hosts: BTreeSet<u64>,
+    sample_hosts: Vec<String>,
     sample_titles: Vec<String>,
     sample_urls: Vec<String>,
 }
@@ -225,16 +251,12 @@ fn sample(values: &mut Vec<String>, value: String) {
     }
 }
 impl Catalog {
-    fn build(l: &Lorelake, collection: &str) -> Result<Self> {
+    fn build(l: &Lorelake, collection: &str, limits: CatalogLimits) -> Result<Self> {
         let mut c = Self::default();
-        let mut hosts = BTreeSet::new();
+        let mut host_count = 0usize;
         let (shards, manifests, bytes) = scan(l, collection, |p| {
-            if !c.domains.contains_key(&p.domain) && c.domains.len() >= MAX_DOMAINS {
+            if !c.domains.contains_key(&p.domain) && c.domains.len() >= limits.domains {
                 return Err("catalog domain capacity exceeded".into());
-            }
-            hosts.insert(p.host.clone());
-            if hosts.len() > MAX_HOSTS {
-                return Err("catalog host capacity exceeded".into());
             }
             let d = c.domains.entry(p.domain.clone()).or_insert_with(|| Domain {
                 domain: p.domain.clone(),
@@ -242,9 +264,18 @@ impl Catalog {
                 ..Domain::default()
             });
             d.page_count += 1;
-            d.hosts.insert(p.host);
-            sample(&mut d.sample_titles, p.title);
-            sample(&mut d.sample_urls, p.url);
+            let hash = wirefold::crypto::blake3(p.host.as_bytes());
+            if d.hosts
+                .insert(u64::from_le_bytes(hash[..8].try_into().unwrap()))
+            {
+                host_count += 1;
+            }
+            if host_count > limits.hosts {
+                return Err("catalog host capacity exceeded".into());
+            }
+            sample(&mut d.sample_hosts, p.host);
+            sample(&mut d.sample_titles, sample_text(&p.title, 96));
+            sample(&mut d.sample_urls, sample_text(&p.url, 256));
             c.total_docs += 1;
             Ok(())
         })?;
@@ -254,7 +285,7 @@ impl Catalog {
         c.catalog_built_at = now();
         Ok(c)
     }
-    fn merge(&mut self, other: Self) -> Result<()> {
+    fn merge(&mut self, other: Self, limits: CatalogLimits) -> Result<()> {
         self.total_docs += other.total_docs;
         self.shards += other.shards;
         self.manifest_lines += other.manifest_lines;
@@ -268,6 +299,9 @@ impl Catalog {
             });
             entry.page_count += d.page_count;
             entry.hosts.extend(d.hosts);
+            for h in d.sample_hosts {
+                sample(&mut entry.sample_hosts, h);
+            }
             for t in d.sample_titles {
                 sample(&mut entry.sample_titles, t);
             }
@@ -275,20 +309,40 @@ impl Catalog {
                 sample(&mut entry.sample_urls, u);
             }
         }
-        if self.domains.len() > MAX_DOMAINS
-            || self.domains.values().map(|d| d.hosts.len()).sum::<usize>() > MAX_HOSTS
+        if self.domains.len() > limits.domains
+            || self.domains.values().map(|d| d.hosts.len()).sum::<usize>() > limits.hosts
         {
             return Err("federated catalog capacity exceeded".into());
         }
         Ok(())
     }
 }
-type CatalogCache = BTreeMap<String, (Vec<(String, String)>, Catalog)>;
+#[derive(Default)]
+struct CatalogEntry {
+    refs: Vec<(String, String)>,
+    snapshot: Option<Arc<Catalog>>,
+    building: bool,
+    failure: Option<String>,
+    pending: Option<(Vec<(String, String)>, Arc<Lorelake>)>,
+}
+type CatalogCache = BTreeMap<String, CatalogEntry>;
+struct CatalogUnavailable {
+    status: &'static str,
+    message: String,
+}
+impl CatalogUnavailable {
+    fn response(self) -> Response {
+        json(StatusCode::SERVICE_UNAVAILABLE,&serde_json::json!({"status":self.status,"message":self.message,"retry_after_seconds":2})).with_header("retry-after","2")
+    }
+}
 #[derive(Clone)]
 pub struct Explorer {
     pub lake: Versioned<Lorelake>,
     config: ClusterConfig,
     cache: Arc<Mutex<CatalogCache>>,
+    limits: CatalogLimits,
+    build_slots: Arc<tokio::sync::Semaphore>,
+    catalog_requests: Arc<tokio::sync::Semaphore>,
 }
 impl Explorer {
     pub fn new(lake: Versioned<Lorelake>, config: ClusterConfig) -> Self {
@@ -296,38 +350,123 @@ impl Explorer {
             lake,
             config,
             cache: Arc::new(Mutex::new(BTreeMap::new())),
+            limits: CatalogLimits::from_env(),
+            build_slots: Arc::new(tokio::sync::Semaphore::new(1)),
+            catalog_requests: Arc::new(tokio::sync::Semaphore::new(2)),
         }
     }
+    /// Schedule work only: no metadata IO or catalog lock is held by the caller.
     pub async fn warm(&self) -> Result<()> {
-        self.catalog("crawl_shard").await.map(|_| ())
+        self.schedule("crawl_shard", true).await
     }
-    async fn catalog(&self, collection: &str) -> Result<Catalog> {
-        let l = self.lake.pin().await;
+    async fn schedule(&self, collection: &str, force: bool) -> Result<()> {
+        let lake = self.lake.pin().await;
+        let refs: Vec<_> = lake
+            .list_refs()
+            .into_iter()
+            .filter(|r| r.starts_with(collection))
+            .filter_map(|r| lake.resolve_ref(&r).map(|h| (r, h)))
+            .collect();
+        {
+            let mut cache = self.cache.lock().map_err(|_| "catalog lock poisoned")?;
+            if !cache.contains_key(collection) && cache.len() >= 4 {
+                return Err("catalog collection cache capacity exceeded".into());
+            }
+            let entry = cache.entry(collection.to_string()).or_default();
+            if entry.building {
+                // Coalesce reloads arriving during a scan; the worker must build the latest
+                // pinned snapshot without needing a subsequent HTTP request to wake it.
+                entry.pending = if entry.refs != refs {
+                    Some((refs, lake))
+                } else {
+                    None
+                };
+                return Ok(());
+            }
+            if !force && entry.refs == refs && (entry.snapshot.is_some() || entry.failure.is_some())
+            {
+                return Ok(());
+            }
+            entry.refs = refs;
+            entry.building = true;
+            entry.failure = None;
+        }
         let collection = collection.to_string();
         let cache = self.cache.clone();
-        tokio::task::spawn_blocking(move || {
-            let refs: Vec<_> = l
-                .list_refs()
-                .into_iter()
-                .filter(|r| r.starts_with(&collection))
-                .filter_map(|r| l.resolve_ref(&r).map(|h| (r, h)))
-                .collect();
-            let mut cache = cache.lock().map_err(|_| "catalog lock poisoned")?;
-            if let Some((old, c)) = cache.get(&collection) {
-                if old == &refs {
-                    return Ok(c.clone());
+        let limits = self.limits;
+        let slots = self.build_slots.clone();
+        tokio::spawn(async move {
+            let mut lake = lake;
+            loop {
+                let permit = slots.clone().acquire_owned().await;
+                let name = collection.clone();
+                let result =
+                    tokio::task::spawn_blocking(move || Catalog::build(&lake, &name, limits))
+                        .await
+                        .unwrap_or_else(|_| Err("catalog worker failed".into()));
+                drop(permit);
+                let next = {
+                    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(entry) = cache.get_mut(&collection) else {
+                        break;
+                    };
+                    match result {
+                        Ok(c) => {
+                            entry.snapshot = Some(Arc::new(c));
+                            entry.failure = None;
+                        }
+                        Err(error) => {
+                            eprintln!("iotadb catalog {collection}: {error}; search and other APIs remain available");
+                            entry.failure = Some(error);
+                        }
+                    }
+                    if let Some((refs, next)) = entry.pending.take() {
+                        entry.refs = refs;
+                        entry.failure = None;
+                        Some(next)
+                    } else {
+                        entry.building = false;
+                        None
+                    }
+                };
+                match next {
+                    Some(next) => lake = next,
+                    None => break,
                 }
             }
-            let c = Catalog::build(&l, &collection)?;
-            // Bound collection-specific cache cardinality too.
-            if cache.len() >= 4 {
-                cache.clear();
-            }
-            cache.insert(collection, (refs, c.clone()));
-            Ok(c)
+        });
+        Ok(())
+    }
+    async fn catalog(
+        &self,
+        collection: &str,
+    ) -> std::result::Result<Arc<Catalog>, CatalogUnavailable> {
+        self.schedule(collection, false)
+            .await
+            .map_err(|message| CatalogUnavailable {
+                status: "capacity_exceeded",
+                message,
+            })?;
+        let cache = self.cache.lock().map_err(|_| CatalogUnavailable {
+            status: "failed",
+            message: "catalog lock poisoned".into(),
+        })?;
+        let entry = &cache[collection];
+        if let Some(message) = &entry.failure {
+            return Err(CatalogUnavailable {
+                status: if message.contains("capacity") {
+                    "capacity_exceeded"
+                } else {
+                    "failed"
+                },
+                message: message.clone(),
+            });
+        }
+        entry.snapshot.clone().ok_or_else(|| CatalogUnavailable {
+            status: "warming",
+            message: "initial catalog build is in progress; search and other APIs remain available"
+                .into(),
         })
-        .await
-        .map_err(|_| "catalog worker failed")?
     }
     async fn peer(&self, peer: &str, path: &str) -> Result<serde_json::Value> {
         let client = Client::builder().redirect(false).build();
@@ -339,11 +478,16 @@ impl Explorer {
         }
         tokio::time::timeout(self.config.timeout, async {
             let response = req.send().await.map_err(|_| "peer transport failure")?;
-            if !response.status().is_success() {
-                return Err("peer HTTP failure".into());
+            let status = response.status();
+            let value: serde_json::Value = serde_json::from_slice(&response.bytes().await)
+                .map_err(|_| "invalid peer response")?;
+            if !status.is_success() {
+                return Err(format!(
+                    "peer HTTP failure: {}",
+                    value["status"].as_str().unwrap_or("failed")
+                ));
             }
-            serde_json::from_slice(&response.bytes().await)
-                .map_err(|_| "invalid peer response".into())
+            Ok(value)
         })
         .await
         .map_err(|_| "peer timeout")?
@@ -552,6 +696,16 @@ impl Explorer {
                 Err(e) => error(e),
             };
         }
+        let _permit = match self.catalog_requests.clone().try_acquire_owned() {
+            Ok(p) => p,
+            Err(_) => {
+                return CatalogUnavailable {
+                    status: "busy",
+                    message: "catalog request capacity is busy".into(),
+                }
+                .response()
+            }
+        };
         let collection = req
             .extensions()
             .get::<PathParams>()
@@ -559,10 +713,10 @@ impl Explorer {
             .unwrap_or("crawl_shard");
         let mut c = match self.catalog(collection).await {
             Ok(c) => c,
-            Err(e) => return error(e),
+            Err(e) => return e.response(),
         };
         if kind == "catalog" {
-            return json(StatusCode::OK, &c);
+            return json(StatusCode::OK, &*c);
         }
         let mut queried = 0;
         let mut failed = 0;
@@ -576,9 +730,28 @@ impl Explorer {
                         serde_json::from_value(v).map_err(|_| "invalid peer catalog".into())
                     }) {
                     Ok(other) => {
-                        if let Err(e) = c.merge(other) {
-                            return error(e);
+                        if let Err(e) = Arc::make_mut(&mut c).merge(other, self.limits) {
+                            return CatalogUnavailable {
+                                status: "capacity_exceeded",
+                                message: e,
+                            }
+                            .response();
                         }
+                    }
+                    Err(e)
+                        if e.contains("warming")
+                            || e.contains("capacity_exceeded")
+                            || e.contains("busy") =>
+                    {
+                        return CatalogUnavailable {
+                            status: if e.contains("capacity_exceeded") {
+                                "capacity_exceeded"
+                            } else {
+                                "warming"
+                            },
+                            message: e,
+                        }
+                        .response()
                     }
                     Err(_) => failed += 1,
                 }
@@ -606,7 +779,7 @@ impl Explorer {
         }
         let mut domains: Vec<_> = c
             .domains
-            .into_values()
+            .values()
             .filter(|d| {
                 p.get("tld").is_none_or(|t| &d.tld == t)
                     && p.get("q")
@@ -625,7 +798,7 @@ impl Explorer {
             _ => return error("invalid domain sort"),
         };
         let total = domains.len();
-        let items:Vec<_>=domains.into_iter().skip(offset).take(limit).map(|d|serde_json::json!({"domain":d.domain,"tld":d.tld,"host_count":d.hosts.len(),"page_count":d.page_count,"sample_hosts":d.hosts.into_iter().take(3).collect::<Vec<_>>(),"sample_titles":d.sample_titles,"sample_urls":d.sample_urls})).collect();
+        let items:Vec<_>=domains.into_iter().skip(offset).take(limit).map(|d|serde_json::json!({"domain":d.domain,"tld":d.tld,"host_count":d.hosts.len(),"page_count":d.page_count,"sample_hosts":d.sample_hosts,"sample_titles":d.sample_titles,"sample_urls":d.sample_urls})).collect();
         json(
             StatusCode::OK,
             &serde_json::json!({"total_domains":total,"returned":items.len(),"offset":offset,"limit":limit,"items":items,"peers_queried":queried,"peers_failed":failed}),
@@ -669,6 +842,158 @@ fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn metadata(urls: &[String]) -> Vec<u8> {
+        iotadb::corpus_ingest::encode_metadata_tsv(
+            &urls
+                .iter()
+                .enumerate()
+                .map(|(i, url)| DocMetadataRecord {
+                    doc_id: i as u64,
+                    canonical_url: url.clone(),
+                    content_sha256: String::new(),
+                    warc_record_id: String::new(),
+                    warc_date: String::new(),
+                    title: "Science".into(),
+                    excerpt: "climate".into(),
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+    #[tokio::test]
+    async fn background_warming_keeps_search_and_previous_snapshot_available() {
+        let mut lake = Lorelake::new(64, 256, 1024);
+        lake.commit(
+            "crawl_shard_0",
+            &metadata(&[
+                "https://one.au/a".into(),
+                "https://two.au/b".into(),
+                "https://three.au/c".into(),
+            ]),
+        );
+        let shared = Versioned::new(lake);
+        let e = Explorer::new(shared.clone(), ClusterConfig::default());
+        let gate = e.build_slots.clone().acquire_owned().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), e.warm())
+            .await
+            .unwrap()
+            .unwrap();
+        for kind in ["stats", "domains"] {
+            let r = e
+                .handle(
+                    Request::new(Method::GET, format!("/lake/{kind}").parse().unwrap()),
+                    kind,
+                )
+                .await;
+            assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            assert_eq!(v["status"], "warming");
+            assert!(v.get("total_docs").is_none());
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let router = crate::lake_api::configured_router(
+            shared.clone(),
+            None,
+            ClusterConfig::default(),
+            None,
+        )
+        .merge(e.router());
+        let server = tokio::spawn(iotadb::http_stack::serve(("127.0.0.1", port), router));
+        let mut served = false;
+        for _ in 0..100 {
+            if let Ok(r) = Client::new()
+                .get(format!("http://127.0.0.1:{port}/lake/search?q=climate"))
+                .send()
+                .await
+            {
+                assert_eq!(r.status(), StatusCode::OK);
+                served = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(served, "search must bind while catalog is blocked");
+        drop(gate);
+        let old = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Ok(c) = e.catalog("crawl_shard").await {
+                    break c;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(old.total_docs, 3);
+        let gate = e.build_slots.clone().acquire_owned().await.unwrap();
+        shared
+            .write(|l| {
+                l.commit(
+                    "crawl_shard_added",
+                    &metadata(&["https://four.au/d".into()]),
+                );
+            })
+            .await;
+        e.warm().await.unwrap();
+        assert_eq!(
+            e.catalog("crawl_shard").await.ok().unwrap().total_docs,
+            3,
+            "completed snapshot remains available during refresh"
+        );
+        shared
+            .write(|l| {
+                l.commit(
+                    "crawl_shard_latest",
+                    &metadata(&["https://five.au/e".into()]),
+                );
+            })
+            .await;
+        e.warm().await.unwrap();
+        drop(gate);
+        for i in 0..100 {
+            // Inspect without catalog(), which itself schedules ref changes: publication
+            // must follow the queued reload even when no client asks for a refresh.
+            let docs = e.cache.lock().unwrap()["crawl_shard"]
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .total_docs;
+            if docs == 5 {
+                break;
+            }
+            assert!(i < 99, "coalesced refresh did not publish");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        server.abort();
+    }
+    #[test]
+    fn compact_host_fingerprints_and_sample_budgets() {
+        let mut lake = Lorelake::new(64, 256, 1024);
+        let urls: Vec<_> = (0..10_000)
+            .map(|i| format!("https://subdomain-with-long-name-{i}.example.com.au/path"))
+            .collect();
+        lake.commit("crawl_shard_0", &metadata(&urls));
+        let c = Catalog::build(
+            &lake,
+            "crawl_shard",
+            CatalogLimits {
+                domains: MAX_DOMAINS,
+                hosts: MAX_HOSTS,
+            },
+        )
+        .unwrap();
+        let d = c.domains.values().next().unwrap();
+        assert_eq!(c.domains.len(), 1);
+        assert_eq!(d.hosts.len(), 10_000);
+        assert_eq!(std::mem::size_of_val(d.hosts.first().unwrap()), 8);
+        assert_eq!(d.sample_hosts.len(), 3);
+        assert!(d.sample_titles.iter().all(|v| v.len() <= 96));
+        assert!(d.sample_urls.iter().all(|v| v.len() <= 256));
+        assert_eq!(sample_text(&"é".repeat(1000), 96).len(), 96);
+        assert_eq!(MAX_DOMAINS, 2_000_000);
+        assert_eq!(MAX_HOSTS, 4_000_000);
+    }
     #[test]
     fn australian_domains() {
         for (url, domain, tld) in [

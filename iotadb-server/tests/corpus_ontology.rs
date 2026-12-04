@@ -61,6 +61,17 @@ async fn start_mode(
     non_loopback: bool,
     ephemeral: bool,
 ) -> Server {
+    start_config(root, lake, peers, auth, non_loopback, ephemeral, &[]).await
+}
+async fn start_config(
+    root: &Path,
+    lake: &Path,
+    peers: &str,
+    auth: Option<&Path>,
+    non_loopback: bool,
+    ephemeral: bool,
+    overrides: &[(&str, &str)],
+) -> Server {
     let ports = [port(), port(), port()];
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
     cmd.args(ports.map(|p| p.to_string()))
@@ -87,6 +98,7 @@ async fn start_mode(
         cmd.env("IOTADB_BIND", "0.0.0.0")
             .env("IOTADB_ALLOW_NON_LOOPBACK_BIND", "0.0.0.0");
     }
+    cmd.envs(overrides.iter().copied());
     let mut child = cmd.spawn().unwrap();
     let base = format!("http://127.0.0.1:{}", ports[0]);
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -106,15 +118,25 @@ async fn start_mode(
     Server { child, base }
 }
 async fn get(base: &str, path: &str) -> Value {
-    let r = Client::new()
-        .get(format!("{base}{path}"))
-        .send()
-        .await
-        .unwrap();
-    let status = r.status();
-    let v: Value = serde_json::from_slice(&r.bytes().await).unwrap();
-    assert_eq!(status, StatusCode::OK, "{path}: {v}");
-    v
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let r = Client::new()
+            .get(format!("{base}{path}"))
+            .send()
+            .await
+            .unwrap();
+        let status = r.status();
+        let v: Value = serde_json::from_slice(&r.bytes().await).unwrap();
+        if status == StatusCode::SERVICE_UNAVAILABLE
+            && ["warming", "busy"].contains(&v["status"].as_str().unwrap_or(""))
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            continue;
+        }
+        assert_eq!(status, StatusCode::OK, "{path}: {v}");
+        return v;
+    }
 }
 async fn post(base: &str, path: &str, body: Value) -> Value {
     let r = Client::new()
@@ -128,6 +150,71 @@ async fn post(base: &str, path: &str, body: Value) -> Value {
     let v: Value = serde_json::from_slice(&r.bytes().await).unwrap();
     assert_eq!(status, StatusCode::OK, "{path}: {v}");
     v
+}
+
+#[tokio::test]
+async fn catalog_capacity_never_prevents_listener_startup_or_other_apis() {
+    let root = scratch("capacity");
+    let lake = root.join("lake");
+    corpus(
+        &lake,
+        &[
+            "https://one.com.au/a",
+            "https://two.gov.au/b",
+            "https://three.edu.au/c",
+        ],
+    );
+    for (tag, overrides) in [
+        ("domains", vec![("IOTADB_CATALOG_MAX_DOMAINS", "2")]),
+        ("hosts", vec![("IOTADB_CATALOG_MAX_HOSTS", "2")]),
+    ] {
+        let server = start_config(&root.join(tag), &lake, "", None, false, false, &overrides).await;
+        assert!(
+            !get(&server.base, "/lake/search?q=climate").await["results"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(get(&server.base, "/lake/pages").await["total_pages"], 3);
+        assert!(get(&server.base, "/ontology/v1/ontologies").await["items"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        for path in ["/readyz", "/metrics", "/version"] {
+            let r = Client::new()
+                .get(format!("{}{path}", server.base))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        for path in ["/lake/stats", "/lake/domains"] {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let r = Client::new()
+                    .get(format!("{}{path}", server.base))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+                let v: Value = serde_json::from_slice(&r.bytes().await).unwrap();
+                if v["status"] == "capacity_exceeded" {
+                    assert!(v.get("total_docs").is_none());
+                    break;
+                }
+                assert_eq!(v["status"], "warming");
+                assert!(Instant::now() < deadline);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        post(&server.base, "/lake/reload", json!({})).await;
+        assert!(
+            !get(&server.base, "/lake/search?q=climate").await["results"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]
@@ -242,7 +329,16 @@ async fn federated_catalog_pages_and_transforms() {
     }
     iotadb::seal_to_dir(&current, &a).unwrap();
     post(&node.base, "/lake/reload", json!({})).await;
-    assert_eq!(get(&node.base, "/lake/stats").await["total_docs"], 7);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let stats = get(&node.base, "/lake/stats").await;
+        assert!([6, 7].contains(&stats["total_docs"].as_u64().unwrap()));
+        if stats["total_docs"] == 7 {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
