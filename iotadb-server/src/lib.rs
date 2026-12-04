@@ -6,6 +6,9 @@ pub mod operations;
 pub mod drain;
 pub mod geo;
 pub mod lake_api;
+pub mod corpus_explorer;
+pub mod corpus_transform;
+pub mod ontology_api;
 pub mod node_role;
 pub mod plan_api;
 /// The server's TLS configuration: the certificate and key the remote faces are served with.

@@ -1593,6 +1593,13 @@ pub fn search_sharded_lake_measured(
     lake: &Lorelake, collection_or_prefix: &str, query: &str, limit: usize,
     s3_client: Option<&crate::s3_loop::Client>, memory: &mut SearchMemoryStats,
 ) -> io::Result<Vec<ShardedSearchResult>> {
+    search_sharded_lake_filtered_measured(lake,collection_or_prefix,query,limit,s3_client,memory,None)
+}
+/// Metadata membership is applied before top-k, retaining at most 16 MiB of IDs per batch.
+pub fn search_sharded_lake_filtered(lake:&Lorelake,collection:&str,query:&str,limit:usize,s3:Option<&crate::s3_loop::Client>,predicate:&dyn Fn(&DocMetadataRecord)->bool)->io::Result<Vec<ShardedSearchResult>> {
+    search_sharded_lake_filtered_measured(lake,collection,query,limit,s3,&mut SearchMemoryStats::default(),Some(predicate))
+}
+fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&str,query:&str,limit:usize,s3_client:Option<&crate::s3_loop::Client>,memory:&mut SearchMemoryStats,predicate:Option<&dyn Fn(&DocMetadataRecord)->bool>)->io::Result<Vec<ShardedSearchResult>> {
     let query_terms = lex_bm25_tokenize(query);
     if query_terms.is_empty() || limit == 0 {
         return Ok(Vec::new());
@@ -1642,7 +1649,7 @@ pub fn search_sharded_lake_measured(
 
             // Find IndexKind::Lex in TOC for this version
             for seg in &version.toc {
-                if seg.kind == IndexKind::Lex { segment_locations.push(seg.hash.clone()); }
+                if seg.kind == IndexKind::Lex { segment_locations.push((seg.hash.clone(),version_hash.clone())); }
             }
 
             // Walk to parent version (incremental multi-segment batch commit)
@@ -1657,7 +1664,7 @@ pub fn search_sharded_lake_measured(
         Err(io::Error::other("missing or corrupt search chunk"))
     };
     let mut corpus_stats = crate::lex_bm25::Bm25CorpusStats::default();
-    for hash in &segment_locations {
+    for (hash,_) in &segment_locations {
         let bytes = read_chunk(hash)?;
         memory.peak_segment_bytes = memory.peak_segment_bytes.max(bytes.len());
         memory.segment_reads += 1;
@@ -1665,11 +1672,18 @@ pub fn search_sharded_lake_measured(
         corpus_stats.observe(&segment, &term_refs);
     }
     let mut hits = Vec::new();
-    for hash in &segment_locations {
+    for (hash,version_hash) in &segment_locations {
+        let mut allowed=Vec::new();
+        if let Some(predicate)=predicate {
+            let version=lake.get_version(version_hash).ok_or_else(||io::Error::other("missing filter metadata"))?;
+            let mut line=Vec::new();
+            let mut retain=|line:&[u8]|->io::Result<()> {for record in decode_metadata_tsv(line) {if predicate(&record) {if allowed.len()>=2_000_000 {return Err(io::Error::other("filter metadata batch exceeds two million IDs"));}allowed.push(record.doc_id);}}Ok(())};
+            for h in &version.chunk_hashes {let bytes=read_chunk(h)?;for part in bytes.split_inclusive(|b|*b==b'\n') {if line.len().saturating_add(part.len())>8*1024*1024{return Err(io::Error::other("metadata row exceeds 8 MiB"));}line.extend_from_slice(part);if part.last()==Some(&b'\n'){retain(&line)?;line.clear();}}}retain(&line)?;allowed.sort_unstable();
+        }
         let bytes = read_chunk(hash)?;
         memory.segment_reads += 1;
         let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
-        if let crate::lex_bm25::SearchOutput::Hits(batch) = corpus_stats.search_segment(segment, &term_refs, limit)
+        if let crate::lex_bm25::SearchOutput::Hits(batch) = corpus_stats.search_segment_filtered(segment, &term_refs, limit,&|id|predicate.is_none() || allowed.binary_search(&id).is_ok())
             .map_err(|e| io::Error::other(format!("BM25 search error: {e}")))? {
             hits.extend(batch);
             hits.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -1901,6 +1915,13 @@ mod tests {
         assert_eq!(doc.content_sha256.len(), 64);
     }
 
+    #[test]
+    fn filtered_search_applies_membership_before_top_one() {
+        let records=vec![RawRecord{url:"https://first.com.au/a".into(),warc_record_id:"first".into(),warc_date:String::new(),html_or_text:"climate climate climate research".into(),is_html:false,title:Some("Climate".into())},RawRecord{url:"https://second.gov.au/b".into(),warc_record_id:"second".into(),warc_date:String::new(),html_or_text:"climate weather ocean forecast science research temperature".into(),is_html:false,title:Some("Weather".into())}];
+        let corpus=ingest_records(records,&IngestConfig{tld:Some(".au".into()),host_allowlist:None,n_shards:1,shard_prefix:"crawl_shard".into()});
+        let first=search_sharded_lake(&corpus.lake,"crawl_shard","climate",1,None).unwrap();assert_eq!(first.len(),1);
+        let filtered=search_sharded_lake_filtered(&corpus.lake,"crawl_shard","climate",1,None,&|r|r.canonical_url!=first[0].canonical_url).unwrap();assert_eq!(filtered.len(),1);assert_ne!(filtered[0].canonical_url,first[0].canonical_url);
+    }
     #[test]
     fn test_tsv_metadata_serialization_round_trip() {
         let records = vec![

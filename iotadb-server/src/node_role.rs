@@ -33,6 +33,8 @@ impl NodeRole {
             Self::Query | Self::Coordinator => {
                 (search && matches!(method, Method::GET | Method::POST))
                     || (path == "/lake/reload" && method == Method::POST)
+                    || (method == Method::GET && (matches!(path,"/lake/stats"|"/lake/domains"|"/lake/pages") || (path.starts_with("/lake/") && (path.ends_with("/stats") || path.ends_with("/catalog"))) || path.starts_with("/ontology/v1/")))
+                    || (method == Method::POST && (path=="/lake/transform" || path.starts_with("/ontology/v1/")))
             }
             Self::S3Gateway => path == "/s3" || path.starts_with("/s3/"),
             Self::Ingest => {
