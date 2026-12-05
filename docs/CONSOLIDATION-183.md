@@ -290,3 +290,41 @@ Section 8 called `fold_group`/`group_sum` the only group-by. Reading `sql_query_
 `ontology/store/mod.rs:554`, `Db::group_sum` `lib.rs:8079`), the analytical SQL path `sql_query_rows` (`lib.rs:1255-1300`, string rows) and the typed SQL path
 `execute_query` (`lib.rs:8437-8470`, `SqlValue` keys on two tables). The SQL executors differ in row model (string `SqlTable` vs typed `Db`), not in the
 fold. They were not merged in this pass.
+
+## 10. Memory face: one tokenizer and one idf, measured (R24)
+
+**What was merged.** `memory::tokenize` (Unicode alphanumerics, ASCII lowercase, drop 1-byte tokens) is deleted; every caller (`memory/mod.rs`,
+`qa.rs`, `spanscore.rs`, `pyramid.rs`, `doctree.rs`) now calls `lex_bm25_tokenize`. The `spanscore` idf (`ln((1+N)/(1+df))`) is now `bm25::idf`.
+Correction to section 8: `spanscore` never had its own tokenizer (it called `memory::tokenize`) and `claims_published::normalise` is a phrase matcher
+for scale terms, not a retrieval tokenizer. The independent retrieval tokenizers were therefore `memory::tokenize`, `room.rs::tokens` and
+`landscape_tree::lex_tokens`.
+
+**The labelled held-out set (none existed in the tree; `memorybench` needs an external LongMemEval file).** Built by `examples/memory_tokenizer_eval.rs`
+from the repository's own Markdown (`docs/`, `README.md`, `AGENTS.md`, 22 files exported at `origin/main` c6474f5 with `git archive`, so both builds read identical
+bytes). Source = one file; held-out = files whose FNV-1a name hash is 0 mod 3 (6 files, 64 cases), train = the other 16 files (155 cases); nothing is tuned on either.
+A positive case is a section: the question is its heading, the gold record is its body with the heading removed, evidence is that record. Negatives are every other
+section of the file plus all sections of the next five files (about 64 records per case). Baseline on the same data: a random ranking (recall@k = k / records).
+Limits stated: English technical prose, 64 held-out cases, so small differences are not resolvable, and non-ASCII text is not exercised.
+
+**Results** (release build on CT591, same corpus directory, before = cca2245 with the old tokenizer and idf, after = this branch; `memory::evaluate` and
+`spanscore::evaluate` with fit on the first 70 % of the cases):
+
+| split | metric | random baseline | before | after tokenizer (B) | after tokenizer + idf (C) |
+|---|---|---|---|---|---|
+| held-out (64) | evidence recall@1 | 0.0157 | 0.3438 | 0.3438 | 0.3438 |
+| held-out | evidence recall@5 | 0.0783 | 0.5625 | 0.5625 | 0.5625 |
+| held-out | evidence recall@10 | 0.1565 | 0.6250 | 0.6250 | 0.6250 |
+| held-out | MRR@5 / @10 | n/a | 0.4307 / 0.4391 | 0.4307 / 0.4391 | 0.4307 / 0.4391 |
+| train (155) | evidence recall@1 / @5 / @10 | 0.016 / 0.081 / 0.162 | 0.2839 / 0.4581 / 0.5871 | identical | not run |
+| spanscore (219, 70/30) | train / held-out supported, held-out F1 | n/a | 0.5752 / 0.6364 / 0.0684 | 0.5752 / 0.6364 / 0.0684 | 0.5752 / 0.6364 / 0.0684 |
+
+Quality is unchanged to four decimals on every metric. Cost: median query time per case (k=5, held-out) was 1,014 us before, 1,221 us after B and 1,060 us after C;
+the train split moved the other way (685 us before, 643 us after B). One run each, so the cost difference is within run-to-run noise on a shared 4-CPU container;
+no cost claim is made beyond "not measurably different". Decision: the single tokenizer and the single idf survive.
+
+**Not merged, with the reason (measured or structural).**
+* `room.rs::tokens` feeds the keyword mask stored with every persisted row. A row written under the Unicode tokenizer has mask bits for words (`naïve`) that the ASCII
+  tokenizer would split, so a query hashed under the new tokenizer could find a clear bit and wrongly prune an old row. That is a persisted-data change and needs a
+  migration, not a swap.
+* `landscape_tree::lex_tokens` and its idf score repository cards with stopwords and a 4-character stem key; its tests are negative controls for exactly those. There is
+  no labelled repository-routing set in the tree and the section set above is not one, so no measurement exists for it; it is left as the one remaining separate scorer.
