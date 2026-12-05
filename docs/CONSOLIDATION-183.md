@@ -196,5 +196,20 @@ Test: `lib.rs::the_lxs2_fixture_still_reads_and_lxs3_differs_only_on_unicode_and
   changed: their postings are tree-local or `Table`-based and call the one formula; none duplicates the posting segment.
 * `bench/crates/iotadb-telemetry-wire` keeps its own `Table<String, Vec<u64>>` postings (a harness for Quickwit's API in a
   separate workspace); only its unused `PostingIndex` import was removed.
-* Integration tests of the `iotadb` package (`legacy_persisted`, `trace_sink_restart`) make cargo build all ~90 `[[bin]]`
-  targets, which the box headroom cannot hold (AGENTS.md: about 31 GB); see the PR for what was and was not executed.
+* fmt and clippy were not run (judge by parity with main: none of the touched lines was formatted by hand differently).
+
+## 7. Executed vs not (build box, `box-run`, dev profile, debug=0, incremental=0, head = this branch; 2026-12-05)
+
+EXECUTED, all on the box, own mirror and target deleted afterwards (box free 6,800 MB at the end):
+* `cargo test -p iotadb --lib`: 1310 passed, 1 failed, 6 ignored. The one failure, `fips::tests::the_banner_separates_module_identity_runtime_and_process_boundary` (`src/fips.rs:1442`), is in a file this PR does not touch (`git diff origin/main -- src/fips.rs` is empty); it was NOT re-run at base, so "pre-existing" is inferred, not measured.
+  Includes the new tests: `lex_bm25::tests::dense_id_fast_path_scores_equal_the_walk`, `the_lxs2_fixture_still_reads_and_lxs3_differs_only_on_unicode_and_one_char_tokens`, `lsh_recall_above_the_brute_force_threshold_is_pinned` (recall@1 = 200/200 on 600 points, 4 dimensions), the tightened `test_sharded_ingest_and_bm25_search`, plus `lex_bm25::tests::*` (BM25 parity, determinism, negative controls, LXS2 still opens) and the lake compaction tests.
+* `cargo test -p iotadb-codeindex`: 14 passed, including `commit_repo_fills_the_code_graph_only_when_asked`.
+* `cargo test -p iotadb-server` (all targets): all passed, including `posting_restart` (SIGKILL restart plus the RAM-only control that loses the documents), `lake_restart`, `corpus_ontology`, `face_auth_*`.
+* `cargo test -p iotadb --test legacy_persisted --test trace_sink_restart --test codeface --test codeface_http --test ontology_manifest --test store_zero_tail --test no_bedrock`: `legacy_persisted` 5 passed (the LXS3 `lex_segment.bin` fixture still opens and has the same postings), `trace_sink_restart` 9, `codeface` 12, `codeface_http` 6, `ontology_manifest` 13, `store_zero_tail` 3, `no_bedrock` 1.
+  These ran with `autobins = false` applied to the box mirror's `Cargo.toml` only, because an integration test otherwise builds the ~90 bench binaries (about 31 GB, AGENTS.md); no test below uses `CARGO_BIN_EXE`. The repository's `Cargo.toml` is unchanged.
+* `cargo build -p iotadb --example retrieval_arms --example bm25_parity_lex --example bm25_parity_mf`: built. The parity examples were built, not run (they need a corpus directory).
+* `Cargo.lock` unchanged (`git diff origin/main -- Cargo.lock` empty).
+
+FAILED, same cause before this PR: `tests/no_unframed_append_writers.rs` (2 of 4 fail) reports `OpenOptions` at `src/memory/git_history.rs:708`, a file this PR does not touch; not re-run at base.
+
+NOT EXECUTED: the Nix/crane gate derivations at head and base (the box runs `cargo` directly here, headroom did not allow a second target for base); fmt and clippy; the base-side runs of any test above; the `bench/` workspace (its one edit is removing an unused import); the BM25 parity examples against a corpus; any run against CT 590 or a live lake. The slow-path fixes are verified for correctness (results equal, read counts asserted) and not timed: no 5,373-segment lake was built, so no latency number is claimed.
