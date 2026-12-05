@@ -213,3 +213,48 @@ EXECUTED, all on the box, own mirror and target deleted afterwards (box free 6,8
 FAILED, same cause before this PR: `tests/no_unframed_append_writers.rs` (2 of 4 fail) reports `OpenOptions` at `src/memory/git_history.rs:708`, a file this PR does not touch; not re-run at base.
 
 NOT EXECUTED: the Nix/crane gate derivations at head and base (the box runs `cargo` directly here, headroom did not allow a second target for base); fmt and clippy; the base-side runs of any test above; the `bench/` workspace (its one edit is removing an unused import); the BM25 parity examples against a corpus; any run against CT 590 or a live lake. The slow-path fixes are verified for correctness (results equal, read counts asserted) and not timed: no 5,373-segment lake was built, so no latency number is claimed.
+
+## 8. Second pass: memory, column, edge, bench, CT 590 exporter
+
+**Metrics (CT 590 exporter, source only; nothing deployed, restarted or written on CT 590).**
+`iotadb-server/src/operations.rs` `Metrics::snapshot` now also computes, at load and reload and never on a scrape, what the
+Python exporter (`/usr/local/lib/lorelake-metrics-exporter.py`, read-only inspection) re-derived by parsing `lake/refs` and
+`lake/manifests`: `iotadb_lake_refs_bytes`, `iotadb_lake_manifests_bytes`, `iotadb_lake_indexed_docs` (zone rows of every
+distinct Lex segment reachable from a ref: the exporter's `indexed_docs`), and `iotadb_binary_info{sha256}` (the server's own
+binary; `iotadb::sha256_file`). Test: `operations::tests::snapshot_reports_indexed_docs_and_file_sizes_like_the_retired_exporter`.
+Lines of the exporter and where they went:
+
+| Exporter metric | Disposition |
+|---|---|
+| `refs_bytes`, `manifests_bytes`, `refs_lines`, `manifests_lines`, `indexed_docs` | server `/metrics` (`lake_refs_bytes`, `lake_manifests_bytes`, `lake_manifest_lines`, `lake_refs_count`, `lake_indexed_docs`) |
+| `binary_info` (sha256 of iotadb-server) | server `iotadb_binary_info`; the exporter also hashed `iotadb-corpus-ingest` and a Python ingest script, which are other processes |
+| `service_up`, `service_restarts`, `service_pid`, `service_rss_bytes` | not an iotaDB concern (systemd state); `iotadb_process_resident_memory_bytes` covers RSS; restarts and up belong to the node's systemd collector |
+| `disk_free_bytes`, `disk_used_bytes`, `lake_disk_bytes` | not moved: a filesystem gauge (node collector), and `du` over 6.5M chunk files is exactly the IO a scrape must not do |
+| `search_unauth_status` / `search_healthy` (probe expecting 401) | not moved: a server cannot probe its own auth boundary from inside it; keep it as an external check |
+| `completed_*`, journal-derived `*_window`, `wets_per_hour`, `stage_seconds`, `tier1-au-ingest` | the Python ingest service's own state, not iotaDB |
+
+Retiring the unit (`lorelake-metrics-exporter.service`) is a deployment step for the deploy lane once a build with this change runs on CT 590.
+
+**Memory (`src/memory/*`, `landscape_tree`, `codegraph_index`, `doctree`, `codeface_http`): inventoried, nothing deleted.** The
+repository has no `memoryfold/` directory (merged in 2026-11-19). Findings:
+* Formula: one (`iotadb-bm25`): `memory/mod.rs:1269`, `doctree.rs:1565`; `codegraph_index.rs:111` calls `store.retrieve(Methodology::Bm25, ..)`.
+* Not duplicates of the BM25 index but distinct, separately measured scorers: `landscape_tree.rs:588` (`ln((n+1)/(df+1))` floored at 0.20, over repo cards, with stopwords and a 4-character stem key), `spanscore.rs:60` (`ln((1+N)/(1+df))` over the memory store's postings), `memory/mod.rs` hashed 64-slot embedding and Jaccard. Five tokenizers exist (`memory/mod.rs:1332` Unicode alphanumerics with ASCII lowercase; `room.rs:318` Unicode, 1-character kept; `landscape_tree.rs:248` ASCII with stopwords; `spanscore.rs:201`; `claims_published.rs:160`) and none equals `lex_bm25_tokenize`.
+  Merging any of them changes what the memory pipeline retrieves. Owner rule R24 requires a labelled held-out set with a baseline before such a change, and none was built here, so no tokenizer or idf was merged. This is a stated boundary, not an oversight.
+* `codeface_http::search_text` is already a thin adapter: it validates the ref and forwards one line to an external `folder-search` socket; the engine behind it is outside this repository (a second search engine in another repo, listed for the owner).
+* `tree_http` search reads the version's own LXS3 segment (this PR); `codeindex` builds LXS3.
+
+**Column / fold face: one implementation, nothing to delete.** `fold_group` and `group_sum` (`src/lib.rs:248,259`) are the only
+group-by folds; `Db::group_sum` and the http `/fold` routes (`http.rs:71`) call them.
+
+**Edge face.** Stores: `DurableRel` (`rel_store.rs`, what the server's `/rel/*` uses, `main.rs:36,302`), `RelGraph` (`lib.rs`, in-memory
+twin kept as the WASM surface, with `rel_store`'s `agrees_with_relgraph_on_generated_graphs` pinning that they answer alike),
+`Relationships` (ontology, with validity windows) and `Lorelake.edges` (`code_edges`). Deleted: the caller-less
+`reachable(&[(u64,u64)], ..)` quadratic walk in `lib.rs` (its only user was its own test, now `edge_reachability` on `RelGraph::reachable_at_depth`).
+Not merged: `RelGraph` into `DurableRel` (the WASM build needs the RAM form, `lib.rs` wasm_bindgen), and `Relationships` (different tuple model with
+validity windows, used by `ontology::*`); merging stores would change the ontology's persisted shape.
+
+**Bench `iotadb-telemetry-wire`: not changed beyond the earlier unused import.** Its `Table<String, Vec<u64>>` postings are the native
+hashtrinity `Table` used as the posting face (not a third-party index), and its pinned Quickwit queries need exact `field=value`
+compound tokens, which the LXS3 tokenizer cannot represent without a tokenizer or format change. It builds in the separate `bench/` workspace.
+
+Executed for this pass (box, `-p iotadb --lib` and `-p iotadb-server --lib`, build of `iotadb-server`): `iotadb --lib` 1310 passed / 1 failed (same `fips` test as before), `iotadb-server --lib` 37 passed including the new metrics test, `cargo build -p iotadb-server` finished.
