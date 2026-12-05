@@ -1330,8 +1330,6 @@ fn hashed_vector(text: &str) -> [f32; 64] {
     out
 }
 
-}
-
 fn extract_entities(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in text.split_whitespace() {
