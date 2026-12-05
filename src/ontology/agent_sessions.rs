@@ -101,10 +101,17 @@ pub fn snapshot() -> GraphSnapshot {
                 "session",
                 &[
                     ("session_id", "string"),
+                    // Which harness wrote it: `opencode`, `antigravity`, `gemini`, `claude`,
+                    // `codex`, `pi`. Without it a session from one harness is indistinguishable
+                    // from a session from another, and "which harness produced the most
+                    // failures" is not answerable.
+                    ("harness", "string"),
                     ("project", "string"),
+                    ("title", "string"),
                     ("started_at", "date"),
                     ("transcript_path", "string"),
                     ("episodes", "number"),
+                    ("turns", "number"),
                 ],
             ),
             node(
@@ -278,6 +285,21 @@ mod tests {
             install(&mut store, &[&mine]).is_err(),
             "declaring the same domain twice is a collision, not an upsert"
         );
+    }
+
+    #[test]
+    fn the_session_carries_the_harness_it_came_from() {
+        // Every harness lands in one store, so the session must say which one wrote it —
+        // otherwise "which harness produced the most failures" is not answerable.
+        let snap = snapshot();
+        let session = snap.nodes.iter().find(|n| n.label == "session").unwrap();
+        for want in ["harness", "project", "title", "turns"] {
+            assert!(
+                session.properties.iter().any(|p| p.name == want),
+                "session is missing {want}, so a session from one harness is indistinguishable \
+                 from a session from another"
+            );
+        }
     }
 
     #[test]
