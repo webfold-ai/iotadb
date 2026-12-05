@@ -638,6 +638,18 @@ impl<'a> Bm25Searcher<'a> {
             .iter()
             .map(|s| {
                 let lens = s.doc_lengths();
+                // Dense fast path: `n_docs` distinct ascending ids inside `[min, max]` with
+                // `max - min + 1 == n_docs` are exactly `min..=max`, so the id of length `i` is
+                // `min + i` and no posting list has to be decoded. The corpus ingester assigns
+                // ids this way (`(shard << 32) | local_index`, one batch per segment). Any other
+                // segment takes the walk below, unchanged.
+                let zone = s.zone();
+                if !lens.is_empty()
+                    && lens.len() == s.n_docs()
+                    && zone.max.checked_sub(zone.min).and_then(|d| d.checked_add(1)) == Some(lens.len() as u64)
+                {
+                    return lens.into_iter().enumerate().map(|(i, dl)| (zone.min + i as u64, dl)).collect();
+                }
                 // The doc-lengths block is sorted by doc id ascending; to know which doc id each
                 // length belongs to, walk the segment's postings to collect the set of distinct
                 // doc ids in ascending order. O(terms·avg-posting-len) once per segment at
@@ -1727,6 +1739,39 @@ mod tests {
         } else {
             panic!();
         }
+    }
+
+    /// Item 183 changed-input regression: a segment whose ids are exactly `min..=max` skips the
+    /// posting walk when the searcher pairs ids with lengths. Scores must equal those of the same
+    /// documents under sparse ids (which still take the walk), tie order included, and an empty
+    /// index must still open and answer nothing.
+    #[test]
+    fn dense_id_fast_path_scores_equal_the_walk() {
+        let texts = [
+            "the quick brown fox", "the lazy dog sleeps", "quick foxes are quick quick",
+            "a dog and a fox", "the the the the", "lazy lazy quick", "unrelated words only",
+        ];
+        let dense: Vec<(u64, &str)> = texts.iter().enumerate().map(|(i, t)| ((1u64 << 32) + 7 + i as u64, *t)).collect();
+        let sparse: Vec<(u64, &str)> = dense.iter().map(|(id, t)| (id * 2 + 1, *t)).collect();
+        let (db, sb) = (Bm25Index::build(dense.clone()).segment_bytes(), Bm25Index::build(sparse.clone()).segment_bytes());
+        let (dseg, sseg) = (LexBm25Segment::open(&db).unwrap(), LexBm25Segment::open(&sb).unwrap());
+        let z = dseg.zone();
+        assert_eq!(z.max - z.min + 1, dseg.n_docs() as u64, "the dense fixture really is dense");
+        let z = sseg.zone();
+        assert_ne!(z.max - z.min + 1, sseg.n_docs() as u64, "the sparse fixture really is not");
+        let (ds, ss) = (Bm25Searcher::new(vec![dseg]), Bm25Searcher::new(vec![sseg]));
+        for terms in [&["quick"][..], &["the", "lazy", "fox"], &["dog", "quick", "words"], &["absent"]] {
+            let got = |s: &Bm25Searcher<'_>| match s.search(terms, SearchMode::Union, TopK::Hits(10)).unwrap() {
+                SearchOutput::Hits(h) => h,
+                SearchOutput::Count(_) => unreachable!(),
+            };
+            let d = got(&ds);
+            let s: Vec<(u64, f32)> = got(&ss).into_iter().map(|(id, sc)| ((id - 1) / 2, sc)).collect();
+            assert_eq!(d, s, "dense fast path and posting walk agree for {terms:?}");
+        }
+        let empty = Bm25Index::build(Vec::<(u64, &str)>::new()).segment_bytes();
+        let es = Bm25Searcher::new(vec![LexBm25Segment::open(&empty).unwrap()]);
+        assert!(matches!(es.search(&["fox"], SearchMode::Union, TopK::Hits(3)).unwrap(), SearchOutput::Hits(h) if h.is_empty()));
     }
 
     // ── private: Rng (same pattern as in lib.rs tests) ────────────────────────────────────

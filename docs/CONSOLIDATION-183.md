@@ -88,3 +88,48 @@ peers (each peer bounded by `timeout`, default 2.5 s). The local call is `search
 
 Items 3-6 are the fix, in the surviving implementation, without a new index or format (section 3).
 Items 2 and 6's per-version pruning use the zone map already stored in every TOC entry (`IndexSegment.zone`).
+
+## 3. Merge, per face (state of this PR)
+
+Legend: **DONE** = in this PR; **DECISION** = a deletion that changes answers, recorded for the owner, not done.
+
+| Face | Survivor | Deleted | Unique behaviour ported | Formats that stay readable |
+|---|---|---|---|---|
+| posting / BM25 | LXS3 `lex_bm25` + `iotadb-bm25` formula | nothing yet (see DECISION below) | slow-path fixes below, in `Bm25Searcher::with_parity` and `search_sharded_lake_filtered_measured` | LXS3 read path byte-for-byte unchanged; `legacy_persisted` `lex_segment.bin` (LXS3 v3); CT 590 lake (LXS3, manifests, chunks) unchanged |
+| graph vector | none (ontology `RelGraph` + `ontology::code_edges`) | `src/graph_vec.rs` (not in the module tree, no caller; DONE) | opt-in code graph at commit time from `code-edges-codeindex` b6d7b7d (`WalkConfig::code_edges`, `codeindex/src/lib.rs`, test `commit_repo_fills_the_code_graph_only_when_asked`) | none involved |
+| vector | `LshIndex` via `VectorCollection` | `KdTree` (`lib.rs:999`, `http.rs:616,637`): DECISION | none | `vec_plain.bin`, `quant_segment.bin`, `vec_quant.bin` unchanged |
+| row, column, edge | unchanged (not touched in this PR) | none | none | unchanged |
+
+DECISIONS (each is a deletion that changes answers, so it needs the owner, and each needs a build to verify):
+1. `/:table/search`, `/search_prefix`, `/meili/.../search` use `PostingIndex` (Unicode, keeps 1-char tokens). Moving them
+   to the cached LXS3 segment of `PostingStore` deletes the per-request index build and `PostingIndex`'s wire use, but
+   changes tokenisation (section 1). The meili store would also have to take a stable u64 id for `_id` strings.
+2. `/:table/nearest`, `/k_nearest` use exact `KdTree`; `LshIndex` is exact only below 256 points.
+3. `PostingIndex`/`LexSegment` (LXS2) remain because `trace_sink` writes LXS2 into the lake TOC and `Db` caches
+   `PostingIndex`; deleting them is a format change.
+
+### Slow-path fixes in this PR (items 3-6 of section 2)
+
+* `Bm25Searcher::with_parity` (`lex_bm25.rs`): when a segment's ids are exactly `min..=max`
+  (`max-min+1 == n_docs`, true for every ingester segment) the id of the i-th length is `min+i`; the posting walk is skipped.
+  Other segments take the old walk. No format change.
+* `search_sharded_lake_filtered_measured` (`corpus_ingest.rs`): pass 1 records which segments carry any query term; pass 2
+  does not re-read the others (was: read twice, searcher built for every segment). The metadata filter is computed once per
+  version, not once per segment. Metadata resolution visits only versions whose Lex zone covers a hit id and stops when
+  every hit has its row (was: every chunk of every version of every ref).
+* Regression tests: `lex_bm25::tests::dense_id_fast_path_scores_equal_the_walk` (dense vs sparse ids, tie order, empty
+  index); `corpus_ingest` test `test_sharded_ingest_and_bm25_search` now asserts `segment_reads == segments + segments with a
+  query term` and bounds `metadata_chunk_reads`.
+
+## 4. The other worktrees (read-only diffs against origin/main c6474f5)
+
+| Tree | HEAD | What it carries that main lacks | Disposition |
+|---|---|---|---|
+| `b1-iotadb-78` | 27ec786 | nothing: its two commits (`codeface_spans`, column hardening) are identical to main's files (`git diff origin/main 27ec786 -- <those files>` is empty). Its own `lex_bm25.rs` is the old copy, behind by 39 commits | nothing to port; stale copy can be dropped by its owner |
+| `bench-h2h-four-peers` | 8673b62 | uncommitted only: `examples/competitive_h2h.rs` (calls `Bm25Index`, `Bm25Searcher`, `PostingIndex`, `LshIndex`; no private scorer), python contract checks under `bench/competitive/` | not ported: a harness, not an implementation; python is excluded by owner rule R23. Needs a rebase if DECISION 1 lands |
+| `code-edges-codeindex` | b6d7b7d | `WalkConfig::code_edges` + test; `tree.rs`/`tree_http.rs`/`mrl.rs`/`retrieval_arms` are already in main | PORTED (this PR); branch owner can drop `codeindex` hunks |
+| `deploy-iotadb-pr122` | c3cfe64 | nothing (an ancestor of main) | none |
+| `deploy-iotadb-pr123` | c6474f5 | nothing (main) | none |
+| `hubert-build`, `hubert-fix` | cfe152a, c77a1a0 | nothing (ancestors, only untracked box scripts) | none |
+| `iotadb-300k-metrics` | 1972c98 + uncommitted | uncommitted WIP: parallel chunk staging in `seal_to_dir` and `FsOps::stage_chunks` (`durable_fs.rs`, `lib.rs`), WARC `skip_bytes` via `fill_buf`, header match without allocation, `flate2` `zlib-rs`, an `observability.rs` metrics module, `serve_connection` re-export | NOT ported: ingest/seal/metrics, no posting, vector or graph logic; it overlaps `c3cfe64` (#122: sealing and metrics) on the same files, and it is a live lane's uncommitted work. Owner of that lane should rebase onto main and drop what #122 covers |
+| `iotadb-corpus-explorer-ontology` (PR #123) | e7f9b4f | nothing: its files are identical to main (`git diff origin/main e7f9b4f -- <its files>` is empty) | none |

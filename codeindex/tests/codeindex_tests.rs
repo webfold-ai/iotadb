@@ -323,3 +323,46 @@ fn the_two_faces_answer_the_same_question() {
         );
     }
 }
+
+/// Opt-in code graph at commit time: with `WalkConfig::code_edges` set, `commit_repo` files the
+/// committed Rust sources' `file` / `definition` entities and their `defines` / `calls` edges in
+/// the same lake, with file:line on the edge. Unset (the default), the commit writes none.
+#[test]
+fn commit_repo_fills_the_code_graph_only_when_asked() {
+    let root = scratch("code-edges");
+    put(
+        &root,
+        "src/lib.rs",
+        "pub fn outer() -> u8 {\n    inner()\n}\n\npub fn inner() -> u8 { 1 }\n",
+    );
+
+    let mut plain = iotadb::Lorelake::new(1, 1024, 4096);
+    iotadb_codeindex::commit_repo(&mut plain, &root, &WalkConfig::default(), "refs/heads/main")
+        .expect("commit");
+    assert_eq!(plain.edges.len(), 0, "off by default: no graph written");
+
+    let mut cfg = WalkConfig::default();
+    cfg.code_edges = Some(iotadb_codeindex::CodeEdgesTarget {
+        scope: "code:t".into(),
+        forge: "git".into(),
+        repo: "demo".into(),
+    });
+    let mut lake = iotadb::Lorelake::new(1, 1024, 4096);
+    iotadb_codeindex::commit_repo(&mut lake, &root, &cfg, "refs/heads/main").expect("commit");
+
+    let calls: Vec<_> = lake
+        .edges
+        .iter()
+        .filter(|(_, r)| r.relationship_type == "calls")
+        .collect();
+    assert_eq!(calls.len(), 1, "outer calls inner");
+    let rel = calls[0].1;
+    let prop = |name: &str| rel.properties.iter().find(|p| p.name == name).map(|p| p.value.clone());
+    assert_eq!(
+        prop("file"),
+        Some(iotadb::PropertyValue::String("src/lib.rs".into()))
+    );
+    assert_eq!(prop("line"), Some(iotadb::PropertyValue::Number(2.0)));
+    let defines = lake.edges.iter().filter(|(_, r)| r.relationship_type == "defines").count();
+    assert_eq!(defines, 2, "the file defines outer and inner");
+}
