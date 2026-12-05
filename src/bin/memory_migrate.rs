@@ -30,9 +30,9 @@ fn memory_id(scope: &str, text: &str) -> u64 {
     u64::from_str_radix(&hex[..16], 16).unwrap_or(0) & ((1u64 << 53) - 1)
 }
 
-fn payload_of(scope: &str, source: &Option<String>, session: usize, legacy_id: usize, metadata: &[(String, String)]) -> String {
+fn payload_of(scope: &str, source: &Option<String>, session: usize, legacy_id: usize, metadata: &[(String, String)], text: &str) -> String {
     let meta: serde_json::Map<String, Value> = metadata.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    json!({"scope": scope, "source": source, "day": session, "legacy_id": legacy_id, "metadata": meta}).to_string()
+    json!({"scope": scope, "source": source, "day": session, "legacy_id": legacy_id, "metadata": meta, "text": text}).to_string()
 }
 
 fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
@@ -137,7 +137,7 @@ fn live(dir: &Path) -> Result<BTreeMap<u64, (String, String)>, String> {
             .map(|a| a.iter().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect())
             .unwrap_or_default();
         let source = v["source"].as_str().map(str::to_string);
-        out.insert(memory_id(scope, text), (text.to_string(), payload_of(scope, &source, v["session"].as_u64().unwrap_or(0) as usize, id, &md)));
+        out.insert(memory_id(scope, text), (text.to_string(), payload_of(scope, &source, v["session"].as_u64().unwrap_or(0) as usize, id, &md, text)));
     }
     Ok(out)
 }
