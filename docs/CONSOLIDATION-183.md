@@ -260,3 +260,33 @@ compound tokens, which the LXS3 tokenizer cannot represent without a tokenizer o
 Executed for this pass (box, `-p iotadb --lib` and `-p iotadb-server --lib`, build of `iotadb-server`): `iotadb --lib` 1310 passed / 1 failed (same `fips` test as before), `iotadb-server --lib` 37 passed including the new metrics test, `cargo build -p iotadb-server` finished.
 
 Base measurement (origin/main c6474f5, same box, own worktree and target, removed afterwards): `fips::tests::the_banner_separates_module_identity_runtime_and_process_boundary` FAILS at base, and `tests/no_unframed_append_writers.rs` fails 2 of 4 at base. Both failures are therefore pre-existing, not introduced by this PR (this supersedes "not re-run at base" in section 7 for these two).
+
+## 9. Third pass (owner: whole faces, measure instead of citing)
+
+### Edge face: one relation store (`rel_store::DurableRel`)
+`RelGraph` is deleted. Facts read from source: the crate declares no `wasm-bindgen` dependency (`Cargo.toml`: `wasm = []` is an empty
+feature), so `RelGraph`'s `#[cfg_attr(feature = "wasm", wasm_bindgen)]` surface was never compiled here, and its `to_text` blob had no other
+reader in the tree. The server already runs on `DurableRel` (`iotadb-server/src/main.rs:36,302`). The exact differences, and what was done:
+
+| `RelGraph` behaviour | `DurableRel` | Disposition |
+|---|---|---|
+| `relate`/`unrelate` return `()`, accept any string; a subject containing a space is split on read | returns `io::Result<bool>`, validates parts, keeps such a subject intact | `DurableRel` wins (the old behaviour was a bug its own doc named) |
+| `check` FIFO userset walk | same walk (`rel_store.rs` `check`) | no port needed; the old differential test is replaced by `answers_keep_the_userset_laws_on_generated_graphs` (600 random writes and removals, >5,000 law checks) |
+| `reachable_at_depth(ns, start, relation, depth)` | absent | PORTED to `DurableRel::reachable_at_depth` (`rel_store.rs`), tests `reachable_at_depth_returns_the_exact_level_frontier` (chain, depth 0 and past the end, self-loop parent case) |
+| `to_text` / `from_text` | absent | retired with `RelGraph` (wasm-only blob; format and its two byte-pinning tests deleted) |
+| RAM-only | `DurableRel::ephemeral()` (named RAM-only at the call site, as AGENTS.md requires) | same |
+`Relationships` (`ontology/relationships.rs`) stays: it is not a copy but a different model (tuples with validity windows, `valid_from`/`valid_to`,
+`Expand`/`LookupSubjects`) that the ontology reasons over.
+
+### Bench `iotadb-telemetry-wire`: now on the one posting path
+Its private `Table<String, Vec<u64>>` postings are gone. Exact `field=value` keys needed a way into the index that the running-text tokenizer
+cannot give, so the ONE index gained an exact-token mode: `Bm25Index::build_exact` (`lex_bm25.rs`) takes each document's tokens verbatim
+(lowercased), builds the same LXS3 segment, and is read by the same `LexBm25Segment::member_ids`. Test: `lex_bm25::tests::exact_mode_indexes_compound_keys_verbatim`.
+`bench/` is a separate workspace; it was not built here (see the executed list).
+
+### Column face: three group-by loops on one primitive (correcting section 8)
+Section 8 called `fold_group`/`group_sum` the only group-by. Reading `sql_query_rows` and `execute_query` shows three accumulation loops, all on
+`Table::insert_with` (the native fold): `fold_group` (`lib.rs:248`, `group_sum` `:259`; callers `http.rs:316`, `shuffle.rs:89,111`,
+`ontology/store/mod.rs:554`, `Db::group_sum` `lib.rs:8079`), the analytical SQL path `sql_query_rows` (`lib.rs:1255-1300`, string rows) and the typed SQL path
+`execute_query` (`lib.rs:8437-8470`, `SqlValue` keys on two tables). The SQL executors differ in row model (string `SqlTable` vs typed `Db`), not in the
+fold. They were not merged in this pass.
