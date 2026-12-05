@@ -190,6 +190,50 @@ fn counts(d: &Document) -> (BTreeMap<String, usize>, BTreeMap<String, usize>, us
     }
     (entities, links, provenance)
 }
+/// A bounded, deterministic subgraph for the Explorer canvas. With `around`, the entity and its
+/// neighbours; otherwise a sample spread round-robin across entity types (optionally one type).
+/// Edges are the relations whose endpoints are both in the node set. Totals describe the whole
+/// document so the client never derives "N of M" itself.
+fn graph(d: &Document, limit: usize, around: Option<&str>, only_type: Option<&str>) -> Result<Value, String> {
+    let by_id: BTreeMap<&str, &Instance> = d.entities.iter().map(|e| (e.entity.entity_id.as_str(), e)).collect();
+    let mut ids: Vec<&str> = Vec::new();
+    let mut neighbour_total = None;
+    if let Some(center) = around {
+        if !by_id.contains_key(center) {
+            return Err("unknown entity".into());
+        }
+        ids.push(center);
+        let mut seen: BTreeSet<&str> = BTreeSet::from([center]);
+        for r in &d.relations {
+            let other = if r.from_id == center { &r.to_id } else if r.to_id == center { &r.from_id } else { continue };
+            if by_id.contains_key(other.as_str()) && seen.insert(other.as_str()) && ids.len() < limit {
+                ids.push(other.as_str());
+            }
+        }
+        neighbour_total = Some(seen.len() - 1);
+    } else {
+        let mut lanes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for e in d.entities.iter().filter(|e| only_type.is_none_or(|t| t == e.entity.schema_id)) {
+            lanes.entry(e.entity.schema_id.as_str()).or_default().push(e.entity.entity_id.as_str());
+        }
+        let mut round = 0;
+        while ids.len() < limit && lanes.values().any(|l| round < l.len()) {
+            for l in lanes.values() {
+                if round < l.len() && ids.len() < limit {
+                    ids.push(l[round]);
+                }
+            }
+            round += 1;
+        }
+    }
+    let keep: BTreeSet<&str> = ids.iter().copied().collect();
+    let nodes: Vec<_> = ids.iter().map(|i| {
+        let e = by_id[i];
+        json!({"id":i,"entity_type":e.entity.schema_id,"label":e.label})
+    }).collect();
+    let edges: Vec<_> = d.relations.iter().filter(|r| keep.contains(r.from_id.as_str()) && keep.contains(r.to_id.as_str())).collect();
+    Ok(json!({"nodes":nodes,"edges":edges,"total_nodes":d.entities.len(),"total_edges":d.relations.len(),"neighbour_total":neighbour_total}))
+}
 fn detail(d: &Document) -> Value {
     let (ec, lc, pc) = counts(d);
     json!({"id":d.definition.id,"name":d.definition.name,"description":d.definition.description,"object_types":d.definition.object_types,"link_types":d.definition.link_types,"entity_counts_by_type":ec,"link_counts_by_type":lc,"provenance_count":pc,"updated_at":d.updated_at})
@@ -455,6 +499,13 @@ impl OntologyApi {
             let items:Vec<_>=matches.iter().skip(offset).take(limit).map(|e|json!({"id":e.entity.entity_id,"entity_type":e.entity.schema_id,"label":e.label,"properties":e.entity.properties.iter().map(|p|(p.name.clone(),match &p.value {PropertyValue::String(s)=>json!(s),v=>json!(v)})).collect::<BTreeMap<_,_>>(),"provenance":e.provenance})).collect();
             return Ok(json!({"total":matches.len(),"items":items}));
         }
+        if action == "graph" {
+            let limit = if p.contains_key("limit") { limit } else { 40 };
+            if limit == 0 || limit > 500 {
+                return Err("graph limit must be 1 to 500".into());
+            }
+            return graph(&d, limit, p.get("around").map(String::as_str), p.get("type").map(String::as_str));
+        }
         if action == "relations" {
             let matches: Vec<_> = d
                 .relations
@@ -546,6 +597,7 @@ impl OntologyApi {
                 "/ontology/v1/ontologies/:id/relations",
                 "relations",
             ),
+            (Method::GET, "/ontology/v1/ontologies/:id/graph", "graph"),
             (Method::GET, "/ontology/v1/ontologies/:id/export", "export"),
         ] {
             let api = self.clone();

@@ -117,6 +117,9 @@ async fn start_config(
     }
     Server { child, base }
 }
+async fn bad(base: &str, path: &str) -> StatusCode {
+    Client::new().get(format!("{base}{path}")).send().await.unwrap().status()
+}
 async fn get(base: &str, path: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -391,6 +394,39 @@ async fn native_ontology_lifecycle_survives_sigkill() {
         .as_str()
         .unwrap()
         .starts_with("https://"));
+    // Explorer subgraph: bounded sample, totals from the document, neighbours around an entity.
+    let base = server.base.clone();
+    let g = |q: &str| {
+        let path = format!("/ontology/v1/ontologies/science/graph{q}");
+        let base = base.clone();
+        async move { get(&base, &path).await }
+    };
+    let all = g("?limit=500").await;
+    let total_nodes = all["total_nodes"].as_u64().unwrap();
+    assert_eq!(all["total_edges"], relations["total"]);
+    assert_eq!(all["nodes"].as_array().unwrap().len() as u64, total_nodes);
+    assert_eq!(all["edges"].as_array().unwrap().len() as u64, relations["total"].as_u64().unwrap());
+    let two = g("?limit=2").await;
+    assert_eq!(two["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(two["total_nodes"].as_u64().unwrap(), total_nodes);
+    let types = |v: &Value| -> std::collections::BTreeSet<String> {
+        v["nodes"].as_array().unwrap().iter().map(|n| n["entity_type"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(types(&two).len(), 2, "a 2-node sample spans both types, not the first two of one type");
+    let topics = g("?limit=500&type=Topic").await;
+    assert!(topics["nodes"].as_array().unwrap().iter().all(|n| n["entity_type"] == "Topic"));
+    assert_ne!(topics["nodes"], all["nodes"]);
+    let linked = all["edges"][0]["from_id"].as_str().unwrap().to_string();
+    let other = all["edges"][0]["to_id"].as_str().unwrap().to_string();
+    let around = g(&format!("?around={linked}")).await;
+    assert_eq!(around["nodes"][0]["id"], linked.as_str());
+    assert!(around["nodes"].as_array().unwrap().iter().any(|n| n["id"] == other.as_str()));
+    let capped = g(&format!("?around={linked}&limit=1")).await;
+    assert_eq!(capped["nodes"].as_array().unwrap().len(), 1);
+    assert!(capped["neighbour_total"].as_u64().unwrap() >= 1, "more neighbours exist than were loaded");
+    assert_eq!(bad(&server.base, "/ontology/v1/ontologies/science/graph?around=nope").await, StatusCode::BAD_REQUEST);
+    assert_eq!(bad(&server.base, "/ontology/v1/ontologies/science/graph?limit=0").await, StatusCode::BAD_REQUEST);
+    assert_eq!(bad(&server.base, "/ontology/v1/ontologies/science/graph?limit=501").await, StatusCode::BAD_REQUEST);
     let repeat = post(
         &server.base,
         "/ontology/v1/ontologies/science/materialize",
