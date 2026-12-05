@@ -267,6 +267,10 @@ fn main() -> ExitCode {
         ["decode", kv, out] => decode(Path::new(kv), Path::new(out)),
         ["ingest", dir, url, key] => ingest(Path::new(dir), url, Path::new(key)),
         ["digest", dir, data] => digest(Path::new(dir), Path::new(data)),
+        ["id", scope, text] => {
+            println!("{}", memory_id(scope, text));
+            Ok(())
+        }
         ["stats", url, key] => stats(url, Path::new(key)),
         ["sample", dir, url, key, n] => sample(Path::new(dir), url, Path::new(key), n.parse().unwrap_or(500)),
         _ => Err("usage: memory-migrate decode <kvlog> <out> | ingest <out> <url> <key file> | digest <out> <data dir>".into()),
