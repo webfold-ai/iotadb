@@ -5,7 +5,7 @@
 //!
 //! - **Quickwit search API** (`/qw/api/v1/{index}/search`, ingest at
 //!   `/qw/api/v1/{index}/ingest` plain NDJSON) over the **posting face**
-//!   (`Table<String, Vec<u64>>` field-value postings + `PostingIndex` for msg
+//!   (`Table<String, Vec<u64>>` field-value postings + a private `Table` for msg
 //!   full-text) with docs durably appended to the **Log arm** (`Log::push` —
 //!   per-record, the R1 contrast with the peers' commit boundaries).
 //! - **VictoriaMetrics import/query API** (`/vm/api/v1/import/prometheus`,
@@ -30,7 +30,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use biota_http_server::kernel::{Request, Response, Router, StatusCode};
 use hashtrinity::Table;
-use iotadb::{Lorelake, Log, PostingIndex};
+use iotadb::{Lorelake, Log};
 
 // Lorelake read-back: `artifact(&self, vh) -> Option<&Vec<u8>>` per iotadb lib.rs
 use serde_json::{json, Value};

@@ -174,7 +174,7 @@ fn main() {
     let lexical = Bm25Searcher::new(vec![LexBm25Segment::open(&lex_seg).expect("own segment")]);
 
     // ── arm 2: keyword, posting face ────────────────────────────────────────────────────────────
-    let keyword = PostingIndex::build(corpus.iter().enumerate().map(|(i, (_, t))| (i as u64, t.as_str())));
+    let keyword = LexBm25Segment::open(&lex_seg).expect("own segment"); // the same LXS3 segment: one index, prefix membership
 
     // ── arm 3: vector, MRL over the sigma-cell lift ─────────────────────────────────────────────
     let rows: Vec<(u64, Vec<f32>, usize)> = corpus
