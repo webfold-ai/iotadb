@@ -219,7 +219,7 @@ impl Lorelake {
         }
 
         let lex_bytes = node.lex_segment_bytes();
-        let lex = lex_bm25::LexBm25Segment::input(&lex_bytes).expect("a segment we just wrote opens");
+        let lex = LexBm25Segment::input(&lex_bytes).expect("a segment we just wrote opens");
         let indexes = [lex, IndexInput::time(&time_bytes, &stamps)];
         Ok(self.commit_indexed(&ref_name, &payload, &indexes))
     }

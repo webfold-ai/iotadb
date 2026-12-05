@@ -2204,6 +2204,29 @@ mod column_fold_tests {
         with_d.into_iter().take(k).map(|(_, id)| id).collect()
     }
 
+    /// Item 183, decision (b): the http `/nearest` routes moved from the exact k-d tree to `LshIndex`,
+    /// which is exact only below 256 points. Above it the answer is approximate, so the recall is
+    /// measured and pinned here (600 points, 4 dimensions, 200 queries; `eprintln` records the figure).
+    #[test]
+    fn lsh_recall_above_the_brute_force_threshold_is_pinned() {
+        let mut rng = Rng(0xA11C_E000_0000_0183);
+        let pts: Vec<(Vec<f32>, u64)> = (0..600u64).map(|i| ((0..4).map(|_| rng.next_f32()).collect(), i)).collect();
+        let idx = lsh::LshIndex::build(pts.clone());
+        let (mut hit, total) = (0usize, 200usize);
+        for _ in 0..total {
+            let q: Vec<f32> = (0..4).map(|_| rng.next_f32()).collect();
+            let want = brute_force_nearest(&q, &pts).unwrap();
+            let got = idx.nearest(&q).expect("a non-empty index answers");
+            let d = |id: u64| dist2(&q, &pts[id as usize].0);
+            if d(got) == d(want) {
+                hit += 1;
+            }
+            assert_eq!(idx.k_nearest(&q, 5).len(), 5, "k_nearest never returns fewer than k on a larger index");
+        }
+        eprintln!("LSH recall@1 over 600 points: {hit}/{total}");
+        assert!(hit * 10 >= total * 7, "recall@1 {hit}/{total} fell below 0.70");
+    }
+
     #[test]
     fn lsh_exact_small_nearest_matches_brute_force_across_many_random_point_sets() {
         let mut rng = Rng(0xDEAD_BEEF_1234_5678);
