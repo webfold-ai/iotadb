@@ -892,46 +892,78 @@ impl MemoryService {
     }
 
     /// Counts and a content digest of what the service holds, for the migration receipt: records, retractions,
-    /// documents, and one SHA-256 over every record's and document's text, in id order.
+    /// documents, one SHA-256 over every record's (id, scope, source, retracted, text) in id order and one over every
+    /// document's (id, text sha) in id order. [`digest_of_events`] gives the same figures from a source's events.
     pub fn digest(&mut self) -> Value {
-        let mut ids: Vec<usize> = self.meta.keys().copied().collect();
-        ids.sort_unstable();
-        let mut hasher_input: Vec<u8> = Vec::new();
-        let (mut live, mut retracted) = (0usize, 0usize);
-        for id in ids {
-            let (scope, source, gone) = &self.meta[&id];
-            if *gone { retracted += 1 } else { live += 1 }
-            if let Some(r) = self.store.record(id) {
-                hasher_input.extend_from_slice(format!("{id}\t{scope}\t{}\t{gone}\t", source.as_deref().unwrap_or("")).as_bytes());
-                hasher_input.extend_from_slice(r.text.as_bytes());
-                hasher_input.push(b'\n');
+        let mut records: std::collections::BTreeMap<usize, (String, Option<String>, bool, String)> = Default::default();
+        for (id, (scope, source, gone)) in &self.meta {
+            if let Some(r) = self.store.record(*id) {
+                records.insert(*id, (scope.clone(), source.clone(), *gone, r.text.clone()));
             }
         }
-        let record_sha = crate::sha256_bytes(&hasher_input);
-        let mut doc_ids: Vec<String> = self.docs.keys().cloned().collect();
-        doc_ids.sort();
-        let mut doc_hash = Vec::new();
-        for d in &doc_ids {
-            if let Some(entry) = self.docs.get(d) {
-                let text = match (&entry.inline, entry.at, &self.journal) {
-                    (Some(t), _, _) => Some(t.clone()),
-                    (None, Some(at), Some(j)) => match j.event_at(at) {
-                        Some(JournalEvent::Doc { text: Some(t), .. }) => Some(t),
-                        _ => None,
-                    },
+        let mut docs: std::collections::BTreeMap<String, String> = Default::default();
+        for (d, entry) in &self.docs {
+            let text = match (&entry.inline, entry.at, &self.journal) {
+                (Some(t), _, _) => Some(t.clone()),
+                (None, Some(at), Some(j)) => match j.event_at(at) {
+                    Some(JournalEvent::Doc { text: Some(t), .. }) => Some(t),
                     _ => None,
-                };
-                if let Some(t) = text {
-                    doc_hash.extend_from_slice(format!("{d}\t{}\t", crate::sha256_bytes(t.as_bytes())).as_bytes());
-                    doc_hash.push(b'\n');
+                },
+                _ => None,
+            };
+            if let Some(t) = text {
+                docs.insert(d.clone(), t);
+            }
+        }
+        digest_from(&records, &docs)
+    }
+}
+
+fn digest_from(
+    records: &std::collections::BTreeMap<usize, (String, Option<String>, bool, String)>,
+    docs: &std::collections::BTreeMap<String, String>,
+) -> Value {
+    let mut rec_input: Vec<u8> = Vec::new();
+    let (mut live, mut retracted) = (0usize, 0usize);
+    for (id, (scope, source, gone, text)) in records {
+        if *gone { retracted += 1 } else { live += 1 }
+        rec_input.extend_from_slice(format!("{id}\t{scope}\t{}\t{gone}\t", source.as_deref().unwrap_or("")).as_bytes());
+        rec_input.extend_from_slice(text.as_bytes());
+        rec_input.push(b'\n');
+    }
+    let mut doc_input: Vec<u8> = Vec::new();
+    for (d, t) in docs {
+        doc_input.extend_from_slice(format!("{d}\t{}\n", crate::sha256_bytes(t.as_bytes())).as_bytes());
+    }
+    json!({
+        "records_live": live, "records_retracted": retracted, "records_sha256": crate::sha256_bytes(&rec_input),
+        "documents": docs.len(), "documents_sha256": crate::sha256_bytes(&doc_input),
+    })
+}
+
+/// The digest a source's events imply (records by id, forgets as retractions, the last text of each document), so a
+/// migration can be checked by comparing it with the server's [`MemoryService::digest`] read back after the import.
+#[must_use]
+pub fn digest_of_events(events: &[JournalEvent]) -> Value {
+    let mut records = std::collections::BTreeMap::new();
+    let mut docs = std::collections::BTreeMap::new();
+    for ev in events {
+        match ev {
+            JournalEvent::Record { id, text, scope, source, .. } => {
+                records.insert(*id, (scope.clone(), source.clone(), false, text.clone()));
+            }
+            JournalEvent::Forget { id } => {
+                if let Some(r) = records.get_mut(id) {
+                    r.2 = true;
                 }
             }
+            JournalEvent::Doc { doc_id, text: Some(t), .. } => {
+                docs.insert(doc_id.clone(), t.clone());
+            }
+            JournalEvent::Doc { .. } => {}
         }
-        json!({
-            "records_live": live, "records_retracted": retracted, "records_sha256": record_sha,
-            "documents": doc_ids.len(), "documents_sha256": crate::sha256_bytes(&doc_hash),
-        })
     }
+    digest_from(&records, &docs)
 }
 
 fn build_tree(text: &str, format: &str) -> DocTree {

@@ -145,6 +145,8 @@ fn import_orphans(args: &Value) -> Result<Value, String> {
         return Err("the server already holds memory; the migration only runs into an empty one so record ids are preserved".into());
     }
     let mut target = RemoteJournal { path: PathBuf::from(env::var("IOTADB_URL").unwrap_or_default()) };
+    let mut report_digest: Option<Value> = None;
+    let only_kvlog = sources.len() == 1;
     let arr = report["sources"].as_array_mut().ok_or("report")?;
     for (kind, path) in sources {
         let entry = match kind.as_str() {
@@ -152,6 +154,7 @@ fn import_orphans(args: &Value) -> Result<Value, String> {
                 let mut src = iotadb::memory::journal::KvlogJournal::open(path.parent().unwrap_or(Path::new(".")), iotadb::memory::journal::KVLOG_COLL)?;
                 let events = src.replay()?;
                 let n = events.len();
+                report_digest = Some(iotadb::memory::service::digest_of_events(&events));
                 if dry_run {
                     json!({"kind": kind, "path": path.to_string_lossy(), "in_count": n, "status": "dry-run"})
                 } else {
@@ -187,6 +190,10 @@ fn import_orphans(args: &Value) -> Result<Value, String> {
     if !dry_run {
         let (_, body) = http("GET", "/memory/v1/digest", None)?;
         report["server_digest_after"] = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        if let Some(d) = report_digest {
+            report["kvlog_source_digest"] = d.clone();
+            report["verified"] = json!(if only_kvlog { json!(d == report["server_digest_after"]) } else { json!("n/a: other sources were imported too") });
+        }
     }
     Ok(report)
 }
