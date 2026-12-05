@@ -111,9 +111,8 @@ Done on the build box (`user@192.0.2.63`, directory `/home/user-admin/factory/me
 
 ## Measurements (build box, release build, SYNTHETIC data only where stated)
 
-* **telos-mcp RSS** (VmRSS, /proc): cold after `initialize` 2.6 MB; after `tools/list` 2.9 MB; after 1,000 memory_record calls 3.0 MB; after 10,000 records 3.0 MB; after 200 recalls
-  (limit 20) 3.0 MB. Target < 30 MB: met. (The 10,000 test records are `rsstest N alpha beta gamma delta` strings, SYNTHETIC; the 12,648 migrated records are real.) Reproduce with `examples/memory_rss.rs`: `cargo run --release --example memory_rss -- <telos-mcp binary> http://127.0.0.1:PORT <key file> 10000 200` against a THROWAWAY instance (it writes the records and never forgets them); it prints `VmRSS` per stage. The figures above predate that example, which is the same drive (initialize, tools/list, N record calls, 200 recalls at limit 20) committed; re-measure with it before relying on the third digit.
-* **Server RSS** (the shared instance, not the session): empty 8.6 MB; 22.6 MB after ingesting the 12,648 migrated records; 120 MB after 10,000 more (the cached segment is rebuilt after a write);
+* **telos-mcp RSS** (VmRSS from `/proc/<pid>/status`, measured with the committed `examples/memory_rss.rs` against telos-mcp built from telos main 42fa65c, release; THROWAWAY instance with an empty data directory, SYNTHETIC records `rsstest N alpha beta gamma delta`, 10,000 `memory_record` calls then 200 `memory_recall` at limit 20 with a scope; 0 of 10,000 calls failed): after `initialize` 2.52 MB; after `tools/list` 2.81 MB; after 1,000 records 2.90 MB; after 10,000 records 2.90 MB; after 200 recalls 3.02 MB. Target < 30 MB: met. Command: `memory_rss <telos-mcp> http://127.0.0.1:38081 <key file> 10000 200`. Earlier hand-driven figures (2.6 / 2.9 / 3.0 / 3.0 / 3.0 MB) agree within 0.1 MB.
+* **Server RSS** (the instance, not the session). Same harness run on the throwaway instance: 9.6 MB after startup and 100 smoke records, 18.0 MB after 10,100 documents and 200 recalls (one run, not repeated). Earlier hand-driven figures, a different scenario (the migrated 12,648 records plus 10,000 more, queried): empty 8.6 MB; 22.6 MB after ingesting the 12,648 migrated records; 120 MB after 10,000 more (the cached segment is rebuilt after a write);
   after a SIGKILL restart 21.5 MB cold (replays posting.log), 56 MB after 200 recalls.
 * **Durability**: after SIGKILL and restart the table count is unchanged (22,648 in the run with the 10,000 test records, 12,648 in the clean run) and recall still finds the records.
 * **Refusals**: no key, a garbage key and a key of another tenant all answer 401.
@@ -130,6 +129,53 @@ lexical matching, and 64 cases cannot resolve small differences; nothing here me
 **Size of the gap.** In cases: posting BM25 26 / 39 / 47 of 64 at @1 / @5 / @10 against the fused ranking 22 / 36 / 40 of 64, a difference of 4, 3 and 7 cases. At n = 64 that is not resolved: read the table as "keyword recall is not worse here", not as "better".
 
 **Generic-probe finding (not data loss).** A first `sample` probed each record with six generic words joined with OR and found only 47 % of the sampled records in the top 10. The data was intact (the digest matched and every record is stored); BM25 OR ranking puts records that share many common words above the one probed. The probe was changed to the record's six RAREST words with AND, which found 498 of 498. Consequence for the tools: recall by a few generic words is a weak query; a rare term finds the record. This is a property of the ranking, measured here on the migrated set, not a defect of the store.
+
+## Owner steps (install on the laptop; nothing here replaces the current telos-mcp)
+
+Binary: telos-mcp built from telos main `42fa65c` (release), on the build box at
+`/home/user-admin/factory/.artifacts/telos-mcp-42fa65c/telos-mcp`, sha256 `e1c55819f28d6cedb671f830dcab99bd959c348baefdf7d55807c5f87ee1f9f2`.
+
+```sh
+# 1. the binary, beside (not over) the current one
+SSH_AUTH_SOCK=/run/user/1000/gcr/ssh scp user@192.0.2.63:/home/user-admin/factory/.artifacts/telos-mcp-42fa65c/telos-mcp ~/.local/bin/telos-mcp-next
+chmod 755 ~/.local/bin/telos-mcp-next
+sha256sum ~/.local/bin/telos-mcp-next    # must print e1c55819f28d6cedb671f830dcab99bd959c348baefdf7d55807c5f87ee1f9f2
+
+# 2. the key: from CT595 through the PVE host (pinned host key), mode 0600; the value is never printed
+mkdir -p ~/.config/iotadb
+( umask 077; SSH_AUTH_SOCK=/run/user/1000/gcr/ssh ssh -o BatchMode=yes -o UserKnownHostsFile=$HOME/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@192.0.2.103 'pct exec 595 -- cat /etc/iotadb-memory/memory.key' > ~/.config/iotadb/memory.key )
+stat -c '%a %n' ~/.config/iotadb/memory.key    # 600
+
+# 3. the tunnel on 127.0.0.1:18081 (the client refuses any non-loopback URL)
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/iotadb-memory-tunnel.service <<'UNIT'
+[Unit]
+Description=Loopback tunnel to the iotaDB memory instance (CT595 through the PVE host)
+[Service]
+Environment=SSH_AUTH_SOCK=/run/user/1000/gcr/ssh
+ExecStart=/usr/bin/socat TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork "EXEC:/usr/bin/ssh -o BatchMode=yes -o UserKnownHostsFile=%h/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@192.0.2.103 pct exec 595 -- nc 127.0.0.1 18081"
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=default.target
+UNIT
+systemctl --user daemon-reload && systemctl --user enable --now iotadb-memory-tunnel.service
+```
+
+Session environment (the URL must be loopback `http://`; the key file must be mode 0600 or the tool refuses it):
+
+```sh
+export IOTADB_MEMORY_URL=http://127.0.0.1:18081
+export IOTADB_MEMORY_KEY_FILE=$HOME/.config/iotadb/memory.key
+```
+
+Smoke (one `initialize` line, one `memory_recall` line, over stdio; a hit list in the second reply means the whole path works, `refused the key (401)` means a wrong key file):
+
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_recall","arguments":{"query":"OpenMeter billing","limit":3}}}' | ~/.local/bin/telos-mcp-next
+```
+
+What was run: the smoke line and the binary against a throwaway instance (the throwaway server was restarted on the same data directory and the recall still found the records); the tunnel route to CT595 without a key (the memory instance answered 401). Not run: the key fetch, the user unit, and the smoke against the production instance (they need the production key, which is the owner's step).
 
 ## Tests
 
