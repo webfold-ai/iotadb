@@ -16,15 +16,12 @@
 //! data directory, BM25 at `/<table>/bm25`); the `search`/`search_prefix` membership routes read the same cached `LXS3`
 //! segment (`PostingStore::member`, `member_prefix`).
 //!
-//! **Vector is a corpus route, not a live accumulator** — the routes build an `LshIndex` per request and
-//! so `POST /<table>/vector/ingest` just appends to that table's raw `(id, vector)` corpus,
-//! and `GET /<table>/search`/`search_prefix` and `POST /<table>/nearest`/`k_nearest` rebuild the
-//! real index fresh from the accumulated corpus on every request. That's an honest, deliberate
-//! choice for this wire surface specifically: `iotadb::Db::search`/`nearest` already demonstrate
-//! the cached-and-invalidated-on-write design (see its module doc) for the case where that matters;
-//! repeating it a second time here would be drag, not a second real deliverable. A production
-//! deployment serving high query volume against a large corpus would want the same caching this
-//! surface deliberately skips.
+//! **Vector: ingest appends, the index is cached per table.** `POST /<table>/vector/ingest` appends to that table's `(id, vector)`
+//! corpus; the first `nearest`/`k_nearest` after a write builds one `LshIndex` over it (`VectorTable::index`) and every later
+//! query reuses it until the next write to that table (an untouched table keeps its index across other tables' writes).
+//! A write costs O(corpus) to rebuild on the next query. **`nearest` is approximate above 256 points**: `LshIndex` scans exactly
+//! below that and is probabilistic above it (the previous k-d tree was exact at any size; recall is pinned by
+//! `lsh_recall_above_the_brute_force_threshold_is_pinned`).
 //!
 //! **Fold/posting/vector are snapshot-isolated reads, not `Mutex`-blocked ones.** `SharedFold`/
 //! `SharedPosting`/`SharedVector` used to be `Arc<Mutex<HashMap<...>>>` — every read handler held
@@ -75,7 +72,48 @@ pub type SharedFold = Versioned<HashMap<String, Table<String, i64>>>;
 pub type SharedPosting = Arc<std::sync::Mutex<PostingStore>>;
 /// The vector face's raw corpora, keyed by table name: each table is the accumulated
 /// `(id, embedding)` pairs `POST /<table>/vector/ingest` has appended.
-pub type SharedVector = Versioned<HashMap<String, Vec<(u64, Vec<f32>)>>>;
+pub type SharedVector = Versioned<HashMap<String, VectorTable>>;
+
+/// One vector table: its accumulated `(id, embedding)` points and the `LshIndex` built over them, built by the first
+/// nearest query after a write and reused until the next write to THIS table. A snapshot is immutable and a write
+/// publishes a new one, so the cache cannot go stale: [`append`](Self::append) is the only mutation and it drops the index.
+#[derive(Default)]
+pub struct VectorTable {
+    points: Vec<(u64, Vec<f32>)>,
+    index: std::sync::OnceLock<Arc<LshIndex<u64>>>,
+}
+
+impl Clone for VectorTable {
+    // `Versioned::write` clones every table; an untouched table keeps its built index (an `Arc` clone).
+    fn clone(&self) -> Self {
+        let index = std::sync::OnceLock::new();
+        if let Some(built) = self.index.get() {
+            let _ = index.set(built.clone());
+        }
+        VectorTable { points: self.points.clone(), index }
+    }
+}
+
+impl VectorTable {
+    /// A table holding `points`, with no index built yet.
+    #[must_use]
+    pub fn new(points: Vec<(u64, Vec<f32>)>) -> Self {
+        VectorTable { points, index: std::sync::OnceLock::new() }
+    }
+
+    /// Append points and invalidate the index. Returns the table size.
+    pub fn append(&mut self, rows: Vec<(u64, Vec<f32>)>) -> usize {
+        self.points.extend(rows);
+        self.index = std::sync::OnceLock::new();
+        self.points.len()
+    }
+
+    /// The index over the current points, built on first use (`LshIndex::build` over all points) and then shared.
+    #[must_use]
+    pub fn index(&self) -> Arc<LshIndex<u64>> {
+        self.index.get_or_init(|| Arc::new(LshIndex::build(self.points.iter().map(|(id, v)| (v.clone(), *id)).collect()))).clone()
+    }
+}
 /// The stream face's logs, one per topic — each `push` appends, each `poll` reads a named
 /// consumer group's unread records forward.
 pub type SharedStream = Arc<Mutex<HashMap<String, Log<String>>>>;
@@ -589,18 +627,12 @@ async fn ingest_vector(state: SharedVector, req: Request) -> Response {
     if rows.is_empty() && !body.trim().is_empty() {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"no parseable {\\\"id\\\":..,\\\"vector\\\":[..]} lines\"}\n".to_string());
     }
-    let points_len = state
-        .write(|tables| {
-            let table = tables.entry(name.clone()).or_default();
-            table.extend(rows);
-            table.len()
-        })
-        .await;
+    let points_len = state.write(|tables| tables.entry(name.clone()).or_default().append(rows)).await;
     ndjson(StatusCode::OK, format!("{{\"table\":{},\"points\":{}}}\n", json_escape(&name), points_len))
 }
 
 /// `POST /<table>/nearest` — body is a bare JSON array (the query vector, e.g. `[0.1,0.2]`);
-/// returns the nearest ingested id via a fresh [`LshIndex`] built from the table's accumulated
+/// returns the nearest ingested id via the table's cached [`LshIndex`] (approximate above 256 points), built from its accumulated
 /// points, or `{}` if the table has no points yet.
 async fn nearest_vector(state: SharedVector, req: Request) -> Response {
     let Some(name) = table_param(&req) else { return missing_table_name() };
@@ -609,11 +641,11 @@ async fn nearest_vector(state: SharedVector, req: Request) -> Response {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"body must be a JSON array of numbers, e.g. [0.1,0.2]\"}\n".to_string());
     };
     let tables = state.pin().await;
-    let Some(pts) = tables.get(&name) else { return no_such_table(&name) };
-    if let Some(bad) = dimension_mismatch(pts, &query) {
+    let Some(table) = tables.get(&name) else { return no_such_table(&name) };
+    if let Some(bad) = dimension_mismatch(&table.points, &query) {
         return bad;
     }
-    let tree = LshIndex::build(pts.iter().map(|(id, v)| (v.clone(), *id)).collect());
+    let tree = table.index();
     match tree.nearest(&query) {
         Some(id) => ndjson(StatusCode::OK, format!("{{\"id\":{id}}}\n")),
         None => ndjson(StatusCode::OK, "{}\n".to_string()),
@@ -630,11 +662,11 @@ async fn k_nearest_vector(state: SharedVector, req: Request) -> Response {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"body must be a JSON array of numbers, e.g. [0.1,0.2]\"}\n".to_string());
     };
     let tables = state.pin().await;
-    let Some(pts) = tables.get(&name) else { return no_such_table(&name) };
-    if let Some(bad) = dimension_mismatch(pts, &query) {
+    let Some(table) = tables.get(&name) else { return no_such_table(&name) };
+    if let Some(bad) = dimension_mismatch(&table.points, &query) {
         return bad;
     }
-    let tree = LshIndex::build(pts.iter().map(|(id, v)| (v.clone(), *id)).collect());
+    let tree = table.index();
     let mut body = String::new();
     for id in tree.k_nearest(&query, k) {
         body.push_str(&format!("{{\"id\":{id}}}\n"));
@@ -825,7 +857,7 @@ pub fn demo_state() -> AppState {
         .expect("an ephemeral store cannot fail to write");
 
     let mut vector = HashMap::new();
-    vector.insert("docs".to_string(), vec![(1u64, vec![0.0, 0.0]), (2u64, vec![1.0, 1.0]), (3u64, vec![0.1, 0.1])]);
+    vector.insert("docs".to_string(), VectorTable::new(vec![(1u64, vec![0.0, 0.0]), (2u64, vec![1.0, 1.0]), (3u64, vec![0.1, 0.1])]));
 
     let mut jobs = Log::new();
     jobs.push("{\"job\":\"send_email\"}".to_string());
@@ -870,6 +902,25 @@ pub(crate) async fn test_server(
 mod tests {
     use super::*;
     use crate::http_stack::Client;
+
+    /// The `nearest` index is built once per table version: a second query reuses it, a write to the table drops it,
+    /// and a write to another table leaves it alone.
+    #[tokio::test]
+    async fn the_vector_index_is_reused_until_the_table_is_written() {
+        let state: SharedVector = Versioned::new(HashMap::new());
+        state.write(|t| t.entry("a".into()).or_default().append(vec![(1, vec![0.0, 0.0]), (2, vec![1.0, 1.0])])).await;
+        state.write(|t| t.entry("b".into()).or_default().append(vec![(7, vec![5.0, 5.0])])).await;
+        let first = state.pin().await.get("a").unwrap().index();
+        let second = state.pin().await.get("a").unwrap().index();
+        assert!(Arc::ptr_eq(&first, &second), "the second query reuses the built index");
+        state.write(|t| t.entry("b".into()).or_default().append(vec![(8, vec![6.0, 6.0])])).await;
+        let after_other_write = state.pin().await.get("a").unwrap().index();
+        assert!(Arc::ptr_eq(&first, &after_other_write), "a write to table b keeps table a's index");
+        state.write(|t| t.entry("a".into()).or_default().append(vec![(3, vec![0.1, 0.1])])).await;
+        let rebuilt = state.pin().await.get("a").unwrap().index();
+        assert!(!Arc::ptr_eq(&first, &rebuilt), "a write to table a invalidates its index");
+        assert_eq!(rebuilt.nearest(&[0.12, 0.12]), Some(3), "and the rebuilt index sees the new point");
+    }
 
     fn empty_state() -> AppState {
         AppState {

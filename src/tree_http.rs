@@ -373,6 +373,9 @@ async fn diff(state: SharedLake, req: Request) -> Response {
     }
 }
 
+/// How a segment answers a prefix: the LXS3 reader, or the legacy LXS2 one.
+type PrefixIds<'a> = Box<dyn Fn(&str) -> Vec<u64> + 'a>;
+
 /// `GET /:repo/search?q=…&ref=…` — search the version's own lexical segment.
 ///
 /// The segment is read from the version's TOC ([`IndexKind::Lex`]) — committed beside the tree by
@@ -408,7 +411,7 @@ async fn search(state: SharedLake, req: Request) -> Response {
     }
     // `LXS3` is what every writer now files; a tree committed before the consolidation carries the
     // legacy `LXS2` segment, which stays readable.
-    let prefix_ids: Box<dyn Fn(&str) -> Vec<u64>> = if let Some(s) = crate::lex_bm25::LexBm25Segment::open(&buf) {
+    let prefix_ids: PrefixIds<'_> = if let Some(s) = crate::lex_bm25::LexBm25Segment::open(&buf) {
         Box::new(move |t| s.prefix_ids(t))
     } else if let Some(s) = crate::LexSegment::open(&buf) {
         Box::new(move |t| s.search_prefix(t))

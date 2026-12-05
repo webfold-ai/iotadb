@@ -43,7 +43,7 @@ IOTADB_DATA_DIR=./data IOTADB_BIND=127.0.0.1 ./target/release/iotadb-server 8080
 | 3rd | 5432 | Postgres wire | SQL face | `iotadb::resp::pg_serve` |
 
 Plus, on the HTTP port: `/rel/write`, `/rel/check`, `/rel/delete` (authzed-shaped
-rel-graph, `iotadb::RelGraph`).
+rel-graph, `iotadb::rel_store::DurableRel`).
 
 | Environment variable | Meaning |
 |---|---|
