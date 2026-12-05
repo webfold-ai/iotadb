@@ -7,6 +7,7 @@
 //! memory-migrate digest <out dir> <iotadb data dir>         compare the expected (id, text) digest with the posting.log
 //! memory-migrate stats <iotadb url> <key file>            the memory table document count
 //! memory-migrate sample <out dir> <url> <key file> <n>    recall n live records by six of their own words
+//! memory-migrate anchors <memoryfold.kvlog> [store.jsonl]  raw line counts by event marker (independent of decode)
 //! ```
 //!
 //! The legacy line is `S\te/<seq>\t<event>\n` (one event per line); decode keeps one line resident at a time. A record
@@ -47,7 +48,49 @@ fn payload_of(
     json!({"scope": scope, "source": source, "day": session, "legacy_id": legacy_id, "metadata": meta, "text": text}).to_string()
 }
 
+/// An absolute path with symlinks resolved as far as the path exists (the output directory may not exist yet).
+fn resolved(p: &Path) -> std::path::PathBuf {
+    let abs = std::env::current_dir()
+        .map(|c| c.join(p))
+        .unwrap_or_else(|_| p.to_path_buf());
+    let mut tail = Vec::new();
+    let mut cur = abs.as_path();
+    loop {
+        if let Ok(c) = cur.canonicalize() {
+            return tail.iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
+/// The output directory may not be, or lie inside, the directory the source journal is in: decode writes files there and the
+/// source must stay byte-for-byte untouched.
+fn refuse_output_in_source(kvlog: &Path, out: &Path) -> Result<(), String> {
+    let src_dir = resolved(
+        kvlog
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    );
+    let out_dir = resolved(out);
+    if out_dir.starts_with(&src_dir) {
+        return Err(format!(
+            "refusing: the output directory {} is the source directory {} or inside it",
+            out_dir.display(),
+            src_dir.display()
+        ));
+    }
+    Ok(())
+}
+
 fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
+    refuse_output_in_source(kvlog, out)?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let open = |n: &str| -> Result<BufWriter<std::fs::File>, String> {
         Ok(BufWriter::with_capacity(
@@ -145,11 +188,26 @@ fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
     for w in [&mut rec_out, &mut forget_out, &mut doc_out] {
         w.flush().map_err(|e| e.to_string())?;
     }
+    // Provenance of the collapse: every posting id that more than one live record maps to, with all legacy ids merged.
+    let (live_docs, merged) = live_full(out)?;
+    let collapsed: Vec<Value> = merged
+        .iter()
+        .filter(|(_, (_, ids))| ids.len() > 1)
+        .map(|(id, (scope, ids))| {
+            let text_sha256 = live_docs
+                .get(id)
+                .map(|(t, _)| iotadb::sha256_bytes(t.as_bytes()));
+            json!({"id": id, "scope": scope, "text_sha256": text_sha256, "legacy_ids": ids})
+        })
+        .collect();
+    let collapsed_records: usize = merged.values().map(|(_, ids)| ids.len() - 1).sum();
     let counts = json!({
         "source": kvlog.to_string_lossy(), "lines": lines, "set_lines": set_lines, "other_lines": other_lines,
         "records": records, "forgets": forgets, "docs": docs, "unparsed_set_lines": unparsed.len(),
         "unparsed_first_lines": unparsed.iter().take(20).collect::<Vec<_>>(), "records_by_decision": by_decision,
         "reconciles": lines == records + forgets + docs + other_lines + unparsed.len() as u64,
+        "live_documents": live_docs.len(), "collapsed_duplicate_ids": collapsed.len(),
+        "collapsed_duplicate_records": collapsed_records, "collapsed_duplicates": collapsed,
     });
     std::fs::write(
         out.join("counts.json"),
@@ -162,6 +220,15 @@ fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
 
 /// The live records of a decoded directory, keyed by posting id: `(text, payload)`.
 fn live(dir: &Path) -> Result<BTreeMap<u64, (String, String)>, String> {
+    live_full(dir).map(|(docs, _)| docs)
+}
+
+/// Provenance of one content id: the scope and every legacy id that collapsed into it.
+type Merged = BTreeMap<u64, (String, Vec<usize>)>;
+
+/// [`live`] plus, for every posting id, the scope and ALL legacy ids of the live records that share it (the last one wins
+/// the stored payload; the others are only recorded here).
+fn live_full(dir: &Path) -> Result<(BTreeMap<u64, (String, String)>, Merged), String> {
     let mut dead: BTreeSet<usize> = BTreeSet::new();
     for l in std::fs::read_to_string(dir.join("forgets.jsonl"))
         .map_err(|e| e.to_string())?
@@ -182,6 +249,7 @@ fn live(dir: &Path) -> Result<BTreeMap<u64, (String, String)>, String> {
         rows.push(v);
     }
     let mut out = BTreeMap::new();
+    let mut merged: Merged = BTreeMap::new();
     for v in rows {
         let id = v["id"].as_u64().unwrap_or(0) as usize;
         if v["decision"] == "noop" || dead.contains(&id) {
@@ -203,6 +271,11 @@ fn live(dir: &Path) -> Result<BTreeMap<u64, (String, String)>, String> {
             })
             .unwrap_or_default();
         let source = v["source"].as_str().map(str::to_string);
+        merged
+            .entry(memory_id(scope, text))
+            .or_insert_with(|| (scope.to_string(), Vec::new()))
+            .1
+            .push(id);
         out.insert(
             memory_id(scope, text),
             (
@@ -218,18 +291,15 @@ fn live(dir: &Path) -> Result<BTreeMap<u64, (String, String)>, String> {
             ),
         );
     }
-    Ok(out)
+    Ok((out, merged))
 }
 
 fn ingest(dir: &Path, url: &str, key_file: &Path) -> Result<(), String> {
     let key = std::fs::read_to_string(key_file)
         .map_err(|e| format!("key file {}: {e}", key_file.display()))?;
     let key = key.trim().to_string();
+    check_url(url)?;
     let docs = live(dir)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
     let entries: Vec<(&u64, &(String, String))> = docs.iter().collect();
     let mut sent = 0usize;
     let mut last_docs = 0u64;
@@ -241,25 +311,7 @@ fn ingest(dir: &Path, url: &str, key_file: &Path) -> Result<(), String> {
             })
             .collect();
         let target = format!("{}/memory/posting/ingest", url.trim_end_matches('/'));
-        let key = key.clone();
-        let status = rt.block_on(async move {
-            let client = iotadb::http_stack::Client::builder()
-                .redirect(false)
-                .build();
-            match client
-                .post(&target)
-                .header("authorization", format!("Bearer {key}"))
-                .body(body)
-                .send()
-                .await
-            {
-                Ok(r) => {
-                    let s = r.status().as_u16();
-                    Ok((s, String::from_utf8_lossy(&r.bytes().await).into_owned()))
-                }
-                Err(e) => Err(e),
-            }
-        });
+        let status = http("POST", &target, &key, body);
         match status {
             Ok((200, text)) => {
                 sent += chunk.len();
@@ -290,29 +342,65 @@ fn read_key(p: &Path) -> Result<String, String> {
         .to_string())
 }
 
+/// One request is allowed this long in total (connect, send and read together).
+const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The bearer key crosses the network only over TLS: `https://` anywhere, plain `http://` only to a loopback host.
+fn check_url(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") {
+        return Ok(());
+    }
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        format!("the URL must start with https:// or http://127.0.0.1 (loopback): {url}")
+    })?;
+    let hostport = rest.split('/').next().unwrap_or("");
+    let host = match hostport.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => h,
+        _ => hostport,
+    }
+    .trim_matches(|c| c == '[' || c == ']');
+    if host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing plain http to the non-loopback host `{host}`: the bearer key would cross the network in cleartext (use https or a tunnel to loopback)"
+        ))
+    }
+}
+
 fn http(method: &str, url: &str, key: &str, body: String) -> Result<(u16, String), String> {
+    check_url(url)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     let (url, key) = (url.to_string(), key.to_string());
+    let timed = format!("timed out after {} s", HTTP_TIMEOUT.as_secs());
     rt.block_on(async move {
-        let client = iotadb::http_stack::Client::builder()
-            .redirect(false)
-            .build();
-        let req = if method == "GET" {
-            client.get(&url)
-        } else {
-            client.post(&url)
-        };
-        let r = req
-            .header("authorization", format!("Bearer {key}"))
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        let s = r.status().as_u16();
-        Ok((s, String::from_utf8_lossy(&r.bytes().await).into_owned()))
+        tokio::time::timeout(HTTP_TIMEOUT, async move {
+            let client = iotadb::http_stack::Client::builder()
+                .redirect(false)
+                .build();
+            let req = if method == "GET" {
+                client.get(&url)
+            } else {
+                client.post(&url)
+            };
+            let r = req
+                .header("authorization", format!("Bearer {key}"))
+                .body(body)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            let s = r.status().as_u16();
+            Ok::<(u16, String), String>((s, String::from_utf8_lossy(&r.bytes().await).into_owned()))
+        })
+        .await
+        .map_err(|_| timed)?
     })
 }
 
@@ -432,6 +520,58 @@ fn digest(dir: &Path, data: &Path) -> Result<(), String> {
     }
 }
 
+/// Count the lines of `path` that contain each marker as a raw byte substring. No JSON, no codec, no kvlog parsing: this is
+/// the independent anchor that makes a misparse in `decode` visible (`grep -c` gives the same numbers).
+fn count_lines_with(path: &Path, markers: &[&str]) -> Result<(u64, Vec<(String, u64)>), String> {
+    let mut input = BufReader::with_capacity(
+        1 << 20,
+        std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?,
+    );
+    let mut counts = vec![0u64; markers.len()];
+    let (mut lines, mut buf) = (0u64, Vec::new());
+    loop {
+        buf.clear();
+        if input
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
+            break;
+        }
+        lines += 1;
+        for (i, m) in markers.iter().enumerate() {
+            if buf.windows(m.len()).any(|w| w == m.as_bytes()) {
+                counts[i] += 1;
+            }
+        }
+    }
+    Ok((
+        lines,
+        markers
+            .iter()
+            .map(|m| (m.to_string(), 0))
+            .zip(counts)
+            .map(|((m, _), c)| (m, c))
+            .collect(),
+    ))
+}
+
+/// `anchors <kvlog> [store.jsonl]`: raw line counts by event marker of the legacy files, to set beside `counts.json`.
+fn anchors(kvlog: &Path, store: Option<&Path>) -> Result<(), String> {
+    let (lines, by) = count_lines_with(
+        kvlog,
+        &["\"op\":\"record\"", "\"op\":\"forget\"", "\"op\":\"doc\""],
+    )?;
+    let kv: serde_json::Map<String, Value> = by.into_iter().map(|(m, c)| (m, json!(c))).collect();
+    let mut out = json!({"kvlog": {"lines": lines, "line_count_by_raw_marker": kv}});
+    if let Some(s) = store {
+        let (lines, by) = count_lines_with(s, &["\"op\":\"record\""])?;
+        out["store_jsonl"] = json!({"lines": lines, "record_lines": by[0].1});
+    }
+    println!("{out}");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let a: Vec<String> = std::env::args().collect();
     let r = match a.iter().skip(1).map(String::as_str).collect::<Vec<_>>().as_slice() {
@@ -443,6 +583,8 @@ fn main() -> ExitCode {
             Ok(())
         }
         ["stats", url, key] => stats(url, Path::new(key)),
+        ["anchors", kv] => anchors(Path::new(kv), None),
+        ["anchors", kv, store] => anchors(Path::new(kv), Some(Path::new(store))),
         ["sample", dir, url, key, n] => sample(Path::new(dir), url, Path::new(key), n.parse().unwrap_or(500)),
         _ => Err("usage: memory-migrate decode <kvlog> <out> | ingest <out> <url> <key file> | digest <out> <data dir>".into()),
     };
@@ -466,5 +608,113 @@ mod tests {
         assert!(memory_id("global", "a fact") < (1u64 << 53));
         // The same vector is pinned in telos-mcp's memory tool so both sides agree.
         assert_eq!(memory_id("global", "x"), memory_id("global", "x"));
+    }
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("memmig-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn an_output_directory_equal_to_or_inside_the_source_directory_is_refused() {
+        let src = scratch("src");
+        let kv = src.join("memoryfold.kvlog");
+        std::fs::write(&kv, "").unwrap();
+        assert!(refuse_output_in_source(&kv, &src).is_err(), "equal");
+        assert!(
+            refuse_output_in_source(&kv, &src.join("decoded")).is_err(),
+            "inside, not yet created"
+        );
+        assert!(
+            refuse_output_in_source(&kv, &src.join("a/b/c")).is_err(),
+            "deeper inside"
+        );
+        assert!(
+            refuse_output_in_source(&kv, &src.join("x/../decoded")).is_err(),
+            "dot-dot back inside"
+        );
+        let sibling = src.with_file_name(format!(
+            "{}-out",
+            src.file_name().unwrap().to_string_lossy()
+        ));
+        assert!(
+            refuse_output_in_source(&kv, &sibling).is_ok(),
+            "a sibling is fine"
+        );
+        // decode itself refuses before creating anything.
+        assert!(decode(&kv, &src.join("decoded")).is_err());
+        assert!(
+            !src.join("decoded").exists(),
+            "nothing was created inside the source directory"
+        );
+        let _ = std::fs::remove_dir_all(&src);
+    }
+
+    #[test]
+    fn plain_http_is_loopback_only_and_https_is_allowed() {
+        for ok in [
+            "http://127.0.0.1:18081",
+            "http://localhost:1",
+            "http://[::1]:2/x",
+            "https://memory.example:443",
+        ] {
+            assert!(check_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://192.0.2.103:18081",
+            "http://example.com",
+            "ftp://127.0.0.1",
+            "127.0.0.1:1",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn http_refuses_a_non_loopback_url_before_any_socket_work() {
+        // Returns at once (no 120 s wait): the URL check runs first, and the error names the host, not the key.
+        let e = http("GET", "http://203.0.113.9:1/x", "SECRET", String::new()).unwrap_err();
+        assert!(e.contains("203.0.113.9") && !e.contains("SECRET"), "{e}");
+    }
+
+    #[test]
+    fn decode_records_the_collapsed_duplicates_and_the_anchors_count_raw_markers() {
+        let src = scratch("dec-src");
+        let out = scratch("dec-out");
+        let kv = src.join("m.kvlog");
+        let ev = |seq: u32, id: u32, text: &str| {
+            format!("S\te/{seq:012}\t{{\"v\":3,\"seq\":{seq},\"op\":\"record\",\"id\":{id},\"decision\":\"add\",\"text\":\"{text}\",\"scope\":\"s\",\"session\":1}}\n")
+        };
+        let body = format!(
+            "{}{}{}",
+            ev(1, 0, "same text"),
+            ev(2, 1, "other text"),
+            ev(3, 2, "same text")
+        );
+        std::fs::write(&kv, body).unwrap();
+        decode(&kv, &out.join("d")).unwrap();
+        let c: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("d/counts.json")).unwrap())
+                .unwrap();
+        assert_eq!(c["records"], 3);
+        assert_eq!(c["live_documents"], 2);
+        assert_eq!(c["collapsed_duplicate_ids"], 1);
+        assert_eq!(c["collapsed_duplicate_records"], 1);
+        let d = &c["collapsed_duplicates"][0];
+        assert_eq!(d["id"].as_u64(), Some(memory_id("s", "same text")));
+        assert_eq!(
+            d["legacy_ids"],
+            json!([0, 2]),
+            "ALL legacy ids merged are listed"
+        );
+        assert_eq!(d["scope"], "s");
+        // The independent anchor agrees without parsing anything.
+        let (lines, by) =
+            count_lines_with(&kv, &["\"op\":\"record\"", "\"op\":\"forget\""]).unwrap();
+        assert_eq!((lines, by[0].1, by[1].1), (3, 3, 0));
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&out);
     }
 }
