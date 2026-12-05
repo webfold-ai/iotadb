@@ -365,123 +365,6 @@ impl Journal for KvlogJournal {
 }
 
 // ───────────────────────────────────────────────────────────────────────────────
-// LogJournal: the memory journal on `iotadb-log` (what iotadb-server keeps)
-// ───────────────────────────────────────────────────────────────────────────────
-
-/// The memory journal on the one durable log primitive (`iotadb-log`: CRC-framed, fsync before the reply, a torn
-/// tail dropped on open), the same machinery `PostingStore` and the event log use. One record is one event rendered
-/// with [`render_event_v3`], so the event wire form is unchanged and a record's offset addresses it, which is how a
-/// document's text is read back without keeping it resident. There is exactly one writer: `iotadb-server` (the
-/// session-side MCP binding holds no journal at all).
-pub struct LogJournal {
-    dir: PathBuf,
-    log: iotadb_log::Log<iotadb_log::FileWriter>,
-    seq: u64,
-    next_id: usize,
-}
-
-/// File name of the memory log inside its directory.
-pub const LOG_JOURNAL_FILE: &str = "memory.log";
-
-fn quick_seq(payload: &[u8]) -> Option<u64> {
-    let at = payload.windows(6).take(64).position(|w| w == b"\"seq\":")?;
-    let digits: Vec<u8> = payload[at + 6..].iter().take_while(|b| b.is_ascii_digit()).copied().collect();
-    std::str::from_utf8(&digits).ok()?.parse().ok()
-}
-
-fn is_doc_payload(payload: &[u8]) -> bool {
-    payload.windows(11).take(96).any(|w| w == b"\"op\":\"doc\"")
-}
-
-impl LogJournal {
-    /// Open (creating if needed) `<dir>/memory.log`. A damaged record is an error, never a silently empty store.
-    pub fn open(dir: &Path) -> Result<Self, String> {
-        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let path = dir.join(LOG_JOURNAL_FILE);
-        let writer = iotadb_log::FileWriter::open_append(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let (log, _report) = iotadb_log::Log::open(writer, path.clone(), iotadb_log::FsyncPolicy::EveryRecord)
-            .map_err(|e| format!("cannot open the memory log {}: {e:?}", path.display()))?;
-        let mut j = LogJournal { dir: dir.to_path_buf(), log, seq: 0, next_id: 0 };
-        let (mut seq, mut max_id, mut any) = (0u64, 0usize, false);
-        for rec in j.log.read_from(0) {
-            let rec = rec.map_err(|e| format!("memory log is damaged: {e:?}"))?;
-            seq = seq.max(quick_seq(&rec.payload).unwrap_or(0));
-            if !is_doc_payload(&rec.payload) {
-                if let Ok(ev) = std::str::from_utf8(&rec.payload).map_err(|e| e.to_string()).and_then(parse_event_json) {
-                    if let Some(id) = ev.id() {
-                        max_id = max_id.max(id);
-                        any = true;
-                    }
-                }
-            }
-        }
-        j.seq = seq;
-        j.next_id = if any { max_id + 1 } else { 0 };
-        Ok(j)
-    }
-
-    /// Path of the log file.
-    pub fn log_path(&self) -> PathBuf {
-        self.dir.join(LOG_JOURNAL_FILE)
-    }
-
-    /// Visit every event in order with its record offset. One event is resident at a time.
-    pub fn for_each(&self, mut f: impl FnMut(u64, JournalEvent)) -> Result<(), String> {
-        for rec in self.log.read_from(0) {
-            let rec = rec.map_err(|e| format!("memory log is damaged: {e:?}"))?;
-            let line = std::str::from_utf8(&rec.payload).map_err(|e| e.to_string())?;
-            if let Ok(ev) = parse_event_json(line) {
-                f(rec.offset, ev);
-            }
-        }
-        Ok(())
-    }
-
-    /// The event stored at `offset` (a document's text is read this way, on demand).
-    pub fn event_at(&self, offset: u64) -> Option<JournalEvent> {
-        let rec = self.log.read_from(offset).next()?.ok()?;
-        parse_event_json(std::str::from_utf8(&rec.payload).ok()?).ok()
-    }
-
-    /// Append one event; returns `(seq, id, offset)`. The reply to the caller is made after the fsync.
-    pub fn append_event(&mut self, event: JournalEvent) -> Result<(u64, usize, u64), String> {
-        let new_seq = self.seq + 1;
-        let new_id = match &event {
-            JournalEvent::Doc { .. } => 0,
-            JournalEvent::Forget { id } => *id,
-            JournalEvent::Record { .. } => self.next_id,
-        };
-        let line = render_event_v3(new_seq, new_id, &event);
-        let offset = self.log.append(line.as_bytes()).map_err(|e| format!("cannot write the memory log: {e:?}"))?;
-        self.seq = new_seq;
-        if matches!(event, JournalEvent::Record { .. }) {
-            self.next_id = new_id + 1;
-        }
-        Ok((new_seq, new_id, offset))
-    }
-}
-
-impl Journal for LogJournal {
-    fn path(&self) -> &Path {
-        &self.dir
-    }
-
-    fn replay(&mut self) -> Result<Vec<JournalEvent>, String> {
-        let mut out = Vec::new();
-        self.for_each(|_, ev| out.push(ev))?;
-        Ok(out)
-    }
-
-    fn append(&mut self, event: JournalEvent) -> Result<(u64, usize), String> {
-        self.append_event(event).map(|(s, i, _)| (s, i))
-    }
-
-    fn is_durable(&self) -> bool {
-        true
-    }
-}
-
-// ───────────────────────────────────────────────────────────────────────────────
 // JsonlJournal — the read-only compatibility importer
 // ───────────────────────────────────────────────────────────────────────────────
 
@@ -527,7 +410,7 @@ impl JsonlJournal {
     }
 
     /// A `KvlogJournal` `append` is the *only* sink. We don't write through this journal.
-    pub fn ingest_into(self, target: &mut dyn Journal) -> Result<IngestReport, String> {
+    pub fn ingest_into(self, target: &mut KvlogJournal) -> Result<IngestReport, String> {
         ingest_events(self.events, &self.path, target)
     }
 }
@@ -578,7 +461,7 @@ pub struct IngestReport {
 pub fn ingest_events(
     events: Vec<JournalEvent>,
     origin: &Path,
-    target: &mut dyn Journal,
+    target: &mut KvlogJournal,
 ) -> Result<IngestReport, String> {
     use std::collections::HashMap;
     let mut report = IngestReport {
@@ -816,7 +699,7 @@ impl LegacyKvlogJournal {
     }
 
     /// A `KvlogJournal` `append` is the *only* sink. Idempotent via [`ingest_events`].
-    pub fn ingest_into(self, target: &mut dyn Journal) -> Result<IngestReport, String> {
+    pub fn ingest_into(self, target: &mut KvlogJournal) -> Result<IngestReport, String> {
         ingest_events(self.events, &self.path, target)
     }
 }
@@ -1021,7 +904,7 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
     render_surface(&SyntaxTerm::Bu(top), Surface::Json)
 }
 
-pub fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
+fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
     use wirefold::codec::parse_surface;
     use wirefold::codec::Surface;
     use wirefold::codec::SyntaxTerm;

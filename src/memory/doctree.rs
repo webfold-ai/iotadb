@@ -1216,23 +1216,6 @@ impl DocTree {
         self.detector
     }
 
-    /// FNV-1a hashes of every term this tree can score (the document-frequency table's keys). A query none of whose
-    /// terms is in this set cannot score a section here, which is what lets a service skip building the tree.
-    #[must_use]
-    pub fn vocabulary_hashes(&self) -> Vec<u64> {
-        self.index
-            .df
-            .iter()
-            .map(|(term, _)| term.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)))
-            .collect()
-    }
-
-    /// Whether the document has sections below its root. A document without any is scored whole for every query.
-    #[must_use]
-    pub fn has_sections(&self) -> bool {
-        !self.root().children.is_empty()
-    }
-
     /// The exact section text for `id`: `&source[byte_range.0..byte_range.1]`.
     #[must_use]
     pub fn section_text(&self, id: usize) -> &str {

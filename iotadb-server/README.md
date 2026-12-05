@@ -131,13 +131,6 @@ not visible afterwards. Its write cost grows with the number of sets (measured: 
 
 The **event log face** is durable too (`$IOTADB_DATA_DIR/events/<table>.log`, `src/event_log.rs`).
 
-The **memory tools (`/memory/v1/*`)** are durable and are the only copy of that data: `POST /memory/v1/<tool>` for `memory_record`,
-`memory_recall`, `memory_forget`, `doc_index`, `doc_search` and the six `claim_*` tools (the logic is
-`iotadb::memory::service::MemoryService`), `POST /memory/v1/import` (migration) and `GET /memory/v1/digest` (counts and content digests for a
-migration receipt). State is one `iotadb-log` journal, `$IOTADB_DATA_DIR/memory/memory.log`, fsynced before the reply and replayed once at start; documents are
-not kept resident (their vocabulary and log offset are; trees are built on demand into an LRU capped by `MEMORY_DOC_CACHE_MB`, default 256). The
-`memoryfold-mcp` binary is a thin client of these routes (`IOTADB_URL`, `IOTADB_TOKEN`); it opens no journal.
-
 **Not durable yet:** the column/fold, vector, stream (queue) and Meilisearch (`/meili`) faces behind the HTTP port and
 the SQL face; they are RAM-only and are lost on restart. `/s3` is durable when `IOTADB_LAKE_DIR` is set: PUT, multipart complete, bucket create and DELETE are sealed (fsynced) before the reply, and a deleted object stays deleted (`iotadb-server/tests/s3_restart.rs`, SIGKILL, RAM-only control and mutants; green on the build box 2026-11-30). Without a lake directory `/s3` is RAM-only. Without `IOTADB_DATA_DIR` the server exits;
 `IOTADB_EPHEMERAL=1` opts in to a RAM-only run (and seeds the demo corpus).

@@ -35,7 +35,6 @@ pub mod room_context_tree;
 pub mod screen;
 pub mod session_log;
 pub mod transcript;
-pub mod service;
 pub mod spanscore;
 pub mod usage_rollup;
 

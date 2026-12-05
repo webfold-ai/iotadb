@@ -357,21 +357,11 @@ async fn main() {
         None
     };
 
-    // The memory tools (`/memory/v1/*`): one service, one `iotadb-log` journal in `<IOTADB_DATA_DIR>/memory`, replayed once here.
-    let memory = match std::env::var("IOTADB_DATA_DIR").ok().filter(|d| !d.trim().is_empty()) {
-        Some(dir) => iotadb::memory::service::MemoryService::open(&std::path::Path::new(&dir).join("memory")).unwrap_or_else(|e| {
-            eprintln!("iotadb-server: cannot open the memory log in {dir}/memory: {e}");
-            std::process::exit(2);
-        }),
-        None => iotadb::memory::service::MemoryService::ephemeral(), // only reachable in a RAM-only run (IOTADB_EPHEMERAL=1)
-    };
-    let memory: iotadb_server::memory_api::SharedMemory = Arc::new(std::sync::Mutex::new(memory));
     let geo_state = geo::GeoState::default();
     let mut http_router = iotadb::http::router(http_state)
         .merge(rel_router(rel_state))
         .merge(geo::geo_router(geo_state))
-        .merge(iotadb_server::operations::router(metrics.clone(), role.as_str()))
-        .merge(iotadb_server::memory_api::router(memory));
+        .merge(iotadb_server::operations::router(metrics.clone(), role.as_str()));
 
     let ontology_lake=lake_state.as_ref().map(|(l,_)|l.clone()).unwrap_or_else(||iotadb::Versioned::new(iotadb::Lorelake::with_ontology_defaults()));
     let explorer=iotadb_server::corpus_explorer::Explorer::new(ontology_lake,cluster.clone());
