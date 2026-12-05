@@ -1,7 +1,7 @@
 //! `LshIndex` — the vector face, on the LSH primitives `modelfold::arch::speclane` already proved
 //! (`CosineRecall`/`LSHRecall`, `proof/Substrate/Algebra/Neural/`, `origin/main` as of `a314479`
 //! 2026-08-07 — `lucas/work-sanguine` merged, checked directly rather than left stale)
-//! instead of [`super::KdTree`].
+//! instead of the removed k-d tree.
 //!
 //! `modelfold::arch::speclane::SpectralEmbed` itself doesn't fit here — it *computes* an embedding
 //! from a token co-occurrence corpus (`embed(i: u32)` indexes its own precomputed table), not an
@@ -11,7 +11,7 @@
 //! `native`-only bedrock consumer to compile the rest of modelfold — see the comment at their
 //! definition) is the exact multi-table SimHash `LSHRecall.agree`/`clean_recall` are proved over,
 //! generic in the embedding vector — this module points that primitive at points the caller
-//! inserts, the same role [`super::KdTree`] played.
+//! inserts, the same role the removed k-d tree played.
 //!
 //! Two things this changes relative to `KdTree`, not just a rename:
 //!
@@ -75,7 +75,7 @@ const DEFAULT_TABLES: u32 = 12;
 const DEFAULT_BITS: u32 = 10;
 
 /// Below this many points, LSH buckets a query could plausibly miss entirely (too few points to
-/// fill `2^bits` buckets per table) — same reasoning as [`super::LEAF_BRUTE_FORCE`] for `KdTree`'s
+/// fill `2^bits` buckets per table) — same reasoning as the removed k-d tree for `KdTree`'s
 /// leaves: below the point where indexing pays for itself, just scan. Unlike `KdTree`'s leaf bound
 /// (a per-bucket constant that only ever shrinks the *remaining* problem), this is a whole-index
 /// bound, because LSH's candidate set is probabilistic — a small corpus has no dense-enough bucket
@@ -104,7 +104,7 @@ fn as_f64(v: &[f32]) -> Vec<f64> {
 impl<Id: Clone> LshIndex<Id> {
     /// Build over `pts`, `tables` independent `bits`-bit SimHash tables (the `LSHRecall` multi-table
     /// vote — more tables trades index size for recall on harder point sets). Empty input is a valid
-    /// (empty) index, matching [`super::KdTree::build`]'s behavior on the same case.
+    /// (empty) index, matching the removed k-d tree's behavior on the same case.
     pub fn build_with(pts: Vec<(Vec<f32>, Id)>, tables: u32, bits: u32) -> Self {
         let dims = pts.first().map_or(0, |(v, _)| v.len());
         let mut idx = LshIndex {

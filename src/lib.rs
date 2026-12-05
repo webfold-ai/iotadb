@@ -969,7 +969,7 @@ impl PostingIndex<u64> {
 // ── vector · resonance-nearest : the ANN face (nearest coordinate) ────────────────────────────────
 
 /// Resonance-nearest — ANN as the nearest coordinate to `query` (`UniversalResonance`). The exact
-/// scan here is the base case both [`KdTree`] and [`lsh::LshIndex`] fall back to; it stays exactly
+/// scan here is the base case both [`lsh::LshIndex`] falls back to; it stays exactly
 /// as-is for a one-off query with no fixed point set worth indexing.
 pub fn nearest(query: &[f32], pts: &[(Vec<f32>, u64)]) -> Option<u64> {
     pts.iter()
@@ -978,146 +978,6 @@ pub fn nearest(query: &[f32], pts: &[(Vec<f32>, u64)]) -> Option<u64> {
 }
 fn dist2(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
-}
-
-/// Below this many points, a [`KdTree`] subtree stops splitting and becomes a flat bucket scanned
-/// directly with [`dist2`] — the same primitive [`nearest`]'s own brute-force scan uses, just
-/// bucketed instead of run over the whole corpus; splitting further isn't worth the overhead here.
-const LEAF_BRUTE_FORCE: usize = 8;
-
-enum KdNode {
-    Leaf(Vec<usize>),
-    Split { idx: usize, axis: usize, left: Option<Box<KdNode>>, right: Option<Box<KdNode>> },
-}
-
-/// A k-d tree ANN index: exact nearest/k-nearest-neighbor search, sub-linear for repeated queries
-/// against the same fixed point set, provably exact because every prune is safe. `iotadb::Db`'s
-/// vector face now defaults to [`lsh::LshIndex`] instead (this tree's own pruning advantage
-/// collapses well before real embedding dimensions, e.g. `mem`'s 768-dim BGE/E5-base — see
-/// `lsh`'s module doc) — kept as the exact alternative for low-dimensional point sets where an
-/// index this small doesn't need LSH's approximate/tunable tradeoff at all.
-pub struct KdTree<Id> {
-    points: Vec<(Vec<f32>, Id)>,
-    root: Option<Box<KdNode>>,
-    dims: usize,
-}
-
-impl<Id: Clone> KdTree<Id> {
-    /// Build the tree over `pts` — one median-split partition per level, alternating axis
-    /// `depth % dims`. Empty input is a valid (empty) tree; `nearest`/`k_nearest` on it read `None`/
-    /// `[]`, matching the base-case functions' own absent-input behavior.
-    pub fn build(pts: Vec<(Vec<f32>, Id)>) -> Self {
-        let dims = pts.first().map_or(0, |(v, _)| v.len());
-        let mut idxs: Vec<usize> = (0..pts.len()).collect();
-        let root = Self::build_node(&pts, &mut idxs, 0, dims);
-        KdTree { points: pts, root, dims }
-    }
-
-    fn build_node(pts: &[(Vec<f32>, Id)], idxs: &mut [usize], depth: usize, dims: usize) -> Option<Box<KdNode>> {
-        if idxs.is_empty() {
-            return None;
-        }
-        if idxs.len() <= LEAF_BRUTE_FORCE || dims == 0 {
-            return Some(Box::new(KdNode::Leaf(idxs.to_vec())));
-        }
-        let axis = depth % dims;
-        let mid = idxs.len() / 2;
-        idxs.select_nth_unstable_by(mid, |&a, &b| pts[a].0[axis].total_cmp(&pts[b].0[axis]));
-        let idx = idxs[mid];
-        let (left_idxs, rest) = idxs.split_at_mut(mid);
-        let right_idxs = &mut rest[1..];
-        let left = Self::build_node(pts, left_idxs, depth + 1, dims);
-        let right = Self::build_node(pts, right_idxs, depth + 1, dims);
-        Some(Box::new(KdNode::Split { idx, axis, left, right }))
-    }
-
-    /// The single nearest id to `query` — exact (a prune only ever discards a branch that provably
-    /// can't beat the current best), matching [`nearest`]'s answer on the same points.
-    pub fn nearest(&self, query: &[f32]) -> Option<Id> {
-        debug_assert!(self.dims == 0 || query.len() == self.dims, "query dimension must match the indexed points");
-        let mut best: Option<(f32, usize)> = None;
-        if let Some(root) = &self.root {
-            Self::search_node(root, &self.points, query, &mut best);
-        }
-        best.map(|(_, i)| self.points[i].1.clone())
-    }
-
-    fn search_node(node: &KdNode, pts: &[(Vec<f32>, Id)], query: &[f32], best: &mut Option<(f32, usize)>) {
-        match node {
-            KdNode::Leaf(idxs) => {
-                for &i in idxs {
-                    let d = dist2(query, &pts[i].0);
-                    if best.is_none_or(|(bd, _)| d < bd) {
-                        *best = Some((d, i));
-                    }
-                }
-            }
-            KdNode::Split { idx, axis, left, right } => {
-                let d = dist2(query, &pts[*idx].0);
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    *best = Some((d, *idx));
-                }
-                let diff = query[*axis] - pts[*idx].0[*axis];
-                let (near, far) = if diff < 0.0 { (left, right) } else { (right, left) };
-                if let Some(n) = near {
-                    Self::search_node(n, pts, query, best);
-                }
-                if let Some(n) = far {
-                    if best.is_none_or(|(bd, _)| diff * diff < bd) {
-                        Self::search_node(n, pts, query, best);
-                    }
-                }
-            }
-        }
-    }
-
-    /// The `k` nearest ids to `query`, closest first — the same branch-and-bound as
-    /// [`nearest`](Self::nearest), keeping a bounded sorted list of the `k` best seen so far instead
-    /// of one running minimum.
-    pub fn k_nearest(&self, query: &[f32], k: usize) -> Vec<Id> {
-        debug_assert!(self.dims == 0 || query.len() == self.dims, "query dimension must match the indexed points");
-        if k == 0 {
-            return Vec::new();
-        }
-        let mut best: Vec<(f32, usize)> = Vec::with_capacity(k);
-        if let Some(root) = &self.root {
-            Self::search_k(root, &self.points, query, k, &mut best);
-        }
-        best.into_iter().map(|(_, i)| self.points[i].1.clone()).collect()
-    }
-
-    fn search_k(node: &KdNode, pts: &[(Vec<f32>, Id)], query: &[f32], k: usize, best: &mut Vec<(f32, usize)>) {
-        fn consider(best: &mut Vec<(f32, usize)>, k: usize, d: f32, i: usize) {
-            let pos = best.partition_point(|&(bd, _)| bd <= d);
-            if best.len() < k {
-                best.insert(pos, (d, i));
-            } else if pos < k {
-                best.insert(pos, (d, i));
-                best.truncate(k);
-            }
-        }
-        match node {
-            KdNode::Leaf(idxs) => {
-                for &i in idxs {
-                    consider(best, k, dist2(query, &pts[i].0), i);
-                }
-            }
-            KdNode::Split { idx, axis, left, right } => {
-                consider(best, k, dist2(query, &pts[*idx].0), *idx);
-                let diff = query[*axis] - pts[*idx].0[*axis];
-                let (near, far) = if diff < 0.0 { (left, right) } else { (right, left) };
-                if let Some(n) = near {
-                    Self::search_k(n, pts, query, k, best);
-                }
-                if let Some(n) = far {
-                    let worst = best.last().map(|&(bd, _)| bd);
-                    if best.len() < k || worst.is_none_or(|w| diff * diff < w) {
-                        Self::search_k(n, pts, query, k, best);
-                    }
-                }
-            }
-        }
-    }
 }
 
 // ── edge · predicate boundary : the authz face (rel-graph reachability) ───────────────────────────
@@ -2937,14 +2797,14 @@ mod column_fold_tests {
     }
 
     #[test]
-    fn kdtree_nearest_matches_brute_force_across_many_random_point_sets() {
+    fn lsh_exact_small_nearest_matches_brute_force_across_many_random_point_sets() {
         let mut rng = Rng(0xDEAD_BEEF_1234_5678);
         for trial in 0..300u64 {
             let n_pts = 1 + (rng.next() % 60) as usize;
             let dims = 1 + (rng.next() % 4) as usize;
             let pts: Vec<(Vec<f32>, u64)> =
                 (0..n_pts).map(|i| ((0..dims).map(|_| rng.next_f32()).collect(), i as u64)).collect();
-            let tree = KdTree::build(pts.clone());
+            let tree = lsh::LshIndex::build(pts.clone());
             for _ in 0..5 {
                 let query: Vec<f32> = (0..dims).map(|_| rng.next_f32()).collect();
                 let got = tree.nearest(&query);
@@ -2953,13 +2813,13 @@ mod column_fold_tests {
                 // floats, but not impossible) may report either of two equidistant ids.
                 let got_d = got.map(|id| dist2(&query, &pts.iter().find(|(_, i)| *i == id).unwrap().0));
                 let want_d = want.map(|id| dist2(&query, &pts.iter().find(|(_, i)| *i == id).unwrap().0));
-                assert_eq!(got_d, want_d, "trial {trial}: kdtree found a farther point than brute force for query {query:?} over {pts:?}");
+                assert_eq!(got_d, want_d, "trial {trial}: lsh found a farther point than brute force for query {query:?} over {pts:?}");
             }
         }
     }
 
     #[test]
-    fn kdtree_k_nearest_matches_brute_force_across_many_random_point_sets() {
+    fn lsh_exact_small_k_nearest_matches_brute_force_across_many_random_point_sets() {
         let mut rng = Rng(0xF00D_CAFE_8888_9999);
         for trial in 0..200u64 {
             let n_pts = 1 + (rng.next() % 60) as usize;
@@ -2967,7 +2827,7 @@ mod column_fold_tests {
             let k = 1 + (rng.next() % 8) as usize;
             let pts: Vec<(Vec<f32>, u64)> =
                 (0..n_pts).map(|i| ((0..dims).map(|_| rng.next_f32()).collect(), i as u64)).collect();
-            let tree = KdTree::build(pts.clone());
+            let tree = lsh::LshIndex::build(pts.clone());
             let query: Vec<f32> = (0..dims).map(|_| rng.next_f32()).collect();
             let got = tree.k_nearest(&query, k);
             let want = brute_force_k_nearest(&query, &pts, k);
@@ -2975,17 +2835,17 @@ mod column_fold_tests {
             // compare the sorted DISTANCE sequences (ids can differ on exact ties)
             let got_ds: Vec<f32> = got.iter().map(|id| dist2(&query, &pts[*id as usize].0)).collect();
             let want_ds: Vec<f32> = want.iter().map(|id| dist2(&query, &pts[*id as usize].0)).collect();
-            assert_eq!(got_ds, want_ds, "trial {trial}: kdtree's k best distances != brute force's k best distances");
+            assert_eq!(got_ds, want_ds, "trial {trial}: lsh k best distances != brute force's k best distances");
         }
     }
 
     #[test]
-    fn kdtree_handles_empty_and_singleton() {
-        let empty: KdTree<u64> = KdTree::build(vec![]);
+    fn lsh_exact_small_handles_empty_and_singleton() {
+        let empty: lsh::LshIndex<u64> = lsh::LshIndex::build(vec![]);
         assert_eq!(empty.nearest(&[1.0, 2.0]), None);
         assert_eq!(empty.k_nearest(&[1.0, 2.0], 3), Vec::<u64>::new());
 
-        let one = KdTree::build(vec![(vec![5.0, 5.0], 42u64)]);
+        let one = lsh::LshIndex::build(vec![(vec![5.0, 5.0], 42u64)]);
         assert_eq!(one.nearest(&[0.0, 0.0]), Some(42));
         assert_eq!(one.k_nearest(&[0.0, 0.0], 3), vec![42]);
     }
@@ -8764,7 +8624,7 @@ pub struct Db {
     /// read as "not in the map", so a lookup miss just means "build it".
     #[cfg(not(target_arch = "wasm32"))]
     posting_cache: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId key — see the block comment above.
-    /// Cached `crate::KdTree<M::Key>` per model `TypeId`, same caching rule as `posting_cache`.
+    /// Cached `crate::lsh::LshIndex<M::Key>` per model `TypeId`, same caching rule as `posting_cache`.
     #[cfg(not(target_arch = "wasm32"))]
     vector_cache: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId key — see the block comment above.
 }
@@ -8873,7 +8733,7 @@ impl Db {
 // are native-target only" note and `Cargo.toml`'s target-gated `iotadb` dependency comment.
 // `Db::search`/`search_prefix`/`nearest`/`k_nearest` are the same shape as `filter`/`group_sum`
 // above (a closure picks the field off `M`, iotadb does the real work), reusing `iotadb`'s
-// `PostingIndex`/`KdTree` directly rather than re-deriving the same trie/k-d-tree here.
+// `PostingIndex`/`LshIndex` directly rather than re-deriving the same trie/LSH index here.
 // ═══════════════════════════════════════════════════════════════════
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -1,7 +1,7 @@
 //! **Meilisearch-compatible search face** — the posting face wearing Meilisearch's vocabulary.
 //!
 //! The closure for "fulltext search engine": every endpoint an Open Mercato deployment actually
-//! calls maps onto the posting face (`PostingIndex`, BM25/membership) that `http.rs` already
+//! calls maps onto the posting face (the `LXS3` segment, BM25/membership) that `http.rs` already
 //! serves at `/:table/search`. Same move `s3.rs` makes for the object store and `resp.rs` makes
 //! for the row face — a foreign system's route vocabulary over a face we already have. No
 //! Meilisearch binary, no Rust Meilisearch client, no reimplementation of its engine.
@@ -30,7 +30,7 @@
 //! object, both string-depth scans (`split_json_array`, `field_str`).
 //!
 //! **The index rebuilds per query**, matching the convention `http.rs`'s module doc already states
-//! for the posting/vector routes: `PostingIndex` has no incremental insert, so the corpus
+//! for the posting/vector routes: the `LXS3` builder has no incremental insert, so the corpus
 //! accumulates and the index is built fresh on each search. Honest for this surface; a large
 //! corpus under high query volume would want the cached-and-invalidated design `iotadb::Db`
 //! already demonstrates.
@@ -40,7 +40,7 @@
 //! envelope is the whole contract. Writes here are applied synchronously before the envelope is
 //! returned, which is strictly stronger than what the caller expects.
 
-use super::PostingIndex;
+use crate::lex_bm25::{Bm25Index, LexBm25Segment};
 use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -364,14 +364,17 @@ async fn search(state: SharedMeili, req: Request) -> Response {
         (0..index.docs.len()).collect()
     } else {
         let texts: Vec<String> = index.docs.iter().map(|(_, d)| doc_text(d, &index.searchable)).collect();
-        let posting = PostingIndex::build(texts.iter().enumerate().map(|(i, t)| (i as u64, t.as_str())));
+        let bytes = Bm25Index::build(texts.iter().enumerate().map(|(i, t)| (i as u64, t.as_str()))).segment_bytes();
+        let Some(posting) = LexBm25Segment::open(&bytes) else {
+            return json(StatusCode::INTERNAL_SERVER_ERROR, err("the index segment did not open"));
+        };
         // Meilisearch ANDs a multi-word query: a document must carry every term. Searching the
         // raw query string instead would look for "portal admin" as one token and match nothing.
         // Intersect per-term hit sets, then emit in corpus order so paging is stable.
         let mut keep: Option<std::collections::HashSet<usize>> = None;
         for term in &terms {
             let hits: std::collections::HashSet<usize> =
-                posting.search(term).into_iter().map(|id| id as usize).collect();
+                posting.member_ids(term).into_iter().map(|id| id as usize).collect();
             keep = Some(match keep {
                 None => hits,
                 Some(prev) => prev.intersection(&hits).copied().collect(),

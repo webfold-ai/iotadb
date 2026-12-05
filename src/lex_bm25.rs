@@ -329,6 +329,23 @@ impl<'a> LexBm25Segment<'a> {
         (start, end)
     }
 
+    /// Membership: the doc ids (ascending) whose text holds `token` as a whole indexed token.
+    /// One binary search in the term directory and one posting-list decode; no scan.
+    #[must_use]
+    pub fn member_ids(&self, token: &str) -> Vec<u64> {
+        self.find(token).and_then(|i| self.postings_at(i)).map(|(ids, _)| ids).unwrap_or_default()
+    }
+
+    /// Membership over every indexed token that starts with `prefix`: ids ascending, distinct.
+    #[must_use]
+    pub fn prefix_ids(&self, prefix: &str) -> Vec<u64> {
+        let (lo, hi) = self.prefix_range(prefix);
+        let mut out: Vec<u64> = (lo..hi).filter_map(|i| self.postings_at(i)).flat_map(|(ids, _)| ids).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// Sum of `(|d|)` for the docs in this segment, in tokens. Identical to `total_tokens()`; kept
     /// for searcher-side readability.
     #[must_use]
