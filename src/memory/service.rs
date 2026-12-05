@@ -943,3 +943,440 @@ fn build_tree(text: &str, format: &str) -> DocTree {
         DocTree::from_markdown(text)
     }
 }
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use super::*;
+
+    fn call(server: &mut MemoryService, name: &str, args: Value) -> Value {
+        server.call(name, &args).unwrap_or_else(|e| json!({"error": e}))
+    }
+
+    fn is_error(server: &mut MemoryService, name: &str, args: Value) -> bool {
+        server.call(name, &args).is_err()
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("mcp-test-stores");
+        fs::create_dir_all(&dir).unwrap();
+        let pid = std::process::id();
+        let p = dir.join(format!("{name}-{pid}"));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    // C1 control: a recorded memory survives a restart and forget(id) retracts exactly it.
+    #[test]
+    fn a_recorded_memory_survives_a_restart_and_forget_persists() {
+        let dir = scratch_dir("survive");
+        {
+            let mut s = MemoryService::open(&dir).unwrap();
+            let a = call(&mut s, "memory_record", json!({"text": "intent fleet supervise refills capacity without a lead turn"}));
+            assert_eq!(a["durable"], true);
+            let _b = call(&mut s, "memory_record", json!({"text": "the Pi gate Override modal hung unattended agents"}));
+            let f = call(&mut s, "memory_forget", json!({"id": 1}));
+            assert_eq!(f["retracted"], true);
+        }
+        let mut s = MemoryService::open(&dir).unwrap();
+        let hits = s.recall(&json!({"query": "fleet supervise refills"})).unwrap();
+        assert!(hits["memories"][0]["text"].as_str().unwrap().contains("supervise"));
+        let gone = s.recall(&json!({"query": "Pi gate Override modal"})).unwrap();
+        assert!(gone["memories"].as_array().unwrap().iter().all(|m| m["id"] != 1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Doc tree still works and replies carry the new fields.
+    #[test]
+    fn doc_index_then_search_returns_the_right_section_with_its_heading_path() {
+        let dir = scratch_dir("doc");
+        let mut s = MemoryService::open(&dir).unwrap();
+        let doc = "# Billing\n\n## OpenMeter\n\nUsage events are CloudEvents with an idempotency key.\n\n## Meteroid\n\nThe old backend, now offline.\n\n# Provisioning\n\n## API keys\n\nKeys are shown once and stored hashed.\n";
+        let r = call(&mut s, "doc_index", json!({"doc_id": "ops", "text": doc}));
+        assert!(r["nodes"].as_u64().unwrap() >= 5);
+        assert_eq!(r["durable"], true);
+        assert!(r["store_path"].as_str().unwrap().contains("memoryfold.kvlog"));
+        let hits = call(&mut s, "doc_search", json!({"query": "how are api keys stored", "max_hits": 3}));
+        let top = &hits["hits"][0];
+        let title = top["title"].as_str().unwrap();
+        assert!(title == "API keys" || title == "Provisioning", "top hit was {title}");
+        assert!(top["text"].as_str().unwrap().contains("hashed"));
+        let billing = call(&mut s, "doc_search", json!({"query": "idempotency key for usage events", "max_hits": 1}));
+        let billing_title = billing["hits"][0]["title"].as_str().unwrap();
+        assert!(billing_title == "OpenMeter" || billing_title == "Billing", "top hit was {billing_title}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Error paths.
+    #[test]
+    fn empty_text_and_unknown_tool_are_errors() {
+        let dir = scratch_dir("err");
+        let mut s = MemoryService::open(&dir).unwrap();
+        assert!(s.call("memory_record", &json!({"text": "  "})).is_err());
+        assert!(s.call("nope", &json!({})).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // C4 control: a doc that was indexed with text survives its source file being deleted,
+    // because the content is journaled. The OLD build re-read the path on every start.
+    #[test]
+    fn an_indexed_document_survives_its_source_file_being_deleted() {
+        let dir = scratch_dir("docs");
+        let src = dir.join("plan.md");
+        fs::write(&src, "# Plan\n\n## Rollback\n\nRestore the previous generation by manifest.\n").unwrap();
+        {
+            let mut s = MemoryService::open(&dir).unwrap();
+            let r = call(&mut s, "doc_index", json!({"doc_id": "plan", "path": src.to_str().unwrap()}));
+            assert_eq!(r["durable"], true);
+        }
+        fs::remove_file(&src).unwrap();
+        let mut s = MemoryService::open(&dir).unwrap();
+        let hits = call(&mut s, "doc_search", json!({"query": "restore previous generation"}));
+        assert!(!hits["hits"].as_array().unwrap().is_empty(), "document must still be searchable");
+        assert!(hits["warnings"].is_null(), "no warning for a v3 document with text: {hits}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ---- claim ledger: the promotion rule cannot be bypassed through the server ----
+
+    fn add_claim(s: &mut MemoryService, subj: &str, rel: &str, obj: &str, t: u64) -> u64 {
+        let r = call(s, "claim_add", json!({"subject": subj, "relation": rel, "object": obj, "valid_time": t}));
+        r["claim_id"].as_u64().unwrap_or_else(|| panic!("claim_add failed: {r}"))
+    }
+
+    fn evidence(s: &mut MemoryService, id: u64, args: Value) -> Value {
+        let mut a = args;
+        a["claim_id"] = json!(id);
+        call(s, "claim_evidence", a)
+    }
+
+    fn tested_claim(s: &mut MemoryService) -> u64 {
+        let r = call(s, "claim_add", json!({"subject": "A", "relation": "beats", "object": "B", "valid_time": 2026}));
+        let id = r["claim_id"].as_u64().unwrap();
+        evidence(s, id, json!({"kind": "source", "in_context": true}));
+        evidence(s, id, json!({"kind": "run", "baseline": true, "controls": true, "note": "results/run-7.json"}));
+        id
+    }
+
+    fn publish_args(id: u64) -> Value {
+        json!({
+            "claim_id": id, "confidence": "MODERATE",
+            "recheck_triggers": ["harness revision changes", "new hardware"],
+            "approved_wording": {"technical": "A beat B on the held-out set by 3.1 points.", "public": "A did better than B in our test."}
+        })
+    }
+
+    #[test]
+    fn publishing_writes_the_approval_without_moving_the_status_and_invalid_approvals_are_refused() {
+        let dir = scratch_dir("claim-publish");
+        let mut s = MemoryService::open(&dir).unwrap();
+        let id = tested_claim(&mut s);
+        // refused: no triggers, no wording, bad confidence, a status smuggled in
+        for bad in [
+            json!({"claim_id": id, "confidence": "MODERATE", "approved_wording": {"technical": "x.", "public": "y."}}),
+            json!({"claim_id": id, "confidence": "MODERATE", "recheck_triggers": ["t"]}),
+            json!({"claim_id": id, "confidence": "CERTAIN", "recheck_triggers": ["t"], "approved_wording": {"technical": "x.", "public": "y."}}),
+            json!({"claim_id": id, "confidence": "HIGH", "recheck_triggers": ["t"], "approved_wording": {"technical": "x.", "public": "y."}, "claim.status": "established"}),
+            json!({"claim_id": 999, "confidence": "HIGH", "recheck_triggers": ["t"], "approved_wording": {"technical": "x.", "public": "y."}}),
+            // a confidence level and a likelihood in one sentence
+            json!({"claim_id": id, "confidence": "HIGH", "recheck_triggers": ["t"], "approved_wording": {"technical": "We have high confidence this is very likely.", "public": "y."}}),
+        ] {
+            assert!(is_error(&mut s, "claim_publish", bad.clone()), "{bad}");
+        }
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "tested", "refusals wrote nothing");
+        let r = call(&mut s, "claim_publish", publish_args(id));
+        assert_eq!((r["published"].clone(), r["status"].clone()), (json!(true), json!("tested")), "{r}");
+        let c = s.book.get(id as usize).unwrap();
+        assert_eq!(c.status(), Status::Tested);
+        assert_eq!(c.notes, vec!["results/run-7.json"]);
+        let p = published_from_metadata(&c.metadata).unwrap().unwrap();
+        assert_eq!(p.recheck_triggers, vec!["harness revision changes", "new hardware"]);
+    }
+
+    #[test]
+    fn evidence_after_publishing_keeps_the_wording_and_a_withdrawal_persists_until_republished() {
+        let dir = scratch_dir("claim-withdraw");
+        let mut s = MemoryService::open(&dir).unwrap();
+        let id = tested_claim(&mut s);
+        call(&mut s, "claim_publish", publish_args(id));
+        // replication promotes to established and the approval rides along
+        let e = evidence(&mut s, id, json!({"kind": "replication"}));
+        assert_eq!(e["new_status"], "established");
+        assert!(published_from_metadata(&s.book.get(id as usize).unwrap().metadata).unwrap().is_some());
+        // a withdrawal needs a reason
+        assert!(is_error(&mut s, "claim_withdraw", json!({"claim_id": id})));
+        assert!(is_error(&mut s, "claim_withdraw", json!({"claim_id": id, "reason": "   "})));
+        call(&mut s, "claim_withdraw", json!({"claim_id": id, "reason": "the baseline was mislabelled"}));
+        let md = s.book.get(id as usize).unwrap().metadata.clone();
+        assert_eq!(iotadb::memory::claims_published::withdrawal_reason(&md), Some("the baseline was mislabelled"));
+        assert!(published_from_metadata(&md).unwrap().is_some(), "the wording stays on record");
+        // more evidence does not lift it
+        evidence(&mut s, id, json!({"kind": "contradiction"}));
+        let md = s.book.get(id as usize).unwrap().metadata.clone();
+        assert!(iotadb::memory::claims_published::is_withdrawal(&md));
+        // publishing again does
+        call(&mut s, "claim_publish", publish_args(id));
+        assert!(!iotadb::memory::claims_published::is_withdrawal(&s.book.get(id as usize).unwrap().metadata));
+        // and all of it survives a restart: the state is the journal's
+        drop(s);
+        let s2 = MemoryService::open(&dir).unwrap();
+        let c = s2.book.get(id as usize).unwrap();
+        assert!(published_from_metadata(&c.metadata).unwrap().is_some());
+    }
+
+    #[test]
+    fn claims_start_suggested_whatever_the_caller_passes_and_climb_one_step_at_a_time() {
+        let dir = scratch_dir("claim-ladder");
+        let mut s = MemoryService::open(&dir).unwrap();
+        let r = call(&mut s, "claim_add", json!({
+            "subject": "geneA", "relation": "regulates", "object": "geneB", "valid_time": 2019, "status": "established"
+        }));
+        assert_eq!(r["status"], "suggested");
+        assert!(r["status_ignored"].is_string(), "{r}");
+        let id = r["claim_id"].as_u64().unwrap();
+        // adding the same triple again returns the same claim and writes nothing
+        let again = call(&mut s, "claim_add", json!({"subject": "geneA", "relation": "regulates", "object": "geneB", "valid_time": 2019}));
+        assert_eq!(again["claim_id"].as_u64(), Some(id));
+        assert_eq!(again["existing"], true);
+        // evidence out of order or too weak does nothing
+        for weak in [
+            json!({"kind": "replication"}),
+            json!({"kind": "run", "baseline": true, "controls": true}),
+            json!({"kind": "source", "in_context": false}),
+            json!({"kind": "agent"}),
+        ] {
+            let e = evidence(&mut s, id, weak.clone());
+            assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("suggested"), Some("suggested")), "{weak} {e}");
+        }
+        let e = evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
+        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("suggested"), Some("supported")));
+        let e = evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": false}));
+        assert_eq!(e["new_status"], "supported");
+        let e = evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": true}));
+        assert_eq!(e["new_status"], "tested");
+        let e = evidence(&mut s, id, json!({"kind": "replication"}));
+        assert_eq!(e["new_status"], "established");
+        let e = evidence(&mut s, id, json!({"kind": "contradiction"}));
+        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("established"), Some("tested")));
+        let st = call(&mut s, "claim_status", json!({"claim_id": id}));
+        assert_eq!(st["status"], "tested");
+        assert_eq!(st["history"].as_array().unwrap().len(), 9);
+        assert_eq!(st["records"].as_array().unwrap().len(), 10, "one creation record plus one superseding record per evidence call");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_agents_conclusion_never_changes_status_through_the_server() {
+        let dir = scratch_dir("claim-agent");
+        let mut s = MemoryService::open(&dir).unwrap();
+        let id = add_claim(&mut s, "x", "causes", "y", 1);
+        for _ in 0..3 {
+            let e = evidence(&mut s, id, json!({"kind": "agent", "note": "I am sure"}));
+            assert_eq!(e["old_status"], "suggested");
+            assert_eq!(e["new_status"], "suggested");
+            assert_eq!(e["changed"], false);
+        }
+        evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
+        for _ in 0..3 {
+            let e = evidence(&mut s, id, json!({"kind": "agent"}));
+            assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("supported"), Some("supported")));
+        }
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "supported");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_status_cannot_be_set_directly_on_any_path() {
+        let dir = scratch_dir("claim-refuse");
+        let mut s = MemoryService::open(&dir).unwrap();
+        let before = s.store.len();
+        // the generic add, as a top-level key and as metadata
+        assert!(is_error(&mut s, "memory_record", json!({"text": "geneA regulates geneB", "claim.status": "established"})));
+        assert!(is_error(&mut s, "memory_record", json!({"text": "geneA regulates geneB", "metadata": {"claim.status": "established"}})));
+        assert!(is_error(&mut s, "memory_record", json!({"text": "t", "metadata": {"claim.subject": "a", "claim.relation": "r", "claim.object": "o", "claim.valid_time": "1", "claim.root": "0"}})));
+        // the claim tools
+        assert!(is_error(&mut s, "claim_add", json!({"subject": "a", "relation": "r", "object": "o", "valid_time": 1, "claim.status": "established"})));
+        assert!(is_error(&mut s, "claim_add", json!({"subject": "a", "relation": "r", "object": "o", "valid_time": 1, "metadata": {"claim.status": "tested"}})));
+        let id = add_claim(&mut s, "a", "r", "o", 1);
+        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": id, "kind": "agent", "claim.status": "established"})));
+        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": id, "kind": "established"})));
+        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": 999, "kind": "agent"})));
+        assert_eq!(s.store.len(), before + 1, "only the one legitimate claim_add wrote a record");
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "suggested");
+        // a harmless generic add with ordinary metadata still works
+        let ok = call(&mut s, "memory_record", json!({"text": "plain note about something else", "metadata": {"origin": "test"}}));
+        assert_eq!(ok["op"], "add");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_and_history_survive_a_restart_by_journal_replay() {
+        let dir = scratch_dir("claim-restart");
+        let (id, other);
+        {
+            let mut s = MemoryService::open(&dir).unwrap();
+            id = add_claim(&mut s, "geneA", "regulates", "geneB", 2019);
+            other = add_claim(&mut s, "geneA", "regulates", "geneC", 2020);
+            add_claim(&mut s, "geneD", "regulates", "geneB", 2021);
+            evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
+            evidence(&mut s, id, json!({"kind": "agent"}));
+            evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": true}));
+        }
+        let mut s = MemoryService::open(&dir).unwrap();
+        let st = call(&mut s, "claim_status", json!({"claim_id": id}));
+        assert_eq!(st["status"], "tested", "{st}");
+        assert_eq!(st["history"].as_array().unwrap().len(), 3);
+        assert_eq!(st["history"][1]["evidence"], "agent");
+        assert_eq!(st["history"][1]["after"], "supported");
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": other}))["status"], "suggested");
+        // evidence continues from the replayed state
+        let e = evidence(&mut s, id, json!({"kind": "replication"}));
+        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("tested"), Some("established")));
+        drop(s);
+        let mut s = MemoryService::open(&dir).unwrap();
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "established");
+        // a record id inside the chain addresses the same claim
+        let st = call(&mut s, "claim_status", json!({"claim_id": id}));
+        let mid = st["records"][2].as_u64().unwrap();
+        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": mid}))["claim_id"].as_u64(), Some(id));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A journal line that claims `established` with no evidence behind it (written by hand, or by a bad writer) does
+    /// not create an established claim: the status is recomputed from the evidence log on replay.
+    #[test]
+    fn a_forged_status_in_the_journal_is_not_believed_on_replay() {
+        let dir = scratch_dir("claim-forged");
+        {
+            let mut j = LogJournal::open(&dir).unwrap();
+            let md = |k: &str, v: &str| (k.to_string(), v.to_string());
+            j.append(JournalEvent::Record {
+                id: 0,
+                decision: RecordDecision::Add,
+                text: "a r o".into(),
+                scope: "claims".into(),
+                source: None,
+                session: 1,
+                metadata: vec![
+                    md("claim.root", "0"), md("claim.subject", "a"), md("claim.relation", "r"), md("claim.object", "o"),
+                    md("claim.valid_time", "1"), md("claim.status", "established"),
+                ],
+            })
+            .unwrap();
+            // a second forged record that supersedes it and claims three evidence entries at once
+            j.append(JournalEvent::Record {
+                id: 1,
+                decision: RecordDecision::Supersede { supersedes: 0 },
+                text: "a r o".into(),
+                scope: "claims".into(),
+                source: None,
+                session: 1,
+                metadata: vec![
+                    md("claim.root", "0"), md("claim.prev", "0"), md("claim.subject", "a"), md("claim.relation", "r"),
+                    md("claim.object", "o"), md("claim.valid_time", "1"), md("claim.status", "established"),
+                    md("claim.log", "source:1;run:11;replication"),
+                ],
+            })
+            .unwrap();
+        }
+        let mut s = MemoryService::open(&dir).unwrap();
+        let st = call(&mut s, "claim_status", json!({"claim_id": 0}));
+        assert_eq!(st["status"], "suggested", "{st}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claim_predict_counts_stored_claims_and_reports_the_relation_only_baseline() {
+        let dir = scratch_dir("claim-predict");
+        let mut s = MemoryService::open(&dir).unwrap();
+        for (i, (sub, obj)) in [("a", "x"), ("a", "x"), ("b", "y"), ("c", "y"), ("d", "y")].iter().enumerate() {
+            // distinct triples: vary the valid time is not enough (same triple dedups), so vary the relation target
+            let o = format!("{obj}");
+            let sub = format!("{sub}{}", if i == 1 { "2" } else { "" });
+            let _ = add_claim(&mut s, &sub, "links", &o, i as u64);
+        }
+        add_claim(&mut s, "a", "links", "z", 9);
+        let p = call(&mut s, "claim_predict", json!({"subject": "a", "relation": "links", "k": 2}));
+        let objs: Vec<&str> = p["predictions"].as_array().unwrap().iter().map(|v| v["object"].as_str().unwrap()).collect();
+        assert!(objs.contains(&"x") && objs.contains(&"z"), "{p}");
+        assert_eq!(p["relation_only_baseline"][0]["object"], "y", "{p}");
+        assert_eq!(p["n_triples"], 6);
+        // restricting to claims with evidence leaves nothing to count
+        let p = call(&mut s, "claim_predict", json!({"subject": "a", "relation": "links", "min_status": "supported"}));
+        assert_eq!(p["n_triples"], 0);
+        assert!(p["predictions"].as_array().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── item 187: documents are not resident ────────────────────────────────────────
+
+    fn put_docs(s: &mut MemoryService) {
+        for (id, body) in [
+            ("a", "# Alpha\n\n## Billing\n\nUsage events are CloudEvents with an idempotency key.\n\n## Gateway\n\nTraffic routing for the gateway."),
+            ("b", "# Beta\n\n## Billing\n\nInvoices close monthly and carry the idempotency key.\n\n## Storage\n\nChunks are content addressed."),
+            ("c", "# Gamma\n\n## Orchard\n\nApples and pears ripen in autumn."),
+            ("d", "no headings at all, only a flat paragraph about idempotency"),
+        ] {
+            call(s, "doc_index", json!({"doc_id": id, "text": body}));
+        }
+    }
+
+    #[test]
+    fn a_reopened_service_holds_no_trees_and_only_candidate_documents_are_built() {
+        let dir = scratch_dir("doc-lazy");
+        {
+            let mut s = MemoryService::open(&dir).unwrap();
+            put_docs(&mut s);
+        }
+        let mut s = MemoryService::open(&dir).unwrap();
+        assert_eq!(s.doc_stats().0, 4);
+        assert_eq!(s.doc_stats().1, 0, "no tree is resident after open");
+        // A term in no document builds nothing, except the flat document, which is scored whole for any query.
+        let r = call(&mut s, "doc_search", json!({"query": "zebra"}));
+        assert!(r["hits"].as_array().unwrap().iter().all(|h| h["doc_id"] == "d"), "{r}");
+        assert_eq!(s.doc_stats().1, 1, "only the flat document was built");
+        // A term in two documents builds those two (and the flat one), not the other.
+        let r = call(&mut s, "doc_search", json!({"query": "idempotency key"}));
+        let ids: std::collections::BTreeSet<&str> = r["hits"].as_array().unwrap().iter().map(|h| h["doc_id"].as_str().unwrap()).collect();
+        assert!(ids.contains("a") && ids.contains("b"), "{r}");
+        assert!(!s.trees.map.contains_key("c"), "the orchard document cannot match and was not built");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tree_cache_is_capped_and_the_answers_do_not_change() {
+        let dir = scratch_dir("doc-cap");
+        let mut open = MemoryService::open(&dir).unwrap();
+        put_docs(&mut open);
+        drop(open);
+        let mut wide = MemoryService::open(&dir).unwrap();
+        let mut tight = MemoryService::open(&dir).unwrap_or_else(|_| MemoryService::ephemeral());
+        tight.trees.cap = 1; // evict down to a single tree after every build
+        for q in ["idempotency key", "billing", "chunks content addressed", "apples"] {
+            let a = call(&mut wide, "doc_search", json!({"query": q}));
+            let b = call(&mut tight, "doc_search", json!({"query": q}));
+            assert_eq!(a["hits"], b["hits"], "same hits under a one-tree cache for `{q}`");
+            assert!(tight.doc_stats().1 <= 1, "cache held {} trees", tight.doc_stats().1);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imported_events_keep_their_ids_into_an_empty_service_and_the_digest_counts_them() {
+        let dir = scratch_dir("import");
+        let mut s = MemoryService::open(&dir).unwrap();
+        let rec = |text: &str| JournalEvent::Record {
+            id: 0, decision: RecordDecision::Add, text: text.into(), scope: "global".into(), source: None, session: 1, metadata: vec![],
+        };
+        let allocated = s.import_events(vec![rec("first fact about billing"), rec("second fact about storage"), JournalEvent::Forget { id: 0 }]).unwrap();
+        assert_eq!(allocated.iter().map(|a| a.1).collect::<Vec<_>>(), vec![0, 1, 0]);
+        let d = s.digest();
+        assert_eq!((d["records_live"].as_u64(), d["records_retracted"].as_u64()), (Some(1), Some(1)));
+        let again = MemoryService::open(&dir).unwrap().digest();
+        assert_eq!(again, d, "the digest is the same after a restart");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
