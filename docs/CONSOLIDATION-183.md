@@ -328,3 +328,11 @@ no cost claim is made beyond "not measurably different". Decision: the single to
   migration, not a swap.
 * `landscape_tree::lex_tokens` and its idf score repository cards with stopwords and a 4-character stem key; its tests are negative controls for exactly those. There is
   no labelled repository-routing set in the tree and the section set above is not one, so no measurement exists for it; it is left as the one remaining separate scorer.
+
+### Executed vs not for sections 9 and 10
+
+EXECUTED: the held-out evaluation (section 10) ran on CT591 (release, `examples/memory_tokenizer_eval.rs`) before, after the tokenizer merge and after the idf merge.
+NOT EXECUTED at this head: `cargo test` for the pass-3 changes (`RelGraph` deletion and the `DurableRel` tests, `Bm25Index::build_exact` and its test, the memory tokenizer swap across `qa`, `pyramid`,
+`doctree` and `spanscore` unit tests, the telemetry-wire bench workspace). The earlier head build on CT591 compiled `iotadb` and ran the evaluation, so the library built with the tokenizer and idf
+merge; the `RelGraph` removal, `build_exact` and the bench edit were committed after the last full test run and have not been compiled. mini1 became unreachable and a lock rule (one heavy build at a time)
+was imposed, so the test run waits for it.
