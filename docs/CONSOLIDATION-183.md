@@ -258,3 +258,5 @@ hashtrinity `Table` used as the posting face (not a third-party index), and its 
 compound tokens, which the LXS3 tokenizer cannot represent without a tokenizer or format change. It builds in the separate `bench/` workspace.
 
 Executed for this pass (box, `-p iotadb --lib` and `-p iotadb-server --lib`, build of `iotadb-server`): `iotadb --lib` 1310 passed / 1 failed (same `fips` test as before), `iotadb-server --lib` 37 passed including the new metrics test, `cargo build -p iotadb-server` finished.
+
+Base measurement (origin/main c6474f5, same box, own worktree and target, removed afterwards): `fips::tests::the_banner_separates_module_identity_runtime_and_process_boundary` FAILS at base, and `tests/no_unframed_append_writers.rs` fails 2 of 4 at base. Both failures are therefore pre-existing, not introduced by this PR (this supersedes "not re-run at base" in section 7 for these two).
