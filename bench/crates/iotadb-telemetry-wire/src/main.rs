@@ -5,8 +5,8 @@
 //!
 //! - **Quickwit search API** (`/qw/api/v1/{index}/search`, ingest at
 //!   `/qw/api/v1/{index}/ingest` plain NDJSON) over the **posting face**
-//!   (`Table<String, Vec<u64>>` field-value postings + a private `Table` for msg
-//!   full-text) with docs durably appended to the **Log arm** (`Log::push` —
+//!   (exact `field=value` and msg tokens through `Bm25Index::build_exact` into the one LXS3 segment) with docs
+//!   durably appended to the **Log arm** (`Log::push` —
 //!   per-record, the R1 contrast with the peers' commit boundaries).
 //! - **VictoriaMetrics import/query API** (`/vm/api/v1/import/prometheus`,
 //!   `/vm/api/v1/query`) over the **column face** (`fold_group`) — per-query
@@ -29,7 +29,6 @@ use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use biota_http_server::kernel::{Request, Response, Router, StatusCode};
-use hashtrinity::Table;
 use iotadb::{Lorelake, Log};
 
 // Lorelake read-back: `artifact(&self, vh) -> Option<&Vec<u8>>` per iotadb lib.rs
@@ -186,11 +185,12 @@ struct LogSearchStore {
     /// never a duplicate (CONTRACTS.md C3-R3).
     seen: HashMap<u64, u64>,
     docs: Vec<Value>,
-    /// posting face: `field=value` compound postings (case-folded, sanitized).
-    field_postings: Table<String, Vec<u64>>,
-    /// posting face: msg full-text token membership (split_whitespace, punctuation-
-    /// trimmed, case-folded — the pinned needles are single tokens by fixture design).
-    text: Table<String, Vec<u64>>,
+    /// posting face: per-doc exact tokens, `field=value` compound keys (case-folded, sanitized) and msg words
+    /// (split_whitespace, punctuation-trimmed, case-folded; the pinned needles are single tokens by fixture
+    /// design). They are indexed by the ONE posting path: `Bm25Index::build_exact` into an LXS3 segment,
+    /// built on the first search after a write and read with `LexBm25Segment::member_ids`.
+    doc_tokens: Vec<(u64, Vec<String>)>,
+    segment: Mutex<Option<std::sync::Arc<Vec<u8>>>>,
     ts_desc_rank: Vec<(u64, String)>, // (doc_id, ts rfc3339) — fixed-format, so lexicographic == chronological
 }
 
@@ -230,6 +230,27 @@ impl LogSearchStore {
         store
     }
 
+    /// Record the document's exact tokens: every top-level scalar string field as `field=value`, and the msg words.
+    /// The segment is rebuilt by the next search.
+    fn index_doc(&mut self, id: u64, obj: &serde_json::Map<String, Value>) {
+        let mut tokens: Vec<String> = Vec::new();
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                tokens.push(format!("{}={}", sanitize(k), sanitize(s)));
+            }
+        }
+        if let Some(msg) = obj.get("msg").and_then(|v| v.as_str()) {
+            for tok in msg.split_whitespace() {
+                let tok: String = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_').to_lowercase();
+                if !tok.is_empty() {
+                    tokens.push(tok);
+                }
+            }
+        }
+        self.doc_tokens.push((id, tokens));
+        *self.segment.lock().unwrap() = None;
+    }
+
     /// Serving-only ingest (no persistence side-effects) — boot replay path.
     /// Registers the content hash so post-restart re-ingests stay idempotent
     /// (the R3 test caught replayed lines re-counting as new).
@@ -249,22 +270,7 @@ impl LogSearchStore {
             h = h.wrapping_mul(0x100000001b3);
         }
         self.seen.insert(h, id);
-        for (k, v) in obj {
-            if let Some(s) = v.as_str() {
-                let token = format!("{}={}", sanitize(k), sanitize(s));
-                self.field_postings.push(token, id);
-            }
-        }
-        if let Some(msg) = obj.get("msg").and_then(|v| v.as_str()) {
-            for tok in msg.split_whitespace() {
-                let tok: String = tok
-                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .to_lowercase();
-                if !tok.is_empty() {
-                    self.text.push(tok, id);
-                }
-            }
-        }
+        self.index_doc(id, obj);
         self.docs.push(doc);
         Ok(())
     }
@@ -322,24 +328,7 @@ impl LogSearchStore {
             p.record(line, ts_ms);
             p.seal_if_due();
         }
-        // field postings: every top-level field whose value is a scalar string
-        for (k, v) in obj {
-            if let Some(s) = v.as_str() {
-                let token = format!("{}={}", sanitize(k), sanitize(s));
-                self.field_postings.push(token, id);
-            }
-        }
-        // msg full-text via the posting face (token membership)
-        if let Some(msg) = obj.get("msg").and_then(|v| v.as_str()) {
-            for tok in msg.split_whitespace() {
-                let tok: String = tok
-                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .to_lowercase();
-                if !tok.is_empty() {
-                    self.text.push(tok, id);
-                }
-            }
-        }
+        self.index_doc(id, obj);
         self.docs.push(doc.clone());
         self.log.push(doc); // durable arm — per-record ACK (R1)
         Ok(())
@@ -353,14 +342,22 @@ impl LogSearchStore {
         if q.is_empty() || q.contains(" OR ") || q.contains(" NOT ") {
             return Err(format!("query subset is AND-terms only, got: {q:?}"));
         }
+        let segment = {
+            let mut slot = self.segment.lock().unwrap();
+            slot.get_or_insert_with(|| {
+                std::sync::Arc::new(iotadb::lex_bm25::Bm25Index::build_exact(self.doc_tokens.iter().cloned()).segment_bytes())
+            })
+            .clone()
+        };
+        let reader = iotadb::lex_bm25::LexBm25Segment::open(&segment).ok_or("posting segment did not open")?;
         let mut sets: Vec<Vec<u64>> = Vec::new();
         for term in q.split(" AND ") {
             let term = term.trim();
             if let Some((f, v)) = term.split_once(':') {
                 let token = format!("{}={}", sanitize(f), sanitize(v));
-                sets.push(self.field_postings.neighbors(&token).to_vec());
+                sets.push(reader.member_ids(&token));
             } else {
-                sets.push(self.text.neighbors(&sanitize(term)).to_vec());
+                sets.push(reader.member_ids(&sanitize(term)));
             }
         }
         sets.sort_by_key(|s| s.len());

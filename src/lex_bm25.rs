@@ -404,17 +404,29 @@ impl Bm25Index {
         docs: impl IntoIterator<Item = (u64, &'a str)>,
         parity_tokenizer: bool,
     ) -> Self {
+        Self::build_tokens(
+            docs.into_iter().map(|(id, text)| {
+                (id, if parity_tokenizer { parity_tokenize(text) } else { lex_bm25_tokenize(text) })
+            }),
+            parity_tokenizer,
+        )
+    }
+
+    /// **Exact-token mode of the one tokenizer.** The caller supplies each document's tokens verbatim (they are
+    /// lowercased here, as every lookup lowercases its needle), so a vocabulary that is not running text, such as
+    /// compound `field=value` keys, goes through the same segment, searcher and `member_ids` as everything else.
+    #[must_use]
+    pub fn build_exact(docs: impl IntoIterator<Item = (u64, Vec<String>)>) -> Self {
+        Self::build_tokens(docs.into_iter().map(|(id, t)| (id, t.into_iter().map(|s| s.to_lowercase()).collect())), false)
+    }
+
+    fn build_tokens(docs: impl IntoIterator<Item = (u64, Vec<String>)>, parity_tokenizer: bool) -> Self {
         let mut postings: Vec<(String, u64, u32)> = Vec::new();
         let mut doc_lens: Vec<(u64, u32)> = Vec::new();
         let mut min_doc = u64::MAX;
         let mut max_doc = 0u64;
         let mut total_tokens: u64 = 0;
-        for (id, text) in docs {
-            let toks: Vec<String> = if parity_tokenizer {
-                parity_tokenize(text)
-            } else {
-                lex_bm25_tokenize(text)
-            };
+        for (id, toks) in docs {
             total_tokens = total_tokens.saturating_add(toks.len() as u64);
             doc_lens.push((id, toks.len() as u32));
             if id < min_doc {
@@ -1786,6 +1798,23 @@ mod tests {
         let empty = Bm25Index::build(Vec::<(u64, &str)>::new()).segment_bytes();
         let es = Bm25Searcher::new(vec![LexBm25Segment::open(&empty).unwrap()]);
         assert!(matches!(es.search(&["fox"], SearchMode::Union, TopK::Hits(3)).unwrap(), SearchOutput::Hits(h) if h.is_empty()));
+    }
+
+    /// Exact-token mode: compound `field=value` keys that no running-text tokenizer can produce are indexed verbatim
+    /// and answered by the same reader; the token set is exactly what the caller gave (lowercased).
+    #[test]
+    fn exact_mode_indexes_compound_keys_verbatim() {
+        let docs = vec![
+            (0u64, vec!["level=error".to_string(), "service=billing".to_string(), "timeout".to_string()]),
+            (1, vec!["level=info".to_string(), "service=billing".to_string()]),
+            (2, vec!["Level=Error".to_string(), "x".to_string()]),
+        ];
+        let bytes = Bm25Index::build_exact(docs).segment_bytes();
+        let seg = LexBm25Segment::open(&bytes).unwrap();
+        assert_eq!(seg.member_ids("level=error"), vec![0, 2], "case-folded, one-character tokens kept verbatim");
+        assert_eq!(seg.member_ids("service=billing"), vec![0, 1]);
+        assert_eq!(seg.member_ids("x"), vec![2]);
+        assert_eq!(seg.member_ids("level"), Vec::<u64>::new(), "no running-text splitting in exact mode");
     }
 
     // ── private: Rng (same pattern as in lib.rs tests) ────────────────────────────────────
