@@ -383,7 +383,7 @@ async fn get_object(state: SharedLake, req: Request) -> Response {
             }
             None => ndjson(StatusCode::INTERNAL_SERVER_ERROR, "{\"error\":\"checkout failed\"}\n".to_string()),
         },
-        None => ndjson(StatusCode::NOT_FOUND, format!("{{\"error\":\"no such object: {}\"}}\n", crate::http::json_escape(&ref_name))),
+        None => s3_error(StatusCode::NOT_FOUND, "NoSuchKey", &format!("no such object: {ref_name}")),
     }
 }
 
@@ -406,7 +406,7 @@ async fn head_object(state: SharedLake, req: Request) -> Response {
                 .with_header("content-length", size.to_string())
                 .with_header("etag", hash)
         }
-        None => ndjson(StatusCode::NOT_FOUND, format!("{{\"error\":\"no such object: {}\"}}\n", crate::http::json_escape(&ref_name))),
+        None => s3_error(StatusCode::NOT_FOUND, "NoSuchKey", &format!("no such object: {ref_name}")),
     }
 }
 
@@ -1020,6 +1020,21 @@ mod tests {
 
         let missing = router.handle(request(Method::GET, "http://s3.local/b/absent")).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// An S3 SDK (the AWS SDK in Freighter) maps a missing key to NotFound only from an S3 XML `<Error><Code>NoSuchKey</Code>`
+    /// body; the earlier NDJSON body made it fail with "error parsing XML: no root element".
+    #[tokio::test]
+    async fn missing_key_get_answers_s3_xml_no_such_key() {
+        let router = router(SharedLake::new(Lorelake::new(64, 256, 4096)));
+        let missing = router.handle(request(Method::GET, "http://s3.local/b/absent")).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(header_of(&missing, "content-type").as_deref(), Some("application/xml"));
+        let body = String::from_utf8(missing.bytes().await.to_vec()).unwrap();
+        assert!(body.starts_with("<?xml"), "{body}");
+        assert!(body.contains("<Error><Code>NoSuchKey</Code><Message>no such object: b/absent</Message></Error>"), "{body}");
+        let head = router.handle(request(Method::HEAD, "http://s3.local/b/absent")).await;
+        assert_eq!(head.status(), StatusCode::NOT_FOUND, "HEAD of a missing key is 404 too");
     }
 
     // ── gap 3: ranged GET (206 / Content-Range / 416) ───────────────────────────────────────
