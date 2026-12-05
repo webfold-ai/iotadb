@@ -360,3 +360,5 @@ Re-verified at 2047598 (box had room again): clippy 0 errors, 63 warnings in the
   table (`http.rs` `VectorTable::index`), dropped by the next write to that table only. Test: `http::tests::the_vector_index_is_reused_until_the_table_is_written`.
   Known cost that remains: the first query after a write is O(corpus).
 * Behaviour recorded: `/nearest` is **approximate above 256 points** (`LshIndex` scans exactly below that); the k-d tree it replaced was exact at any size. Recall on 600 random 4-dimensional points was 200/200 queries in the pinned test.
+* Resident cost of the cache: a table that has been queried keeps a second copy of its vectors inside the cached `LshIndex` (the index stores its points) for as long as any snapshot that holds it lives; a write publishes a new snapshot and the old index is freed once its last reader finishes.
+* Where the rebuild runs: the first query after a write builds the index inline in the request handler, on one tokio worker, so that query pays O(corpus) and blocks that worker for the build. Later queries only read the cached `Arc`.
