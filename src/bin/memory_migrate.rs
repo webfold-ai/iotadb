@@ -32,25 +32,50 @@ fn memory_id(scope: &str, text: &str) -> u64 {
     u64::from_str_radix(&hex[..16], 16).unwrap_or(0) & ((1u64 << 53) - 1)
 }
 
-fn payload_of(scope: &str, source: &Option<String>, session: usize, legacy_id: usize, metadata: &[(String, String)], text: &str) -> String {
-    let meta: serde_json::Map<String, Value> = metadata.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+fn payload_of(
+    scope: &str,
+    source: &Option<String>,
+    session: usize,
+    legacy_id: usize,
+    metadata: &[(String, String)],
+    text: &str,
+) -> String {
+    let meta: serde_json::Map<String, Value> = metadata
+        .iter()
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
     json!({"scope": scope, "source": source, "day": session, "legacy_id": legacy_id, "metadata": meta, "text": text}).to_string()
 }
 
 fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let open = |n: &str| -> Result<BufWriter<std::fs::File>, String> {
-        Ok(BufWriter::with_capacity(1 << 20, std::fs::File::create(out.join(n)).map_err(|e| format!("{n}: {e}"))?))
+        Ok(BufWriter::with_capacity(
+            1 << 20,
+            std::fs::File::create(out.join(n)).map_err(|e| format!("{n}: {e}"))?,
+        ))
     };
-    let (mut rec_out, mut forget_out, mut doc_out) = (open("records.jsonl")?, open("forgets.jsonl")?, open("docs.jsonl")?);
-    let mut input = BufReader::with_capacity(1 << 20, std::fs::File::open(kvlog).map_err(|e| format!("{}: {e}", kvlog.display()))?);
+    let (mut rec_out, mut forget_out, mut doc_out) = (
+        open("records.jsonl")?,
+        open("forgets.jsonl")?,
+        open("docs.jsonl")?,
+    );
+    let mut input = BufReader::with_capacity(
+        1 << 20,
+        std::fs::File::open(kvlog).map_err(|e| format!("{}: {e}", kvlog.display()))?,
+    );
     let mut buf = Vec::new();
-    let (mut lines, mut set_lines, mut other_lines, mut records, mut forgets, mut docs) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut lines, mut set_lines, mut other_lines, mut records, mut forgets, mut docs) =
+        (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let mut unparsed: Vec<u64> = Vec::new();
     let mut by_decision: BTreeMap<&str, u64> = BTreeMap::new();
     loop {
         buf.clear();
-        if input.read_until(b'\n', &mut buf).map_err(|e| e.to_string())? == 0 {
+        if input
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| e.to_string())?
+            == 0
+        {
             break;
         }
         if buf.last() == Some(&b'\n') {
@@ -66,12 +91,28 @@ fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
             continue;
         }
         set_lines += 1;
-        let (Some(key), Some(val)) = (parts.next(), parts.next()) else { unparsed.push(lines); continue };
+        let (Some(key), Some(val)) = (parts.next(), parts.next()) else {
+            unparsed.push(lines);
+            continue;
+        };
         let seq = std::str::from_utf8(key).ok().and_then(parse_seq_key);
-        let ev = std::str::from_utf8(val).map_err(|e| e.to_string()).and_then(parse_event_json);
-        let (Some(seq), Ok(ev)) = (seq, ev) else { unparsed.push(lines); continue };
+        let ev = std::str::from_utf8(val)
+            .map_err(|e| e.to_string())
+            .and_then(parse_event_json);
+        let (Some(seq), Ok(ev)) = (seq, ev) else {
+            unparsed.push(lines);
+            continue;
+        };
         match ev {
-            JournalEvent::Record { id, decision, text, scope, source, session, metadata } => {
+            JournalEvent::Record {
+                id,
+                decision,
+                text,
+                scope,
+                source,
+                session,
+                metadata,
+            } => {
                 records += 1;
                 let (d, sup) = match &decision {
                     RecordDecision::Add => ("add", None),
@@ -85,9 +126,15 @@ fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
             }
             JournalEvent::Forget { id } => {
                 forgets += 1;
-                writeln!(forget_out, "{}", json!({"seq": seq, "id": id})).map_err(|e| e.to_string())?;
+                writeln!(forget_out, "{}", json!({"seq": seq, "id": id}))
+                    .map_err(|e| e.to_string())?;
             }
-            JournalEvent::Doc { doc_id, text, path, format } => {
+            JournalEvent::Doc {
+                doc_id,
+                text,
+                path,
+                format,
+            } => {
                 docs += 1;
                 let sha = text.as_deref().map(|t| iotadb::sha256_bytes(t.as_bytes()));
                 let row = json!({"seq": seq, "doc_id": doc_id, "format": format, "path": path, "text_sha256": sha, "text": text});
@@ -104,7 +151,11 @@ fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
         "unparsed_first_lines": unparsed.iter().take(20).collect::<Vec<_>>(), "records_by_decision": by_decision,
         "reconciles": lines == records + forgets + docs + other_lines + unparsed.len() as u64,
     });
-    std::fs::write(out.join("counts.json"), serde_json::to_string_pretty(&counts).unwrap_or_default()).map_err(|e| e.to_string())?;
+    std::fs::write(
+        out.join("counts.json"),
+        serde_json::to_string_pretty(&counts).unwrap_or_default(),
+    )
+    .map_err(|e| e.to_string())?;
     println!("{counts}");
     Ok(())
 }
@@ -112,12 +163,18 @@ fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
 /// The live records of a decoded directory, keyed by posting id: `(text, payload)`.
 fn live(dir: &Path) -> Result<BTreeMap<u64, (String, String)>, String> {
     let mut dead: BTreeSet<usize> = BTreeSet::new();
-    for l in std::fs::read_to_string(dir.join("forgets.jsonl")).map_err(|e| e.to_string())?.lines() {
+    for l in std::fs::read_to_string(dir.join("forgets.jsonl"))
+        .map_err(|e| e.to_string())?
+        .lines()
+    {
         let v: Value = serde_json::from_str(l).map_err(|e| e.to_string())?;
         dead.insert(v["id"].as_u64().unwrap_or(u64::MAX) as usize);
     }
     let mut rows: Vec<Value> = Vec::new();
-    for l in std::fs::read_to_string(dir.join("records.jsonl")).map_err(|e| e.to_string())?.lines() {
+    for l in std::fs::read_to_string(dir.join("records.jsonl"))
+        .map_err(|e| e.to_string())?
+        .lines()
+    {
         let v: Value = serde_json::from_str(l).map_err(|e| e.to_string())?;
         if let Some(s) = v["supersedes"].as_u64() {
             dead.insert(s as usize);
@@ -130,38 +187,72 @@ fn live(dir: &Path) -> Result<BTreeMap<u64, (String, String)>, String> {
         if v["decision"] == "noop" || dead.contains(&id) {
             continue;
         }
-        let (scope, text) = (v["scope"].as_str().unwrap_or("global"), v["text"].as_str().unwrap_or(""));
+        let (scope, text) = (
+            v["scope"].as_str().unwrap_or("global"),
+            v["text"].as_str().unwrap_or(""),
+        );
         if text.trim().is_empty() {
             continue;
         }
         let md: Vec<(String, String)> = v["metadata"]
             .as_array()
-            .map(|a| a.iter().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string())))
+                    .collect()
+            })
             .unwrap_or_default();
         let source = v["source"].as_str().map(str::to_string);
-        out.insert(memory_id(scope, text), (text.to_string(), payload_of(scope, &source, v["session"].as_u64().unwrap_or(0) as usize, id, &md, text)));
+        out.insert(
+            memory_id(scope, text),
+            (
+                text.to_string(),
+                payload_of(
+                    scope,
+                    &source,
+                    v["session"].as_u64().unwrap_or(0) as usize,
+                    id,
+                    &md,
+                    text,
+                ),
+            ),
+        );
     }
     Ok(out)
 }
 
 fn ingest(dir: &Path, url: &str, key_file: &Path) -> Result<(), String> {
-    let key = std::fs::read_to_string(key_file).map_err(|e| format!("key file {}: {e}", key_file.display()))?;
+    let key = std::fs::read_to_string(key_file)
+        .map_err(|e| format!("key file {}: {e}", key_file.display()))?;
     let key = key.trim().to_string();
     let docs = live(dir)?;
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
     let entries: Vec<(&u64, &(String, String))> = docs.iter().collect();
     let mut sent = 0usize;
     let mut last_docs = 0u64;
     for chunk in entries.chunks(500) {
         let body: String = chunk
             .iter()
-            .map(|(id, (text, payload))| format!("{}\n", json!({"id": id, "text": text, "payload": payload})))
+            .map(|(id, (text, payload))| {
+                format!("{}\n", json!({"id": id, "text": text, "payload": payload}))
+            })
             .collect();
         let target = format!("{}/memory/posting/ingest", url.trim_end_matches('/'));
         let key = key.clone();
         let status = rt.block_on(async move {
-            let client = iotadb::http_stack::Client::builder().redirect(false).build();
-            match client.post(&target).header("authorization", format!("Bearer {key}")).body(body).send().await {
+            let client = iotadb::http_stack::Client::builder()
+                .redirect(false)
+                .build();
+            match client
+                .post(&target)
+                .header("authorization", format!("Bearer {key}"))
+                .body(body)
+                .send()
+                .await
+            {
                 Ok(r) => {
                     let s = r.status().as_u16();
                     Ok((s, String::from_utf8_lossy(&r.bytes().await).into_owned()))
@@ -172,27 +263,54 @@ fn ingest(dir: &Path, url: &str, key_file: &Path) -> Result<(), String> {
         match status {
             Ok((200, text)) => {
                 sent += chunk.len();
-                last_docs = serde_json::from_str::<Value>(text.trim()).ok().and_then(|v| v["docs"].as_u64()).unwrap_or(0);
+                last_docs = serde_json::from_str::<Value>(text.trim())
+                    .ok()
+                    .and_then(|v| v["docs"].as_u64())
+                    .unwrap_or(0);
             }
-            Ok((s, _)) => return Err(format!("ingest refused with HTTP {s} after {sent} documents")),
+            Ok((s, _)) => {
+                return Err(format!(
+                    "ingest refused with HTTP {s} after {sent} documents"
+                ))
+            }
             Err(e) => return Err(format!("ingest failed after {sent} documents: {e}")),
         }
     }
-    println!("{}", json!({"expected_live": docs.len(), "ingested": sent, "table_docs_after": last_docs}));
+    println!(
+        "{}",
+        json!({"expected_live": docs.len(), "ingested": sent, "table_docs_after": last_docs})
+    );
     Ok(())
 }
 
 fn read_key(p: &Path) -> Result<String, String> {
-    Ok(std::fs::read_to_string(p).map_err(|e| format!("key file {}: {e}", p.display()))?.trim().to_string())
+    Ok(std::fs::read_to_string(p)
+        .map_err(|e| format!("key file {}: {e}", p.display()))?
+        .trim()
+        .to_string())
 }
 
 fn http(method: &str, url: &str, key: &str, body: String) -> Result<(u16, String), String> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
     let (url, key) = (url.to_string(), key.to_string());
     rt.block_on(async move {
-        let client = iotadb::http_stack::Client::builder().redirect(false).build();
-        let req = if method == "GET" { client.get(&url) } else { client.post(&url) };
-        let r = req.header("authorization", format!("Bearer {key}")).body(body).send().await.map_err(|e| e.to_string())?;
+        let client = iotadb::http_stack::Client::builder()
+            .redirect(false)
+            .build();
+        let req = if method == "GET" {
+            client.get(&url)
+        } else {
+            client.post(&url)
+        };
+        let r = req
+            .header("authorization", format!("Bearer {key}"))
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
         let s = r.status().as_u16();
         Ok((s, String::from_utf8_lossy(&r.bytes().await).into_owned()))
     })
@@ -200,9 +318,18 @@ fn http(method: &str, url: &str, key: &str, body: String) -> Result<(u16, String
 
 /// `stats`: the table's document count (an empty upsert answers the total) .
 fn stats(url: &str, key_file: &Path) -> Result<(), String> {
-    let (s, body) = http("POST", &format!("{}/memory/posting/ingest", url.trim_end_matches('/')), &read_key(key_file)?, String::new())?;
+    let (s, body) = http(
+        "POST",
+        &format!("{}/memory/posting/ingest", url.trim_end_matches('/')),
+        &read_key(key_file)?,
+        String::new(),
+    )?;
     println!("{}", json!({"status": s, "reply": body.trim()}));
-    if s == 200 { Ok(()) } else { Err(format!("HTTP {s}")) }
+    if s == 200 {
+        Ok(())
+    } else {
+        Err(format!("HTTP {s}"))
+    }
 }
 
 /// `sample`: recall `n` evenly spaced live records through the BM25 route with their six rarest words (AND); every one must
@@ -215,7 +342,9 @@ fn sample(dir: &Path, url: &str, key_file: &Path, n: usize) -> Result<(), String
     // tests that the stored text is the decoded text (not how well generic words rank).
     let mut df: BTreeMap<String, usize> = BTreeMap::new();
     for (text, _) in docs.values() {
-        let toks: BTreeSet<String> = iotadb::lex_bm25::lex_bm25_tokenize(text).into_iter().collect();
+        let toks: BTreeSet<String> = iotadb::lex_bm25::lex_bm25_tokenize(text)
+            .into_iter()
+            .collect();
         for t in toks {
             *df.entry(t).or_default() += 1;
         }
@@ -223,7 +352,12 @@ fn sample(dir: &Path, url: &str, key_file: &Path, n: usize) -> Result<(), String
     let (mut tried, mut found, mut skipped) = (0usize, 0usize, 0usize);
     let mut missed: Vec<u64> = Vec::new();
     for (id, (text, _)) in docs.iter().step_by(step).take(n) {
-        let mut cands: Vec<(usize, String)> = iotadb::lex_bm25::lex_bm25_tokenize(text).into_iter().collect::<BTreeSet<_>>().into_iter().map(|t| (df[&t], t)).collect();
+        let mut cands: Vec<(usize, String)> = iotadb::lex_bm25::lex_bm25_tokenize(text)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|t| (df[&t], t))
+            .collect();
         cands.sort();
         let words: Vec<String> = cands.into_iter().take(6).map(|(_, t)| t).collect();
         if words.len() < 3 {
@@ -231,19 +365,45 @@ fn sample(dir: &Path, url: &str, key_file: &Path, n: usize) -> Result<(), String
             continue;
         }
         tried += 1;
-        let (s, body) = http("GET", &format!("{}/memory/bm25?q={}&k=10&mode=and", url.trim_end_matches('/'), words.join("%20")), &key, String::new())?;
-        if s == 200 && body.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|v| v["id"].as_u64() == Some(*id)) {
+        let (s, body) = http(
+            "GET",
+            &format!(
+                "{}/memory/bm25?q={}&k=10&mode=and",
+                url.trim_end_matches('/'),
+                words.join("%20")
+            ),
+            &key,
+            String::new(),
+        )?;
+        if s == 200
+            && body
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .any(|v| v["id"].as_u64() == Some(*id))
+        {
             found += 1;
         } else if missed.len() < 10 {
             missed.push(*id);
         }
     }
-    println!("{}", json!({"sampled": tried, "found_in_top10": found, "skipped_short": skipped, "missed_first": missed}));
-    if found == tried { Ok(()) } else { Err(format!("{} of {tried} sampled records were not recalled", tried - found)) }
+    println!(
+        "{}",
+        json!({"sampled": tried, "found_in_top10": found, "skipped_short": skipped, "missed_first": missed})
+    );
+    if found == tried {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} of {tried} sampled records were not recalled",
+            tried - found
+        ))
+    }
 }
 
 fn digest_of<'a>(items: impl Iterator<Item = (u64, &'a str)>) -> (usize, String) {
-    let mut v: Vec<(u64, String)> = items.map(|(id, t)| (id, iotadb::sha256_bytes(t.as_bytes()))).collect();
+    let mut v: Vec<(u64, String)> = items
+        .map(|(id, t)| (id, iotadb::sha256_bytes(t.as_bytes())))
+        .collect();
     v.sort();
     let mut acc = String::new();
     for (id, h) in &v {
@@ -255,13 +415,21 @@ fn digest_of<'a>(items: impl Iterator<Item = (u64, &'a str)>) -> (usize, String)
 fn digest(dir: &Path, data: &Path) -> Result<(), String> {
     let expected = live(dir)?;
     let (en, ed) = digest_of(expected.iter().map(|(id, (t, _))| (*id, t.as_str())));
-    let mut store = iotadb::posting_durable::PostingStore::open(data).map_err(|e| format!("open {}: {e}", data.display()))?;
+    let mut store = iotadb::posting_durable::PostingStore::open(data)
+        .map_err(|e| format!("open {}: {e}", data.display()))?;
     let corpus = store.corpus("memory").unwrap_or_default();
     let (gn, gd) = digest_of(corpus.iter().map(|(id, t)| (*id, t.as_str())));
     let _ = &mut store;
     let ok = en == gn && ed == gd;
-    println!("{}", json!({"expected": {"docs": en, "sha256": ed}, "store": {"docs": gn, "sha256": gd}, "match": ok}));
-    if ok { Ok(()) } else { Err("digest mismatch".into()) }
+    println!(
+        "{}",
+        json!({"expected": {"docs": en, "sha256": ed}, "store": {"docs": gn, "sha256": gd}, "match": ok})
+    );
+    if ok {
+        Ok(())
+    } else {
+        Err("digest mismatch".into())
+    }
 }
 
 fn main() -> ExitCode {
