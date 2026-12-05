@@ -47,13 +47,24 @@ impl Metrics {
         // Folded in from the retired CT 590 Python exporter: file sizes, and the document count of every
         // distinct Lex segment reachable from a ref (zone rows), both read at load/reload, never on a scrape.
         if let Some(d) = dir {
-            for (name, slot) in [("refs", &self.refs_bytes), ("manifests", &self.manifests_bytes)] {
-                slot.store(std::fs::metadata(d.join(name)).map(|m| m.len()).unwrap_or(0), Relaxed);
+            for (name, slot) in [
+                ("refs", &self.refs_bytes),
+                ("manifests", &self.manifests_bytes),
+            ] {
+                slot.store(
+                    std::fs::metadata(d.join(name))
+                        .map(|m| m.len())
+                        .unwrap_or(0),
+                    Relaxed,
+                );
             }
         }
         self.indexed_docs.store(indexed_docs(lake), Relaxed);
         let _ = self.binary_sha256.get_or_init(|| {
-            std::env::current_exe().ok().and_then(|p| iotadb::sha256_file(&p).ok()).unwrap_or_default()
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| iotadb::sha256_file(&p).ok())
+                .unwrap_or_default()
         });
     }
     pub fn reloaded(&self) {
@@ -86,8 +97,16 @@ impl Metrics {
             ("lake_refs_count", self.refs.load(Relaxed), "gauge"),
             ("lake_chunks_count", self.chunks.load(Relaxed), "gauge"),
             ("lake_refs_bytes", self.refs_bytes.load(Relaxed), "gauge"),
-            ("lake_manifests_bytes", self.manifests_bytes.load(Relaxed), "gauge"),
-            ("lake_indexed_docs", self.indexed_docs.load(Relaxed), "gauge"),
+            (
+                "lake_manifests_bytes",
+                self.manifests_bytes.load(Relaxed),
+                "gauge",
+            ),
+            (
+                "lake_indexed_docs",
+                self.indexed_docs.load(Relaxed),
+                "gauge",
+            ),
             ("lake_reload_total", self.reloads.load(Relaxed), "counter"),
             (
                 "lake_last_reload_timestamp_seconds",
@@ -100,7 +119,10 @@ impl Metrics {
             let _ = writeln!(out, "# TYPE iotadb_{name} {kind}\niotadb_{name} {value}");
         }
         if let Some(sha) = self.binary_sha256.get().filter(|s| !s.is_empty()) {
-            let _ = writeln!(out, "# TYPE iotadb_binary_info gauge\niotadb_binary_info{{sha256=\"{sha}\"}} 1");
+            let _ = writeln!(
+                out,
+                "# TYPE iotadb_binary_info gauge\niotadb_binary_info{{sha256=\"{sha}\"}} 1"
+            );
         }
         let s = self.searches.lock().unwrap_or_else(|e| e.into_inner());
         out.push_str("# TYPE iotadb_search_requests_total counter\n");
@@ -129,12 +151,18 @@ impl Metrics {
 fn indexed_docs(lake: &iotadb::Lorelake) -> u64 {
     let mut seen_versions = std::collections::HashSet::new();
     let mut segments = std::collections::HashMap::new();
-    let mut todo: Vec<String> = lake.list_refs().iter().filter_map(|r| lake.resolve_ref(r)).collect();
+    let mut todo: Vec<String> = lake
+        .list_refs()
+        .iter()
+        .filter_map(|r| lake.resolve_ref(r))
+        .collect();
     while let Some(hash) = todo.pop() {
         if !seen_versions.insert(hash.clone()) {
             continue;
         }
-        let Some(v) = lake.get_version(&hash) else { continue };
+        let Some(v) = lake.get_version(&hash) else {
+            continue;
+        };
         for s in v.toc.iter().filter(|s| s.kind == iotadb::IndexKind::Lex) {
             segments.insert(s.hash.clone(), s.zone.rows as u64);
         }
@@ -229,7 +257,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut lake = iotadb::Lorelake::new(1, 1024, 4096);
-        for (shard, docs) in [("s_0", vec![(1u64, "alpha beta"), (2, "beta gamma")]), ("s_1", vec![(3u64, "delta")])] {
+        for (shard, docs) in [
+            ("s_0", vec![(1u64, "alpha beta"), (2, "beta gamma")]),
+            ("s_1", vec![(3u64, "delta")]),
+        ] {
             let bytes = iotadb::lex_bm25::Bm25Index::build(docs).segment_bytes();
             let input = iotadb::lex_bm25::LexBm25Segment::input(&bytes).unwrap();
             lake.commit_indexed(shard, b"meta", &[input]);

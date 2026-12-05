@@ -336,3 +336,19 @@ NOT EXECUTED at this head: `cargo test` for the pass-3 changes (`RelGraph` delet
 `doctree` and `spanscore` unit tests, the telemetry-wire bench workspace). The earlier head build on CT591 compiled `iotadb` and ran the evaluation, so the library built with the tokenizer and idf
 merge; the `RelGraph` removal, `build_exact` and the bench edit were committed after the last full test run and have not been compiled. mini1 became unreachable and a lock rule (one heavy build at a time)
 was imposed, so the test run waits for it.
+
+## 12. Executed at PR head 579b435 (build box, debug profile, own mirror and targets deleted afterwards)
+
+| Run | Result |
+|---|---|
+| `cargo test -p iotadb --lib` | 1310 passed, 1 failed, 6 ignored. Failing: `fips::tests::the_banner_separates_module_identity_runtime_and_process_boundary` (fails at base c6474f5 too). New and changed tests all pass: `lex_bm25::tests::{dense_id_fast_path_scores_equal_the_walk, exact_mode_indexes_compound_keys_verbatim}`, `the_lxs2_fixture_still_reads_and_lxs3_differs_only_on_unicode_and_one_char_tokens`, `lsh_recall_above_the_brute_force_threshold_is_pinned`, `edge_reachability`, `rel_store::tests::*` (incl. `answers_keep_the_userset_laws_on_generated_graphs`, `reachable_at_depth_returns_the_exact_level_frontier`) |
+| `cargo test -p iotadb-server` (all targets) | all passed: lib 37 (incl. the metrics test), corpus_ontology 5, event_log_restart 7, face_auth_e2e 5, face_auth_lake 7, fips_gate 8, lake_restart 1, no_bedrock 1, posting_restart 3, rel_restart 3, s3_restart 2 |
+| `cargo test -p iotadb --test ...` (`autobins = false` on the box mirror only) | legacy_persisted 5, trace_sink_restart 9, codeface 12, codeface_http 6, ontology_manifest 13, store_zero_tail 3, no_bedrock 1 passed; `no_unframed_append_writers` 2 of 4 failed (`no_unframed_append_writer_exists_outside_the_converted_store`, `mutant_tree_with_a_hand_rolled_append_writer_is_caught`), the same two fail at base |
+| `cargo test -p iotadb-codeindex` | 14 passed (incl. `commit_repo_fills_the_code_graph_only_when_asked`) |
+| held-out evaluation (`memory_tokenizer_eval`) | reproduced: recall@1/5/10 = 0.3438 / 0.5625 / 0.6250, MRR 0.4307 / 0.4391, spanscore held-out supported 0.6364 |
+| `bm25_parity_lex` (40 queries, 617 docs, 379 lines) | head and base give the same SHA-256 (31e4e503...a254): LXS3 ranking and score bits unchanged by the dense-id fast path |
+| `bm25_parity_mf` (799 lines) | NOT identical, expected from the tokenizer swap: head 6ad39924..., base d22a8b24.... Store lexical lines: 399 of 399 score values differ in their last mantissa bits (about 1e-5 relative) while the id order is identical on every line; tree lines: 173 of 400 score values differ and 2 lines change order (query 22, ranks 6 and 7 swap, a near tie). No quality metric moves (held-out recall above) |
+| clippy (`-p iotadb -p iotadb-server -p iotadb-codeindex --all-targets`) | 0 errors at head and at base; warnings in the changed files: base 62, head 66 before the fixes (new: `tree_http` very complex type, and two in the new example); fixed by a type alias with a lifetime and two one-line edits |
+| rustfmt on changed files | base and head are both far from clean (2,324 vs 2,347 diff hunks, mostly `src/lib.rs`); the three files that were clean at base (`operations.rs`, `rel_store.rs`) or are new (`memory_tokenizer_eval.rs`) were formatted and are clean; the other files were not reformatted wholesale, to avoid unrelated churn |
+
+NOT re-verified: the lint fixes after 579b435 (the `PrefixIds` alias in `tree_http.rs`, two lines in the new example, rustfmt of three files). Their re-run needs about 6,000 MB free on the box and it had 3,685 MB (other lanes' directories filled it; at one point 354 MB); the box floor was not lowered and no one else's directory was touched.
