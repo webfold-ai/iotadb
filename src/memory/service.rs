@@ -664,7 +664,7 @@ impl MemoryService {
         let mut log = c.log.clone();
         log.push(ev);
         let new = status_after(&log);
-        debug_assert_eq!(new, iotadb::memory::claims::promote(old, ev));
+        debug_assert_eq!(new, super::claims::promote(old, ev));
         let id = self.next_id;
         let mut metadata = Self::claim_metadata(root, Some(c.current), &c.triple, new, &log, Some(ev), note);
         metadata.extend(c.publication_metadata());
@@ -784,7 +784,7 @@ impl MemoryService {
         let mut history = Vec::new();
         for (i, e) in c.log.iter().enumerate() {
             let before = s;
-            s = iotadb::memory::claims::promote(s, *e);
+            s = super::claims::promote(s, *e);
             history.push(json!({
                 "step": i + 1, "evidence": e.encode(), "before": before.name(), "after": s.name(),
                 "record_id": c.chain.get(i + 1),
@@ -1143,15 +1143,15 @@ mod tests {
         assert!(is_error(&mut s, "claim_withdraw", json!({"claim_id": id, "reason": "   "})));
         call(&mut s, "claim_withdraw", json!({"claim_id": id, "reason": "the baseline was mislabelled"}));
         let md = s.book.get(id as usize).unwrap().metadata.clone();
-        assert_eq!(iotadb::memory::claims_published::withdrawal_reason(&md), Some("the baseline was mislabelled"));
+        assert_eq!(super::claims_published::withdrawal_reason(&md), Some("the baseline was mislabelled"));
         assert!(published_from_metadata(&md).unwrap().is_some(), "the wording stays on record");
         // more evidence does not lift it
         evidence(&mut s, id, json!({"kind": "contradiction"}));
         let md = s.book.get(id as usize).unwrap().metadata.clone();
-        assert!(iotadb::memory::claims_published::is_withdrawal(&md));
+        assert!(super::claims_published::is_withdrawal(&md));
         // publishing again does
         call(&mut s, "claim_publish", publish_args(id));
-        assert!(!iotadb::memory::claims_published::is_withdrawal(&s.book.get(id as usize).unwrap().metadata));
+        assert!(!super::claims_published::is_withdrawal(&s.book.get(id as usize).unwrap().metadata));
         // and all of it survives a restart: the state is the journal's
         drop(s);
         let s2 = MemoryService::open(&dir).unwrap();
