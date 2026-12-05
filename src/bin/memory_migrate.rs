@@ -5,6 +5,8 @@
 //! memory-migrate decode <memoryfold.kvlog> <out dir>        stream-decode to records.jsonl, forgets.jsonl, docs.jsonl, counts.json
 //! memory-migrate ingest <out dir> <iotadb url> <key file>   POST the live records to <url>/memory/posting/ingest
 //! memory-migrate digest <out dir> <iotadb data dir>         compare the expected (id, text) digest with the posting.log
+//! memory-migrate stats <iotadb url> <key file>            the memory table document count
+//! memory-migrate sample <out dir> <url> <key file> <n>    recall n live records by six of their own words
 //! ```
 //!
 //! The legacy line is `S\te/<seq>\t<event>\n` (one event per line); decode keeps one line resident at a time. A record
@@ -149,6 +151,7 @@ fn ingest(dir: &Path, url: &str, key_file: &Path) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let entries: Vec<(&u64, &(String, String))> = docs.iter().collect();
     let mut sent = 0usize;
+    let mut last_docs = 0u64;
     for chunk in entries.chunks(500) {
         let body: String = chunk
             .iter()
@@ -158,16 +161,82 @@ fn ingest(dir: &Path, url: &str, key_file: &Path) -> Result<(), String> {
         let key = key.clone();
         let status = rt.block_on(async move {
             let client = iotadb::http_stack::Client::builder().redirect(false).build();
-            client.post(&target).header("authorization", format!("Bearer {key}")).body(body).send().await.map(|r| r.status().as_u16())
+            match client.post(&target).header("authorization", format!("Bearer {key}")).body(body).send().await {
+                Ok(r) => {
+                    let s = r.status().as_u16();
+                    Ok((s, String::from_utf8_lossy(&r.bytes().await).into_owned()))
+                }
+                Err(e) => Err(e),
+            }
         });
         match status {
-            Ok(200) => sent += chunk.len(),
-            Ok(s) => return Err(format!("ingest refused with HTTP {s} after {sent} documents")),
+            Ok((200, text)) => {
+                sent += chunk.len();
+                last_docs = serde_json::from_str::<Value>(text.trim()).ok().and_then(|v| v["docs"].as_u64()).unwrap_or(0);
+            }
+            Ok((s, _)) => return Err(format!("ingest refused with HTTP {s} after {sent} documents")),
             Err(e) => return Err(format!("ingest failed after {sent} documents: {e}")),
         }
     }
-    println!("{}", json!({"expected_live": docs.len(), "ingested": sent}));
+    println!("{}", json!({"expected_live": docs.len(), "ingested": sent, "table_docs_after": last_docs}));
     Ok(())
+}
+
+fn read_key(p: &Path) -> Result<String, String> {
+    Ok(std::fs::read_to_string(p).map_err(|e| format!("key file {}: {e}", p.display()))?.trim().to_string())
+}
+
+fn http(method: &str, url: &str, key: &str, body: String) -> Result<(u16, String), String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let (url, key) = (url.to_string(), key.to_string());
+    rt.block_on(async move {
+        let client = iotadb::http_stack::Client::builder().redirect(false).build();
+        let req = if method == "GET" { client.get(&url) } else { client.post(&url) };
+        let r = req.header("authorization", format!("Bearer {key}")).body(body).send().await.map_err(|e| e.to_string())?;
+        let s = r.status().as_u16();
+        Ok((s, String::from_utf8_lossy(&r.bytes().await).into_owned()))
+    })
+}
+
+/// `stats`: the table's document count (an empty upsert answers the total) .
+fn stats(url: &str, key_file: &Path) -> Result<(), String> {
+    let (s, body) = http("POST", &format!("{}/memory/posting/ingest", url.trim_end_matches('/')), &read_key(key_file)?, String::new())?;
+    println!("{}", json!({"status": s, "reply": body.trim()}));
+    if s == 200 { Ok(()) } else { Err(format!("HTTP {s}")) }
+}
+
+/// `sample`: recall `n` evenly spaced live records through the BM25 route with six of their own words; every one must
+/// come back in the top 10 under its own id.
+fn sample(dir: &Path, url: &str, key_file: &Path, n: usize) -> Result<(), String> {
+    let key = read_key(key_file)?;
+    let docs = live(dir)?;
+    let step = (docs.len() / n.max(1)).max(1);
+    let (mut tried, mut found, mut skipped) = (0usize, 0usize, 0usize);
+    let mut missed: Vec<u64> = Vec::new();
+    for (id, (text, _)) in docs.iter().step_by(step).take(n) {
+        let mut words: Vec<String> = Vec::new();
+        for t in iotadb::lex_bm25::lex_bm25_tokenize(text) {
+            if t.len() > 3 && !words.contains(&t) {
+                words.push(t);
+            }
+            if words.len() == 6 {
+                break;
+            }
+        }
+        if words.len() < 3 {
+            skipped += 1;
+            continue;
+        }
+        tried += 1;
+        let (s, body) = http("GET", &format!("{}/memory/bm25?q={}&k=10&mode=or", url.trim_end_matches('/'), words.join("%20")), &key, String::new())?;
+        if s == 200 && body.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|v| v["id"].as_u64() == Some(*id)) {
+            found += 1;
+        } else if missed.len() < 10 {
+            missed.push(*id);
+        }
+    }
+    println!("{}", json!({"sampled": tried, "found_in_top10": found, "skipped_short": skipped, "missed_first": missed}));
+    if found == tried { Ok(()) } else { Err(format!("{} of {tried} sampled records were not recalled", tried - found)) }
 }
 
 fn digest_of<'a>(items: impl Iterator<Item = (u64, &'a str)>) -> (usize, String) {
@@ -198,6 +267,8 @@ fn main() -> ExitCode {
         ["decode", kv, out] => decode(Path::new(kv), Path::new(out)),
         ["ingest", dir, url, key] => ingest(Path::new(dir), url, Path::new(key)),
         ["digest", dir, data] => digest(Path::new(dir), Path::new(data)),
+        ["stats", url, key] => stats(url, Path::new(key)),
+        ["sample", dir, url, key, n] => sample(Path::new(dir), url, Path::new(key), n.parse().unwrap_or(500)),
         _ => Err("usage: memory-migrate decode <kvlog> <out> | ingest <out> <url> <key file> | digest <out> <data dir>".into()),
     };
     match r {
