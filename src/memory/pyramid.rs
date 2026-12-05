@@ -31,7 +31,7 @@ impl Pyramid {
     /// Build the pyramid for one text in a single pass over its tokens.
     #[must_use]
     pub fn build(text: &str) -> Self {
-        let tokens = crate::memory::tokenize(text);
+        let tokens = crate::lex_bm25::lex_bm25_tokenize(text);
         let mut tf: Table<String, i64> = Table::with_capacity(tokens.len() * 2);
         let mut first_pos: Table<String, usize> = Table::with_capacity(tokens.len() * 2);
         let mut distinct: Vec<String> = Vec::new();
@@ -196,7 +196,7 @@ impl PyramidStore {
     /// survey-then-expand flow, not a final ranking.
     #[must_use]
     pub fn survey(&self, query: &str, limit: usize) -> Vec<(usize, i64)> {
-        let tokens = crate::memory::tokenize(query);
+        let tokens = crate::lex_bm25::lex_bm25_tokenize(query);
         let mut scores: Table<usize, i64> = Table::with_capacity(64);
         for token in &tokens {
             for &id in self.survey.neighbors(token) {

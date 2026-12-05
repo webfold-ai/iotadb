@@ -30,8 +30,8 @@ pub struct Verdict {
 /// The judge: a pure predicate pair on (produced, gold). No model, no sweep.
 #[must_use]
 pub fn judge(produced: &str, gold: &str) -> Verdict {
-    let produced_tokens = crate::memory::tokenize(produced);
-    let gold_tokens = crate::memory::tokenize(gold);
+    let produced_tokens = crate::lex_bm25::lex_bm25_tokenize(produced);
+    let gold_tokens = crate::lex_bm25::lex_bm25_tokenize(gold);
     if produced_tokens.is_empty() || gold_tokens.is_empty() {
         return Verdict {
             supported: false,
@@ -143,7 +143,7 @@ pub fn answer(question: &str, hits: &[crate::memory::Hit], store: &MemoryStore) 
 /// keeps its coordinates, so a caller can cite it without re-finding it in the source.
 #[must_use]
 pub fn answer_span(question: &str, hits: &[crate::memory::Hit], store: &MemoryStore) -> Option<AnswerSpan> {
-    let question_tokens = crate::memory::tokenize(question);
+    let question_tokens = crate::lex_bm25::lex_bm25_tokenize(question);
     if question_tokens.is_empty() {
         return None;
     }
@@ -153,7 +153,7 @@ pub fn answer_span(question: &str, hits: &[crate::memory::Hit], store: &MemorySt
             continue;
         };
         for (offset, sentence) in sentences_with_offsets(&record.text) {
-            let sentence_tokens = crate::memory::tokenize(sentence);
+            let sentence_tokens = crate::lex_bm25::lex_bm25_tokenize(sentence);
             if sentence_tokens.is_empty() {
                 continue;
             }
@@ -180,13 +180,13 @@ pub fn answer_span(question: &str, hits: &[crate::memory::Hit], store: &MemorySt
 /// "which span of this text answers the question".
 #[must_use]
 pub fn answer_span_in_passage(question: &str, passage: &str) -> Option<AnswerSpan> {
-    let question_tokens = crate::memory::tokenize(question);
+    let question_tokens = crate::lex_bm25::lex_bm25_tokenize(question);
     if question_tokens.is_empty() {
         return None;
     }
     let mut best: Option<(f32, usize, &str)> = None;
     for (offset, sentence) in sentences_with_offsets(passage) {
-        let sentence_tokens = crate::memory::tokenize(sentence);
+        let sentence_tokens = crate::lex_bm25::lex_bm25_tokenize(sentence);
         if sentence_tokens.is_empty() {
             continue;
         }

@@ -6,6 +6,7 @@
 //! temporal signals. A caller may replace the fixed weights with a closed-form ridge head trained
 //! on held-out relevance pairs.
 
+use crate::lex_bm25::lex_bm25_tokenize;
 use wirefold::Table;
 use json_compat::{parse_json, TermExt, Value};
 use pyramid::PyramidStore;
@@ -161,7 +162,7 @@ impl MemoryRecord {
             metadata: Vec::new(),
             entities: extract_entities(&text),
             raw_payload: None,
-            tokens: tokenize(&text),
+            tokens: lex_bm25_tokenize(&text),
             text,
         }
     }
@@ -186,7 +187,7 @@ impl MemoryRecord {
         // Both faces read `raw` before the struct moves it, so bind them first —
         // `extract_entities` and `tokenize` borrow, `raw_payload` takes ownership.
         let entities = extract_entities(&raw);
-        let tokens = tokenize(&raw);
+        let tokens = lex_bm25_tokenize(&raw);
         Self {
             id,
             session,
@@ -1096,7 +1097,7 @@ impl MemoryStore {
     }
 
     fn candidates(&self, query: &str) -> Vec<usize> {
-        let q_tokens = tokenize(query);
+        let q_tokens = lex_bm25_tokenize(query);
         // O(1) dedup via hashtrinity's `Table<usize, bool>` — same trichotomy-respecting
         // primitive as `self.tokens`/`self.entities`/`self.turns` use. The old code used
         // `Vec::contains` which is O(N) per insertion; for a query with N tokens each
@@ -1153,7 +1154,7 @@ impl MemoryStore {
         limit: usize,
         fusion: &FusionModel,
     ) -> Vec<Hit> {
-        let q_tokens = tokenize(query);
+        let q_tokens = lex_bm25_tokenize(query);
         let q_entities = extract_entities(query);
         let corpus_size = self.records.len().saturating_sub(self.retracted.len());
         let mut hits = candidate_ids
@@ -1319,7 +1320,7 @@ pub fn hashed_cosine(a: &str, b: &str) -> f32 {
 
 fn hashed_vector(text: &str) -> [f32; 64] {
     let mut out = [0.0; 64];
-    for token in tokenize(text) {
+    for token in lex_bm25_tokenize(text) {
         let hash = hash_bytes(token.as_bytes());
         let slot = (hash as usize) & 63;
         out[slot] += 1.0;
@@ -1329,24 +1330,6 @@ fn hashed_vector(text: &str) -> [f32; 64] {
     out
 }
 
-fn tokenize(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    for c in text.chars() {
-        if c.is_alphanumeric() {
-            current.push(c.to_ascii_lowercase());
-        } else if !current.is_empty() {
-            if current.len() > 1 {
-                out.push(std::mem::take(&mut current));
-            } else {
-                current.clear();
-            }
-        }
-    }
-    if current.len() > 1 {
-        out.push(current);
-    }
-    out
 }
 
 fn extract_entities(text: &str) -> Vec<String> {
@@ -1698,7 +1681,7 @@ fn record_from_fields(
 /// token for one-token answers. This is a retrieval-support proxy, not end-to-end QA accuracy.
 #[must_use]
 pub fn answer_supported(answer: &str, record: &MemoryRecord) -> bool {
-    let answer_tokens = tokenize(answer);
+    let answer_tokens = lex_bm25_tokenize(answer);
     let overlap = answer_tokens
         .iter()
         .filter(|token| record.tokens.contains(token))
