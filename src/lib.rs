@@ -409,112 +409,13 @@ pub use wirefold::Table as Store;
 /// Membership GET — the stateless match (`WHERE`/`LIKE`/BM25 posting scan): does `needle` occur in
 /// `haystack`, no stateful DFA. Seam over the tregex membership-GET (measured 4× vs regex); the
 /// substring form here is the base case, to be promoted to the posting-index reader. Nothing in
-/// this crate calls it internally (grepped before promoting [`PostingIndex`] below) — it stays
+/// this crate calls it internally (grepped before the posting face moved to `LXS3`) — it stays
 /// exactly as-is, the right call for a single one-off `needle`/`haystack` pair with no corpus to
 /// build an index over.
 pub fn matches(needle: &str, haystack: &str) -> bool {
     needle.is_empty() || haystack.contains(needle)
 }
 
-/// A byte-trie node for prefix search over tokens — 256-way branching on raw UTF-8 bytes (so any
-/// token indexes correctly without assuming ASCII). Each node accumulates the deduplicated ids of
-/// every token whose path passes through it, so [`PostingIndex::search_prefix`] reads a subtree's
-/// members directly off the node the prefix lands on instead of walking the subtree.
-struct TrieNode<Id> {
-    children: std::collections::HashMap<u8, Box<TrieNode<Id>>>,
-    ids: Vec<Id>,
-}
-
-// Hand-written rather than `#[derive(Default)]`: the derive would add an `Id: Default` bound (the
-// derive macro doesn't see that `Vec`/`HashMap` don't actually need one), which would then leak
-// onto every caller of `TrieNode`/`PostingIndex` for a bound the type never uses.
-impl<Id> Default for TrieNode<Id> {
-    fn default() -> Self {
-        TrieNode { children: std::collections::HashMap::new(), ids: Vec::new() }
-    }
-}
-
-impl<Id: Clone + PartialEq> TrieNode<Id> {
-    fn insert(&mut self, token: &str, id: &Id) {
-        let mut node = self;
-        // The root IS the empty-prefix node, so it accumulates too — `search_prefix("")` (matching
-        // `matches`'s own "an empty needle matches everything" rule) needs the root's list to be
-        // every id, not the empty default.
-        if !node.ids.contains(id) {
-            node.ids.push(id.clone());
-        }
-        for &b in token.as_bytes() {
-            node = &mut *node.children.entry(b).or_insert_with(|| Box::new(TrieNode::default()));
-            if !node.ids.contains(id) {
-                node.ids.push(id.clone());
-            }
-        }
-    }
-
-    fn ids_under(&self, prefix: &str) -> Vec<Id> {
-        let mut node = self;
-        for &b in prefix.as_bytes() {
-            match node.children.get(&b) {
-                Some(n) => node = n,
-                None => return Vec::new(),
-            }
-        }
-        node.ids.clone()
-    }
-}
-
-/// Whitespace/punctuation-delimited, lowercased tokens — the α=char lift for posting/prefix search
-/// (THE FIRST MOVE: no per-language grammar, just `char::is_alphanumeric` as the token boundary).
-fn tokenize(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(str::to_lowercase).collect()
-}
-
-/// The real posting/membership index (face 2), promoted from the linear-scan base case ([`matches`])
-/// to a genuine inverted index — hashtrinity's own Graph face (`Table::push`/`neighbors`, the
-/// adjacency-list-append merge already in `hashtrinity`, not reinvented here) — plus a prefix trie,
-/// over a corpus of `(id, text)` pairs. The O(corpus) cost is paid once at [`build`](Self::build);
-/// `search`/`search_prefix` are then O(1)-ish / O(len(query)) per call — sub-linear for every
-/// repeated query against the same corpus, which is exactly the win `matches`'s own doc comment
-/// named as the open seam.
-pub struct PostingIndex<Id> {
-    postings: Table<String, Vec<Id>>,
-    trie: TrieNode<Id>,
-}
-
-impl<Id: Clone + PartialEq> PostingIndex<Id> {
-    /// Build the index over `(id, text)` pairs. Each document's *distinct* tokens are pushed once
-    /// each (so a repeated word in one document doesn't repeat that document's id in the postings
-    /// list) — `Table::push` is the postings-list-append primitive; the trie is filled the same
-    /// pass, one insert per distinct token.
-    pub fn build<'a>(docs: impl IntoIterator<Item = (Id, &'a str)>) -> Self {
-        let mut postings = Table::new();
-        let mut trie = TrieNode::default();
-        for (id, text) in docs {
-            let mut seen: Vec<String> = Vec::new();
-            for tok in tokenize(text) {
-                if seen.contains(&tok) {
-                    continue;
-                }
-                trie.insert(&tok, &id);
-                postings.push(tok.clone(), id.clone());
-                seen.push(tok);
-            }
-        }
-        PostingIndex { postings, trie }
-    }
-
-    /// Exact-token membership: the ids whose text contains `token` as a whole (case-folded) word —
-    /// one fold + one postings-list read, never a corpus rescan.
-    pub fn search(&self, token: &str) -> Vec<Id> {
-        self.postings.neighbors(&token.to_lowercase()).to_vec()
-    }
-
-    /// Prefix membership: the ids of every document containing any token starting with `prefix` —
-    /// `O(len(prefix))` down the trie, then the accumulated list at that node.
-    pub fn search_prefix(&self, prefix: &str) -> Vec<Id> {
-        self.trie.ids_under(&prefix.to_lowercase())
-    }
-}
 
 // ── the Lex index segment: the posting face as fixed-width bytes ─────────────────────────────────
 //
@@ -576,29 +477,6 @@ fn lex_u64(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// Three integer columns, each through [`codec::bitpack_i64`] (floor-select + frame-of-reference
-/// bit-pack), framed by their own lengths. The one container shape both segments use for a coded
-/// column group.
-///
-/// **Bit-pack and not the entropy coder, on the measurement.** On this directory at 512 terms the
-/// two length columns are 6 144 B raw; [`codec::encode_i64`] takes them to 311 B in 13.04 ms and
-/// [`codec::bitpack_i64`] to 524 B in 11.9 µs (release build, same data — see
-/// `the_lex_segment_measured_against_the_json_form_and_the_hand_rolled_layout`). 1.69× the bytes for
-/// 1093× the time, on a block decoded at every [`LexSegment::open`] — the coder knob belongs at its
-/// middle setting here, not at its densest.
-fn lex_pack_columns(cols: [&[i64]; 3]) -> Vec<u8> {
-    let coded: Vec<Vec<u8>> = cols.iter().map(|c| codec::bitpack_i64(c)).collect();
-    let mut out = Vec::with_capacity(12 + coded.iter().map(Vec::len).sum::<usize>());
-    for c in &coded {
-        out.extend_from_slice(&(c.len() as u32).to_le_bytes());
-    }
-    for c in &coded {
-        out.extend_from_slice(c);
-    }
-    out
-}
-
-/// Inverse of [`lex_pack_columns`]. `None` unless every column decodes to exactly `rows`
 /// non-negative values and the block is consumed exactly — a short or over-long block is refused.
 fn lex_unpack_columns(block: &[u8], rows: usize) -> Option<[Vec<usize>; 3]> {
     if block.len() < 12 {
@@ -643,11 +521,11 @@ fn lex_prefix(lens: &[usize]) -> Option<Vec<usize>> {
 /// [`open`](Self::open) decodes the three directory columns once — `O(terms)` small integers — and
 /// every access after that is an `O(1)` coordinate read into them, which is the codec's stated
 /// shape for a columnar layout: *the decode cost is paid up front, not per access*. It is NOT a
-/// rebuild: [`PostingIndex::from_segment`] materializes every posting list, a trie and two `Table`s,
+/// rebuild: rebuilding an index materializes every posting list,
 /// and that is still the expensive path this one exists to avoid.
 ///
-/// This is the reader half of [`PostingIndex::segment_bytes`]. The writer half is on the index
-/// itself; between them a `Lex` segment round-trips exactly.
+/// This is a READ-ONLY reader of the legacy `LXS2` format (no writer remains;
+/// the legacy fixture is its only producer).
 pub struct LexSegment<'a> {
     bytes: &'a [u8],
     terms: usize,
@@ -792,7 +670,7 @@ impl<'a> LexSegment<'a> {
     }
 
     /// Exact-token membership, straight off the bytes — the same answer
-    /// [`PostingIndex::search`] gives, without rebuilding the index.
+    /// the membership set the `LXS3` reader gives, without rebuilding the index.
     #[must_use]
     pub fn search(&self, token: &str) -> Vec<u64> {
         self.find(token).and_then(|i| self.postings_at(i)).unwrap_or_default()
@@ -820,7 +698,7 @@ impl<'a> LexSegment<'a> {
     }
 
     /// Prefix membership: the union of the posting lists in the prefix's range, deduplicated —
-    /// the same SET [`PostingIndex::search_prefix`] returns, in ascending id order.
+    /// the membership set of the prefix, in ascending id order.
     #[must_use]
     pub fn search_prefix(&self, prefix: &str) -> Vec<u64> {
         let (lo, hi) = self.prefix_range(prefix);
@@ -838,131 +716,6 @@ impl<'a> LexSegment<'a> {
         out
     }
 
-    /// `bytes` filed as a TOC entry: [`IndexKind::Lex`] plus the zone read from the header.
-    ///
-    /// **§5.** The caller hands this to [`Lorelake::commit_indexed`]/[`Lorelake::append_indexed`],
-    /// which routes it through the same [`ChunkStore::put_chunk`] the data chunks take — identical
-    /// segment bytes cost zero new objects, and `absorb`/`fork_ref`/`seal_to_dir` are untouched.
-    #[must_use]
-    pub fn input(bytes: &'a [u8]) -> Option<IndexInput<'a>> {
-        let seg = LexSegment::open(bytes)?;
-        Some(IndexInput { kind: IndexKind::Lex, bytes, zone: seg.zone })
-    }
-}
-
-impl PostingIndex<u64> {
-    /// **Serialize the posting face as one [`IndexKind::Lex`] segment.**
-    ///
-    /// Layout, with each region routed on the codec's three knobs (**predictor / layout / coder**):
-    ///
-    /// | region | predictor | layout | coder | contents |
-    /// |---|---|---|---|---|
-    /// | header | — | packed, 64 B | — | magic, version, `terms`, `postings`, zone `(min, max, rows)`, the two region lengths |
-    /// | directory | floor-select ([`codec::bitpack_i64`]) | 3 columns | bit-pack FFOR | per term: `text_len`, `n_ids`, `post_len` — the two OFFSET columns are prefix sums, so they are not stored |
-    /// | text heap | none | **raw, zero-copy** | none | the tokens, concatenated in directory order |
-    /// | postings | floor-select ([`codec::bitpack_i64`]) | per-term blocks | bit-pack FFOR | each list ascending, coded at its own width |
-    ///
-    /// Terms ascend by token bytes and each posting list ascends and is deduplicated, so the bytes
-    /// depend on the corpus and not on the order it was indexed in (§3). Every codec call above is a
-    /// pure function of its column, so that property is unchanged by the routing.
-    ///
-    /// `u64` ids specifically: that is the row id every other face in this crate uses, and the zone
-    /// map is [`PartitionStats`], whose `min`/`max` are `u64`.
-    #[must_use]
-    pub fn segment_bytes(&self) -> Vec<u8> {
-        let mut terms: Vec<(String, Vec<u64>)> = self
-            .postings
-            .iter()
-            .map(|(t, ids)| {
-                let mut ids = ids.clone();
-                ids.sort_unstable();
-                ids.dedup();
-                (t.to_string(), ids)
-            })
-            .collect();
-        terms.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-
-        // The zone is the segment's own document-id range; `rows` is the DISTINCT document count,
-        // which is a membership fold, not a sum of posting lengths.
-        let mut docs: Table<u64, bool> = Table::new();
-        let mut min = u64::MAX;
-        let mut max = 0u64;
-        for (_, ids) in &terms {
-            for id in ids {
-                docs.mark(*id);
-                min = min.min(*id);
-                max = max.max(*id);
-            }
-        }
-        let total_ids: usize = terms.iter().map(|(_, ids)| ids.len()).sum();
-        let text_total: usize = terms.iter().map(|(t, _)| t.len()).sum();
-
-        // Each posting list is coded at its own width: `bitpack_i64` selects the floor (delta, for
-        // an ascending list) and frame-of-references the residual. One block a term, so the reader
-        // decodes exactly the term it was asked for.
-        let blocks: Vec<Vec<u8>> = terms
-            .iter()
-            .map(|(_, ids)| codec::bitpack_i64(&ids.iter().map(|i| *i as i64).collect::<Vec<_>>()))
-            .collect();
-        let dir = lex_pack_columns([
-            &terms.iter().map(|(t, _)| t.len() as i64).collect::<Vec<_>>(),
-            &terms.iter().map(|(_, ids)| ids.len() as i64).collect::<Vec<_>>(),
-            &blocks.iter().map(|b| b.len() as i64).collect::<Vec<_>>(),
-        ]);
-
-        let mut out = Vec::with_capacity(
-            LEX_SEGMENT_HEADER + dir.len() + text_total + blocks.iter().map(Vec::len).sum::<usize>(),
-        );
-        out.extend_from_slice(LEX_SEGMENT_MAGIC);
-        out.extend_from_slice(&LEX_SEGMENT_VERSION.to_le_bytes());
-        out.extend_from_slice(&(terms.len() as u64).to_le_bytes());
-        out.extend_from_slice(&(total_ids as u64).to_le_bytes());
-        out.extend_from_slice(&min.to_le_bytes());
-        out.extend_from_slice(&max.to_le_bytes());
-        out.extend_from_slice(&(docs.len() as u64).to_le_bytes());
-        out.extend_from_slice(&(dir.len() as u64).to_le_bytes());
-        out.extend_from_slice(&(text_total as u64).to_le_bytes());
-        debug_assert_eq!(out.len(), LEX_SEGMENT_HEADER);
-
-        out.extend_from_slice(&dir);
-        for (t, _) in &terms {
-            out.extend_from_slice(t.as_bytes());
-        }
-        for b in &blocks {
-            out.extend_from_slice(b);
-        }
-        out
-    }
-
-    /// Rebuild the index from a segment — postings and trie both, so the decoded index answers
-    /// `search`/`search_prefix` exactly as the original did.
-    ///
-    /// The membership answers are exact; posting-list ORDER is the segment's normalized ascending
-    /// order rather than the original's document-insertion order, which is the same normalization
-    /// that makes two peers' segments dedup (§3). [`LexSegment`] is the cheaper reader when the
-    /// index does not need to be mutated again.
-    #[must_use]
-    pub fn from_segment(bytes: &[u8]) -> Option<Self> {
-        let seg = LexSegment::open(bytes)?;
-        let mut postings: Table<String, Vec<u64>> = Table::new();
-        let mut trie = TrieNode::default();
-        for i in 0..seg.terms() {
-            let token = seg.term_at(i)?;
-            for id in seg.postings_at(i)? {
-                trie.insert(token, &id);
-                postings.push(token.to_string(), id);
-            }
-        }
-        Some(PostingIndex { postings, trie })
-    }
-
-    /// The segment's TOC entry, built from the index in one call — bytes plus kind plus zone.
-    ///
-    /// Takes the bytes rather than producing them so the caller owns the buffer the segment is
-    /// filed from: [`IndexInput`] borrows, and a temporary would not outlive the commit.
-    #[must_use]
-    pub fn segment_input(bytes: &[u8]) -> Option<IndexInput<'_>> {
-        LexSegment::input(bytes)
     }
 }
 
@@ -2411,379 +2164,36 @@ mod column_fold_tests {
         }
     }
 
-    /// The naive baseline `PostingIndex::search` is promoted from: does ANY document's tokenized
-    /// text contain `token` as a whole word — the ground truth `matches`/`tokenize` compute
-    /// directly, no index.
-    fn naive_token_search(docs: &[(u64, String)], token: &str) -> Vec<u64> {
-        let token = token.to_lowercase();
-        docs.iter().filter(|(_, text)| tokenize(text).contains(&token)).map(|(id, _)| *id).collect()
-    }
-
-    fn naive_prefix_search(docs: &[(u64, String)], prefix: &str) -> Vec<u64> {
-        let prefix = prefix.to_lowercase();
-        docs.iter().filter(|(_, text)| tokenize(text).iter().any(|t| t.starts_with(&prefix))).map(|(id, _)| *id).collect()
-    }
-
-    fn sorted(mut v: Vec<u64>) -> Vec<u64> {
-        v.sort_unstable();
-        v.dedup();
-        v
-    }
-
+    /// The removed `PostingIndex` wrote this LXS2 fixture (docs 1, 2, 5; see
+    /// `docs/CONSOLIDATION-183.md`). The reader still answers from it, and LXS3 built from the same
+    /// documents answers the same EXCEPT for the two tokenizer differences the consolidation chose:
+    /// 1-character tokens ("a") and non-ASCII words ("naïve", "北京") are not LXS3 tokens.
     #[test]
-    fn posting_index_search_matches_naive_scan_across_many_random_corpora() {
-        let mut rng = Rng(0xA5A5_1234_5678_9ABC);
-        for trial in 0..200u64 {
-            let n_docs = 1 + (rng.next() % 40) as usize;
-            let docs: Vec<(u64, String)> = (0..n_docs)
-                .map(|i| {
-                    let n_words = 1 + (rng.next() % 6) as usize;
-                    let text = (0..n_words).map(|_| rng.next_word()).collect::<Vec<_>>().join(" ");
-                    (i as u64, text)
-                })
-                .collect();
-            let idx = PostingIndex::build(docs.iter().map(|(id, t)| (*id, t.as_str())));
-            for query_word in ["apple", "kiwi", "fig", "nonexistent", "BANANA"] {
-                let got = sorted(idx.search(query_word));
-                let want = sorted(naive_token_search(&docs, query_word));
-                assert_eq!(got, want, "trial {trial}, query {query_word:?}: docs={docs:?}");
-            }
+    fn the_lxs2_fixture_still_reads_and_lxs3_differs_only_on_unicode_and_one_char_tokens() {
+        let fixture = include_bytes!("../tests/fixtures/legacy_persisted/lex_segment_v2.bin");
+        let old = LexSegment::open(fixture).expect("the LXS2 reader opens its fixture");
+        assert_eq!(old.search("fox"), vec![1, 5]);
+        assert_eq!(old.search("QUICK"), vec![1, 2, 5]);
+        assert_eq!(old.search_prefix("qu"), vec![1, 2, 5]);
+        let docs = [
+            (1u64, "the quick brown fox naïve 北京 a"),
+            (2u64, "Quick dog sleeps"),
+            (5u64, "fox and dog and quick"),
+        ];
+        let bytes = lex_bm25::Bm25Index::build(docs).segment_bytes();
+        let new = lex_bm25::LexBm25Segment::open(&bytes).unwrap();
+        for token in ["fox", "QUICK", "dog", "sleeps", "brown"] {
+            assert_eq!(new.member_ids(token), old.search(token), "same answer for {token}");
         }
-    }
-
-    #[test]
-    fn posting_index_prefix_matches_naive_scan_across_many_random_corpora() {
-        let mut rng = Rng(0x1357_2468_ACE0_BDF1);
-        for trial in 0..200u64 {
-            let n_docs = 1 + (rng.next() % 40) as usize;
-            let docs: Vec<(u64, String)> = (0..n_docs)
-                .map(|i| {
-                    let n_words = 1 + (rng.next() % 6) as usize;
-                    let text = (0..n_words).map(|_| rng.next_word()).collect::<Vec<_>>().join(" ");
-                    (i as u64, text)
-                })
-                .collect();
-            let idx = PostingIndex::build(docs.iter().map(|(id, t)| (*id, t.as_str())));
-            for prefix in ["a", "ba", "ch", "z", "HONEY", ""] {
-                let got = sorted(idx.search_prefix(prefix));
-                let want = sorted(naive_prefix_search(&docs, prefix));
-                assert_eq!(got, want, "trial {trial}, prefix {prefix:?}: docs={docs:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn posting_index_dedupes_repeated_tokens_within_one_document() {
-        let idx = PostingIndex::build([(1u64, "the cat sat on the mat the cat slept")]);
-        assert_eq!(idx.search("the"), vec![1u64], "one id, not repeated per occurrence");
-        assert_eq!(idx.search("cat"), vec![1u64]);
-    }
-
-    // ── the Lex index segment ────────────────────────────────────────────────────────────────
-    //
-    // The properties that make a serialized posting face worth putting in a TOC: it answers the
-    // same questions as the live index, a term is addressable by multiplication, the bytes depend
-    // on the corpus rather than on how it was fed in, and the zone map prunes the whole segment
-    // before anything is read.
-
-    fn corpus() -> Vec<(u64, &'static str)> {
-        vec![
-            (10u64, "the quick brown fox"),
-            (11, "quick brown foxes jump"),
-            (12, "lazy dogs sleep"),
-            (13, "the LAZY fox sleeps quietly"),
-        ]
-    }
-
-    /// The round trip is exact where exactness is defined: every membership answer. Both the
-    /// in-place reader and a rebuilt index agree with the original on every token and every prefix,
-    /// including the empty prefix (which `matches` defines as matching everything).
-    #[test]
-    fn a_lex_segment_round_trips_every_membership_answer() {
-        let idx = PostingIndex::build(corpus());
-        let seg = idx.segment_bytes();
-        let reader = LexSegment::open(&seg).expect("its own bytes open");
-        let rebuilt = PostingIndex::<u64>::from_segment(&seg).expect("and decode");
-
-        for token in ["quick", "fox", "foxes", "lazy", "LAZY", "sleeps", "absent"] {
-            let want = sorted(idx.search(token));
-            assert_eq!(sorted(reader.search(token)), want, "reader, token {token:?}");
-            assert_eq!(sorted(rebuilt.search(token)), want, "rebuilt, token {token:?}");
-        }
-        for prefix in ["", "q", "fox", "la", "sleep", "zzz"] {
-            let want = sorted(idx.search_prefix(prefix));
-            assert_eq!(sorted(reader.search_prefix(prefix)), want, "reader, prefix {prefix:?}");
-            assert_eq!(sorted(rebuilt.search_prefix(prefix)), want, "rebuilt, prefix {prefix:?}");
-        }
-        // And re-encoding the rebuilt index is the same object — the fixed point §5's dedup needs.
-        assert_eq!(rebuilt.segment_bytes(), seg);
-    }
-
-    /// §3: the segment is a function of the CORPUS, not of the order it was indexed in. Two peers
-    /// that saw the same documents in different orders write byte-identical segments, hash to one
-    /// object, and cost one copy between them.
-    #[test]
-    fn a_lex_segment_is_the_same_bytes_regardless_of_document_insertion_order() {
-        let forward = PostingIndex::build(corpus());
-        let mut reversed = corpus();
-        reversed.reverse();
-        let backward = PostingIndex::build(reversed);
-        assert_eq!(forward.segment_bytes(), backward.segment_bytes());
-    }
-
-    /// §1: term `i` is a BYTE RANGE in each heap, addressable without parsing anything between the
-    /// segment's start and it — the property `readNumAt` says a columnar store has. Revision 2 keeps
-    /// it while dropping the constant stride the property does not actually require.
-    #[test]
-    fn a_lex_segment_term_range_is_a_byte_range() {
-        let idx = PostingIndex::build(corpus());
-        let seg = idx.segment_bytes();
-        let reader = LexSegment::open(&seg).unwrap();
-
-        assert_eq!(&seg[0..4], LEX_SEGMENT_MAGIC);
-        assert!(reader.terms() > 0);
-        for i in 0..reader.terms() {
-            // Both ranges are slices OF the segment — the token borrowed, never copied or decoded.
-            let tok = reader.term_bytes(i).unwrap();
-            assert_eq!(tok.as_ptr_range().start >= seg.as_ptr(), true, "term {i} is in the segment");
-            assert_eq!(reader.term_at(i).unwrap().as_bytes(), tok, "term {i}");
-            let post = reader.posting_bytes(i).unwrap();
-            assert_eq!(codec::bitunpack_i64(post).len(), reader.postings_at(i).unwrap().len());
-        }
-        // The ranges tile their heaps exactly — no padding, no gaps, nothing unaddressed.
-        let text_total: usize = (0..reader.terms()).map(|i| reader.term_bytes(i).unwrap().len()).sum();
-        let post_total: usize = (0..reader.terms()).map(|i| reader.posting_bytes(i).unwrap().len()).sum();
-        assert_eq!(LEX_SEGMENT_HEADER + text_total + post_total + reader.dir_len(), seg.len());
-        // Terms ascend, which is what makes a prefix a contiguous range and the trie unnecessary.
-        let terms: Vec<&str> = (0..reader.terms()).map(|i| reader.term_at(i).unwrap()).collect();
-        assert!(terms.windows(2).all(|w| w[0] < w[1]), "{terms:?}");
-        let (lo, hi) = reader.prefix_range("fox");
-        assert_eq!(&terms[lo..hi], &["fox", "foxes"], "a prefix is one contiguous block");
-        // Posting lists ascend too, so `postings_at` is a byte range in the postings region.
-        for i in 0..reader.terms() {
-            let ids = reader.postings_at(i).unwrap();
-            assert!(ids.windows(2).all(|w| w[0] < w[1]), "term {i} postings {ids:?}");
-        }
-    }
-
-    /// A corpus big enough for a measurement to mean something: 400 documents over a 512-word
-    /// vocabulary, deterministic.
-    fn wide_corpus() -> Vec<(u64, String)> {
-        let mut out = Vec::with_capacity(400);
-        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
-        for d in 0..400u64 {
-            let mut doc = String::new();
-            for _ in 0..14 {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                doc.push_str(&format!("tok{} ", x % 512));
-            }
-            out.push((d, doc));
-        }
-        out
-    }
-
-    /// **REG-1, three columns on the same data.** The `Lex` segment measured against BOTH baselines
-    /// it replaces: the JSON text form and the
-    /// hand-rolled revision-1 fixed-stride layout (the face it used instead). Bytes, encode, decode.
-    ///
-    /// The two baselines are computed here and NOWHERE else — dev-only, benchmarked against, never
-    /// built on, which is the codec module's own rule about its competitors.
-    #[test]
-    fn the_lex_segment_measured_against_the_json_form_and_the_hand_rolled_layout() {
-        use std::time::Instant;
-        let docs = wide_corpus();
-        let idx = PostingIndex::build(docs.iter().map(|(i, s)| (*i, s.as_str())).collect::<Vec<_>>());
-
-        // The normalized term table both baselines and the real writer start from.
-        let mut terms: Vec<(String, Vec<u64>)> = idx
-            .postings
-            .iter()
-            .map(|(t, ids)| {
-                let mut ids = ids.clone();
-                ids.sort_unstable();
-                ids.dedup();
-                (t.to_string(), ids)
-            })
-            .collect();
-        terms.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        let total_ids: usize = terms.iter().map(|(_, i)| i.len()).sum();
-        let text_total: usize = terms.iter().map(|(t, _)| t.len()).sum();
-
-        // ── baseline A: the JSON text form, rendered by hashtrinity's OWN grammar ─────────────
-        //
-        // `codec::syntax` is the JSON surface in this workspace; there is no foreign serializer in
-        // this file, test code included. The baseline is the FORMAT, and the codec module owns it.
-        use wirefold::codec::syntax::{parse_surface, render_surface, Atom, Surface, SyntaxTerm};
-        let term = SyntaxTerm::Fourth(
-            terms
-                .iter()
-                .map(|(t, ids)| {
-                    SyntaxTerm::Fourth(vec![
-                        SyntaxTerm::B(Atom::Str(t.clone())),
-                        SyntaxTerm::Fourth(
-                            ids.iter().map(|i| SyntaxTerm::B(Atom::Num(i.to_string()))).collect(),
-                        ),
-                    ])
-                })
-                .collect(),
-        );
-        let t = Instant::now();
-        let json = render_surface(&term, Surface::Json).into_bytes();
-        let json_enc = t.elapsed().as_nanos();
-        let t = Instant::now();
-        let back = parse_surface(Surface::Json, std::str::from_utf8(&json).unwrap()).unwrap();
-        let json_dec = t.elapsed().as_nanos();
-        assert!(matches!(back, SyntaxTerm::Fourth(ref v) if v.len() == terms.len()));
-
-        // ── baseline B: the hand-rolled revision-1 layout, 24 B a term + 8 B an id ─────────────
-        let hand = |terms: &[(String, Vec<u64>)]| -> Vec<u8> {
-            let mut out = Vec::new();
-            out.extend_from_slice(&[0u8; 48]);
-            let (mut text_off, mut post_at) = (0usize, 0usize);
-            for (t, ids) in terms {
-                out.extend_from_slice(&(text_off as u64).to_le_bytes());
-                out.extend_from_slice(&(t.len() as u32).to_le_bytes());
-                out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
-                out.extend_from_slice(&(post_at as u64).to_le_bytes());
-                text_off += t.len();
-                post_at += ids.len();
-            }
-            for (t, _) in terms {
-                out.extend_from_slice(t.as_bytes());
-            }
-            for (_, ids) in terms {
-                for id in ids {
-                    out.extend_from_slice(&id.to_le_bytes());
-                }
-            }
-            out
-        };
-        let t = Instant::now();
-        let v1 = hand(&terms);
-        let v1_enc = t.elapsed().as_nanos();
-        assert_eq!(v1.len(), 48 + terms.len() * 24 + text_total + total_ids * 8);
-        let t = Instant::now();
-        let mut v1_ids = 0usize;
-        for i in 0..terms.len() {
-            let rec = 48 + i * 24;
-            let n = lex_u32(&v1, rec + 12).unwrap() as usize;
-            let at = lex_u64(&v1, rec + 16).unwrap() as usize;
-            let post_at = 48 + terms.len() * 24 + text_total;
-            v1_ids += (0..n).filter(|j| lex_u64(&v1, post_at + 8 * (at + j)).is_some()).count();
-        }
-        let v1_dec = std::hint::black_box((v1_ids, t.elapsed())).1.as_nanos();
-        assert_eq!(v1_ids, total_ids);
-
-        // ── the codec form ────────────────────────────────────────────────────────────────────
-        let t = Instant::now();
-        let seg = idx.segment_bytes();
-        let seg_enc = t.elapsed().as_nanos();
-        let t = Instant::now();
-        let reader = LexSegment::open(&seg).unwrap();
-        let seg_ids: usize = (0..reader.terms()).map(|i| reader.postings_at(i).unwrap().len()).sum();
-        let seg_dec = std::hint::black_box((seg_ids, t.elapsed())).1.as_nanos();
-        assert_eq!(seg_ids, total_ids);
-
-        println!(
-            "\n  form              bytes    encode ns    decode ns\n\
-               \x20 JSON text      {json:>8}  {json_enc:>11}  {json_dec:>11}\n\
-               \x20 hand-rolled v1 {v1:>8}  {v1_enc:>11}  {v1_dec:>11}\n\
-               \x20 codec (v2)     {seg:>8}  {seg_enc:>11}  {seg_dec:>11}\n\
-               \x20 (terms {terms}, postings {total_ids}, text heap {text_total})",
-            json = json.len(),
-            v1 = v1.len(),
-            seg = seg.len(),
-            terms = terms.len(),
-        );
-
-        // ── the coder knob, weighed on this data ──────────────────────────────────────────────
-        //
-        // Why the directory is bit-packed and not entropy-coded. Same two columns, both faces. (The
-        // entropy face's timing is no longer asserted: see the note below.)
-        {
-            let tl: Vec<i64> = terms.iter().map(|(t, _)| t.len() as i64).collect();
-            let nl: Vec<i64> = terms.iter().map(|(_, i)| i.len() as i64).collect();
-            let t = Instant::now();
-            let cm = codec::encode_i64(&tl).len() + codec::encode_i64(&nl).len();
-            let cm_ns = t.elapsed().as_nanos();
-            let t = Instant::now();
-            let bp = codec::bitpack_i64(&tl).len() + codec::bitpack_i64(&nl).len();
-            let bp_ns = t.elapsed().as_nanos();
-            println!(
-                "  DIR two length columns, raw {raw} B\n\
-                 \x20 entropy (encode_i64/cm)  {cm:>6} B  {cm_ns:>11} ns\n\
-                 \x20 bit-pack (bitpack_i64)   {bp:>6} B  {bp_ns:>11} ns",
-                raw = tl.len() * 12
-            );
-            // Re-measured on wirefold's static coder (2026-11-09 onward). The adaptive coder this section
-            // was written against was denser than bit-pack here but ~20x slower to decode, on a block read
-            // at every open; the static coder is fast but pays a table per stream, so on these short
-            // columns it is now larger than bit-pack too. Both measurements point at the same knob.
-            assert!(
-                bp < cm,
-                "bit-pack is the denser face on these columns: {bp} B against {cm} B for the entropy face"
-            );
-            assert!(bp * 8 < tl.len() * 12, "bit-pack still takes the raw column apart");
-        }
-
-        // The claims, as assertions rather than prose.
-        assert!(seg.len() * 2 < json.len(), "codec {} vs json text {}", seg.len(), json.len());
-        assert!(seg.len() * 4 < v1.len(), "codec {} vs hand-rolled {}", seg.len(), v1.len());
-        assert!(seg.len() < v1.len(), "codec {} vs hand-rolled {}", seg.len(), v1.len());
-        // The directory is where the redundancy was: 24 B a term became a coded three-column block.
-        assert!(
-            reader.dir_len() * 4 < terms.len() * 24,
-            "directory {} vs {} hand-rolled",
-            reader.dir_len(),
-            terms.len() * 24
-        );
-        // And the posting heap is coded at the width the ids have, not at 64 bits each.
-        let post_total: usize = (0..reader.terms()).map(|i| reader.posting_bytes(i).unwrap().len()).sum();
-        assert!(post_total * 2 < total_ids * 8, "postings {post_total} vs {} hand-rolled", total_ids * 8);
-    }
-
-    /// §6: the segment carries the same `PartitionStats` zone map the time face prunes with, so a
-    /// document-id window rules the whole segment out from the manifest alone — never a second
-    /// pruning mechanism.
-    #[test]
-    fn a_lex_segment_prunes_from_its_zone_map_alone() {
-        let idx = PostingIndex::build(corpus());
-        let seg = idx.segment_bytes();
-        let zone = LexSegment::open(&seg).unwrap().zone();
-        assert_eq!(zone, PartitionStats { min: 10, max: 13, rows: 4 }, "the doc-id range, distinct");
-
-        assert!(!(zone.can_match(Op::Ge, 0) && zone.can_match(Op::Le, 9)), "entirely below");
-        assert!(!(zone.can_match(Op::Ge, 14) && zone.can_match(Op::Le, 99)), "entirely above");
-        assert!(zone.can_match(Op::Ge, 12) && zone.can_match(Op::Le, 40), "overlapping is not ruled out");
-
-        let input = PostingIndex::<u64>::segment_input(&seg).unwrap();
-        assert_eq!(input.kind, IndexKind::Lex);
-        assert_eq!(input.zone, zone);
-
-        // An index over nothing yields the empty zone `can_match` refutes for every window — the
-        // same shape `IndexInput::time` gives an empty timestamp list.
-        let empty = PostingIndex::<u64>::build(Vec::<(u64, &str)>::new()).segment_bytes();
-        let ez = LexSegment::open(&empty).unwrap().zone();
-        assert!(ez.min > ez.max, "{ez:?}");
-        // The refutation is the window PAIR, exactly as `time_segments` spells it: `Le to` is what
-        // an empty zone fails, for every finite `to`.
-        assert!(!(ez.can_match(Op::Ge, 0) && ez.can_match(Op::Le, u64::MAX - 1)));
-    }
-
-    /// Foreign, truncated or wrong-version bytes are refused rather than indexed into.
-    #[test]
-    fn a_malformed_lex_segment_is_refused_rather_than_read_past() {
-        let seg = PostingIndex::build(corpus()).segment_bytes();
-        assert!(LexSegment::open(&seg).is_some());
-        assert!(LexSegment::open(b"not a segment").is_none());
-        assert!(LexSegment::open(&seg[..seg.len() - 1]).is_none(), "truncated");
-        assert!(LexSegment::open(&seg[..LEX_SEGMENT_HEADER - 1]).is_none(), "short header");
-        let mut wrong_version = seg.clone();
-        wrong_version[4] = 7;
-        assert!(LexSegment::open(&wrong_version).is_none());
-        assert!(PostingIndex::<u64>::from_segment(b"not a segment").is_none());
+        assert_eq!(new.prefix_ids("qu"), old.search_prefix("qu"));
+        // Before (LXS2 / removed PostingIndex) vs after (LXS3), the exact differences:
+        assert_eq!(old.search("a"), vec![1]);
+        assert_eq!(new.member_ids("a"), Vec::<u64>::new(), "1-character tokens are not indexed");
+        assert_eq!(old.search("naïve"), vec![1]);
+        assert_eq!(new.member_ids("naïve"), Vec::<u64>::new(), "non-ASCII word is split at the first non-ASCII byte");
+        assert_eq!(new.member_ids("na"), vec![1]);
+        assert_eq!(old.search("北京"), vec![1]);
+        assert_eq!(new.member_ids("北京"), Vec::<u64>::new());
     }
 
     fn brute_force_nearest(query: &[f32], pts: &[(Vec<f32>, u64)]) -> Option<u64> {
@@ -3196,7 +2606,7 @@ impl ChunkStore {
 /// B/U=FOLD over time) made addressable instead of implied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexKind {
-    /// posting/membership — [`PostingIndex`]'s serialized form (`WHERE`/`LIKE`/BM25).
+    /// posting/membership — the `LXS3` segment's serialized form (`WHERE`/`LIKE`/BM25).
     Lex,
     /// resonance/ANN — [`lsh::LshIndex`]'s serialized form.
     Vec,
@@ -4825,7 +4235,7 @@ mod lorelake_core_tests {
             (1, "lazy dogs sleep soundly"),
             (2, "quick foxes and lazy dogs"),
         ];
-        let lex_bytes = PostingIndex::build(docs.clone()).segment_bytes();
+        let lex_bytes = lex_bm25::Bm25Index::build(docs.iter().map(|(i, t)| (*i, *t))).segment_bytes();
 
         let dim = 64;
         let mut vecs: VectorCollection<u64> = VectorCollection::new(Metric::Cosine);
@@ -4842,7 +4252,7 @@ mod lorelake_core_tests {
             "room",
             &data,
             &[
-                LexSegment::input(&lex_bytes).unwrap(),
+                lex_bm25::LexBm25Segment::input(&lex_bytes).unwrap(),
                 QuantIndex::segment_input(&vec_bytes).unwrap(),
                 IndexInput::time(b"t", &[1_700_000_000, 1_700_000_500]),
             ],
@@ -4862,8 +4272,8 @@ mod lorelake_core_tests {
 
         // Both indexes decode out of the assembled artifact at their recorded offsets and answer.
         let lex_at = &blob[v.toc[0].offset..v.toc[0].offset + v.toc[0].len];
-        assert_eq!(LexSegment::open(lex_at).unwrap().search("quick"), vec![0u64, 2]);
-        assert_eq!(LexSegment::open(lex_at).unwrap().search_prefix("fox"), vec![0u64, 2]);
+        assert_eq!(lex_bm25::LexBm25Segment::open(lex_at).unwrap().member_ids("quick"), vec![0u64, 2]);
+        assert_eq!(lex_bm25::LexBm25Segment::open(lex_at).unwrap().prefix_ids("fox"), vec![0u64, 2]);
         let vec_at = &blob[v.toc[1].offset..v.toc[1].offset + v.toc[1].len];
         let col = QuantIndex::from_segment(vec_at).unwrap();
         assert_eq!(col.len(), 3);
@@ -4877,7 +4287,7 @@ mod lorelake_core_tests {
             "room",
             &more,
             &[
-                LexSegment::input(&lex_bytes).unwrap(),
+                lex_bm25::LexBm25Segment::input(&lex_bytes).unwrap(),
                 QuantIndex::segment_input(&vec_bytes).unwrap(),
                 IndexInput::time(b"t", &[1_700_000_000, 1_700_000_500]),
             ],
@@ -8434,7 +7844,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// | [`Db::get`] (by primary key)        | STORE / point lookup | **B**   | `Table::get` — O(1) coordinate read     |
 /// | [`Db::filter`] (`WHERE`)            | SELECT               | **NB**  | scan `Table::iter`, keep the matches   |
 /// | [`Db::group_sum`] (`GROUP BY`)      | FOLD                 | **B/U** | the keyed counter (`add`), order-free  |
-/// | [`Db::search`]/[`search_prefix`](Db::search_prefix) | posting/membership | — | `crate::PostingIndex` (inverted index + trie), cached |
+/// | [`Db::search`]/[`search_prefix`](Db::search_prefix) | posting/membership | — | `crate::lex_bm25` (inverted index + trie), cached |
 /// | [`Db::nearest`]/[`k_nearest`](Db::k_nearest) | vector/resonance (ANN) | — | `crate::lsh::LshIndex`, cached |
 /// | [`Db::delete`]                       | —                    | —       | `Table::remove` (the bijection face)   |
 ///
@@ -8456,7 +7866,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// a model is a row shape, a query is one of the faces, storage is one `Table` per type.
 ///
 /// **Posting/vector are native-target only** (`#[cfg(not(target_arch = "wasm32"))]`): they reuse
-/// `iotadb`'s real `PostingIndex`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
+/// `iotadb`'s real `lex_bm25`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
 /// second time in this crate, and `iotadb` pulls in `bedrock`/`tokio`/`std::process::Command` (its HTTP
 /// face and `iota`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
 /// see `Cargo.toml`'s `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` comment. `Db<M>`
@@ -8619,7 +8029,7 @@ pub trait Model: CollapseElem + Clone + Send + Sync + 'static {
 #[derive(Default)]
 pub struct Db {
     tables: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId has no safe injective integer projection (block comment above).
-    /// Cached `crate::PostingIndex<M::Key>` per model `TypeId`, native-target only — see the
+    /// Cached `DbPosting<M::Key>` (the `LXS3` segment and its row keys) per model `TypeId`, native-target only — see the
     /// module doc's caching note. Absent (never built) or invalidated (stale after a write) both
     /// read as "not in the map", so a lookup miss just means "build it".
     #[cfg(not(target_arch = "wasm32"))]
@@ -8627,6 +8037,23 @@ pub struct Db {
     /// Cached `crate::lsh::LshIndex<M::Key>` per model `TypeId`, same caching rule as `posting_cache`.
     #[cfg(not(target_arch = "wasm32"))]
     vector_cache: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId key — see the block comment above.
+}
+
+/// The cached posting index of one `Db` model: the `LXS3` segment built over the rows (document id =
+/// the row's position) and the keys in that order, so a membership answer maps back to rows.
+#[cfg(not(target_arch = "wasm32"))]
+struct DbPosting<K> {
+    keys: Vec<K>,
+    bytes: Vec<u8>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<K: Clone> DbPosting<K> {
+    /// Keys of the rows `read` selects from the segment, in row order.
+    fn members(&self, read: impl Fn(&lex_bm25::LexBm25Segment<'_>) -> Vec<u64>) -> Vec<K> {
+        let Some(seg) = lex_bm25::LexBm25Segment::open(&self.bytes) else { return Vec::new() };
+        read(&seg).into_iter().filter_map(|i| self.keys.get(i as usize).cloned()).collect()
+    }
 }
 
 impl Db {
@@ -8733,7 +8160,7 @@ impl Db {
 // are native-target only" note and `Cargo.toml`'s target-gated `iotadb` dependency comment.
 // `Db::search`/`search_prefix`/`nearest`/`k_nearest` are the same shape as `filter`/`group_sum`
 // above (a closure picks the field off `M`, iotadb does the real work), reusing `iotadb`'s
-// `PostingIndex`/`LshIndex` directly rather than re-deriving the same trie/LSH index here.
+// `lex_bm25`/`LshIndex` directly rather than re-deriving the same trie/LSH index here.
 // ═══════════════════════════════════════════════════════════════════
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -8741,15 +8168,16 @@ impl Db {
     /// Build (if not already cached) or reuse `M`'s posting index, tokenizing every row via
     /// `text_of`. Kept private: callers go through [`search`](Self::search)/
     /// [`search_prefix`](Self::search_prefix), which turn the returned ids back into rows.
-    fn posting_index<M: Model>(&mut self, text_of: impl Fn(&M) -> &str) -> &crate::PostingIndex<M::Key> {
+    fn posting_index<M: Model>(&mut self, text_of: impl Fn(&M) -> &str) -> &DbPosting<M::Key> {
         let ty = TypeId::of::<M>();
         if !self.posting_cache.contains_key(&ty) {
             let rows: Vec<(M::Key, String)> =
                 self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (k.clone(), text_of(v).to_string())).collect());
-            let idx = crate::PostingIndex::build(rows.iter().map(|(k, t)| (k.clone(), t.as_str())));
-            self.posting_cache.insert(ty, Box::new(idx));
+            let bytes = lex_bm25::Bm25Index::build(rows.iter().enumerate().map(|(i, (_, t))| (i as u64, t.as_str()))).segment_bytes();
+            let keys = rows.into_iter().map(|(k, _)| k).collect();
+            self.posting_cache.insert(ty, Box::new(DbPosting { keys, bytes }));
         }
-        self.posting_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds PostingIndex<M::Key>")
+        self.posting_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds DbPosting<M::Key>")
     }
 
     /// Build (if not already cached) or reuse `M`'s vector index, embedding every row via `vec_of`.
@@ -8766,12 +8194,12 @@ impl Db {
     }
 
     /// **The posting/membership face (iotadb face 2).** Tokenizes every row's `text_of` text into a
-    /// real inverted index + prefix trie (`crate::PostingIndex`) instead of scanning every row for
+    /// real `LXS3` segment (`crate::lex_bm25`) instead of scanning every row for
     /// every query — the index is built on first use and cached until the next `create`/`delete` on
     /// `M` invalidates it (see the module doc), so a repeated `search` against an unchanged table
     /// reuses the built structure rather than rescanning.
     pub async fn search<M: Model>(&mut self, text_of: impl Fn(&M) -> &str, token: &str) -> Vec<M> {
-        let ids = self.posting_index::<M>(text_of).search(token);
+        let ids = self.posting_index::<M>(text_of).members(|s| s.member_ids(token));
         let mut out = Vec::with_capacity(ids.len());
         for id in &ids {
             if let Some(m) = self.get::<M>(id).await {
@@ -8782,9 +8210,9 @@ impl Db {
     }
 
     /// Prefix variant of [`search`](Self::search): every row containing a token starting with
-    /// `prefix`, read off the same cached [`crate::PostingIndex`]'s trie.
+    /// `prefix`, read off the same cached `LXS3` segment.
     pub async fn search_prefix<M: Model>(&mut self, text_of: impl Fn(&M) -> &str, prefix: &str) -> Vec<M> {
-        let ids = self.posting_index::<M>(text_of).search_prefix(prefix);
+        let ids = self.posting_index::<M>(text_of).members(|s| s.prefix_ids(prefix));
         let mut out = Vec::with_capacity(ids.len());
         for id in &ids {
             if let Some(m) = self.get::<M>(id).await {

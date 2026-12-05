@@ -875,11 +875,11 @@ pub fn commit_repo_indexed(
         let bytes = fs::read(root.join(&entry.path)).unwrap_or_default();
         texts.push((i as u64, String::from_utf8_lossy(&bytes).to_string()));
     }
-    let index = iotadb::PostingIndex::build(texts.iter().map(|(id, t)| (*id, t.as_str())));
+    let index = iotadb::lex_bm25::Bm25Index::build(texts.iter().map(|(id, t)| (*id, t.as_str())));
     let segment = index.segment_bytes();
     // The zone is the segment's own document range, read back from the bytes that are about to be
     // filed — never a second count that could disagree with them.
-    let zone = iotadb::LexSegment::open(&segment)
+    let zone = iotadb::lex_bm25::LexBm25Segment::open(&segment)
         .map(|s| s.zone())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "segment does not reopen"))?;
     let input = iotadb::IndexInput { kind: iotadb::IndexKind::Lex, bytes: &segment, zone };

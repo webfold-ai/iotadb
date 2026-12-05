@@ -25,7 +25,7 @@
 
 use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
 use crate::s3::SharedLake;
-use crate::{IndexKind, Lorelake, PostingIndex, Store};
+use crate::{IndexKind, Lorelake, Store};
 
 /// Status for "this version exists but is not a tree".
 ///
@@ -377,7 +377,7 @@ async fn diff(state: SharedLake, req: Request) -> Response {
 ///
 /// The segment is read from the version's TOC ([`IndexKind::Lex`]) — committed beside the tree by
 /// `commit_tree_indexed`, so it travels with the content and cannot be stale. Nothing is rebuilt
-/// and nothing is cached: the reader is [`PostingIndex::from_segment`], and a posting id is the
+/// and nothing is cached: the reader is [`crate::lex_bm25::LexBm25Segment`] (or the legacy `LXS2` reader), and a posting id is the
 /// entry's position in the canonical listing (`tree.entries()[id]`), which is the mapping the
 /// writer guarantees.
 async fn search(state: SharedLake, req: Request) -> Response {
@@ -406,7 +406,13 @@ async fn search(state: SharedLake, req: Request) -> Response {
     if !lake.read_chunk_into(&seg.hash, &mut buf) {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "segment_missing", "TOC names a segment the store lacks");
     }
-    let Some(index) = PostingIndex::<u64>::from_segment(&buf) else {
+    // `LXS3` is what every writer now files; a tree committed before the consolidation carries the
+    // legacy `LXS2` segment, which stays readable.
+    let prefix_ids: Box<dyn Fn(&str) -> Vec<u64>> = if let Some(s) = crate::lex_bm25::LexBm25Segment::open(&buf) {
+        Box::new(move |t| s.prefix_ids(t))
+    } else if let Some(s) = crate::LexSegment::open(&buf) {
+        Box::new(move |t| s.search_prefix(t))
+    } else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "segment_unreadable", "the segment does not reopen");
     };
 
@@ -417,7 +423,7 @@ async fn search(state: SharedLake, req: Request) -> Response {
         .collect();
     let mut candidates: Option<Vec<u64>> = None;
     for term in &terms {
-        let ids = index.search_prefix(term);
+        let ids = prefix_ids(term);
         candidates = Some(match candidates {
             None => ids,
             Some(prev) => {
@@ -640,9 +646,9 @@ mod tests {
         let tree = Tree::new(entries).expect("tree");
         lake.put_tree(&tree, &[("README.md", b.as_bytes()), ("src/lib.rs", a.as_bytes())]);
         // ids are positions in the canonical listing, which sorts README.md before src/lib.rs
-        let index = PostingIndex::build(vec![(0u64, b), (1u64, a)]);
+        let index = crate::lex_bm25::Bm25Index::build(vec![(0u64, b), (1u64, a)]);
         let segment = index.segment_bytes();
-        let zone = crate::LexSegment::open(&segment).expect("own segment").zone();
+        let zone = crate::lex_bm25::LexBm25Segment::open(&segment).expect("own segment").zone();
         let input = crate::IndexInput { kind: IndexKind::Lex, bytes: &segment, zone };
         let version = lake.commit_tree_indexed("refs/heads/acme/main", &tree, &[input], Vec::new());
         // A byte commit under another repo, so "not a tree" is a real answer rather than a miss.

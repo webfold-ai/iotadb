@@ -329,6 +329,15 @@ impl<'a> LexBm25Segment<'a> {
         (start, end)
     }
 
+    /// `bytes` filed as a TOC entry: [`IndexKind::Lex`](crate::IndexKind::Lex) plus the zone read from the
+    /// header. The caller hands this to `Lorelake::commit_indexed`, which routes it through the same
+    /// `put_chunk` a data chunk takes, so identical segment bytes cost zero new objects.
+    #[must_use]
+    pub fn input(bytes: &'a [u8]) -> Option<crate::IndexInput<'a>> {
+        let seg = Self::open(bytes)?;
+        Some(crate::IndexInput { kind: crate::IndexKind::Lex, bytes, zone: seg.zone })
+    }
+
     /// Membership: the doc ids (ascending) whose text holds `token` as a whole indexed token.
     /// One binary search in the term directory and one posting-list decode; no scan.
     #[must_use]
@@ -1557,23 +1566,11 @@ mod tests {
     // named here so the test plan in the brief is mechanically greppable.
     #[test]
     fn e_old_lxs2_segments_still_open_for_membership() {
-        // The smoke test: build an LXS2 segment with the existing builder, open it, and check
-        // that `find` and `postings_at` still work. If the LXS2 reader were ever broken by a
-        // change to `codec::bitpack_i64`, this turns red.
-        // We delegate to the existing API; the reader is `crate::LexSegment`.
-        let idx = crate::PostingIndex::<u64>::build([
-            (1u64, "alpha bravo charlie"),
-            (2, "alpha charlie"),
-            (3, "bravo charlie"),
-        ]);
-        let seg = idx.segment_bytes();
-        let reader = crate::LexSegment::open(&seg).expect("LXS2 still opens");
-        let ids = reader.search("alpha");
-        assert_eq!(
-            ids,
-            vec![1u64, 2],
-            "LXS2 membership still works after LXS3 added"
-        );
+        // The legacy LXS2 fixture (written by the removed PostingIndex writer) must still open and
+        // answer membership; the full before/after check is in `lib.rs`.
+        let seg = include_bytes!("../tests/fixtures/legacy_persisted/lex_segment_v2.bin");
+        let reader = crate::LexSegment::open(seg).expect("LXS2 still opens");
+        assert_eq!(reader.search("fox"), vec![1u64, 5], "LXS2 membership still works after LXS3 added");
     }
 
     // ── layout / determinism / malformed-input tests ──────────────────────────────────────
