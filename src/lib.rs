@@ -2261,7 +2261,7 @@ mod column_fold_tests {
     #[test]
     fn edge_reachability() {
         // The surviving edge walk (the removed `reachable(&[(u64,u64)])` had no caller but this test).
-        let mut g = RelGraph::new();
+        let mut g = rel_store::DurableRel::ephemeral();
         for (a, b) in [("1", "2"), ("2", "3"), ("3", "4")] {
             g.relate("ns", a, "e", b);
         }
@@ -7905,7 +7905,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// here logic-for-logic, the same move [`seal`]/[`open_seed`] already made for the `.seed` byte
 /// format — never invoked through a subprocess, which a WASM/browser target can't spawn anyway.
 ///
-/// - **rel / Zanzibar** — **landed**: [`RelGraph`] (`relate`/`unrelate`/`check`), a faithful port
+/// - **rel / Zanzibar** — **landed**: [`rel_store::DurableRel`] (`relate`/`unrelate`/`check`), a faithful port
 ///   of `Iotadb:relAddSubject`/`relRemoveSubject`/`reach` (the transitive-closure worklist,
 ///   ported node-for-node, not approximated). Cross-validated against the real `iota` binary as
 ///   a test oracle (`rel_graph_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs
@@ -7929,45 +7929,11 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///   ordering (`<`/`>`/`<=`/`>=` and the no-`LIMIT` group sort) uses real lexicographic order
 ///   here, not the on-disk dictionary-insertion-index quirk `Iotadb`'s `Op.test`/
 ///   `printGroup` compare against — see [`where_test`]'s doc for why.
-/// - **WASM** — **landed and verified in a real browser, not just compile-checked**: [`RelGraph`]
-///   carries `#[cfg_attr(feature = "wasm", wasm_bindgen)]` directly (no wrapper needed —
-///   its methods already take/return wasm-bindgen-compatible types); [`WasmTable`] is the SQL
-///   surface — dynamic (schema-free) rows loaded from CSV text (the same ingestion shape
-///   `Iotadb:96-116`'s `create` uses), running the exact SAME [`execute_query`] core
-///   [`Db::sql`] does (extracted once, shared — not a second engine). Verified at two levels:
-///   `wasm-pack build --target nodejs` driven from an actual `node` script (nine checks —
-///   `relate`/`check`/`unrelate` including transitive userset resolution through a group, and
-///   `WasmTable::sql` for `COUNT`/grouped `SUM`/`WHERE`/`LIMIT`, plus a bad query throwing a JS
-///   error rather than failing silently); THEN `wasm-pack build --target web` (the real
-///   ES-module/`fetch`-instantiated shape a browser page uses, a different code path than
-///   `nodejs`'s CommonJS `require`) served over local HTTP and loaded in an actual Chrome tab via
-///   `<script type="module">` + `await init()` — the SAME checks, confirmed on-screen in the
-///   live tab, real `WebAssembly` instantiation through the browser's own engine, not Node's.
-///   [KipData/kitesql-web](https://kipdata.github.io/kitesql-web/) remains the reference shape
-///   this now matches.
-///
-///   **Browser persistence — landed, and it's NOT iotadb reaching into OPFS/IndexedDB itself.**
-///   [`RelGraph::to_text`]/[`RelGraph::from_text`] and [`WasmTable::to_csv`] round-trip both
-///   structures through plain text — no new binary format (`WasmTable`'s is literally the same
-///   CSV `from_csv` already reads), so ANY browser storage the embedding app already uses (OPFS,
-///   IndexedDB, `localStorage`, a `fetch` upload) can hold it, without this crate depending on a
-///   specific one. Verified against the real API, not simulated: an actual Chrome tab writing
-///   both a `WasmTable` (as CSV) and a `RelGraph` (as text) to real OPFS
-///   (`navigator.storage.getDirectory()` → `createWritable()`/`write()`/`close()`), then reading
-///   them back fresh (`getFile()`/`.text()`) into brand-new instances and re-running the same
-///   `SELECT`/transitive `check` — identical results before and after the real write+read round
-///   trip. `seal`/`open_seed` (the OTHER persistence path — iotadb's typed `Db` dumped to a
-///   directory of per-table `.seed` files, then archived) is now the SAME shape: the archive
-///   FORMAT was split out as [`seal_bytes`]/[`open_seed_bytes`] — pure `(relpath, contents) ↔
-///   bytes` functions, zero `std::fs`, verified byte-identical to `seal`'s own disk output
-///   (`seal_bytes_matches_seal_byte_for_byte`) so the split changed nothing about what gets
-///   written. `seal`/`open_seed` themselves stay native-only (the directory walk needs a real
-///   filesystem, and `Db<M>`'s generic-over-`Model` shape has no wasm-bindgen surface of its own
-///   to begin with — JS has nothing to instantiate a generic with), but a downstream crate with
-///   its OWN concrete `Db<SomeModel>` can now build browser persistence on `seal_bytes`/
-///   `open_seed_bytes` directly, the same "format decoupled from wherever the caller stores it"
-///   move `RelGraph`/`WasmTable` already made — no remaining piece of this crate is coupled to
-///   `std::fs::File` that doesn't need to be.
+/// - **WASM** — [`WasmTable`] is the SQL surface for a browser: dynamic rows loaded from CSV text, running the
+///   same [`execute_query`] core [`Db::sql`] does. `seal_bytes`/`open_seed_bytes` are the filesystem-free archive
+///   format. The in-memory `RelGraph` that used to carry a `wasm_bindgen` surface was deleted (item 183, one relation
+///   face): this crate declares no `wasm-bindgen` dependency, so that surface was never built here, and its
+///   `to_text` blob format had no other reader. A browser caller adapts `rel_store::DurableRel::ephemeral()`.
 /// - **and so on** — any other face is the same move: port the proven Lean logic once, faithfully
 ///   (cite line numbers, cross-validate against the real binary where the face is complete),
 ///   never a subprocess and never a parallel *invented* engine.
@@ -8304,7 +8270,7 @@ fn collect_files(root: &Path) -> io::Result<Vec<PathBuf>> {
 /// the native directory walk; a WASM/browser caller with its own bytes (read from OPFS,
 /// `<input type=file>`, a `fetch`, wherever) can call this directly and never touch
 /// `std::fs::File` at all — the same "format decoupled from the storage the caller picks" move
-/// [`RelGraph::to_text`]/[`WasmTable::to_csv`] already make.
+/// [`WasmTable::to_csv`] already make.
 pub fn seal_bytes(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut manifest = Vec::new();
     put_varint(files.len() as u64, &mut manifest);
@@ -8379,210 +8345,6 @@ pub fn orm_open_seed(seed: &Path, dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// ═══════════════════════════════════════════════════════════════════
-// rel/Zanzibar graph — a native port, not a shell-out. iotadb is a Rust client: every face
-// runs here, ported logic-for-logic from the proven Lean source (`Iotadb`), never
-// invoked through a `iota` subprocess. This is why the port cites exact line numbers below —
-// each one is a faithfulness claim, checked against the Lean source directly, not a paraphrase.
-// ═══════════════════════════════════════════════════════════════════
-
-/// The rel/Zanzibar graph — a first-class face on [`Db`], alongside get/filter/group_sum/delete.
-/// Storage mirrors the Lean KV collection `{ns}.rel` (key `{object}#{relation}`, value a
-/// space-joined subject list), held here as one [`Table`] across all namespaces, keyed by the
-/// **pair** `(ns, "{object}#{relation}")` rather than by one joined string.
-///
-/// **Why the pair and not the join.** The serialized form is unchanged — [`to_text`](Self::to_text)
-/// still writes `{ns}\u{1}{object}#{relation}`, a control-character separator rather than `:` since
-/// object/relation/subject strings themselves commonly contain `:` (e.g. `"document:firstdoc"`).
-/// The join only ever existed to make ONE map key out of two strings, and `hashtrinity`'s
-/// [`Locate`](wirefold::face::Locate) does that without materializing anything: `(A, B)`'s
-/// coordinate is `a.coord()·PHI ⊕ b.coord()`, and `get_at((ns, node))` computes exactly that from
-/// two `&str`s. So every probe in [`check`](Self::check) — the transitive walk, once per worklist
-/// node — went from `format!("{ns}\u{1}{node}")` plus a `SipHash13` pass over the joined bytes, to
-/// two `fold_bytes` calls and a multiply, with **no allocation at all**.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
-#[derive(Default, Clone, Debug, PartialEq)]
-pub struct RelGraph {
-    edges: Table<(String, String), String>,
-}
-
-/// The serialized spelling of an edge key — `{ns}\u{1}{node}`. Now used ONLY by
-/// [`RelGraph::to_text`]/[`RelGraph::from_text`] (the on-the-wire form); the in-memory key is the
-/// unjoined pair, which probes without building this string at all.
-fn rel_key(ns: &str, node: &str) -> String {
-    format!("{ns}\u{1}{node}")
-}
-
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
-impl RelGraph {
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The NB Set add — idempotent. Native port of `Iotadb:relAddSubject` (via `relWrite`).
-    ///
-    /// The fold: `insert_at((ns, node), members ∪ {subject})`. One borrowed probe for the read, one
-    /// for the write, and the owned `(String, String)` key is materialized only on the miss —
-    /// `Absorb` runs on the vacant path and nowhere else.
-    pub fn relate(&mut self, ns: &str, object: &str, relation: &str, subject: &str) {
-        let node = format!("{object}#{relation}");
-        let cur = self.edges.get_at((ns, node.as_str())).cloned().unwrap_or_default();
-        let members: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty()).collect();
-        if !members.contains(&subject) {
-            let next = if cur.is_empty() { subject.to_string() } else { format!("{cur} {subject}") };
-            self.edges.insert_at((ns, node.as_str()), next);
-        }
-    }
-
-    /// The NB Set remove, `relate`'s dual — erases the key once empty. Native port of
-    /// `Iotadb:relRemoveSubject` (via `relDelete`).
-    pub fn unrelate(&mut self, ns: &str, object: &str, relation: &str, subject: &str) {
-        let node = format!("{object}#{relation}");
-        let Some(cur) = self.edges.get_at((ns, node.as_str())) else { return };
-        let remaining: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty() && *s != subject).collect();
-        if remaining.is_empty() {
-            self.edges.remove_at((ns, node.as_str()));
-        } else {
-            let joined = remaining.join(" ");
-            self.edges.insert_at((ns, node.as_str()), joined);
-        }
-    }
-
-    /// The real transitive-closure membership check — a faithful port of `Iotadb:351-357`'s
-    /// `reach`, not an approximation: a FIFO worklist starting at `{object}#{relation}`
-    /// (`pop_front`/`push_back` = Lean's `node :: rest` / `rest ++ new`, the same traversal
-    /// order), each node's members checked directly for `subject`, unmatched members that look
-    /// like userset references (contain `#`) queued for further expansion, visited nodes never
-    /// re-expanded (`seen`). Proven exact there; ported here, not shelled out to.
-    ///
-    /// Two things changed here under the trinity conversion, neither of them the traversal:
-    ///
-    /// * the edge read is `edges.get_at((ns, node))` — the borrowed composite probe, so the
-    ///   per-node `format!("{ns}\u{1}{node}")` that used to build a throwaway `String` for every
-    ///   worklist pop is gone entirely;
-    /// * `seen` was a `Vec<String>` scanned linearly (`seen.contains`), i.e. an O(visited²) walk
-    ///   hand-rolled where the trinity has an occupancy face. It is now `Table<String, ()>` —
-    ///   `contains_at(&node)` is one probe, and the membership test is exactly the same predicate,
-    ///   so the set of visited nodes and hence the answer are unchanged.
-    ///
-    /// The second one is a **deliberate trade, measured both ways** — `trinity_ab` arm 1
-    /// runs the full 2×2 of edge map × seen-set, because "convert it" and "it got faster" are not
-    /// the same claim. `check` visits `chain + 1` nodes, and that count is the crossover:
-    ///
-    /// | visited | `Table` seen vs `Vec` seen (same edge table) |
-    /// |---|---|
-    /// | 4 | **1.00×** — level; the `Vec` scan is over a handful of short strings and allocates nothing |
-    /// | 7 | **0.90×** — the `Vec` wins |
-    /// | 65 | **1.53×** |
-    /// | 513 | **4.90×** — the `Vec` arm is quadratic and this one is not |
-    ///
-    /// The depth is the caller's data, not ours — a userset chain is whatever the namespace author
-    /// wrote — so an unbounded quadratic in an authorization check is not worth 10 % on the shallow
-    /// case. Both halves together, against the original std map + `Vec`: **1.51× at 4 visited,
-    /// 1.19× at 7, 2.12× at 65, 5.09× at 513.**
-    pub fn check(&self, ns: &str, object: &str, relation: &str, subject: &str) -> bool {
-        // A FIFO worklist, not a keyed fold. `pop_front`/`push_back` IS the ported traversal order
-        // of `Iotadb:351-357`'s `node :: rest` / `rest ++ new`; `Table` has no ordering face
-        // to carry it, and the faithfulness claim in this doc comment is the point of the port.
-        let start = format!("{object}#{relation}");
-        let mut worklist = std::collections::VecDeque::from([start]); // LOOP-EXEMPT: FIFO order is the ported Lean traversal order; Table has no ordering face.
-        // The NB occupancy face: a key with no value. `()` is zero-sized, so the value array costs
-        // nothing and the table is the coordinate array alone.
-        let mut seen: Table<String, ()> = Table::new();
-        while let Some(node) = worklist.pop_front() {
-            if seen.contains_at(node.as_str()) {
-                continue;
-            }
-            let members: Vec<&str> = self
-                .edges
-                .get_at((ns, node.as_str()))
-                .map(|s| s.split(' ').filter(|x| !x.is_empty()).collect())
-                .unwrap_or_default();
-            if members.iter().any(|m| *m == subject) {
-                return true;
-            }
-            for m in &members {
-                if m.contains('#') {
-                    worklist.push_back(m.to_string());
-                }
-            }
-            seen.put(node, ());
-        }
-        false
-    }
-
-    /// Nodes reachable from `start` in EXACTLY `depth` hops under `relation` — a level frontier,
-    /// not cumulative, and never including `start` itself (depth 0 is the empty set by this
-    /// method's contract). Unlike [`check`](RelGraph::check), which is a single existential
-    /// boolean over an unbounded userset expansion, this walks literal same-relation edges
-    /// level-by-level and returns the whole frontier at the requested depth — what an exact-depth
-    /// BFS query (e.g. `openai/graphwalks`) needs and `check` cannot answer.
-    ///
-    /// Deliberately narrower than `check`: it does not follow `#`-suffixed userset references,
-    /// only literal member strings under `{node}#{relation}` — a plain directed-graph edge
-    /// `u -> v` is `relate(ns, u, relation, v)`, one call, no userset indirection required. A
-    /// one-hop reverse-edge relation (`relate(ns, v, "{relation}_rev", u)` per edge) plus
-    /// `reachable_at_depth(ns, target, "{relation}_rev", 1)` gives parent/predecessor lookup for
-    /// free, with no separate method needed.
-    pub fn reachable_at_depth(&self, ns: &str, start: &str, relation: &str, depth: usize) -> Vec<String> {
-        if depth == 0 {
-            return Vec::new();
-        }
-        let mut frontier: std::collections::HashSet<String> = std::collections::HashSet::from([start.to_string()]);
-        let mut visited: std::collections::HashSet<String> = frontier.clone();
-        for _ in 0..depth {
-            let mut next: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for node in &frontier {
-                let key = format!("{node}#{relation}");
-                if let Some(members) = self.edges.get_at((ns, key.as_str())) {
-                    for m in members.split(' ').filter(|s| !s.is_empty()) {
-                        if !visited.contains(m) {
-                            next.insert(m.to_string());
-                        }
-                    }
-                }
-            }
-            visited.extend(next.iter().cloned());
-            frontier = next;
-        }
-        let mut out: Vec<String> = frontier.into_iter().collect();
-        out.sort();
-        out
-    }
-
-    /// Serialize to plain text — one `key\tvalue` line per edge, `key` = `{ns}\u{1}{object}#
-    /// {relation}` (this struct's own storage key, see [`rel_key`]), `value` the space-joined
-    /// subject list. Not the on-disk `.rel` KV format `Iotadb` uses (that's per-namespace,
-    /// one collection per `{ns}.rel`; this is the whole in-memory graph, all namespaces, one
-    /// blob) — the point isn't format compatibility with iotadb's disk layout, it's giving a
-    /// WASM/browser caller a plain string it can hand to ANY storage it likes (OPFS, IndexedDB,
-    /// `localStorage`, a `fetch` upload) without this crate reaching into browser storage APIs
-    /// itself — that choice belongs to the embedding application, not the library.
-    pub fn to_text(&self) -> String {
-        // [`rel_key`] is the join, applied HERE and only here: the wire key is still
-        // `{ns}\u{1}{node}`, byte for byte, even though the in-memory key is the unjoined pair.
-        let mut lines: Vec<String> = self.edges.iter().map(|((ns, node), v)| format!("{}\t{v}", rel_key(ns, node))).collect();
-        lines.sort(); // deterministic output — byte-identical for byte-identical graphs
-        lines.join("\n")
-    }
-
-    /// The inverse of [`to_text`](RelGraph::to_text) — splits the wire key back into the `(ns, node)`
-    /// pair on the same `\u{1}` [`rel_key`] joins with. A line whose key carries no `\u{1}` cannot
-    /// have come from `to_text` (which always writes one); it is read as `(key, "")`, which keeps the
-    /// line rather than dropping it, exactly as the old flat-key reader did.
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromText))]
-    pub fn from_text(s: &str) -> RelGraph {
-        let mut g = RelGraph::default();
-        for line in s.lines() {
-            if let Some((k, v)) = line.split_once('\t') {
-                let (ns, node) = k.split_once('\u{1}').unwrap_or((k, ""));
-                g.edges.insert_at((ns, node), v.to_string());
-            }
-        }
-        g
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════
 // SQL — the α=char universal lift, native. A faithful port of `Iotadb`'s `sqlLex`/
@@ -8761,7 +8523,7 @@ impl Db {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// The WASM/browser-facing surface. `RelGraph` above is exposed as-is (`#[cfg_attr(wasm32,
+// The WASM/browser-facing surface. the removed `RelGraph` was exposed as-is (`#[cfg_attr(wasm32,
 // wasm_bindgen)]` on its own struct/impl — no wrapper needed, its methods already take/return
 // wasm-bindgen-compatible types). SQL needs one: `Db<M>` is generic over a typed `Model`, and
 // JS has no equivalent of Rust's static typing to instantiate it with — `WasmTable` holds
@@ -8825,7 +8587,7 @@ impl WasmTable {
     /// The inverse of `from_csv` — round-trips through the SAME shape, letting a caller persist a
     /// table anywhere it likes (OPFS, IndexedDB, `localStorage`, a `fetch` upload) as plain text,
     /// without this crate reaching into a browser storage API itself (that choice belongs to the
-    /// embedding application, not the library — the same principle [`RelGraph::to_text`] states).
+    /// embedding application, not the library — the same principle `to_csv` states).
     #[wasm_bindgen(js_name = toCsv)]
     pub fn to_csv(&self) -> String {
         let mut out = self.columns.join(",");
@@ -9027,7 +8789,7 @@ mod iotadb_tests {
     fn seal_bytes_round_trips_with_no_filesystem_at_all() {
         // the pure format functions, exercised with zero `std::fs` calls — the exact shape a
         // downstream WASM consumer with a concrete `Db<Model>` would call, reading files from
-        // OPFS/IndexedDB into memory first (mirroring `RelGraph`/`WasmTable`'s own text-based
+        // OPFS/IndexedDB into memory first (mirroring `WasmTable`'s own text-based
         // persistence, one level down at the byte-archive format).
         let files = vec![
             ("users.seed".to_string(), b"some encoded rows".to_vec()),
@@ -9060,33 +8822,33 @@ mod iotadb_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // ── RelGraph — native, no shell-out ─────────────────────────────────────────────────────
+    // ── DurableRel (the one relation face) — native, no shell-out ─────────────────────────────────────────────────────
 
     #[test]
     fn relate_is_idempotent_and_unrelate_is_its_dual() {
-        let mut g = RelGraph::new();
+        let mut g = rel_store::DurableRel::ephemeral();
         assert!(!g.check("acl", "doc:1", "view", "user:alice"));
-        g.relate("acl", "doc:1", "view", "user:alice");
-        g.relate("acl", "doc:1", "view", "user:alice"); // idempotent — no duplicate
+        g.relate("acl", "doc:1", "view", "user:alice").unwrap();
+        g.relate("acl", "doc:1", "view", "user:alice").unwrap(); // idempotent — no duplicate
         assert!(g.check("acl", "doc:1", "view", "user:alice"));
-        g.unrelate("acl", "doc:1", "view", "user:alice");
+        g.unrelate("acl", "doc:1", "view", "user:alice").unwrap();
         assert!(!g.check("acl", "doc:1", "view", "user:alice"));
     }
 
     #[test]
     fn unrelate_of_one_member_keeps_the_others() {
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "user:alice");
-        g.relate("acl", "doc:1", "view", "user:bob");
-        g.unrelate("acl", "doc:1", "view", "user:alice");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("acl", "doc:1", "view", "user:alice").unwrap();
+        g.relate("acl", "doc:1", "view", "user:bob").unwrap();
+        g.unrelate("acl", "doc:1", "view", "user:alice").unwrap();
         assert!(!g.check("acl", "doc:1", "view", "user:alice"));
         assert!(g.check("acl", "doc:1", "view", "user:bob"));
     }
 
     #[test]
     fn namespaces_do_not_leak_into_each_other() {
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "user:alice");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("acl", "doc:1", "view", "user:alice").unwrap();
         assert!(!g.check("other-ns", "doc:1", "view", "user:alice"));
     }
 
@@ -9094,9 +8856,9 @@ mod iotadb_tests {
     fn check_follows_userset_references_transitively() {
         // doc:1#view -> group:eng#member (a userset reference, not a leaf grant)
         // group:eng#member -> user:alice (the leaf grant)
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "group:eng#member");
-        g.relate("acl", "group:eng", "member", "user:alice");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("acl", "doc:1", "view", "group:eng#member").unwrap();
+        g.relate("acl", "group:eng", "member", "user:alice").unwrap();
         assert!(g.check("acl", "doc:1", "view", "user:alice"), "alice reaches doc:1#view through group:eng#member");
         assert!(!g.check("acl", "doc:1", "view", "user:bob"), "bob is not in group:eng");
     }
@@ -9104,19 +8866,19 @@ mod iotadb_tests {
     #[test]
     fn check_does_not_loop_forever_on_a_cycle() {
         // a deliberately cyclic userset graph — `seen` must stop it from spinning.
-        let mut g = RelGraph::new();
-        g.relate("acl", "a", "r", "b#r");
-        g.relate("acl", "b", "r", "a#r");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("acl", "a", "r", "b#r").unwrap();
+        g.relate("acl", "b", "r", "a#r").unwrap();
         assert!(!g.check("acl", "a", "r", "user:nobody"));
     }
 
     #[test]
     fn reachable_at_depth_returns_the_exact_level_frontier() {
         // a -> b -> c -> d, a plain directed chain (no userset `#` indirection needed)
-        let mut g = RelGraph::new();
-        g.relate("graph", "a", "edge", "b");
-        g.relate("graph", "b", "edge", "c");
-        g.relate("graph", "c", "edge", "d");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("graph", "a", "edge", "b").unwrap();
+        g.relate("graph", "b", "edge", "c").unwrap();
+        g.relate("graph", "c", "edge", "d").unwrap();
         assert_eq!(g.reachable_at_depth("graph", "a", "edge", 0), Vec::<String>::new());
         assert_eq!(g.reachable_at_depth("graph", "a", "edge", 1), vec!["b".to_string()]);
         assert_eq!(g.reachable_at_depth("graph", "a", "edge", 2), vec!["c".to_string()]);
@@ -9126,12 +8888,12 @@ mod iotadb_tests {
 
     #[test]
     fn reachable_at_depth_one_hop_on_a_reverse_relation_gives_parents() {
-        let mut g = RelGraph::new();
-        g.relate("graph", "x", "edge", "y");
-        g.relate("graph", "y", "edge_rev", "x");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("graph", "x", "edge", "y").unwrap();
+        g.relate("graph", "y", "edge_rev", "x").unwrap();
         // a self-loop must not make a node its own parent
-        g.relate("graph", "y", "edge", "y");
-        g.relate("graph", "y", "edge_rev", "y");
+        g.relate("graph", "y", "edge", "y").unwrap();
+        g.relate("graph", "y", "edge_rev", "y").unwrap();
         let parents: Vec<String> = g
             .reachable_at_depth("graph", "y", "edge_rev", 1)
             .into_iter()
@@ -9140,37 +8902,8 @@ mod iotadb_tests {
         assert_eq!(parents, vec!["x".to_string()]);
     }
 
-    #[test]
-    fn rel_graph_text_round_trips_through_any_storage() {
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "user:alice");
-        g.relate("acl", "doc:1", "view", "user:bob");
-        g.relate("other-ns", "doc:9", "edit", "user:carol");
-        let text = g.to_text();
-        let restored = RelGraph::from_text(&text);
-        assert_eq!(restored, g, "from_text(to_text(g)) must reconstruct g exactly");
-        assert!(restored.check("acl", "doc:1", "view", "user:bob"));
-        assert!(restored.check("other-ns", "doc:9", "edit", "user:carol"));
-        assert!(!restored.check("acl", "doc:9", "edit", "user:carol"), "namespace must survive the round trip");
-    }
-
-    /// The wire format pinned to literal bytes. [`RelGraph`]'s in-memory key became the unjoined
-    /// pair `(ns, "{object}#{relation}")` under the trinity conversion; `to_text` still has to emit
-    /// the JOINED `{ns}\u{1}{object}#{relation}` it always did, or a `.seed`/OPFS blob written by an
-    /// older build stops reading. The round-trip test above cannot catch that — a graph that
-    /// serialized and parsed a *different* key spelling consistently would still round-trip — so
-    /// this asserts the exact string rather than a property of it.
-    #[test]
-    fn rel_graph_to_text_is_byte_identical_to_the_joined_wire_key() {
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "user:alice");
-        g.relate("acl", "doc:1", "view", "user:bob");
-        g.relate("other-ns", "doc:9", "edit", "user:carol");
-        assert_eq!(g.to_text(), "acl\u{1}doc:1#view\tuser:alice user:bob\nother-ns\u{1}doc:9#edit\tuser:carol");
-    }
-
     /// Cross-validated against the REAL `iota` binary as a test oracle, not mocked: the same
-    /// grant/check/revoke sequence run through both the native `RelGraph` here and `reference-cli db rel
+    /// grant/check/revoke sequence run through both the native `DurableRel` here and `reference-cli db rel
     /// {write,check,delete}` on a real, fresh iotadb directory, asserting IDENTICAL results at
     /// every step — the strongest available proof this port is faithful to `Iotadb`'s
     /// `relAddSubject`/`relRemoveSubject`/`reach`, not just internally self-consistent. Ignored
@@ -9205,7 +8938,7 @@ mod iotadb_tests {
                 .unwrap();
         };
 
-        let mut g = RelGraph::new();
+        let mut g = rel_store::DurableRel::ephemeral();
         let cases: &[(&str, &str, &str, &str)] =
             &[("acl", "doc:1", "view", "user:alice"), ("acl", "doc:1", "view", "user:bob"), ("acl", "doc:2", "edit", "user:alice")];
 
@@ -9213,14 +8946,14 @@ mod iotadb_tests {
             assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "pre-grant must agree (both false)");
         }
         for (ns, object, relation, subject) in cases {
-            g.relate(ns, object, relation, subject);
+            g.relate(ns, object, relation, subject).unwrap();
             oracle_write(ns, object, relation, subject);
         }
         for (ns, object, relation, subject) in cases {
             assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "post-grant must agree (both true)");
         }
         // revoke just one, both sides — the rest must stay granted on both sides
-        g.unrelate("acl", "doc:1", "view", "user:alice");
+        g.unrelate("acl", "doc:1", "view", "user:alice").unwrap();
         oracle_delete("acl", "doc:1", "view", "user:alice");
         for (ns, object, relation, subject) in cases {
             assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "post-revoke must agree");
