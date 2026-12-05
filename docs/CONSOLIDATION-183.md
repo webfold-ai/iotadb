@@ -133,3 +133,21 @@ DECISIONS (each is a deletion that changes answers, so it needs the owner, and e
 | `hubert-build`, `hubert-fix` | cfe152a, c77a1a0 | nothing (ancestors, only untracked box scripts) | none |
 | `iotadb-300k-metrics` | 1972c98 + uncommitted | uncommitted WIP: parallel chunk staging in `seal_to_dir` and `FsOps::stage_chunks` (`durable_fs.rs`, `lib.rs`), WARC `skip_bytes` via `fill_buf`, header match without allocation, `flate2` `zlib-rs`, an `observability.rs` metrics module, `serve_connection` re-export | NOT ported: ingest/seal/metrics, no posting, vector or graph logic; it overlaps `c3cfe64` (#122: sealing and metrics) on the same files, and it is a live lane's uncommitted work. Owner of that lane should rebase onto main and drop what #122 covers |
 | `iotadb-corpus-explorer-ontology` (PR #123) | e7f9b4f | nothing: its files are identical to main (`git diff origin/main e7f9b4f -- <its files>` is empty) | none |
+
+## 5. Non-native dependencies on a face or wire (recorded only; compression is item 184)
+
+Read from `Cargo.toml` and a grep of every `.rs` file at c6474f5. Nothing here is changed by item 183.
+
+| Dependency | Where used | Face / wire | Note |
+|---|---|---|---|
+| `zstd = "0.13"` (C library `zstd-sys`) | **declared in `Cargo.toml:60`; no `zstd` identifier appears in any `.rs` file in the workspace** | none | an unused C dependency; removing it is a one-line change that belongs to item 184 with the rest of the compression work |
+| `flate2` (feature `zlib-rs`, Rust zlib, not the C zlib) | `corpus_ingest.rs:801` and `bin/iotadb-corpus-ingest.rs:226` (`MultiGzDecoder` on `.warc.wet.gz`), `bin/iotadb-corpus-ingest.rs:638` and `corpus_ingest.rs:2053` (`GzEncoder`, tests and the ingest tool's output) | ingest of the lake, not a query face | the `.warc.wet.gz` boundary named in item 184 |
+| `aws-lc-rs` (C, optional, feature `fips`) | TLS provider when `fips` is on | wire TLS | optional, off by default |
+| `rustls` with the `ring` provider (C and asm inside `ring`) | `iotadb-server`, `cluster`, `src/` TLS | wires (http, resp, pg) | default TLS path |
+| `reqwest` (optional, features `citations`, `vlm`) | citation gate and VLM critic clients | memory/review, not a face | off by default |
+| `serde_json` | `iotadb-server/src/main.rs`, `lake_api.rs`, HTTP bodies; `corpus_ingest`'s TSV is hand-rolled | wires | AGENTS.md already records this; the kvlog path uses the in-house codec |
+| `servelet-*`, `transport`, `wirefold`, `apeiron`, `bm25` | the HTTP stack, the one Table, the one formula | wires and every face | native basis |
+
+The face implementations chosen in section 1 are all on the native basis: `lex_bm25` writes its columns with
+`wirefold::codec::bitpack_i64` and `PostingIndex`/`LshIndex`/memory postings sit on `wirefold::Table`; none of them pulls a
+third-party index or codec.
