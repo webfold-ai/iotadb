@@ -18,11 +18,18 @@ use iotadb::memory::{evaluate, BenchmarkCase, FusionModel, MemoryRecord};
 use std::path::{Path, PathBuf};
 
 fn fnv(s: &str) -> u32 {
-    s.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+    s.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
 }
 
 fn md_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
     entries.sort();
     for p in entries {
         if p.is_dir() {
@@ -38,7 +45,7 @@ fn sections(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut head: Option<String> = None;
     let mut body = String::new();
-    let mut flush = |head: &mut Option<String>, body: &mut String, out: &mut Vec<(String, String)>| {
+    let flush = |head: &mut Option<String>, body: &mut String, out: &mut Vec<(String, String)>| {
         if let Some(h) = head.take() {
             let b = body.trim().to_string();
             if b.chars().count() >= 200 && h.split_whitespace().count() >= 2 {
@@ -73,31 +80,56 @@ fn sections(text: &str) -> Vec<(String, String)> {
 }
 
 fn main() {
-    let dir = std::env::args().nth(1).expect("usage: memory_tokenizer_eval <corpus dir>");
+    let dir = std::env::args()
+        .nth(1)
+        .expect("usage: memory_tokenizer_eval <corpus dir>");
     let mut files = Vec::new();
     md_files(Path::new(&dir), &mut files);
     let docs: Vec<(String, Vec<(String, String)>)> = files
         .iter()
-        .map(|p| (p.strip_prefix(&dir).unwrap_or(p).to_string_lossy().into_owned(), sections(&std::fs::read_to_string(p).unwrap_or_default())))
+        .map(|p| {
+            (
+                p.strip_prefix(&dir)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .into_owned(),
+                sections(&std::fs::read_to_string(p).unwrap_or_default()),
+            )
+        })
         .filter(|(_, s)| s.len() >= 2)
         .collect();
     let mut train: Vec<BenchmarkCase> = Vec::new();
     let mut held: Vec<BenchmarkCase> = Vec::new();
     for (fi, (name, secs)) in docs.iter().enumerate() {
-        let mut pool: Vec<(String, &str)> = secs.iter().enumerate().map(|(i, (_, b))| (format!("{name}#{i}"), b.as_str())).collect();
+        let mut pool: Vec<(String, &str)> = secs
+            .iter()
+            .enumerate()
+            .map(|(i, (_, b))| (format!("{name}#{i}"), b.as_str()))
+            .collect();
         for d in 1..=5 {
             let (other, osecs) = &docs[(fi + d) % docs.len()];
             if other != name {
-                pool.extend(osecs.iter().enumerate().map(|(i, (_, b))| (format!("{other}#{i}"), b.as_str())));
+                pool.extend(
+                    osecs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, b))| (format!("{other}#{i}"), b.as_str())),
+                );
             }
         }
         let memories: Vec<MemoryRecord> = pool
             .iter()
             .enumerate()
-            .map(|(i, (sid, text))| MemoryRecord::from_text(i, 0, i, Some(sid.clone()), false, *text))
+            .map(|(i, (sid, text))| {
+                MemoryRecord::from_text(i, 0, i, Some(sid.clone()), false, *text)
+            })
             .collect();
         for (si, (heading, body)) in secs.iter().enumerate() {
-            let answer = body.split_whitespace().take(8).collect::<Vec<_>>().join(" ");
+            let answer = body
+                .split_whitespace()
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ");
             let case = BenchmarkCase {
                 question: heading.clone(),
                 answer,
@@ -106,7 +138,11 @@ fn main() {
                 question_session: 0,
                 group_id: fi as u64,
             };
-            if fnv(name) % 3 == 0 { held.push(case) } else { train.push(case) }
+            if fnv(name).is_multiple_of(3) {
+                held.push(case)
+            } else {
+                train.push(case)
+            }
         }
     }
     let fusion = FusionModel::default();
@@ -118,9 +154,14 @@ fn main() {
         let (tr, he, f1) = iotadb::memory::spanscore::evaluate(&all, 5, &fusion, 0.7);
         println!("spanscore k=5 cases={} train_supported={tr:.4} heldout_supported={he:.4} heldout_f1={f1:.4}", all.len());
     }
-    println!("corpus_files={} sources_with_cases={}", files.len(), docs.len());
+    println!(
+        "corpus_files={} sources_with_cases={}",
+        files.len(),
+        docs.len()
+    );
     for (label, cases) in [("held_out", &held), ("train", &train)] {
-        let mean_records = cases.iter().map(|c| c.memories.len()).sum::<usize>() as f64 / cases.len().max(1) as f64;
+        let mean_records = cases.iter().map(|c| c.memories.len()).sum::<usize>() as f64
+            / cases.len().max(1) as f64;
         for k in [1usize, 5, 10] {
             let mut times = Vec::new();
             let mut r = evaluate(cases, k, &fusion);

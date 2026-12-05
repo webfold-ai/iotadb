@@ -257,7 +257,13 @@ impl DurableRel {
     /// directed edge `u -> v` is `relate(ns, u, relation, v)`; it does not follow `#` userset references), which is
     /// what an exact-depth BFS query needs and the existential `check` cannot answer. A reverse relation
     /// (`relate(ns, v, "{relation}_rev", u)`) plus depth 1 gives parent lookup. Ported from the deleted `RelGraph`.
-    pub fn reachable_at_depth(&self, ns: &str, start: &str, relation: &str, depth: usize) -> Vec<String> {
+    pub fn reachable_at_depth(
+        &self,
+        ns: &str,
+        start: &str,
+        relation: &str,
+        depth: usize,
+    ) -> Vec<String> {
         if depth == 0 {
             return Vec::new();
         }
@@ -514,7 +520,14 @@ mod tests {
         };
         let objs = ["doc:a", "doc:b", "group:x", "group:y", "group:z"];
         let rels = ["viewer", "member"];
-        let subs = ["user:1", "user:2", "user:3", "group:x#member", "group:y#member", "group:z#viewer"];
+        let subs = [
+            "user:1",
+            "user:2",
+            "user:3",
+            "group:x#member",
+            "group:y#member",
+            "group:z#viewer",
+        ];
         let mut d = DurableRel::ephemeral();
         let mut checks = 0;
         for step in 0..600 {
@@ -534,7 +547,10 @@ mod tests {
                         let direct = d.members("n", o, rl);
                         for s in subs {
                             if direct.iter().any(|m| m == s) {
-                                assert!(d.check("n", o, rl, s), "step {step}: direct member {s} of {o}#{rl}");
+                                assert!(
+                                    d.check("n", o, rl, s),
+                                    "step {step}: direct member {s} of {o}#{rl}"
+                                );
                             }
                             checks += 1;
                         }
@@ -542,7 +558,10 @@ mod tests {
                             let (obj, rel) = m.split_once('#').unwrap();
                             for u in ["user:1", "user:2", "user:3"] {
                                 if d.check("n", obj, rel, u) {
-                                    assert!(d.check("n", o, rl, u), "step {step}: {u} reaches {o}#{rl} through {m}");
+                                    assert!(
+                                        d.check("n", o, rl, u),
+                                        "step {step}: {u} reaches {o}#{rl} through {m}"
+                                    );
                                 }
                                 checks += 1;
                             }
@@ -561,12 +580,21 @@ mod tests {
             g.relate("graph", a, "edge", b).unwrap();
         }
         assert!(g.reachable_at_depth("graph", "a", "edge", 0).is_empty());
-        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 1), vec!["b".to_string()]);
-        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 3), vec!["d".to_string()]);
+        assert_eq!(
+            g.reachable_at_depth("graph", "a", "edge", 1),
+            vec!["b".to_string()]
+        );
+        assert_eq!(
+            g.reachable_at_depth("graph", "a", "edge", 3),
+            vec!["d".to_string()]
+        );
         assert!(g.reachable_at_depth("graph", "a", "edge", 4).is_empty());
         // a self-loop must not make a node its own parent
         g.relate("graph", "y", "edge_rev", "x").unwrap();
         g.relate("graph", "y", "edge_rev", "y").unwrap();
-        assert_eq!(g.reachable_at_depth("graph", "y", "edge_rev", 1), vec!["x".to_string()]);
+        assert_eq!(
+            g.reachable_at_depth("graph", "y", "edge_rev", 1),
+            vec!["x".to_string()]
+        );
     }
 }
