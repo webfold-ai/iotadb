@@ -1352,13 +1352,15 @@ mod tests {
         let mut open = MemoryService::open(&dir).unwrap();
         put_docs(&mut open);
         drop(open);
+        let queries = ["idempotency key", "billing", "chunks content addressed", "apples"];
         let mut wide = MemoryService::open(&dir).unwrap();
-        let mut tight = MemoryService::open(&dir).unwrap_or_else(|_| MemoryService::ephemeral());
+        let wide_hits: Vec<Value> = queries.iter().map(|q| call(&mut wide, "doc_search", json!({"query": q}))["hits"].clone()).collect();
+        drop(wide);
+        let mut tight = MemoryService::open(&dir).unwrap();
         tight.trees.cap = 1; // evict down to a single tree after every build
-        for q in ["idempotency key", "billing", "chunks content addressed", "apples"] {
-            let a = call(&mut wide, "doc_search", json!({"query": q}));
+        for (q, a) in queries.iter().zip(wide_hits) {
             let b = call(&mut tight, "doc_search", json!({"query": q}));
-            assert_eq!(a["hits"], b["hits"], "same hits under a one-tree cache for `{q}`");
+            assert_eq!(a, b["hits"], "same hits under a one-tree cache for `{q}`");
             assert!(tight.doc_stats().1 <= 1, "cache held {} trees", tight.doc_stats().1);
         }
         let _ = fs::remove_dir_all(&dir);
