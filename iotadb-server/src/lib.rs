@@ -11,5 +11,6 @@ pub mod corpus_transform;
 pub mod ontology_api;
 pub mod node_role;
 pub mod plan_api;
+pub mod memory_api;
 /// The server's TLS configuration: the certificate and key the remote faces are served with.
 pub mod tls;
