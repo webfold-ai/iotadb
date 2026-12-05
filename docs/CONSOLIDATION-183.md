@@ -151,3 +151,50 @@ Read from `Cargo.toml` and a grep of every `.rs` file at c6474f5. Nothing here i
 The face implementations chosen in section 1 are all on the native basis: `lex_bm25` writes its columns with
 `wirefold::codec::bitpack_i64` and `PostingIndex`/`LshIndex`/memory postings sit on `wirefold::Table`; none of them pulls a
 third-party index or codec.
+
+## 6. After the owner's decisions (supersedes the DECISIONS list in section 3)
+
+Decided by the owner (relayed 2026-12-05): one index, LXS3; delete `KdTree` for `LshIndex`; delete `PostingIndex` and the
+LXS2 writer; keep an LXS2 reader only where a persisted fixture or deployed data needs it.
+
+| Face | Survivor | Deleted in this PR | Persisted/deployed formats still readable |
+|---|---|---|---|
+| posting | LXS3 (`LexBm25Segment::member_ids`/`prefix_ids`, `Bm25Index`); `PostingStore::member`/`member_prefix` for `/:table/search` and `/search_prefix`; `meili` search on an LXS3 segment; `Db::search*` on a cached LXS3 segment (`DbPosting`); `trace_sink` and `codeindex::commit_repo_indexed` write LXS3 | `PostingIndex`, `TrieNode`, `tokenize`, the LXS2 writer (`PostingIndex::segment_bytes`, `from_segment`, `segment_input`, `lex_pack_columns`, `LexSegment::input`), the per-request index builds in `http.rs` and `meili.rs`, the `retrieval_arms` private keyword index | LXS3 untouched; LXS2 **reader** (`LexSegment::open/search/search_prefix`) kept because `trace_sink` nodes and `tree_http` trees already committed carry LXS2 and because of the new fixture `tests/fixtures/legacy_persisted/lex_segment_v2.bin` (178 bytes, written by the removed writer before deletion) |
+| vector | `LshIndex` | `KdTree`, `LEAF_BRUTE_FORCE`, the k-d tests (ported to `LshIndex`), `http.rs` `/nearest` and `/k_nearest` now build an `LshIndex` | `vec_plain.bin`, `quant_segment.bin`, `vec_quant.bin` untouched |
+| graph vector | none | `graph_vec.rs` | none |
+
+### Exact behavioural differences from `PostingIndex` (tokenizer is now `lex_bm25_tokenize`)
+
+| Input | Before (`PostingIndex`/LXS2 tokenizer: `char::is_alphanumeric`, Unicode `to_lowercase`) | After (LXS3 tokenizer: ASCII alphanumerics, ASCII lowercase, drop tokens of 1 byte) |
+|---|---|---|
+| query or text `a` | indexed and found | not indexed; empty result |
+| `naïve` | one token `naïve` | split at the non-ASCII byte: `na`, `ve` (found as `na`, not as `naïve`) |
+| `北京` | one token | no tokens; not found |
+| `Quick`, `fox`, prefix `qu` | found | found, same ids (tested) |
+| result order | postings insertion order / unspecified for prefix | ascending id |
+| `/meili/.../search` | per-term AND over `PostingIndex`; per-query rebuild | same AND over an LXS3 segment; still a per-query rebuild (the meili store is RAM-only and holds string ids) |
+| tree search (`tree_http`) and trace-node queries | LXS2 | LXS3 for new commits; old LXS2 commits still read (dual reader), with the query tokenised by the LXS3 tokenizer, so a Unicode or 1-character term no longer matches an old node |
+
+The deployed CT 590 lake is unaffected: its segments are LXS3 and were built with `lex_bm25_tokenize`, which is now the only tokenizer.
+Test: `lib.rs::the_lxs2_fixture_still_reads_and_lxs3_differs_only_on_unicode_and_one_char_tokens`.
+
+### CT 590 (read-only, 2026-12-05, via `pct exec 590`, no write, no restart, no key file read)
+
+* `lorelake.service` runs `/usr/local/bin/iotadb-server 8080 6379 5432` with `IOTADB_DATA_DIR=/var/lib/lorelake/data`,
+  `IOTADB_LAKE_DIR=/var/lib/lorelake/lake`, `IOTADB_ENABLE_S3=1`, `IOTADB_LAKE_WATCH_SECS=30`, `IOTADB_PEER_TIMEOUT_MS=5000`,
+  `IOTADB_NODE_ROLE=all`, bound to the node address with the kleis tenant `webfold`. Lake dir: `chunks`, `manifests`
+  (5,373 lines), `refs` (8), `notes`, `ontology-manifest`; data dir: `events`, `posting.log`, `rows.log`.
+* `lorelake-metrics-exporter.service` runs `/usr/bin/python3 /usr/local/lib/lorelake-metrics-exporter.py` (247 lines, port 9811):
+  it re-derives manifest, ref and chunk counts by reading `lake/manifests` and `lake/refs` itself, reads systemd and journal
+  state, and probes `GET :8080/search?q=water`. That is a second reader of the lake format living outside the repository, in
+  Python. Main already carries authenticated `/metrics` (#122, `iotadb-server/src/operations.rs`), so the exporter is the
+  duplicate; retiring it is a deployment change (no write was made here) and belongs with the deploy lane.
+
+### Not done in this PR (stated plainly)
+
+* `memoryfold/`-named code, `src/memory/*` index internals and the column and edge faces were inventoried (section 1) and not
+  changed: their postings are tree-local or `Table`-based and call the one formula; none duplicates the posting segment.
+* `bench/crates/iotadb-telemetry-wire` keeps its own `Table<String, Vec<u64>>` postings (a harness for Quickwit's API in a
+  separate workspace); only its unused `PostingIndex` import was removed.
+* Integration tests of the `iotadb` package (`legacy_persisted`, `trace_sink_restart`) make cargo build all ~90 `[[bin]]`
+  targets, which the box headroom cannot hold (AGENTS.md: about 31 GB); see the PR for what was and was not executed.
