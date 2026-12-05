@@ -11,9 +11,9 @@ Mutex, not "a small in-memory store for now". iotadb IS the store:
 |---|---|---|
 | KV / row | row face, `Table<K,V>` (`K: Eq + Coord`) | top of lib.rs, faces map |
 | GROUP BY / metrics aggregation | **column** face — `fold_group`, `group_sum` (51–517× vs DuckDB, measured) | lib.rs `// ── column · foldKey` |
-| full-text / log search | **posting** face — `PostingIndex::build/search/search_prefix` (4× vs regex, measured) | lib.rs `// ── posting · membership` |
+| full-text / log search | **posting** face — LXS3 `Bm25Index::build` + `LexBm25Segment::member_ids/prefix_ids` (membership 4× vs regex was measured on the removed `PostingIndex`; not re-measured on LXS3) | lib.rs `// ── posting · membership` |
 | ANN | **vector** face — `lsh::LshIndex` | `src/lsh.rs` |
-| ACL / authz | **edge** face — RelGraph | `src/ontology/` |
+| ACL / authz | **edge** face — `rel_store::DurableRel` | `src/rel_store.rs` |
 | durable versioned storage | **Lorelake** — `commit_indexed` / `append_indexed` / `artifact` / `seal_to_dir` / `load_from_dir` | lib.rs `pub struct Lorelake` |
 | streaming / append-only | `Log<T>` (+ `iotadb::otlp` decode arm, poison-is-friction Law) | lib.rs `pub struct Log` |
 

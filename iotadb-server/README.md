@@ -39,13 +39,13 @@ Three network faces, all backed by genuinely-implemented code in `iotadb`:
 | Port | Protocol | Face | Backing code |
 |---|---|---|---|
 | `:8080` | HTTP | column/fold, vector faces (RAM) and the posting face (durable) | `iotadb::http` |
-| `:8080` | HTTP | `/rel/write`, `/rel/delete`, `/rel/check` — authzed-shaped rel-graph | `iotadb::RelGraph::{relate,unrelate,check}` |
+| `:8080` | HTTP | `/rel/write`, `/rel/delete`, `/rel/check` — authzed-shaped rel-graph | `iotadb::rel_store::DurableRel::{relate,unrelate,check}` |
 | `:6379` | RESP2 | row face — real `redis-cli`/`ioredis` compatible | `iotadb::resp::serve` |
 | `:5432` | Postgres wire | SQL face | `iotadb::resp::pg_serve` |
 
 ### The rel-graph face
 
-`iotadb::RelGraph` is a real, tested authzed/Zanzibar-shaped relationship-tuple engine —
+`iotadb::rel_store::DurableRel` (the one relation store; the in-memory `RelGraph` was deleted in Orca item 183) is a real, tested authzed/Zanzibar-shaped relationship-tuple engine —
 `relate`/`unrelate` write and delete edges, `check` is a faithful FIFO-worklist port of
 `Iotadb.lean:351-357`'s transitive userset-rewrite walk (see `iotadb`'s own doc comments).
 It existed in iotadb as a Rust API but was **not previously wired to any wire protocol** — this
@@ -77,7 +77,7 @@ multi-row `INSERT ... VALUES (...), (...)`.
   binary runs one process serving one address space; there is no per-tenant isolation switch to
   turn on.
 - **No dedicated authzed-compatible gRPC API.** `/rel/*` is a plain HTTP/JSON face over the real
-  `RelGraph` primitive, not the SpiceDB/authzed gRPC wire protocol itself.
+  `DurableRel` primitive, not the SpiceDB/authzed gRPC wire protocol itself.
 
 ## Running
 

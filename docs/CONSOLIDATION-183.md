@@ -105,8 +105,7 @@ DECISIONS (each is a deletion that changes answers, so it needs the owner, and e
    to the cached LXS3 segment of `PostingStore` deletes the per-request index build and `PostingIndex`'s wire use, but
    changes tokenisation (section 1). The meili store would also have to take a stable u64 id for `_id` strings.
 2. `/:table/nearest`, `/k_nearest` use exact `KdTree`; `LshIndex` is exact only below 256 points.
-3. `PostingIndex`/`LexSegment` (LXS2) remain because `trace_sink` writes LXS2 into the lake TOC and `Db` caches
-   `PostingIndex`; deleting them is a format change.
+3. (Superseded by section 6.) `PostingIndex` was deleted. `LexSegment` (the LXS2 reader, no writer) remains because `trace_sink` nodes and `tree_http` trees already committed carry LXS2, and the fixture `lex_segment_v2.bin` pins it.
 
 ### Slow-path fixes in this PR (items 3-6 of section 2)
 
@@ -352,3 +351,12 @@ was imposed, so the test run waits for it.
 | rustfmt on changed files | base and head are both far from clean (2,324 vs 2,347 diff hunks, mostly `src/lib.rs`); the three files that were clean at base (`operations.rs`, `rel_store.rs`) or are new (`memory_tokenizer_eval.rs`) were formatted and are clean; the other files were not reformatted wholesale, to avoid unrelated churn |
 
 Re-verified at 2047598 (box had room again): clippy 0 errors, 63 warnings in the changed files (base 62); `iotadb --lib` 1310 passed, 1 failed (the same fips test); `iotadb-server --lib` 37 passed; held-out recall/spanscore reproduced (0.3438 / 0.5625 / 0.6250, 0.6364); rustfmt clean on the three files. The remaining one extra clippy warning against base is not attributed (the changed-file filter also matches `auth/kleis/src/lib.rs`, untouched by this PR).
+
+## 13. Follow-up (after the merge of #126): stale docs, the `/nearest` cost
+
+* Stale text fixed: `README.md`, `iotadb-server/README.md` and `bench/AGENTS.md` named the deleted `RelGraph` and `PostingIndex`; they now name `rel_store::DurableRel` and the LXS3 reader.
+  Limitation 3 in section 3 said `PostingIndex` remains; it does not (`LexSegment`, the LXS2 reader, does).
+* `/:table/nearest` and `/k_nearest` used to rebuild an `LshIndex` over every point per request. The index is now built by the first query after a write and cached in the
+  table (`http.rs` `VectorTable::index`), dropped by the next write to that table only. Test: `http::tests::the_vector_index_is_reused_until_the_table_is_written`.
+  Known cost that remains: the first query after a write is O(corpus).
+* Behaviour recorded: `/nearest` is **approximate above 256 points** (`LshIndex` scans exactly below that); the k-d tree it replaced was exact at any size. Recall on 600 random 4-dimensional points was 200/200 queries in the pinned test.
