@@ -731,29 +731,6 @@ fn dist2(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
 }
 
-// ── edge · predicate boundary : the authz face (rel-graph reachability) ───────────────────────────
-
-/// Predicate boundary — is `object` reachable from `subject` over the relation edges (ACL / graph
-/// reachability, `x = B/U` as the boolean boundary). Seam: proven as `proof/Runtime/Iotadb.lean`   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
-/// (`relWrite`/`relDelete`) and surfaced today via `bedrock::Relationships`; the transitive walk
-/// here is the base case over the edge table.
-pub fn reachable(edges: &[(u64, u64)], subject: u64, object: u64) -> bool {
-    let mut frontier = vec![subject];
-    let mut seen = vec![subject];
-    while let Some(s) = frontier.pop() {
-        if s == object {
-            return true;
-        }
-        for &(a, b) in edges {
-            if a == s && !seen.contains(&b) {
-                seen.push(b);
-                frontier.push(b);
-            }
-        }
-    }
-    subject == object
-}
-
 // ── seed : `.seed` persistence — the one on-disk format (iota clone/unclone, lossless) ────────────
 
 /// Seal a table directory into one lossless `.seed` — the native directory walk plus
@@ -2283,9 +2260,13 @@ mod column_fold_tests {
 
     #[test]
     fn edge_reachability() {
-        let edges = [(1u64, 2u64), (2, 3), (3, 4)];
-        assert!(reachable(&edges, 1, 4));
-        assert!(!reachable(&edges, 4, 1));
+        // The surviving edge walk (the removed `reachable(&[(u64,u64)])` had no caller but this test).
+        let mut g = RelGraph::new();
+        for (a, b) in [("1", "2"), ("2", "3"), ("3", "4")] {
+            g.relate("ns", a, "e", b);
+        }
+        assert_eq!(g.reachable_at_depth("ns", "1", "e", 3), vec!["4".to_string()]);
+        assert!(g.reachable_at_depth("ns", "4", "e", 3).is_empty());
     }
 
     // ── StreamGroups.lean, made runnable: group_isolated + poison_is_friction ──────────────────
