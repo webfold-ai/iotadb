@@ -264,7 +264,7 @@ fn lake(args: &[String]) -> Result<(), String> {
     if !lake.read_chunk_into(&seg.hash, &mut buf) {
         return Err("segment chunk missing".into());
     }
-    let index = iotadb::PostingIndex::<u64>::from_segment(&buf).ok_or("segment does not reopen")?;
+    let index = iotadb::lex_bm25::LexBm25Segment::open(&buf).ok_or("segment does not reopen")?;
     println!(
         "files {}  chunks {}  segment {} ({})  commit {} ms",
         tree.entries().len(),
@@ -291,7 +291,7 @@ fn lake(args: &[String]) -> Result<(), String> {
             .filter(|t| !t.is_empty())
             .map(|t| t.to_lowercase())
             .collect();
-        let ids = terms.first().map(|t| index.search_prefix(t)).unwrap_or_default();
+        let ids = terms.first().map(|t| index.prefix_ids(t)).unwrap_or_default();
         let verified = ids
             .iter()
             .filter_map(|id| tree.entries().get(*id as usize))
