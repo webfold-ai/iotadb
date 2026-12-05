@@ -118,6 +118,37 @@ fn main() {
         let (tr, he, f1) = iotadb::memory::spanscore::evaluate(&all, 5, &fusion, 0.7);
         println!("spanscore k=5 cases={} train_supported={tr:.4} heldout_supported={he:.4} heldout_f1={f1:.4}", all.len());
     }
+    // The posting face as the memory tools use it (Orca item 192): each case's records go into a PostingStore table and the
+    // question is a BM25 `or` query; a hit is the gold record in the top k. Same cases and split as `evaluate` above.
+    for (label, cases) in [("held_out", &held), ("train", &train)] {
+        for k in [1usize, 5, 10] {
+            let (mut hit, mut times) = (0usize, Vec::new());
+            for c in cases {
+                let mut store = iotadb::posting_durable::PostingStore::ephemeral();
+                let docs: Vec<iotadb::posting_durable::PostingDoc> = c
+                    .memories
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| iotadb::posting_durable::PostingDoc { id: i as u64, text: m.text.clone(), payload: m.source_id.clone().unwrap_or_default() })
+                    .collect();
+                store.upsert("m", docs).unwrap();
+                let _ = store.bm25("m", &c.question, k, false); // builds the cached segment
+                let t = std::time::Instant::now();
+                let hits = store.bm25("m", &c.question, k, false).and_then(Result::ok).unwrap_or_default();
+                times.push(t.elapsed().as_secs_f64() * 1e6);
+                if hits.iter().any(|h| c.evidence.contains(&h.payload)) {
+                    hit += 1;
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "posting_bm25 {label} k={k} cases={} evidence_recall={:.4} query_us_median={:.1}",
+                cases.len(),
+                hit as f64 / cases.len().max(1) as f64,
+                times.get(times.len() / 2).copied().unwrap_or(0.0)
+            );
+        }
+    }
     println!("corpus_files={} sources_with_cases={}", files.len(), docs.len());
     for (label, cases) in [("held_out", &held), ("train", &train)] {
         let mean_records = cases.iter().map(|c| c.memories.len()).sum::<usize>() as f64 / cases.len().max(1) as f64;
