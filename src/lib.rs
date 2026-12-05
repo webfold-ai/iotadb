@@ -409,112 +409,13 @@ pub use wirefold::Table as Store;
 /// Membership GET — the stateless match (`WHERE`/`LIKE`/BM25 posting scan): does `needle` occur in
 /// `haystack`, no stateful DFA. Seam over the tregex membership-GET (measured 4× vs regex); the
 /// substring form here is the base case, to be promoted to the posting-index reader. Nothing in
-/// this crate calls it internally (grepped before promoting [`PostingIndex`] below) — it stays
+/// this crate calls it internally (grepped before the posting face moved to `LXS3`) — it stays
 /// exactly as-is, the right call for a single one-off `needle`/`haystack` pair with no corpus to
 /// build an index over.
 pub fn matches(needle: &str, haystack: &str) -> bool {
     needle.is_empty() || haystack.contains(needle)
 }
 
-/// A byte-trie node for prefix search over tokens — 256-way branching on raw UTF-8 bytes (so any
-/// token indexes correctly without assuming ASCII). Each node accumulates the deduplicated ids of
-/// every token whose path passes through it, so [`PostingIndex::search_prefix`] reads a subtree's
-/// members directly off the node the prefix lands on instead of walking the subtree.
-struct TrieNode<Id> {
-    children: std::collections::HashMap<u8, Box<TrieNode<Id>>>,
-    ids: Vec<Id>,
-}
-
-// Hand-written rather than `#[derive(Default)]`: the derive would add an `Id: Default` bound (the
-// derive macro doesn't see that `Vec`/`HashMap` don't actually need one), which would then leak
-// onto every caller of `TrieNode`/`PostingIndex` for a bound the type never uses.
-impl<Id> Default for TrieNode<Id> {
-    fn default() -> Self {
-        TrieNode { children: std::collections::HashMap::new(), ids: Vec::new() }
-    }
-}
-
-impl<Id: Clone + PartialEq> TrieNode<Id> {
-    fn insert(&mut self, token: &str, id: &Id) {
-        let mut node = self;
-        // The root IS the empty-prefix node, so it accumulates too — `search_prefix("")` (matching
-        // `matches`'s own "an empty needle matches everything" rule) needs the root's list to be
-        // every id, not the empty default.
-        if !node.ids.contains(id) {
-            node.ids.push(id.clone());
-        }
-        for &b in token.as_bytes() {
-            node = &mut *node.children.entry(b).or_insert_with(|| Box::new(TrieNode::default()));
-            if !node.ids.contains(id) {
-                node.ids.push(id.clone());
-            }
-        }
-    }
-
-    fn ids_under(&self, prefix: &str) -> Vec<Id> {
-        let mut node = self;
-        for &b in prefix.as_bytes() {
-            match node.children.get(&b) {
-                Some(n) => node = n,
-                None => return Vec::new(),
-            }
-        }
-        node.ids.clone()
-    }
-}
-
-/// Whitespace/punctuation-delimited, lowercased tokens — the α=char lift for posting/prefix search
-/// (THE FIRST MOVE: no per-language grammar, just `char::is_alphanumeric` as the token boundary).
-fn tokenize(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(str::to_lowercase).collect()
-}
-
-/// The real posting/membership index (face 2), promoted from the linear-scan base case ([`matches`])
-/// to a genuine inverted index — hashtrinity's own Graph face (`Table::push`/`neighbors`, the
-/// adjacency-list-append merge already in `hashtrinity`, not reinvented here) — plus a prefix trie,
-/// over a corpus of `(id, text)` pairs. The O(corpus) cost is paid once at [`build`](Self::build);
-/// `search`/`search_prefix` are then O(1)-ish / O(len(query)) per call — sub-linear for every
-/// repeated query against the same corpus, which is exactly the win `matches`'s own doc comment
-/// named as the open seam.
-pub struct PostingIndex<Id> {
-    postings: Table<String, Vec<Id>>,
-    trie: TrieNode<Id>,
-}
-
-impl<Id: Clone + PartialEq> PostingIndex<Id> {
-    /// Build the index over `(id, text)` pairs. Each document's *distinct* tokens are pushed once
-    /// each (so a repeated word in one document doesn't repeat that document's id in the postings
-    /// list) — `Table::push` is the postings-list-append primitive; the trie is filled the same
-    /// pass, one insert per distinct token.
-    pub fn build<'a>(docs: impl IntoIterator<Item = (Id, &'a str)>) -> Self {
-        let mut postings = Table::new();
-        let mut trie = TrieNode::default();
-        for (id, text) in docs {
-            let mut seen: Vec<String> = Vec::new();
-            for tok in tokenize(text) {
-                if seen.contains(&tok) {
-                    continue;
-                }
-                trie.insert(&tok, &id);
-                postings.push(tok.clone(), id.clone());
-                seen.push(tok);
-            }
-        }
-        PostingIndex { postings, trie }
-    }
-
-    /// Exact-token membership: the ids whose text contains `token` as a whole (case-folded) word —
-    /// one fold + one postings-list read, never a corpus rescan.
-    pub fn search(&self, token: &str) -> Vec<Id> {
-        self.postings.neighbors(&token.to_lowercase()).to_vec()
-    }
-
-    /// Prefix membership: the ids of every document containing any token starting with `prefix` —
-    /// `O(len(prefix))` down the trie, then the accumulated list at that node.
-    pub fn search_prefix(&self, prefix: &str) -> Vec<Id> {
-        self.trie.ids_under(&prefix.to_lowercase())
-    }
-}
 
 // ── the Lex index segment: the posting face as fixed-width bytes ─────────────────────────────────
 //
@@ -576,29 +477,6 @@ fn lex_u64(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// Three integer columns, each through [`codec::bitpack_i64`] (floor-select + frame-of-reference
-/// bit-pack), framed by their own lengths. The one container shape both segments use for a coded
-/// column group.
-///
-/// **Bit-pack and not the entropy coder, on the measurement.** On this directory at 512 terms the
-/// two length columns are 6 144 B raw; [`codec::encode_i64`] takes them to 311 B in 13.04 ms and
-/// [`codec::bitpack_i64`] to 524 B in 11.9 µs (release build, same data — see
-/// `the_lex_segment_measured_against_the_json_form_and_the_hand_rolled_layout`). 1.69× the bytes for
-/// 1093× the time, on a block decoded at every [`LexSegment::open`] — the coder knob belongs at its
-/// middle setting here, not at its densest.
-fn lex_pack_columns(cols: [&[i64]; 3]) -> Vec<u8> {
-    let coded: Vec<Vec<u8>> = cols.iter().map(|c| codec::bitpack_i64(c)).collect();
-    let mut out = Vec::with_capacity(12 + coded.iter().map(Vec::len).sum::<usize>());
-    for c in &coded {
-        out.extend_from_slice(&(c.len() as u32).to_le_bytes());
-    }
-    for c in &coded {
-        out.extend_from_slice(c);
-    }
-    out
-}
-
-/// Inverse of [`lex_pack_columns`]. `None` unless every column decodes to exactly `rows`
 /// non-negative values and the block is consumed exactly — a short or over-long block is refused.
 fn lex_unpack_columns(block: &[u8], rows: usize) -> Option<[Vec<usize>; 3]> {
     if block.len() < 12 {
@@ -643,11 +521,11 @@ fn lex_prefix(lens: &[usize]) -> Option<Vec<usize>> {
 /// [`open`](Self::open) decodes the three directory columns once — `O(terms)` small integers — and
 /// every access after that is an `O(1)` coordinate read into them, which is the codec's stated
 /// shape for a columnar layout: *the decode cost is paid up front, not per access*. It is NOT a
-/// rebuild: [`PostingIndex::from_segment`] materializes every posting list, a trie and two `Table`s,
+/// rebuild: rebuilding an index materializes every posting list,
 /// and that is still the expensive path this one exists to avoid.
 ///
-/// This is the reader half of [`PostingIndex::segment_bytes`]. The writer half is on the index
-/// itself; between them a `Lex` segment round-trips exactly.
+/// This is a READ-ONLY reader of the legacy `LXS2` format (no writer remains;
+/// the legacy fixture is its only producer).
 pub struct LexSegment<'a> {
     bytes: &'a [u8],
     terms: usize,
@@ -792,7 +670,7 @@ impl<'a> LexSegment<'a> {
     }
 
     /// Exact-token membership, straight off the bytes — the same answer
-    /// [`PostingIndex::search`] gives, without rebuilding the index.
+    /// the membership set the `LXS3` reader gives, without rebuilding the index.
     #[must_use]
     pub fn search(&self, token: &str) -> Vec<u64> {
         self.find(token).and_then(|i| self.postings_at(i)).unwrap_or_default()
@@ -820,7 +698,7 @@ impl<'a> LexSegment<'a> {
     }
 
     /// Prefix membership: the union of the posting lists in the prefix's range, deduplicated —
-    /// the same SET [`PostingIndex::search_prefix`] returns, in ascending id order.
+    /// the membership set of the prefix, in ascending id order.
     #[must_use]
     pub fn search_prefix(&self, prefix: &str) -> Vec<u64> {
         let (lo, hi) = self.prefix_range(prefix);
@@ -837,139 +715,12 @@ impl<'a> LexSegment<'a> {
         out.sort_unstable();
         out
     }
-
-    /// `bytes` filed as a TOC entry: [`IndexKind::Lex`] plus the zone read from the header.
-    ///
-    /// **§5.** The caller hands this to [`Lorelake::commit_indexed`]/[`Lorelake::append_indexed`],
-    /// which routes it through the same [`ChunkStore::put_chunk`] the data chunks take — identical
-    /// segment bytes cost zero new objects, and `absorb`/`fork_ref`/`seal_to_dir` are untouched.
-    #[must_use]
-    pub fn input(bytes: &'a [u8]) -> Option<IndexInput<'a>> {
-        let seg = LexSegment::open(bytes)?;
-        Some(IndexInput { kind: IndexKind::Lex, bytes, zone: seg.zone })
-    }
-}
-
-impl PostingIndex<u64> {
-    /// **Serialize the posting face as one [`IndexKind::Lex`] segment.**
-    ///
-    /// Layout, with each region routed on the codec's three knobs (**predictor / layout / coder**):
-    ///
-    /// | region | predictor | layout | coder | contents |
-    /// |---|---|---|---|---|
-    /// | header | — | packed, 64 B | — | magic, version, `terms`, `postings`, zone `(min, max, rows)`, the two region lengths |
-    /// | directory | floor-select ([`codec::bitpack_i64`]) | 3 columns | bit-pack FFOR | per term: `text_len`, `n_ids`, `post_len` — the two OFFSET columns are prefix sums, so they are not stored |
-    /// | text heap | none | **raw, zero-copy** | none | the tokens, concatenated in directory order |
-    /// | postings | floor-select ([`codec::bitpack_i64`]) | per-term blocks | bit-pack FFOR | each list ascending, coded at its own width |
-    ///
-    /// Terms ascend by token bytes and each posting list ascends and is deduplicated, so the bytes
-    /// depend on the corpus and not on the order it was indexed in (§3). Every codec call above is a
-    /// pure function of its column, so that property is unchanged by the routing.
-    ///
-    /// `u64` ids specifically: that is the row id every other face in this crate uses, and the zone
-    /// map is [`PartitionStats`], whose `min`/`max` are `u64`.
-    #[must_use]
-    pub fn segment_bytes(&self) -> Vec<u8> {
-        let mut terms: Vec<(String, Vec<u64>)> = self
-            .postings
-            .iter()
-            .map(|(t, ids)| {
-                let mut ids = ids.clone();
-                ids.sort_unstable();
-                ids.dedup();
-                (t.to_string(), ids)
-            })
-            .collect();
-        terms.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-
-        // The zone is the segment's own document-id range; `rows` is the DISTINCT document count,
-        // which is a membership fold, not a sum of posting lengths.
-        let mut docs: Table<u64, bool> = Table::new();
-        let mut min = u64::MAX;
-        let mut max = 0u64;
-        for (_, ids) in &terms {
-            for id in ids {
-                docs.mark(*id);
-                min = min.min(*id);
-                max = max.max(*id);
-            }
-        }
-        let total_ids: usize = terms.iter().map(|(_, ids)| ids.len()).sum();
-        let text_total: usize = terms.iter().map(|(t, _)| t.len()).sum();
-
-        // Each posting list is coded at its own width: `bitpack_i64` selects the floor (delta, for
-        // an ascending list) and frame-of-references the residual. One block a term, so the reader
-        // decodes exactly the term it was asked for.
-        let blocks: Vec<Vec<u8>> = terms
-            .iter()
-            .map(|(_, ids)| codec::bitpack_i64(&ids.iter().map(|i| *i as i64).collect::<Vec<_>>()))
-            .collect();
-        let dir = lex_pack_columns([
-            &terms.iter().map(|(t, _)| t.len() as i64).collect::<Vec<_>>(),
-            &terms.iter().map(|(_, ids)| ids.len() as i64).collect::<Vec<_>>(),
-            &blocks.iter().map(|b| b.len() as i64).collect::<Vec<_>>(),
-        ]);
-
-        let mut out = Vec::with_capacity(
-            LEX_SEGMENT_HEADER + dir.len() + text_total + blocks.iter().map(Vec::len).sum::<usize>(),
-        );
-        out.extend_from_slice(LEX_SEGMENT_MAGIC);
-        out.extend_from_slice(&LEX_SEGMENT_VERSION.to_le_bytes());
-        out.extend_from_slice(&(terms.len() as u64).to_le_bytes());
-        out.extend_from_slice(&(total_ids as u64).to_le_bytes());
-        out.extend_from_slice(&min.to_le_bytes());
-        out.extend_from_slice(&max.to_le_bytes());
-        out.extend_from_slice(&(docs.len() as u64).to_le_bytes());
-        out.extend_from_slice(&(dir.len() as u64).to_le_bytes());
-        out.extend_from_slice(&(text_total as u64).to_le_bytes());
-        debug_assert_eq!(out.len(), LEX_SEGMENT_HEADER);
-
-        out.extend_from_slice(&dir);
-        for (t, _) in &terms {
-            out.extend_from_slice(t.as_bytes());
-        }
-        for b in &blocks {
-            out.extend_from_slice(b);
-        }
-        out
-    }
-
-    /// Rebuild the index from a segment — postings and trie both, so the decoded index answers
-    /// `search`/`search_prefix` exactly as the original did.
-    ///
-    /// The membership answers are exact; posting-list ORDER is the segment's normalized ascending
-    /// order rather than the original's document-insertion order, which is the same normalization
-    /// that makes two peers' segments dedup (§3). [`LexSegment`] is the cheaper reader when the
-    /// index does not need to be mutated again.
-    #[must_use]
-    pub fn from_segment(bytes: &[u8]) -> Option<Self> {
-        let seg = LexSegment::open(bytes)?;
-        let mut postings: Table<String, Vec<u64>> = Table::new();
-        let mut trie = TrieNode::default();
-        for i in 0..seg.terms() {
-            let token = seg.term_at(i)?;
-            for id in seg.postings_at(i)? {
-                trie.insert(token, &id);
-                postings.push(token.to_string(), id);
-            }
-        }
-        Some(PostingIndex { postings, trie })
-    }
-
-    /// The segment's TOC entry, built from the index in one call — bytes plus kind plus zone.
-    ///
-    /// Takes the bytes rather than producing them so the caller owns the buffer the segment is
-    /// filed from: [`IndexInput`] borrows, and a temporary would not outlive the commit.
-    #[must_use]
-    pub fn segment_input(bytes: &[u8]) -> Option<IndexInput<'_>> {
-        LexSegment::input(bytes)
-    }
 }
 
 // ── vector · resonance-nearest : the ANN face (nearest coordinate) ────────────────────────────────
 
 /// Resonance-nearest — ANN as the nearest coordinate to `query` (`UniversalResonance`). The exact
-/// scan here is the base case both [`KdTree`] and [`lsh::LshIndex`] fall back to; it stays exactly
+/// scan here is the base case both [`lsh::LshIndex`] falls back to; it stays exactly
 /// as-is for a one-off query with no fixed point set worth indexing.
 pub fn nearest(query: &[f32], pts: &[(Vec<f32>, u64)]) -> Option<u64> {
     pts.iter()
@@ -978,169 +729,6 @@ pub fn nearest(query: &[f32], pts: &[(Vec<f32>, u64)]) -> Option<u64> {
 }
 fn dist2(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
-}
-
-/// Below this many points, a [`KdTree`] subtree stops splitting and becomes a flat bucket scanned
-/// directly with [`dist2`] — the same primitive [`nearest`]'s own brute-force scan uses, just
-/// bucketed instead of run over the whole corpus; splitting further isn't worth the overhead here.
-const LEAF_BRUTE_FORCE: usize = 8;
-
-enum KdNode {
-    Leaf(Vec<usize>),
-    Split { idx: usize, axis: usize, left: Option<Box<KdNode>>, right: Option<Box<KdNode>> },
-}
-
-/// A k-d tree ANN index: exact nearest/k-nearest-neighbor search, sub-linear for repeated queries
-/// against the same fixed point set, provably exact because every prune is safe. `iotadb::Db`'s
-/// vector face now defaults to [`lsh::LshIndex`] instead (this tree's own pruning advantage
-/// collapses well before real embedding dimensions, e.g. `mem`'s 768-dim BGE/E5-base — see
-/// `lsh`'s module doc) — kept as the exact alternative for low-dimensional point sets where an
-/// index this small doesn't need LSH's approximate/tunable tradeoff at all.
-pub struct KdTree<Id> {
-    points: Vec<(Vec<f32>, Id)>,
-    root: Option<Box<KdNode>>,
-    dims: usize,
-}
-
-impl<Id: Clone> KdTree<Id> {
-    /// Build the tree over `pts` — one median-split partition per level, alternating axis
-    /// `depth % dims`. Empty input is a valid (empty) tree; `nearest`/`k_nearest` on it read `None`/
-    /// `[]`, matching the base-case functions' own absent-input behavior.
-    pub fn build(pts: Vec<(Vec<f32>, Id)>) -> Self {
-        let dims = pts.first().map_or(0, |(v, _)| v.len());
-        let mut idxs: Vec<usize> = (0..pts.len()).collect();
-        let root = Self::build_node(&pts, &mut idxs, 0, dims);
-        KdTree { points: pts, root, dims }
-    }
-
-    fn build_node(pts: &[(Vec<f32>, Id)], idxs: &mut [usize], depth: usize, dims: usize) -> Option<Box<KdNode>> {
-        if idxs.is_empty() {
-            return None;
-        }
-        if idxs.len() <= LEAF_BRUTE_FORCE || dims == 0 {
-            return Some(Box::new(KdNode::Leaf(idxs.to_vec())));
-        }
-        let axis = depth % dims;
-        let mid = idxs.len() / 2;
-        idxs.select_nth_unstable_by(mid, |&a, &b| pts[a].0[axis].total_cmp(&pts[b].0[axis]));
-        let idx = idxs[mid];
-        let (left_idxs, rest) = idxs.split_at_mut(mid);
-        let right_idxs = &mut rest[1..];
-        let left = Self::build_node(pts, left_idxs, depth + 1, dims);
-        let right = Self::build_node(pts, right_idxs, depth + 1, dims);
-        Some(Box::new(KdNode::Split { idx, axis, left, right }))
-    }
-
-    /// The single nearest id to `query` — exact (a prune only ever discards a branch that provably
-    /// can't beat the current best), matching [`nearest`]'s answer on the same points.
-    pub fn nearest(&self, query: &[f32]) -> Option<Id> {
-        debug_assert!(self.dims == 0 || query.len() == self.dims, "query dimension must match the indexed points");
-        let mut best: Option<(f32, usize)> = None;
-        if let Some(root) = &self.root {
-            Self::search_node(root, &self.points, query, &mut best);
-        }
-        best.map(|(_, i)| self.points[i].1.clone())
-    }
-
-    fn search_node(node: &KdNode, pts: &[(Vec<f32>, Id)], query: &[f32], best: &mut Option<(f32, usize)>) {
-        match node {
-            KdNode::Leaf(idxs) => {
-                for &i in idxs {
-                    let d = dist2(query, &pts[i].0);
-                    if best.is_none_or(|(bd, _)| d < bd) {
-                        *best = Some((d, i));
-                    }
-                }
-            }
-            KdNode::Split { idx, axis, left, right } => {
-                let d = dist2(query, &pts[*idx].0);
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    *best = Some((d, *idx));
-                }
-                let diff = query[*axis] - pts[*idx].0[*axis];
-                let (near, far) = if diff < 0.0 { (left, right) } else { (right, left) };
-                if let Some(n) = near {
-                    Self::search_node(n, pts, query, best);
-                }
-                if let Some(n) = far {
-                    if best.is_none_or(|(bd, _)| diff * diff < bd) {
-                        Self::search_node(n, pts, query, best);
-                    }
-                }
-            }
-        }
-    }
-
-    /// The `k` nearest ids to `query`, closest first — the same branch-and-bound as
-    /// [`nearest`](Self::nearest), keeping a bounded sorted list of the `k` best seen so far instead
-    /// of one running minimum.
-    pub fn k_nearest(&self, query: &[f32], k: usize) -> Vec<Id> {
-        debug_assert!(self.dims == 0 || query.len() == self.dims, "query dimension must match the indexed points");
-        if k == 0 {
-            return Vec::new();
-        }
-        let mut best: Vec<(f32, usize)> = Vec::with_capacity(k);
-        if let Some(root) = &self.root {
-            Self::search_k(root, &self.points, query, k, &mut best);
-        }
-        best.into_iter().map(|(_, i)| self.points[i].1.clone()).collect()
-    }
-
-    fn search_k(node: &KdNode, pts: &[(Vec<f32>, Id)], query: &[f32], k: usize, best: &mut Vec<(f32, usize)>) {
-        fn consider(best: &mut Vec<(f32, usize)>, k: usize, d: f32, i: usize) {
-            let pos = best.partition_point(|&(bd, _)| bd <= d);
-            if best.len() < k {
-                best.insert(pos, (d, i));
-            } else if pos < k {
-                best.insert(pos, (d, i));
-                best.truncate(k);
-            }
-        }
-        match node {
-            KdNode::Leaf(idxs) => {
-                for &i in idxs {
-                    consider(best, k, dist2(query, &pts[i].0), i);
-                }
-            }
-            KdNode::Split { idx, axis, left, right } => {
-                consider(best, k, dist2(query, &pts[*idx].0), *idx);
-                let diff = query[*axis] - pts[*idx].0[*axis];
-                let (near, far) = if diff < 0.0 { (left, right) } else { (right, left) };
-                if let Some(n) = near {
-                    Self::search_k(n, pts, query, k, best);
-                }
-                if let Some(n) = far {
-                    let worst = best.last().map(|&(bd, _)| bd);
-                    if best.len() < k || worst.is_none_or(|w| diff * diff < w) {
-                        Self::search_k(n, pts, query, k, best);
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ── edge · predicate boundary : the authz face (rel-graph reachability) ───────────────────────────
-
-/// Predicate boundary — is `object` reachable from `subject` over the relation edges (ACL / graph
-/// reachability, `x = B/U` as the boolean boundary). Seam: proven as `proof/Runtime/Iotadb.lean`   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
-/// (`relWrite`/`relDelete`) and surfaced today via `bedrock::Relationships`; the transitive walk
-/// here is the base case over the edge table.
-pub fn reachable(edges: &[(u64, u64)], subject: u64, object: u64) -> bool {
-    let mut frontier = vec![subject];
-    let mut seen = vec![subject];
-    while let Some(s) = frontier.pop() {
-        if s == object {
-            return true;
-        }
-        for &(a, b) in edges {
-            if a == s && !seen.contains(&b) {
-                seen.push(b);
-                frontier.push(b);
-            }
-        }
-    }
-    subject == object
 }
 
 // ── seed : `.seed` persistence — the one on-disk format (iota clone/unclone, lossless) ────────────
@@ -2551,379 +2139,36 @@ mod column_fold_tests {
         }
     }
 
-    /// The naive baseline `PostingIndex::search` is promoted from: does ANY document's tokenized
-    /// text contain `token` as a whole word — the ground truth `matches`/`tokenize` compute
-    /// directly, no index.
-    fn naive_token_search(docs: &[(u64, String)], token: &str) -> Vec<u64> {
-        let token = token.to_lowercase();
-        docs.iter().filter(|(_, text)| tokenize(text).contains(&token)).map(|(id, _)| *id).collect()
-    }
-
-    fn naive_prefix_search(docs: &[(u64, String)], prefix: &str) -> Vec<u64> {
-        let prefix = prefix.to_lowercase();
-        docs.iter().filter(|(_, text)| tokenize(text).iter().any(|t| t.starts_with(&prefix))).map(|(id, _)| *id).collect()
-    }
-
-    fn sorted(mut v: Vec<u64>) -> Vec<u64> {
-        v.sort_unstable();
-        v.dedup();
-        v
-    }
-
+    /// The removed `PostingIndex` wrote this LXS2 fixture (docs 1, 2, 5; see
+    /// `docs/CONSOLIDATION-183.md`). The reader still answers from it, and LXS3 built from the same
+    /// documents answers the same EXCEPT for the two tokenizer differences the consolidation chose:
+    /// 1-character tokens ("a") and non-ASCII words ("naïve", "北京") are not LXS3 tokens.
     #[test]
-    fn posting_index_search_matches_naive_scan_across_many_random_corpora() {
-        let mut rng = Rng(0xA5A5_1234_5678_9ABC);
-        for trial in 0..200u64 {
-            let n_docs = 1 + (rng.next() % 40) as usize;
-            let docs: Vec<(u64, String)> = (0..n_docs)
-                .map(|i| {
-                    let n_words = 1 + (rng.next() % 6) as usize;
-                    let text = (0..n_words).map(|_| rng.next_word()).collect::<Vec<_>>().join(" ");
-                    (i as u64, text)
-                })
-                .collect();
-            let idx = PostingIndex::build(docs.iter().map(|(id, t)| (*id, t.as_str())));
-            for query_word in ["apple", "kiwi", "fig", "nonexistent", "BANANA"] {
-                let got = sorted(idx.search(query_word));
-                let want = sorted(naive_token_search(&docs, query_word));
-                assert_eq!(got, want, "trial {trial}, query {query_word:?}: docs={docs:?}");
-            }
+    fn the_lxs2_fixture_still_reads_and_lxs3_differs_only_on_unicode_and_one_char_tokens() {
+        let fixture = include_bytes!("../tests/fixtures/legacy_persisted/lex_segment_v2.bin");
+        let old = LexSegment::open(fixture).expect("the LXS2 reader opens its fixture");
+        assert_eq!(old.search("fox"), vec![1, 5]);
+        assert_eq!(old.search("QUICK"), vec![1, 2, 5]);
+        assert_eq!(old.search_prefix("qu"), vec![1, 2, 5]);
+        let docs = [
+            (1u64, "the quick brown fox naïve 北京 a"),
+            (2u64, "Quick dog sleeps"),
+            (5u64, "fox and dog and quick"),
+        ];
+        let bytes = lex_bm25::Bm25Index::build(docs).segment_bytes();
+        let new = lex_bm25::LexBm25Segment::open(&bytes).unwrap();
+        for token in ["fox", "QUICK", "dog", "sleeps", "brown"] {
+            assert_eq!(new.member_ids(token), old.search(token), "same answer for {token}");
         }
-    }
-
-    #[test]
-    fn posting_index_prefix_matches_naive_scan_across_many_random_corpora() {
-        let mut rng = Rng(0x1357_2468_ACE0_BDF1);
-        for trial in 0..200u64 {
-            let n_docs = 1 + (rng.next() % 40) as usize;
-            let docs: Vec<(u64, String)> = (0..n_docs)
-                .map(|i| {
-                    let n_words = 1 + (rng.next() % 6) as usize;
-                    let text = (0..n_words).map(|_| rng.next_word()).collect::<Vec<_>>().join(" ");
-                    (i as u64, text)
-                })
-                .collect();
-            let idx = PostingIndex::build(docs.iter().map(|(id, t)| (*id, t.as_str())));
-            for prefix in ["a", "ba", "ch", "z", "HONEY", ""] {
-                let got = sorted(idx.search_prefix(prefix));
-                let want = sorted(naive_prefix_search(&docs, prefix));
-                assert_eq!(got, want, "trial {trial}, prefix {prefix:?}: docs={docs:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn posting_index_dedupes_repeated_tokens_within_one_document() {
-        let idx = PostingIndex::build([(1u64, "the cat sat on the mat the cat slept")]);
-        assert_eq!(idx.search("the"), vec![1u64], "one id, not repeated per occurrence");
-        assert_eq!(idx.search("cat"), vec![1u64]);
-    }
-
-    // ── the Lex index segment ────────────────────────────────────────────────────────────────
-    //
-    // The properties that make a serialized posting face worth putting in a TOC: it answers the
-    // same questions as the live index, a term is addressable by multiplication, the bytes depend
-    // on the corpus rather than on how it was fed in, and the zone map prunes the whole segment
-    // before anything is read.
-
-    fn corpus() -> Vec<(u64, &'static str)> {
-        vec![
-            (10u64, "the quick brown fox"),
-            (11, "quick brown foxes jump"),
-            (12, "lazy dogs sleep"),
-            (13, "the LAZY fox sleeps quietly"),
-        ]
-    }
-
-    /// The round trip is exact where exactness is defined: every membership answer. Both the
-    /// in-place reader and a rebuilt index agree with the original on every token and every prefix,
-    /// including the empty prefix (which `matches` defines as matching everything).
-    #[test]
-    fn a_lex_segment_round_trips_every_membership_answer() {
-        let idx = PostingIndex::build(corpus());
-        let seg = idx.segment_bytes();
-        let reader = LexSegment::open(&seg).expect("its own bytes open");
-        let rebuilt = PostingIndex::<u64>::from_segment(&seg).expect("and decode");
-
-        for token in ["quick", "fox", "foxes", "lazy", "LAZY", "sleeps", "absent"] {
-            let want = sorted(idx.search(token));
-            assert_eq!(sorted(reader.search(token)), want, "reader, token {token:?}");
-            assert_eq!(sorted(rebuilt.search(token)), want, "rebuilt, token {token:?}");
-        }
-        for prefix in ["", "q", "fox", "la", "sleep", "zzz"] {
-            let want = sorted(idx.search_prefix(prefix));
-            assert_eq!(sorted(reader.search_prefix(prefix)), want, "reader, prefix {prefix:?}");
-            assert_eq!(sorted(rebuilt.search_prefix(prefix)), want, "rebuilt, prefix {prefix:?}");
-        }
-        // And re-encoding the rebuilt index is the same object — the fixed point §5's dedup needs.
-        assert_eq!(rebuilt.segment_bytes(), seg);
-    }
-
-    /// §3: the segment is a function of the CORPUS, not of the order it was indexed in. Two peers
-    /// that saw the same documents in different orders write byte-identical segments, hash to one
-    /// object, and cost one copy between them.
-    #[test]
-    fn a_lex_segment_is_the_same_bytes_regardless_of_document_insertion_order() {
-        let forward = PostingIndex::build(corpus());
-        let mut reversed = corpus();
-        reversed.reverse();
-        let backward = PostingIndex::build(reversed);
-        assert_eq!(forward.segment_bytes(), backward.segment_bytes());
-    }
-
-    /// §1: term `i` is a BYTE RANGE in each heap, addressable without parsing anything between the
-    /// segment's start and it — the property `readNumAt` says a columnar store has. Revision 2 keeps
-    /// it while dropping the constant stride the property does not actually require.
-    #[test]
-    fn a_lex_segment_term_range_is_a_byte_range() {
-        let idx = PostingIndex::build(corpus());
-        let seg = idx.segment_bytes();
-        let reader = LexSegment::open(&seg).unwrap();
-
-        assert_eq!(&seg[0..4], LEX_SEGMENT_MAGIC);
-        assert!(reader.terms() > 0);
-        for i in 0..reader.terms() {
-            // Both ranges are slices OF the segment — the token borrowed, never copied or decoded.
-            let tok = reader.term_bytes(i).unwrap();
-            assert_eq!(tok.as_ptr_range().start >= seg.as_ptr(), true, "term {i} is in the segment");
-            assert_eq!(reader.term_at(i).unwrap().as_bytes(), tok, "term {i}");
-            let post = reader.posting_bytes(i).unwrap();
-            assert_eq!(codec::bitunpack_i64(post).len(), reader.postings_at(i).unwrap().len());
-        }
-        // The ranges tile their heaps exactly — no padding, no gaps, nothing unaddressed.
-        let text_total: usize = (0..reader.terms()).map(|i| reader.term_bytes(i).unwrap().len()).sum();
-        let post_total: usize = (0..reader.terms()).map(|i| reader.posting_bytes(i).unwrap().len()).sum();
-        assert_eq!(LEX_SEGMENT_HEADER + text_total + post_total + reader.dir_len(), seg.len());
-        // Terms ascend, which is what makes a prefix a contiguous range and the trie unnecessary.
-        let terms: Vec<&str> = (0..reader.terms()).map(|i| reader.term_at(i).unwrap()).collect();
-        assert!(terms.windows(2).all(|w| w[0] < w[1]), "{terms:?}");
-        let (lo, hi) = reader.prefix_range("fox");
-        assert_eq!(&terms[lo..hi], &["fox", "foxes"], "a prefix is one contiguous block");
-        // Posting lists ascend too, so `postings_at` is a byte range in the postings region.
-        for i in 0..reader.terms() {
-            let ids = reader.postings_at(i).unwrap();
-            assert!(ids.windows(2).all(|w| w[0] < w[1]), "term {i} postings {ids:?}");
-        }
-    }
-
-    /// A corpus big enough for a measurement to mean something: 400 documents over a 512-word
-    /// vocabulary, deterministic.
-    fn wide_corpus() -> Vec<(u64, String)> {
-        let mut out = Vec::with_capacity(400);
-        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
-        for d in 0..400u64 {
-            let mut doc = String::new();
-            for _ in 0..14 {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                doc.push_str(&format!("tok{} ", x % 512));
-            }
-            out.push((d, doc));
-        }
-        out
-    }
-
-    /// **REG-1, three columns on the same data.** The `Lex` segment measured against BOTH baselines
-    /// it replaces: the JSON text form and the
-    /// hand-rolled revision-1 fixed-stride layout (the face it used instead). Bytes, encode, decode.
-    ///
-    /// The two baselines are computed here and NOWHERE else — dev-only, benchmarked against, never
-    /// built on, which is the codec module's own rule about its competitors.
-    #[test]
-    fn the_lex_segment_measured_against_the_json_form_and_the_hand_rolled_layout() {
-        use std::time::Instant;
-        let docs = wide_corpus();
-        let idx = PostingIndex::build(docs.iter().map(|(i, s)| (*i, s.as_str())).collect::<Vec<_>>());
-
-        // The normalized term table both baselines and the real writer start from.
-        let mut terms: Vec<(String, Vec<u64>)> = idx
-            .postings
-            .iter()
-            .map(|(t, ids)| {
-                let mut ids = ids.clone();
-                ids.sort_unstable();
-                ids.dedup();
-                (t.to_string(), ids)
-            })
-            .collect();
-        terms.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        let total_ids: usize = terms.iter().map(|(_, i)| i.len()).sum();
-        let text_total: usize = terms.iter().map(|(t, _)| t.len()).sum();
-
-        // ── baseline A: the JSON text form, rendered by hashtrinity's OWN grammar ─────────────
-        //
-        // `codec::syntax` is the JSON surface in this workspace; there is no foreign serializer in
-        // this file, test code included. The baseline is the FORMAT, and the codec module owns it.
-        use wirefold::codec::syntax::{parse_surface, render_surface, Atom, Surface, SyntaxTerm};
-        let term = SyntaxTerm::Fourth(
-            terms
-                .iter()
-                .map(|(t, ids)| {
-                    SyntaxTerm::Fourth(vec![
-                        SyntaxTerm::B(Atom::Str(t.clone())),
-                        SyntaxTerm::Fourth(
-                            ids.iter().map(|i| SyntaxTerm::B(Atom::Num(i.to_string()))).collect(),
-                        ),
-                    ])
-                })
-                .collect(),
-        );
-        let t = Instant::now();
-        let json = render_surface(&term, Surface::Json).into_bytes();
-        let json_enc = t.elapsed().as_nanos();
-        let t = Instant::now();
-        let back = parse_surface(Surface::Json, std::str::from_utf8(&json).unwrap()).unwrap();
-        let json_dec = t.elapsed().as_nanos();
-        assert!(matches!(back, SyntaxTerm::Fourth(ref v) if v.len() == terms.len()));
-
-        // ── baseline B: the hand-rolled revision-1 layout, 24 B a term + 8 B an id ─────────────
-        let hand = |terms: &[(String, Vec<u64>)]| -> Vec<u8> {
-            let mut out = Vec::new();
-            out.extend_from_slice(&[0u8; 48]);
-            let (mut text_off, mut post_at) = (0usize, 0usize);
-            for (t, ids) in terms {
-                out.extend_from_slice(&(text_off as u64).to_le_bytes());
-                out.extend_from_slice(&(t.len() as u32).to_le_bytes());
-                out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
-                out.extend_from_slice(&(post_at as u64).to_le_bytes());
-                text_off += t.len();
-                post_at += ids.len();
-            }
-            for (t, _) in terms {
-                out.extend_from_slice(t.as_bytes());
-            }
-            for (_, ids) in terms {
-                for id in ids {
-                    out.extend_from_slice(&id.to_le_bytes());
-                }
-            }
-            out
-        };
-        let t = Instant::now();
-        let v1 = hand(&terms);
-        let v1_enc = t.elapsed().as_nanos();
-        assert_eq!(v1.len(), 48 + terms.len() * 24 + text_total + total_ids * 8);
-        let t = Instant::now();
-        let mut v1_ids = 0usize;
-        for i in 0..terms.len() {
-            let rec = 48 + i * 24;
-            let n = lex_u32(&v1, rec + 12).unwrap() as usize;
-            let at = lex_u64(&v1, rec + 16).unwrap() as usize;
-            let post_at = 48 + terms.len() * 24 + text_total;
-            v1_ids += (0..n).filter(|j| lex_u64(&v1, post_at + 8 * (at + j)).is_some()).count();
-        }
-        let v1_dec = std::hint::black_box((v1_ids, t.elapsed())).1.as_nanos();
-        assert_eq!(v1_ids, total_ids);
-
-        // ── the codec form ────────────────────────────────────────────────────────────────────
-        let t = Instant::now();
-        let seg = idx.segment_bytes();
-        let seg_enc = t.elapsed().as_nanos();
-        let t = Instant::now();
-        let reader = LexSegment::open(&seg).unwrap();
-        let seg_ids: usize = (0..reader.terms()).map(|i| reader.postings_at(i).unwrap().len()).sum();
-        let seg_dec = std::hint::black_box((seg_ids, t.elapsed())).1.as_nanos();
-        assert_eq!(seg_ids, total_ids);
-
-        println!(
-            "\n  form              bytes    encode ns    decode ns\n\
-               \x20 JSON text      {json:>8}  {json_enc:>11}  {json_dec:>11}\n\
-               \x20 hand-rolled v1 {v1:>8}  {v1_enc:>11}  {v1_dec:>11}\n\
-               \x20 codec (v2)     {seg:>8}  {seg_enc:>11}  {seg_dec:>11}\n\
-               \x20 (terms {terms}, postings {total_ids}, text heap {text_total})",
-            json = json.len(),
-            v1 = v1.len(),
-            seg = seg.len(),
-            terms = terms.len(),
-        );
-
-        // ── the coder knob, weighed on this data ──────────────────────────────────────────────
-        //
-        // Why the directory is bit-packed and not entropy-coded. Same two columns, both faces. (The
-        // entropy face's timing is no longer asserted: see the note below.)
-        {
-            let tl: Vec<i64> = terms.iter().map(|(t, _)| t.len() as i64).collect();
-            let nl: Vec<i64> = terms.iter().map(|(_, i)| i.len() as i64).collect();
-            let t = Instant::now();
-            let cm = codec::encode_i64(&tl).len() + codec::encode_i64(&nl).len();
-            let cm_ns = t.elapsed().as_nanos();
-            let t = Instant::now();
-            let bp = codec::bitpack_i64(&tl).len() + codec::bitpack_i64(&nl).len();
-            let bp_ns = t.elapsed().as_nanos();
-            println!(
-                "  DIR two length columns, raw {raw} B\n\
-                 \x20 entropy (encode_i64/cm)  {cm:>6} B  {cm_ns:>11} ns\n\
-                 \x20 bit-pack (bitpack_i64)   {bp:>6} B  {bp_ns:>11} ns",
-                raw = tl.len() * 12
-            );
-            // Re-measured on wirefold's static coder (2026-11-09 onward). The adaptive coder this section
-            // was written against was denser than bit-pack here but ~20x slower to decode, on a block read
-            // at every open; the static coder is fast but pays a table per stream, so on these short
-            // columns it is now larger than bit-pack too. Both measurements point at the same knob.
-            assert!(
-                bp < cm,
-                "bit-pack is the denser face on these columns: {bp} B against {cm} B for the entropy face"
-            );
-            assert!(bp * 8 < tl.len() * 12, "bit-pack still takes the raw column apart");
-        }
-
-        // The claims, as assertions rather than prose.
-        assert!(seg.len() * 2 < json.len(), "codec {} vs json text {}", seg.len(), json.len());
-        assert!(seg.len() * 4 < v1.len(), "codec {} vs hand-rolled {}", seg.len(), v1.len());
-        assert!(seg.len() < v1.len(), "codec {} vs hand-rolled {}", seg.len(), v1.len());
-        // The directory is where the redundancy was: 24 B a term became a coded three-column block.
-        assert!(
-            reader.dir_len() * 4 < terms.len() * 24,
-            "directory {} vs {} hand-rolled",
-            reader.dir_len(),
-            terms.len() * 24
-        );
-        // And the posting heap is coded at the width the ids have, not at 64 bits each.
-        let post_total: usize = (0..reader.terms()).map(|i| reader.posting_bytes(i).unwrap().len()).sum();
-        assert!(post_total * 2 < total_ids * 8, "postings {post_total} vs {} hand-rolled", total_ids * 8);
-    }
-
-    /// §6: the segment carries the same `PartitionStats` zone map the time face prunes with, so a
-    /// document-id window rules the whole segment out from the manifest alone — never a second
-    /// pruning mechanism.
-    #[test]
-    fn a_lex_segment_prunes_from_its_zone_map_alone() {
-        let idx = PostingIndex::build(corpus());
-        let seg = idx.segment_bytes();
-        let zone = LexSegment::open(&seg).unwrap().zone();
-        assert_eq!(zone, PartitionStats { min: 10, max: 13, rows: 4 }, "the doc-id range, distinct");
-
-        assert!(!(zone.can_match(Op::Ge, 0) && zone.can_match(Op::Le, 9)), "entirely below");
-        assert!(!(zone.can_match(Op::Ge, 14) && zone.can_match(Op::Le, 99)), "entirely above");
-        assert!(zone.can_match(Op::Ge, 12) && zone.can_match(Op::Le, 40), "overlapping is not ruled out");
-
-        let input = PostingIndex::<u64>::segment_input(&seg).unwrap();
-        assert_eq!(input.kind, IndexKind::Lex);
-        assert_eq!(input.zone, zone);
-
-        // An index over nothing yields the empty zone `can_match` refutes for every window — the
-        // same shape `IndexInput::time` gives an empty timestamp list.
-        let empty = PostingIndex::<u64>::build(Vec::<(u64, &str)>::new()).segment_bytes();
-        let ez = LexSegment::open(&empty).unwrap().zone();
-        assert!(ez.min > ez.max, "{ez:?}");
-        // The refutation is the window PAIR, exactly as `time_segments` spells it: `Le to` is what
-        // an empty zone fails, for every finite `to`.
-        assert!(!(ez.can_match(Op::Ge, 0) && ez.can_match(Op::Le, u64::MAX - 1)));
-    }
-
-    /// Foreign, truncated or wrong-version bytes are refused rather than indexed into.
-    #[test]
-    fn a_malformed_lex_segment_is_refused_rather_than_read_past() {
-        let seg = PostingIndex::build(corpus()).segment_bytes();
-        assert!(LexSegment::open(&seg).is_some());
-        assert!(LexSegment::open(b"not a segment").is_none());
-        assert!(LexSegment::open(&seg[..seg.len() - 1]).is_none(), "truncated");
-        assert!(LexSegment::open(&seg[..LEX_SEGMENT_HEADER - 1]).is_none(), "short header");
-        let mut wrong_version = seg.clone();
-        wrong_version[4] = 7;
-        assert!(LexSegment::open(&wrong_version).is_none());
-        assert!(PostingIndex::<u64>::from_segment(b"not a segment").is_none());
+        assert_eq!(new.prefix_ids("qu"), old.search_prefix("qu"));
+        // Before (LXS2 / removed PostingIndex) vs after (LXS3), the exact differences:
+        assert_eq!(old.search("a"), vec![1]);
+        assert_eq!(new.member_ids("a"), Vec::<u64>::new(), "1-character tokens are not indexed");
+        assert_eq!(old.search("naïve"), vec![1]);
+        assert_eq!(new.member_ids("naïve"), Vec::<u64>::new(), "non-ASCII word is split at the first non-ASCII byte");
+        assert_eq!(new.member_ids("na"), vec![1]);
+        assert_eq!(old.search("北京"), vec![1]);
+        assert_eq!(new.member_ids("北京"), Vec::<u64>::new());
     }
 
     fn brute_force_nearest(query: &[f32], pts: &[(Vec<f32>, u64)]) -> Option<u64> {
@@ -2936,15 +2181,38 @@ mod column_fold_tests {
         with_d.into_iter().take(k).map(|(_, id)| id).collect()
     }
 
+    /// Item 183, decision (b): the http `/nearest` routes moved from the exact k-d tree to `LshIndex`,
+    /// which is exact only below 256 points. Above it the answer is approximate, so the recall is
+    /// measured and pinned here (600 points, 4 dimensions, 200 queries; `eprintln` records the figure).
     #[test]
-    fn kdtree_nearest_matches_brute_force_across_many_random_point_sets() {
+    fn lsh_recall_above_the_brute_force_threshold_is_pinned() {
+        let mut rng = Rng(0xA11C_E000_0000_0183);
+        let pts: Vec<(Vec<f32>, u64)> = (0..600u64).map(|i| ((0..4).map(|_| rng.next_f32()).collect(), i)).collect();
+        let idx = lsh::LshIndex::build(pts.clone());
+        let (mut hit, total) = (0usize, 200usize);
+        for _ in 0..total {
+            let q: Vec<f32> = (0..4).map(|_| rng.next_f32()).collect();
+            let want = brute_force_nearest(&q, &pts).unwrap();
+            let got = idx.nearest(&q).expect("a non-empty index answers");
+            let d = |id: u64| dist2(&q, &pts[id as usize].0);
+            if d(got) == d(want) {
+                hit += 1;
+            }
+            assert_eq!(idx.k_nearest(&q, 5).len(), 5, "k_nearest never returns fewer than k on a larger index");
+        }
+        eprintln!("LSH recall@1 over 600 points: {hit}/{total}");
+        assert!(hit * 10 >= total * 7, "recall@1 {hit}/{total} fell below 0.70");
+    }
+
+    #[test]
+    fn lsh_exact_small_nearest_matches_brute_force_across_many_random_point_sets() {
         let mut rng = Rng(0xDEAD_BEEF_1234_5678);
         for trial in 0..300u64 {
             let n_pts = 1 + (rng.next() % 60) as usize;
             let dims = 1 + (rng.next() % 4) as usize;
             let pts: Vec<(Vec<f32>, u64)> =
                 (0..n_pts).map(|i| ((0..dims).map(|_| rng.next_f32()).collect(), i as u64)).collect();
-            let tree = KdTree::build(pts.clone());
+            let tree = lsh::LshIndex::build(pts.clone());
             for _ in 0..5 {
                 let query: Vec<f32> = (0..dims).map(|_| rng.next_f32()).collect();
                 let got = tree.nearest(&query);
@@ -2953,13 +2221,13 @@ mod column_fold_tests {
                 // floats, but not impossible) may report either of two equidistant ids.
                 let got_d = got.map(|id| dist2(&query, &pts.iter().find(|(_, i)| *i == id).unwrap().0));
                 let want_d = want.map(|id| dist2(&query, &pts.iter().find(|(_, i)| *i == id).unwrap().0));
-                assert_eq!(got_d, want_d, "trial {trial}: kdtree found a farther point than brute force for query {query:?} over {pts:?}");
+                assert_eq!(got_d, want_d, "trial {trial}: lsh found a farther point than brute force for query {query:?} over {pts:?}");
             }
         }
     }
 
     #[test]
-    fn kdtree_k_nearest_matches_brute_force_across_many_random_point_sets() {
+    fn lsh_exact_small_k_nearest_matches_brute_force_across_many_random_point_sets() {
         let mut rng = Rng(0xF00D_CAFE_8888_9999);
         for trial in 0..200u64 {
             let n_pts = 1 + (rng.next() % 60) as usize;
@@ -2967,7 +2235,7 @@ mod column_fold_tests {
             let k = 1 + (rng.next() % 8) as usize;
             let pts: Vec<(Vec<f32>, u64)> =
                 (0..n_pts).map(|i| ((0..dims).map(|_| rng.next_f32()).collect(), i as u64)).collect();
-            let tree = KdTree::build(pts.clone());
+            let tree = lsh::LshIndex::build(pts.clone());
             let query: Vec<f32> = (0..dims).map(|_| rng.next_f32()).collect();
             let got = tree.k_nearest(&query, k);
             let want = brute_force_k_nearest(&query, &pts, k);
@@ -2975,26 +2243,30 @@ mod column_fold_tests {
             // compare the sorted DISTANCE sequences (ids can differ on exact ties)
             let got_ds: Vec<f32> = got.iter().map(|id| dist2(&query, &pts[*id as usize].0)).collect();
             let want_ds: Vec<f32> = want.iter().map(|id| dist2(&query, &pts[*id as usize].0)).collect();
-            assert_eq!(got_ds, want_ds, "trial {trial}: kdtree's k best distances != brute force's k best distances");
+            assert_eq!(got_ds, want_ds, "trial {trial}: lsh k best distances != brute force's k best distances");
         }
     }
 
     #[test]
-    fn kdtree_handles_empty_and_singleton() {
-        let empty: KdTree<u64> = KdTree::build(vec![]);
+    fn lsh_exact_small_handles_empty_and_singleton() {
+        let empty: lsh::LshIndex<u64> = lsh::LshIndex::build(vec![]);
         assert_eq!(empty.nearest(&[1.0, 2.0]), None);
         assert_eq!(empty.k_nearest(&[1.0, 2.0], 3), Vec::<u64>::new());
 
-        let one = KdTree::build(vec![(vec![5.0, 5.0], 42u64)]);
+        let one = lsh::LshIndex::build(vec![(vec![5.0, 5.0], 42u64)]);
         assert_eq!(one.nearest(&[0.0, 0.0]), Some(42));
         assert_eq!(one.k_nearest(&[0.0, 0.0], 3), vec![42]);
     }
 
     #[test]
     fn edge_reachability() {
-        let edges = [(1u64, 2u64), (2, 3), (3, 4)];
-        assert!(reachable(&edges, 1, 4));
-        assert!(!reachable(&edges, 4, 1));
+        // The surviving edge walk (the removed `reachable(&[(u64,u64)])` had no caller but this test).
+        let mut g = rel_store::DurableRel::ephemeral();
+        for (a, b) in [("1", "2"), ("2", "3"), ("3", "4")] {
+            g.relate("ns", a, "e", b);
+        }
+        assert_eq!(g.reachable_at_depth("ns", "1", "e", 3), vec!["4".to_string()]);
+        assert!(g.reachable_at_depth("ns", "4", "e", 3).is_empty());
     }
 
     // ── StreamGroups.lean, made runnable: group_isolated + poison_is_friction ──────────────────
@@ -3336,7 +2608,7 @@ impl ChunkStore {
 /// B/U=FOLD over time) made addressable instead of implied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IndexKind {
-    /// posting/membership — [`PostingIndex`]'s serialized form (`WHERE`/`LIKE`/BM25).
+    /// posting/membership — the `LXS3` segment's serialized form (`WHERE`/`LIKE`/BM25).
     Lex,
     /// resonance/ANN — [`lsh::LshIndex`]'s serialized form.
     Vec,
@@ -4965,7 +4237,7 @@ mod lorelake_core_tests {
             (1, "lazy dogs sleep soundly"),
             (2, "quick foxes and lazy dogs"),
         ];
-        let lex_bytes = PostingIndex::build(docs.clone()).segment_bytes();
+        let lex_bytes = lex_bm25::Bm25Index::build(docs.iter().map(|(i, t)| (*i, *t))).segment_bytes();
 
         let dim = 64;
         let mut vecs: VectorCollection<u64> = VectorCollection::new(Metric::Cosine);
@@ -4982,7 +4254,7 @@ mod lorelake_core_tests {
             "room",
             &data,
             &[
-                LexSegment::input(&lex_bytes).unwrap(),
+                lex_bm25::LexBm25Segment::input(&lex_bytes).unwrap(),
                 QuantIndex::segment_input(&vec_bytes).unwrap(),
                 IndexInput::time(b"t", &[1_700_000_000, 1_700_000_500]),
             ],
@@ -5002,8 +4274,8 @@ mod lorelake_core_tests {
 
         // Both indexes decode out of the assembled artifact at their recorded offsets and answer.
         let lex_at = &blob[v.toc[0].offset..v.toc[0].offset + v.toc[0].len];
-        assert_eq!(LexSegment::open(lex_at).unwrap().search("quick"), vec![0u64, 2]);
-        assert_eq!(LexSegment::open(lex_at).unwrap().search_prefix("fox"), vec![0u64, 2]);
+        assert_eq!(lex_bm25::LexBm25Segment::open(lex_at).unwrap().member_ids("quick"), vec![0u64, 2]);
+        assert_eq!(lex_bm25::LexBm25Segment::open(lex_at).unwrap().prefix_ids("fox"), vec![0u64, 2]);
         let vec_at = &blob[v.toc[1].offset..v.toc[1].offset + v.toc[1].len];
         let col = QuantIndex::from_segment(vec_at).unwrap();
         assert_eq!(col.len(), 3);
@@ -5017,7 +4289,7 @@ mod lorelake_core_tests {
             "room",
             &more,
             &[
-                LexSegment::input(&lex_bytes).unwrap(),
+                lex_bm25::LexBm25Segment::input(&lex_bytes).unwrap(),
                 QuantIndex::segment_input(&vec_bytes).unwrap(),
                 IndexInput::time(b"t", &[1_700_000_000, 1_700_000_500]),
             ],
@@ -8574,7 +7846,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// | [`Db::get`] (by primary key)        | STORE / point lookup | **B**   | `Table::get` — O(1) coordinate read     |
 /// | [`Db::filter`] (`WHERE`)            | SELECT               | **NB**  | scan `Table::iter`, keep the matches   |
 /// | [`Db::group_sum`] (`GROUP BY`)      | FOLD                 | **B/U** | the keyed counter (`add`), order-free  |
-/// | [`Db::search`]/[`search_prefix`](Db::search_prefix) | posting/membership | — | `crate::PostingIndex` (inverted index + trie), cached |
+/// | [`Db::search`]/[`search_prefix`](Db::search_prefix) | posting/membership | — | `crate::lex_bm25` (inverted index + trie), cached |
 /// | [`Db::nearest`]/[`k_nearest`](Db::k_nearest) | vector/resonance (ANN) | — | `crate::lsh::LshIndex`, cached |
 /// | [`Db::delete`]                       | —                    | —       | `Table::remove` (the bijection face)   |
 ///
@@ -8596,7 +7868,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// a model is a row shape, a query is one of the faces, storage is one `Table` per type.
 ///
 /// **Posting/vector are native-target only** (`#[cfg(not(target_arch = "wasm32"))]`): they reuse
-/// `iotadb`'s real `PostingIndex`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
+/// `iotadb`'s real `lex_bm25`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
 /// second time in this crate, and `iotadb` pulls in `bedrock`/`tokio`/`std::process::Command` (its HTTP
 /// face and `iota`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
 /// see `Cargo.toml`'s `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` comment. `Db<M>`
@@ -8633,7 +7905,7 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 /// here logic-for-logic, the same move [`seal`]/[`open_seed`] already made for the `.seed` byte
 /// format — never invoked through a subprocess, which a WASM/browser target can't spawn anyway.
 ///
-/// - **rel / Zanzibar** — **landed**: [`RelGraph`] (`relate`/`unrelate`/`check`), a faithful port
+/// - **rel / Zanzibar** — **landed**: [`rel_store::DurableRel`] (`relate`/`unrelate`/`check`), a faithful port
 ///   of `Iotadb:relAddSubject`/`relRemoveSubject`/`reach` (the transitive-closure worklist,
 ///   ported node-for-node, not approximated). Cross-validated against the real `iota` binary as
 ///   a test oracle (`rel_graph_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs
@@ -8657,45 +7929,11 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 ///   ordering (`<`/`>`/`<=`/`>=` and the no-`LIMIT` group sort) uses real lexicographic order
 ///   here, not the on-disk dictionary-insertion-index quirk `Iotadb`'s `Op.test`/
 ///   `printGroup` compare against — see [`where_test`]'s doc for why.
-/// - **WASM** — **landed and verified in a real browser, not just compile-checked**: [`RelGraph`]
-///   carries `#[cfg_attr(feature = "wasm", wasm_bindgen)]` directly (no wrapper needed —
-///   its methods already take/return wasm-bindgen-compatible types); [`WasmTable`] is the SQL
-///   surface — dynamic (schema-free) rows loaded from CSV text (the same ingestion shape
-///   `Iotadb:96-116`'s `create` uses), running the exact SAME [`execute_query`] core
-///   [`Db::sql`] does (extracted once, shared — not a second engine). Verified at two levels:
-///   `wasm-pack build --target nodejs` driven from an actual `node` script (nine checks —
-///   `relate`/`check`/`unrelate` including transitive userset resolution through a group, and
-///   `WasmTable::sql` for `COUNT`/grouped `SUM`/`WHERE`/`LIMIT`, plus a bad query throwing a JS
-///   error rather than failing silently); THEN `wasm-pack build --target web` (the real
-///   ES-module/`fetch`-instantiated shape a browser page uses, a different code path than
-///   `nodejs`'s CommonJS `require`) served over local HTTP and loaded in an actual Chrome tab via
-///   `<script type="module">` + `await init()` — the SAME checks, confirmed on-screen in the
-///   live tab, real `WebAssembly` instantiation through the browser's own engine, not Node's.
-///   [KipData/kitesql-web](https://kipdata.github.io/kitesql-web/) remains the reference shape
-///   this now matches.
-///
-///   **Browser persistence — landed, and it's NOT iotadb reaching into OPFS/IndexedDB itself.**
-///   [`RelGraph::to_text`]/[`RelGraph::from_text`] and [`WasmTable::to_csv`] round-trip both
-///   structures through plain text — no new binary format (`WasmTable`'s is literally the same
-///   CSV `from_csv` already reads), so ANY browser storage the embedding app already uses (OPFS,
-///   IndexedDB, `localStorage`, a `fetch` upload) can hold it, without this crate depending on a
-///   specific one. Verified against the real API, not simulated: an actual Chrome tab writing
-///   both a `WasmTable` (as CSV) and a `RelGraph` (as text) to real OPFS
-///   (`navigator.storage.getDirectory()` → `createWritable()`/`write()`/`close()`), then reading
-///   them back fresh (`getFile()`/`.text()`) into brand-new instances and re-running the same
-///   `SELECT`/transitive `check` — identical results before and after the real write+read round
-///   trip. `seal`/`open_seed` (the OTHER persistence path — iotadb's typed `Db` dumped to a
-///   directory of per-table `.seed` files, then archived) is now the SAME shape: the archive
-///   FORMAT was split out as [`seal_bytes`]/[`open_seed_bytes`] — pure `(relpath, contents) ↔
-///   bytes` functions, zero `std::fs`, verified byte-identical to `seal`'s own disk output
-///   (`seal_bytes_matches_seal_byte_for_byte`) so the split changed nothing about what gets
-///   written. `seal`/`open_seed` themselves stay native-only (the directory walk needs a real
-///   filesystem, and `Db<M>`'s generic-over-`Model` shape has no wasm-bindgen surface of its own
-///   to begin with — JS has nothing to instantiate a generic with), but a downstream crate with
-///   its OWN concrete `Db<SomeModel>` can now build browser persistence on `seal_bytes`/
-///   `open_seed_bytes` directly, the same "format decoupled from wherever the caller stores it"
-///   move `RelGraph`/`WasmTable` already made — no remaining piece of this crate is coupled to
-///   `std::fs::File` that doesn't need to be.
+/// - **WASM** — [`WasmTable`] is the SQL surface for a browser: dynamic rows loaded from CSV text, running the
+///   same [`execute_query`] core [`Db::sql`] does. `seal_bytes`/`open_seed_bytes` are the filesystem-free archive
+///   format. The in-memory `RelGraph` that used to carry a `wasm_bindgen` surface was deleted (item 183, one relation
+///   face): this crate declares no `wasm-bindgen` dependency, so that surface was never built here, and its
+///   `to_text` blob format had no other reader. A browser caller adapts `rel_store::DurableRel::ephemeral()`.
 /// - **and so on** — any other face is the same move: port the proven Lean logic once, faithfully
 ///   (cite line numbers, cross-validate against the real binary where the face is complete),
 ///   never a subprocess and never a parallel *invented* engine.
@@ -8759,14 +7997,31 @@ pub trait Model: CollapseElem + Clone + Send + Sync + 'static {
 #[derive(Default)]
 pub struct Db {
     tables: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId has no safe injective integer projection (block comment above).
-    /// Cached `crate::PostingIndex<M::Key>` per model `TypeId`, native-target only — see the
+    /// Cached `DbPosting<M::Key>` (the `LXS3` segment and its row keys) per model `TypeId`, native-target only — see the
     /// module doc's caching note. Absent (never built) or invalidated (stale after a write) both
     /// read as "not in the map", so a lookup miss just means "build it".
     #[cfg(not(target_arch = "wasm32"))]
     posting_cache: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId key — see the block comment above.
-    /// Cached `crate::KdTree<M::Key>` per model `TypeId`, same caching rule as `posting_cache`.
+    /// Cached `crate::lsh::LshIndex<M::Key>` per model `TypeId`, same caching rule as `posting_cache`.
     #[cfg(not(target_arch = "wasm32"))]
     vector_cache: HashMap<TypeId, Box<dyn Any + Send + Sync>>, // LOOP-EXEMPT: TypeId key — see the block comment above.
+}
+
+/// The cached posting index of one `Db` model: the `LXS3` segment built over the rows (document id =
+/// the row's position) and the keys in that order, so a membership answer maps back to rows.
+#[cfg(not(target_arch = "wasm32"))]
+struct DbPosting<K> {
+    keys: Vec<K>,
+    bytes: Vec<u8>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<K: Clone> DbPosting<K> {
+    /// Keys of the rows `read` selects from the segment, in row order.
+    fn members(&self, read: impl Fn(&lex_bm25::LexBm25Segment<'_>) -> Vec<u64>) -> Vec<K> {
+        let Some(seg) = lex_bm25::LexBm25Segment::open(&self.bytes) else { return Vec::new() };
+        read(&seg).into_iter().filter_map(|i| self.keys.get(i as usize).cloned()).collect()
+    }
 }
 
 impl Db {
@@ -8873,7 +8128,7 @@ impl Db {
 // are native-target only" note and `Cargo.toml`'s target-gated `iotadb` dependency comment.
 // `Db::search`/`search_prefix`/`nearest`/`k_nearest` are the same shape as `filter`/`group_sum`
 // above (a closure picks the field off `M`, iotadb does the real work), reusing `iotadb`'s
-// `PostingIndex`/`KdTree` directly rather than re-deriving the same trie/k-d-tree here.
+// `lex_bm25`/`LshIndex` directly rather than re-deriving the same trie/LSH index here.
 // ═══════════════════════════════════════════════════════════════════
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -8881,15 +8136,16 @@ impl Db {
     /// Build (if not already cached) or reuse `M`'s posting index, tokenizing every row via
     /// `text_of`. Kept private: callers go through [`search`](Self::search)/
     /// [`search_prefix`](Self::search_prefix), which turn the returned ids back into rows.
-    fn posting_index<M: Model>(&mut self, text_of: impl Fn(&M) -> &str) -> &crate::PostingIndex<M::Key> {
+    fn posting_index<M: Model>(&mut self, text_of: impl Fn(&M) -> &str) -> &DbPosting<M::Key> {
         let ty = TypeId::of::<M>();
         if !self.posting_cache.contains_key(&ty) {
             let rows: Vec<(M::Key, String)> =
                 self.tbl::<M>().map_or_else(Vec::new, |t| t.iter().map(|(k, v)| (k.clone(), text_of(v).to_string())).collect());
-            let idx = crate::PostingIndex::build(rows.iter().map(|(k, t)| (k.clone(), t.as_str())));
-            self.posting_cache.insert(ty, Box::new(idx));
+            let bytes = lex_bm25::Bm25Index::build(rows.iter().enumerate().map(|(i, (_, t))| (i as u64, t.as_str()))).segment_bytes();
+            let keys = rows.into_iter().map(|(k, _)| k).collect();
+            self.posting_cache.insert(ty, Box::new(DbPosting { keys, bytes }));
         }
-        self.posting_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds PostingIndex<M::Key>")
+        self.posting_cache.get(&ty).unwrap().downcast_ref().expect("type-keyed cache always holds DbPosting<M::Key>")
     }
 
     /// Build (if not already cached) or reuse `M`'s vector index, embedding every row via `vec_of`.
@@ -8906,12 +8162,12 @@ impl Db {
     }
 
     /// **The posting/membership face (iotadb face 2).** Tokenizes every row's `text_of` text into a
-    /// real inverted index + prefix trie (`crate::PostingIndex`) instead of scanning every row for
+    /// real `LXS3` segment (`crate::lex_bm25`) instead of scanning every row for
     /// every query — the index is built on first use and cached until the next `create`/`delete` on
     /// `M` invalidates it (see the module doc), so a repeated `search` against an unchanged table
     /// reuses the built structure rather than rescanning.
     pub async fn search<M: Model>(&mut self, text_of: impl Fn(&M) -> &str, token: &str) -> Vec<M> {
-        let ids = self.posting_index::<M>(text_of).search(token);
+        let ids = self.posting_index::<M>(text_of).members(|s| s.member_ids(token));
         let mut out = Vec::with_capacity(ids.len());
         for id in &ids {
             if let Some(m) = self.get::<M>(id).await {
@@ -8922,9 +8178,9 @@ impl Db {
     }
 
     /// Prefix variant of [`search`](Self::search): every row containing a token starting with
-    /// `prefix`, read off the same cached [`crate::PostingIndex`]'s trie.
+    /// `prefix`, read off the same cached `LXS3` segment.
     pub async fn search_prefix<M: Model>(&mut self, text_of: impl Fn(&M) -> &str, prefix: &str) -> Vec<M> {
-        let ids = self.posting_index::<M>(text_of).search_prefix(prefix);
+        let ids = self.posting_index::<M>(text_of).members(|s| s.prefix_ids(prefix));
         let mut out = Vec::with_capacity(ids.len());
         for id in &ids {
             if let Some(m) = self.get::<M>(id).await {
@@ -9014,7 +8270,7 @@ fn collect_files(root: &Path) -> io::Result<Vec<PathBuf>> {
 /// the native directory walk; a WASM/browser caller with its own bytes (read from OPFS,
 /// `<input type=file>`, a `fetch`, wherever) can call this directly and never touch
 /// `std::fs::File` at all — the same "format decoupled from the storage the caller picks" move
-/// [`RelGraph::to_text`]/[`WasmTable::to_csv`] already make.
+/// [`WasmTable::to_csv`] already make.
 pub fn seal_bytes(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut manifest = Vec::new();
     put_varint(files.len() as u64, &mut manifest);
@@ -9089,210 +8345,6 @@ pub fn orm_open_seed(seed: &Path, dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// ═══════════════════════════════════════════════════════════════════
-// rel/Zanzibar graph — a native port, not a shell-out. iotadb is a Rust client: every face
-// runs here, ported logic-for-logic from the proven Lean source (`Iotadb`), never
-// invoked through a `iota` subprocess. This is why the port cites exact line numbers below —
-// each one is a faithfulness claim, checked against the Lean source directly, not a paraphrase.
-// ═══════════════════════════════════════════════════════════════════
-
-/// The rel/Zanzibar graph — a first-class face on [`Db`], alongside get/filter/group_sum/delete.
-/// Storage mirrors the Lean KV collection `{ns}.rel` (key `{object}#{relation}`, value a
-/// space-joined subject list), held here as one [`Table`] across all namespaces, keyed by the
-/// **pair** `(ns, "{object}#{relation}")` rather than by one joined string.
-///
-/// **Why the pair and not the join.** The serialized form is unchanged — [`to_text`](Self::to_text)
-/// still writes `{ns}\u{1}{object}#{relation}`, a control-character separator rather than `:` since
-/// object/relation/subject strings themselves commonly contain `:` (e.g. `"document:firstdoc"`).
-/// The join only ever existed to make ONE map key out of two strings, and `hashtrinity`'s
-/// [`Locate`](wirefold::face::Locate) does that without materializing anything: `(A, B)`'s
-/// coordinate is `a.coord()·PHI ⊕ b.coord()`, and `get_at((ns, node))` computes exactly that from
-/// two `&str`s. So every probe in [`check`](Self::check) — the transitive walk, once per worklist
-/// node — went from `format!("{ns}\u{1}{node}")` plus a `SipHash13` pass over the joined bytes, to
-/// two `fold_bytes` calls and a multiply, with **no allocation at all**.
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
-#[derive(Default, Clone, Debug, PartialEq)]
-pub struct RelGraph {
-    edges: Table<(String, String), String>,
-}
-
-/// The serialized spelling of an edge key — `{ns}\u{1}{node}`. Now used ONLY by
-/// [`RelGraph::to_text`]/[`RelGraph::from_text`] (the on-the-wire form); the in-memory key is the
-/// unjoined pair, which probes without building this string at all.
-fn rel_key(ns: &str, node: &str) -> String {
-    format!("{ns}\u{1}{node}")
-}
-
-#[cfg_attr(feature = "wasm", wasm_bindgen)]
-impl RelGraph {
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The NB Set add — idempotent. Native port of `Iotadb:relAddSubject` (via `relWrite`).
-    ///
-    /// The fold: `insert_at((ns, node), members ∪ {subject})`. One borrowed probe for the read, one
-    /// for the write, and the owned `(String, String)` key is materialized only on the miss —
-    /// `Absorb` runs on the vacant path and nowhere else.
-    pub fn relate(&mut self, ns: &str, object: &str, relation: &str, subject: &str) {
-        let node = format!("{object}#{relation}");
-        let cur = self.edges.get_at((ns, node.as_str())).cloned().unwrap_or_default();
-        let members: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty()).collect();
-        if !members.contains(&subject) {
-            let next = if cur.is_empty() { subject.to_string() } else { format!("{cur} {subject}") };
-            self.edges.insert_at((ns, node.as_str()), next);
-        }
-    }
-
-    /// The NB Set remove, `relate`'s dual — erases the key once empty. Native port of
-    /// `Iotadb:relRemoveSubject` (via `relDelete`).
-    pub fn unrelate(&mut self, ns: &str, object: &str, relation: &str, subject: &str) {
-        let node = format!("{object}#{relation}");
-        let Some(cur) = self.edges.get_at((ns, node.as_str())) else { return };
-        let remaining: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty() && *s != subject).collect();
-        if remaining.is_empty() {
-            self.edges.remove_at((ns, node.as_str()));
-        } else {
-            let joined = remaining.join(" ");
-            self.edges.insert_at((ns, node.as_str()), joined);
-        }
-    }
-
-    /// The real transitive-closure membership check — a faithful port of `Iotadb:351-357`'s
-    /// `reach`, not an approximation: a FIFO worklist starting at `{object}#{relation}`
-    /// (`pop_front`/`push_back` = Lean's `node :: rest` / `rest ++ new`, the same traversal
-    /// order), each node's members checked directly for `subject`, unmatched members that look
-    /// like userset references (contain `#`) queued for further expansion, visited nodes never
-    /// re-expanded (`seen`). Proven exact there; ported here, not shelled out to.
-    ///
-    /// Two things changed here under the trinity conversion, neither of them the traversal:
-    ///
-    /// * the edge read is `edges.get_at((ns, node))` — the borrowed composite probe, so the
-    ///   per-node `format!("{ns}\u{1}{node}")` that used to build a throwaway `String` for every
-    ///   worklist pop is gone entirely;
-    /// * `seen` was a `Vec<String>` scanned linearly (`seen.contains`), i.e. an O(visited²) walk
-    ///   hand-rolled where the trinity has an occupancy face. It is now `Table<String, ()>` —
-    ///   `contains_at(&node)` is one probe, and the membership test is exactly the same predicate,
-    ///   so the set of visited nodes and hence the answer are unchanged.
-    ///
-    /// The second one is a **deliberate trade, measured both ways** — `trinity_ab` arm 1
-    /// runs the full 2×2 of edge map × seen-set, because "convert it" and "it got faster" are not
-    /// the same claim. `check` visits `chain + 1` nodes, and that count is the crossover:
-    ///
-    /// | visited | `Table` seen vs `Vec` seen (same edge table) |
-    /// |---|---|
-    /// | 4 | **1.00×** — level; the `Vec` scan is over a handful of short strings and allocates nothing |
-    /// | 7 | **0.90×** — the `Vec` wins |
-    /// | 65 | **1.53×** |
-    /// | 513 | **4.90×** — the `Vec` arm is quadratic and this one is not |
-    ///
-    /// The depth is the caller's data, not ours — a userset chain is whatever the namespace author
-    /// wrote — so an unbounded quadratic in an authorization check is not worth 10 % on the shallow
-    /// case. Both halves together, against the original std map + `Vec`: **1.51× at 4 visited,
-    /// 1.19× at 7, 2.12× at 65, 5.09× at 513.**
-    pub fn check(&self, ns: &str, object: &str, relation: &str, subject: &str) -> bool {
-        // A FIFO worklist, not a keyed fold. `pop_front`/`push_back` IS the ported traversal order
-        // of `Iotadb:351-357`'s `node :: rest` / `rest ++ new`; `Table` has no ordering face
-        // to carry it, and the faithfulness claim in this doc comment is the point of the port.
-        let start = format!("{object}#{relation}");
-        let mut worklist = std::collections::VecDeque::from([start]); // LOOP-EXEMPT: FIFO order is the ported Lean traversal order; Table has no ordering face.
-        // The NB occupancy face: a key with no value. `()` is zero-sized, so the value array costs
-        // nothing and the table is the coordinate array alone.
-        let mut seen: Table<String, ()> = Table::new();
-        while let Some(node) = worklist.pop_front() {
-            if seen.contains_at(node.as_str()) {
-                continue;
-            }
-            let members: Vec<&str> = self
-                .edges
-                .get_at((ns, node.as_str()))
-                .map(|s| s.split(' ').filter(|x| !x.is_empty()).collect())
-                .unwrap_or_default();
-            if members.iter().any(|m| *m == subject) {
-                return true;
-            }
-            for m in &members {
-                if m.contains('#') {
-                    worklist.push_back(m.to_string());
-                }
-            }
-            seen.put(node, ());
-        }
-        false
-    }
-
-    /// Nodes reachable from `start` in EXACTLY `depth` hops under `relation` — a level frontier,
-    /// not cumulative, and never including `start` itself (depth 0 is the empty set by this
-    /// method's contract). Unlike [`check`](RelGraph::check), which is a single existential
-    /// boolean over an unbounded userset expansion, this walks literal same-relation edges
-    /// level-by-level and returns the whole frontier at the requested depth — what an exact-depth
-    /// BFS query (e.g. `openai/graphwalks`) needs and `check` cannot answer.
-    ///
-    /// Deliberately narrower than `check`: it does not follow `#`-suffixed userset references,
-    /// only literal member strings under `{node}#{relation}` — a plain directed-graph edge
-    /// `u -> v` is `relate(ns, u, relation, v)`, one call, no userset indirection required. A
-    /// one-hop reverse-edge relation (`relate(ns, v, "{relation}_rev", u)` per edge) plus
-    /// `reachable_at_depth(ns, target, "{relation}_rev", 1)` gives parent/predecessor lookup for
-    /// free, with no separate method needed.
-    pub fn reachable_at_depth(&self, ns: &str, start: &str, relation: &str, depth: usize) -> Vec<String> {
-        if depth == 0 {
-            return Vec::new();
-        }
-        let mut frontier: std::collections::HashSet<String> = std::collections::HashSet::from([start.to_string()]);
-        let mut visited: std::collections::HashSet<String> = frontier.clone();
-        for _ in 0..depth {
-            let mut next: std::collections::HashSet<String> = std::collections::HashSet::new();
-            for node in &frontier {
-                let key = format!("{node}#{relation}");
-                if let Some(members) = self.edges.get_at((ns, key.as_str())) {
-                    for m in members.split(' ').filter(|s| !s.is_empty()) {
-                        if !visited.contains(m) {
-                            next.insert(m.to_string());
-                        }
-                    }
-                }
-            }
-            visited.extend(next.iter().cloned());
-            frontier = next;
-        }
-        let mut out: Vec<String> = frontier.into_iter().collect();
-        out.sort();
-        out
-    }
-
-    /// Serialize to plain text — one `key\tvalue` line per edge, `key` = `{ns}\u{1}{object}#
-    /// {relation}` (this struct's own storage key, see [`rel_key`]), `value` the space-joined
-    /// subject list. Not the on-disk `.rel` KV format `Iotadb` uses (that's per-namespace,
-    /// one collection per `{ns}.rel`; this is the whole in-memory graph, all namespaces, one
-    /// blob) — the point isn't format compatibility with iotadb's disk layout, it's giving a
-    /// WASM/browser caller a plain string it can hand to ANY storage it likes (OPFS, IndexedDB,
-    /// `localStorage`, a `fetch` upload) without this crate reaching into browser storage APIs
-    /// itself — that choice belongs to the embedding application, not the library.
-    pub fn to_text(&self) -> String {
-        // [`rel_key`] is the join, applied HERE and only here: the wire key is still
-        // `{ns}\u{1}{node}`, byte for byte, even though the in-memory key is the unjoined pair.
-        let mut lines: Vec<String> = self.edges.iter().map(|((ns, node), v)| format!("{}\t{v}", rel_key(ns, node))).collect();
-        lines.sort(); // deterministic output — byte-identical for byte-identical graphs
-        lines.join("\n")
-    }
-
-    /// The inverse of [`to_text`](RelGraph::to_text) — splits the wire key back into the `(ns, node)`
-    /// pair on the same `\u{1}` [`rel_key`] joins with. A line whose key carries no `\u{1}` cannot
-    /// have come from `to_text` (which always writes one); it is read as `(key, "")`, which keeps the
-    /// line rather than dropping it, exactly as the old flat-key reader did.
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = fromText))]
-    pub fn from_text(s: &str) -> RelGraph {
-        let mut g = RelGraph::default();
-        for line in s.lines() {
-            if let Some((k, v)) = line.split_once('\t') {
-                let (ns, node) = k.split_once('\u{1}').unwrap_or((k, ""));
-                g.edges.insert_at((ns, node), v.to_string());
-            }
-        }
-        g
-    }
-}
 
 // ═══════════════════════════════════════════════════════════════════
 // SQL — the α=char universal lift, native. A faithful port of `Iotadb`'s `sqlLex`/
@@ -9471,7 +8523,7 @@ impl Db {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// The WASM/browser-facing surface. `RelGraph` above is exposed as-is (`#[cfg_attr(wasm32,
+// The WASM/browser-facing surface. the removed `RelGraph` was exposed as-is (`#[cfg_attr(wasm32,
 // wasm_bindgen)]` on its own struct/impl — no wrapper needed, its methods already take/return
 // wasm-bindgen-compatible types). SQL needs one: `Db<M>` is generic over a typed `Model`, and
 // JS has no equivalent of Rust's static typing to instantiate it with — `WasmTable` holds
@@ -9535,7 +8587,7 @@ impl WasmTable {
     /// The inverse of `from_csv` — round-trips through the SAME shape, letting a caller persist a
     /// table anywhere it likes (OPFS, IndexedDB, `localStorage`, a `fetch` upload) as plain text,
     /// without this crate reaching into a browser storage API itself (that choice belongs to the
-    /// embedding application, not the library — the same principle [`RelGraph::to_text`] states).
+    /// embedding application, not the library — the same principle `to_csv` states).
     #[wasm_bindgen(js_name = toCsv)]
     pub fn to_csv(&self) -> String {
         let mut out = self.columns.join(",");
@@ -9737,7 +8789,7 @@ mod iotadb_tests {
     fn seal_bytes_round_trips_with_no_filesystem_at_all() {
         // the pure format functions, exercised with zero `std::fs` calls — the exact shape a
         // downstream WASM consumer with a concrete `Db<Model>` would call, reading files from
-        // OPFS/IndexedDB into memory first (mirroring `RelGraph`/`WasmTable`'s own text-based
+        // OPFS/IndexedDB into memory first (mirroring `WasmTable`'s own text-based
         // persistence, one level down at the byte-archive format).
         let files = vec![
             ("users.seed".to_string(), b"some encoded rows".to_vec()),
@@ -9770,33 +8822,33 @@ mod iotadb_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // ── RelGraph — native, no shell-out ─────────────────────────────────────────────────────
+    // ── DurableRel (the one relation face) — native, no shell-out ─────────────────────────────────────────────────────
 
     #[test]
     fn relate_is_idempotent_and_unrelate_is_its_dual() {
-        let mut g = RelGraph::new();
+        let mut g = rel_store::DurableRel::ephemeral();
         assert!(!g.check("acl", "doc:1", "view", "user:alice"));
-        g.relate("acl", "doc:1", "view", "user:alice");
-        g.relate("acl", "doc:1", "view", "user:alice"); // idempotent — no duplicate
+        g.relate("acl", "doc:1", "view", "user:alice").unwrap();
+        g.relate("acl", "doc:1", "view", "user:alice").unwrap(); // idempotent — no duplicate
         assert!(g.check("acl", "doc:1", "view", "user:alice"));
-        g.unrelate("acl", "doc:1", "view", "user:alice");
+        g.unrelate("acl", "doc:1", "view", "user:alice").unwrap();
         assert!(!g.check("acl", "doc:1", "view", "user:alice"));
     }
 
     #[test]
     fn unrelate_of_one_member_keeps_the_others() {
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "user:alice");
-        g.relate("acl", "doc:1", "view", "user:bob");
-        g.unrelate("acl", "doc:1", "view", "user:alice");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("acl", "doc:1", "view", "user:alice").unwrap();
+        g.relate("acl", "doc:1", "view", "user:bob").unwrap();
+        g.unrelate("acl", "doc:1", "view", "user:alice").unwrap();
         assert!(!g.check("acl", "doc:1", "view", "user:alice"));
         assert!(g.check("acl", "doc:1", "view", "user:bob"));
     }
 
     #[test]
     fn namespaces_do_not_leak_into_each_other() {
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "user:alice");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("acl", "doc:1", "view", "user:alice").unwrap();
         assert!(!g.check("other-ns", "doc:1", "view", "user:alice"));
     }
 
@@ -9804,9 +8856,9 @@ mod iotadb_tests {
     fn check_follows_userset_references_transitively() {
         // doc:1#view -> group:eng#member (a userset reference, not a leaf grant)
         // group:eng#member -> user:alice (the leaf grant)
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "group:eng#member");
-        g.relate("acl", "group:eng", "member", "user:alice");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("acl", "doc:1", "view", "group:eng#member").unwrap();
+        g.relate("acl", "group:eng", "member", "user:alice").unwrap();
         assert!(g.check("acl", "doc:1", "view", "user:alice"), "alice reaches doc:1#view through group:eng#member");
         assert!(!g.check("acl", "doc:1", "view", "user:bob"), "bob is not in group:eng");
     }
@@ -9814,19 +8866,19 @@ mod iotadb_tests {
     #[test]
     fn check_does_not_loop_forever_on_a_cycle() {
         // a deliberately cyclic userset graph — `seen` must stop it from spinning.
-        let mut g = RelGraph::new();
-        g.relate("acl", "a", "r", "b#r");
-        g.relate("acl", "b", "r", "a#r");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("acl", "a", "r", "b#r").unwrap();
+        g.relate("acl", "b", "r", "a#r").unwrap();
         assert!(!g.check("acl", "a", "r", "user:nobody"));
     }
 
     #[test]
     fn reachable_at_depth_returns_the_exact_level_frontier() {
         // a -> b -> c -> d, a plain directed chain (no userset `#` indirection needed)
-        let mut g = RelGraph::new();
-        g.relate("graph", "a", "edge", "b");
-        g.relate("graph", "b", "edge", "c");
-        g.relate("graph", "c", "edge", "d");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("graph", "a", "edge", "b").unwrap();
+        g.relate("graph", "b", "edge", "c").unwrap();
+        g.relate("graph", "c", "edge", "d").unwrap();
         assert_eq!(g.reachable_at_depth("graph", "a", "edge", 0), Vec::<String>::new());
         assert_eq!(g.reachable_at_depth("graph", "a", "edge", 1), vec!["b".to_string()]);
         assert_eq!(g.reachable_at_depth("graph", "a", "edge", 2), vec!["c".to_string()]);
@@ -9836,12 +8888,12 @@ mod iotadb_tests {
 
     #[test]
     fn reachable_at_depth_one_hop_on_a_reverse_relation_gives_parents() {
-        let mut g = RelGraph::new();
-        g.relate("graph", "x", "edge", "y");
-        g.relate("graph", "y", "edge_rev", "x");
+        let mut g = rel_store::DurableRel::ephemeral();
+        g.relate("graph", "x", "edge", "y").unwrap();
+        g.relate("graph", "y", "edge_rev", "x").unwrap();
         // a self-loop must not make a node its own parent
-        g.relate("graph", "y", "edge", "y");
-        g.relate("graph", "y", "edge_rev", "y");
+        g.relate("graph", "y", "edge", "y").unwrap();
+        g.relate("graph", "y", "edge_rev", "y").unwrap();
         let parents: Vec<String> = g
             .reachable_at_depth("graph", "y", "edge_rev", 1)
             .into_iter()
@@ -9850,37 +8902,8 @@ mod iotadb_tests {
         assert_eq!(parents, vec!["x".to_string()]);
     }
 
-    #[test]
-    fn rel_graph_text_round_trips_through_any_storage() {
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "user:alice");
-        g.relate("acl", "doc:1", "view", "user:bob");
-        g.relate("other-ns", "doc:9", "edit", "user:carol");
-        let text = g.to_text();
-        let restored = RelGraph::from_text(&text);
-        assert_eq!(restored, g, "from_text(to_text(g)) must reconstruct g exactly");
-        assert!(restored.check("acl", "doc:1", "view", "user:bob"));
-        assert!(restored.check("other-ns", "doc:9", "edit", "user:carol"));
-        assert!(!restored.check("acl", "doc:9", "edit", "user:carol"), "namespace must survive the round trip");
-    }
-
-    /// The wire format pinned to literal bytes. [`RelGraph`]'s in-memory key became the unjoined
-    /// pair `(ns, "{object}#{relation}")` under the trinity conversion; `to_text` still has to emit
-    /// the JOINED `{ns}\u{1}{object}#{relation}` it always did, or a `.seed`/OPFS blob written by an
-    /// older build stops reading. The round-trip test above cannot catch that — a graph that
-    /// serialized and parsed a *different* key spelling consistently would still round-trip — so
-    /// this asserts the exact string rather than a property of it.
-    #[test]
-    fn rel_graph_to_text_is_byte_identical_to_the_joined_wire_key() {
-        let mut g = RelGraph::new();
-        g.relate("acl", "doc:1", "view", "user:alice");
-        g.relate("acl", "doc:1", "view", "user:bob");
-        g.relate("other-ns", "doc:9", "edit", "user:carol");
-        assert_eq!(g.to_text(), "acl\u{1}doc:1#view\tuser:alice user:bob\nother-ns\u{1}doc:9#edit\tuser:carol");
-    }
-
     /// Cross-validated against the REAL `iota` binary as a test oracle, not mocked: the same
-    /// grant/check/revoke sequence run through both the native `RelGraph` here and `reference-cli db rel
+    /// grant/check/revoke sequence run through both the native `DurableRel` here and `reference-cli db rel
     /// {write,check,delete}` on a real, fresh iotadb directory, asserting IDENTICAL results at
     /// every step — the strongest available proof this port is faithful to `Iotadb`'s
     /// `relAddSubject`/`relRemoveSubject`/`reach`, not just internally self-consistent. Ignored
@@ -9915,7 +8938,7 @@ mod iotadb_tests {
                 .unwrap();
         };
 
-        let mut g = RelGraph::new();
+        let mut g = rel_store::DurableRel::ephemeral();
         let cases: &[(&str, &str, &str, &str)] =
             &[("acl", "doc:1", "view", "user:alice"), ("acl", "doc:1", "view", "user:bob"), ("acl", "doc:2", "edit", "user:alice")];
 
@@ -9923,14 +8946,14 @@ mod iotadb_tests {
             assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "pre-grant must agree (both false)");
         }
         for (ns, object, relation, subject) in cases {
-            g.relate(ns, object, relation, subject);
+            g.relate(ns, object, relation, subject).unwrap();
             oracle_write(ns, object, relation, subject);
         }
         for (ns, object, relation, subject) in cases {
             assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "post-grant must agree (both true)");
         }
         // revoke just one, both sides — the rest must stay granted on both sides
-        g.unrelate("acl", "doc:1", "view", "user:alice");
+        g.unrelate("acl", "doc:1", "view", "user:alice").unwrap();
         oracle_delete("acl", "doc:1", "view", "user:alice");
         for (ns, object, relation, subject) in cases {
             assert_eq!(g.check(ns, object, relation, subject), oracle_check(ns, object, relation, subject), "post-revoke must agree");

@@ -1072,17 +1072,17 @@ impl DocTree {
         for id in 0..self.nodes.len() {
             let node = &self.nodes[id];
             let mut l: Table<String, i64> = Table::with_capacity(32);
-            for term in crate::memory::tokenize(&node.title) {
+            for term in crate::lex_bm25::lex_bm25_tokenize(&node.title) {
                 l.add(term, TITLE_WEIGHT);
             }
-            for term in crate::memory::tokenize(&node.summary) {
+            for term in crate::lex_bm25::lex_bm25_tokenize(&node.summary) {
                 l.add(term, SUMMARY_WEIGHT);
             }
             // The body is the node's whole byte range, so an internal node's body terms are
             // the aggregate over its subtree.
             let body = self.section_text(id);
-            lengths.push(crate::memory::tokenize(&body).len() as f64);
-            body_terms.push(crate::memory::tokenize(&body));
+            lengths.push(crate::lex_bm25::lex_bm25_tokenize(&body).len() as f64);
+            body_terms.push(crate::lex_bm25::lex_bm25_tokenize(&body));
             lead.push(l);
         }
         // Cumulative lead terms per subtree, bottom-up. Ids are in document order, so a
@@ -1271,7 +1271,7 @@ impl DocTree {
     /// into it* is what keeps the visit count far below the node count on a wide document.
     #[must_use]
     pub fn search_trace(&self, query: &str, params: WalkParams) -> WalkResult {
-        let terms = crate::memory::tokenize(query);
+        let terms = crate::lex_bm25::lex_bm25_tokenize(query);
         let mut hits: Vec<TreeHit> = Vec::new();
         if self.nodes.len() <= 1 || terms.is_empty() || params.beam == 0 || params.max_hits == 0 {
             return WalkResult {

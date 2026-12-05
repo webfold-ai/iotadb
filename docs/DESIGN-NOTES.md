@@ -64,7 +64,7 @@ transport), and the **durability/runtime layer** (`Lorelake`, `src/durable_fs.rs
 | `src/s3.rs`, `src/s3_loop.rs` | S3-compatible object face; manifest-driven immutable-segment loop |
 | `src/mqtt.rs`, `src/otlp.rs`, `src/prisma.rs`, `src/experiment.rs`, `src/jev.rs` | MQTT v3.1.1 client, OTLP→iotadb bridge, Prisma/Neon/Upstash landing, ML-ops experiment store, decision layer |
 | `src/review.rs`, `src/bom.rs`, `src/trace_sink.rs`, `src/workflow.rs` | review pipeline, AI bill-of-materials, T19 trace-ontology persistence, workflow store |
-| `src/codebook.rs`, `src/geo_embed.rs`, `src/graph_vec.rs`, `src/raw_sync.rs`, `src/sqlite.rs`, `src/masq.rs`, `src/client.rs` | Lloyd codebook, GeoJSON embeddings, graph vectorisation, Lorelake raw-sync client, read-only SQLite reader, shims, client |
+| `src/codebook.rs`, `src/geo_embed.rs`, `src/raw_sync.rs`, `src/sqlite.rs`, `src/masq.rs`, `src/client.rs` | Lloyd codebook, GeoJSON embeddings, Lorelake raw-sync client, read-only SQLite reader, shims, client |
 | `src/bin/ontology_reflect.rs` | ontology reflect/union CLI |
 | `iotadb-log/` | CRC32-framed, fsync-policy append-only log (std-only, Aeneas-extractable) |
 | `iotadb-server/` | the daemon: HTTP + RESP2 + Postgres wire (+ `/rel/*`) |
@@ -102,7 +102,7 @@ transport), and the **durability/runtime layer** (`Lorelake`, `src/durable_fs.rs
 
 ### 3.4 Vector face — resonance (multi-table LSH ANN)
 
-- **Code:** `src/vector.rs` (the SangData three faces over one store), `src/lsh.rs` (`LshIndex` on the LSH primitives `modelfold::arch::speclane` proved), `src/matryoshka.rs` + `src/mrl.rs` (Matryoshka representation learning: variable-dimension embeddings and truncation), `src/geo_embed.rs` (GeoJSON features as Matryoshka-ordered embeddings, coarse-to-fine retrieval), `src/graph_vec.rs` (deterministic graph vectorisation), `src/jev.rs` (decision layer), `src/codebook.rs` (δS=0 Lloyd codebook fit, `Song Boost.lean`).
+- **Code:** `src/vector.rs` (the SangData three faces over one store), `src/lsh.rs` (`LshIndex` on the LSH primitives `modelfold::arch::speclane` proved), `src/matryoshka.rs` + `src/mrl.rs` (Matryoshka representation learning: variable-dimension embeddings and truncation), `src/geo_embed.rs` (GeoJSON features as Matryoshka-ordered embeddings, coarse-to-fine retrieval), `src/jev.rs` (decision layer), `src/codebook.rs` (δS=0 Lloyd codebook fit, `Song Boost.lean`).
 - **Wire:** HTTP; **durability:** RAM-only in the current server build.
 
 ### 3.5 Edge face — predicate (reachability / ACL)

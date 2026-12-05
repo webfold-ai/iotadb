@@ -20,6 +20,10 @@ pub struct Metrics {
     manifests: AtomicU64,
     refs: AtomicU64,
     chunks: AtomicU64,
+    refs_bytes: AtomicU64,
+    manifests_bytes: AtomicU64,
+    indexed_docs: AtomicU64,
+    binary_sha256: OnceLock<String>,
     reloads: AtomicU64,
     last_reload: AtomicU64,
     refused: AtomicU64,
@@ -40,6 +44,17 @@ impl Metrics {
         self.manifests.store(lines as u64, Relaxed);
         self.refs.store(refs as u64, Relaxed);
         self.chunks.store(chunks as u64, Relaxed);
+        // Folded in from the retired CT 590 Python exporter: file sizes, and the document count of every
+        // distinct Lex segment reachable from a ref (zone rows), both read at load/reload, never on a scrape.
+        if let Some(d) = dir {
+            for (name, slot) in [("refs", &self.refs_bytes), ("manifests", &self.manifests_bytes)] {
+                slot.store(std::fs::metadata(d.join(name)).map(|m| m.len()).unwrap_or(0), Relaxed);
+            }
+        }
+        self.indexed_docs.store(indexed_docs(lake), Relaxed);
+        let _ = self.binary_sha256.get_or_init(|| {
+            std::env::current_exe().ok().and_then(|p| iotadb::sha256_file(&p).ok()).unwrap_or_default()
+        });
     }
     pub fn reloaded(&self) {
         self.reloads.fetch_add(1, Relaxed);
@@ -70,6 +85,9 @@ impl Metrics {
             ("lake_manifest_lines", self.manifests.load(Relaxed), "gauge"),
             ("lake_refs_count", self.refs.load(Relaxed), "gauge"),
             ("lake_chunks_count", self.chunks.load(Relaxed), "gauge"),
+            ("lake_refs_bytes", self.refs_bytes.load(Relaxed), "gauge"),
+            ("lake_manifests_bytes", self.manifests_bytes.load(Relaxed), "gauge"),
+            ("lake_indexed_docs", self.indexed_docs.load(Relaxed), "gauge"),
             ("lake_reload_total", self.reloads.load(Relaxed), "counter"),
             (
                 "lake_last_reload_timestamp_seconds",
@@ -80,6 +98,9 @@ impl Metrics {
             ("process_resident_memory_bytes", resident_memory(), "gauge"),
         ] {
             let _ = writeln!(out, "# TYPE iotadb_{name} {kind}\niotadb_{name} {value}");
+        }
+        if let Some(sha) = self.binary_sha256.get().filter(|s| !s.is_empty()) {
+            let _ = writeln!(out, "# TYPE iotadb_binary_info gauge\niotadb_binary_info{{sha256=\"{sha}\"}} 1");
         }
         let s = self.searches.lock().unwrap_or_else(|e| e.into_inner());
         out.push_str("# TYPE iotadb_search_requests_total counter\n");
@@ -103,6 +124,23 @@ impl Metrics {
         let _ = writeln!(out, "iotadb_search_duration_seconds_bucket{{le=\"+Inf\"}} {}\niotadb_search_duration_seconds_sum {}\niotadb_search_duration_seconds_count {}", s.count, s.sum, s.count);
         out
     }
+}
+/// Documents indexed in the lake: the zone rows of every distinct `Lex` segment reachable from a ref.
+fn indexed_docs(lake: &iotadb::Lorelake) -> u64 {
+    let mut seen_versions = std::collections::HashSet::new();
+    let mut segments = std::collections::HashMap::new();
+    let mut todo: Vec<String> = lake.list_refs().iter().filter_map(|r| lake.resolve_ref(r)).collect();
+    while let Some(hash) = todo.pop() {
+        if !seen_versions.insert(hash.clone()) {
+            continue;
+        }
+        let Some(v) = lake.get_version(&hash) else { continue };
+        for s in v.toc.iter().filter(|s| s.kind == iotadb::IndexKind::Lex) {
+            segments.insert(s.hash.clone(), s.zone.rows as u64);
+        }
+        todo.extend(v.parents.iter().cloned());
+    }
+    segments.values().sum()
 }
 fn resident_memory() -> u64 {
     // Linux reports resident pages; sysconf is obtained without unsafe FFI. Other platforms return 0.
@@ -182,6 +220,31 @@ pub fn router(m: Arc<Metrics>, role: &'static str) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The lake-shaped gauges the retired CT 590 Python exporter computed by re-reading `refs`/`manifests`
+    /// now come from the server's own snapshot: documents indexed (distinct Lex segments, zone rows),
+    /// the file sizes, and the binary's sha256.
+    #[tokio::test]
+    async fn snapshot_reports_indexed_docs_and_file_sizes_like_the_retired_exporter() {
+        let dir = std::env::temp_dir().join(format!("iotadb-metrics-183-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lake = iotadb::Lorelake::new(1, 1024, 4096);
+        for (shard, docs) in [("s_0", vec![(1u64, "alpha beta"), (2, "beta gamma")]), ("s_1", vec![(3u64, "delta")])] {
+            let bytes = iotadb::lex_bm25::Bm25Index::build(docs).segment_bytes();
+            let input = iotadb::lex_bm25::LexBm25Segment::input(&bytes).unwrap();
+            lake.commit_indexed(shard, b"meta", &[input]);
+        }
+        std::fs::write(dir.join("refs"), b"0123456789").unwrap();
+        let m = Metrics::default();
+        m.snapshot(&lake, Some(&dir));
+        let text = m.render("all");
+        assert!(text.contains("iotadb_lake_indexed_docs 3"), "{text}");
+        assert!(text.contains("iotadb_lake_refs_bytes 10"), "{text}");
+        assert!(text.contains("iotadb_lake_manifests_bytes 0"), "{text}");
+        assert!(text.contains("iotadb_binary_info{sha256=\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn endpoints_and_histogram() {
         let m = Arc::new(Metrics::default());

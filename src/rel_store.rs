@@ -1,8 +1,8 @@
 //! `iotadb::rel_store` — the authzed-shaped relation face, kept in the content-addressed chunk
 //! store on disk instead of a RAM table.
 //!
-//! [`RelGraph`](crate::RelGraph) is the in-memory form: a `Table` that is gone when the process
-//! exits. This is the durable one. Each `(namespace, "object#relation")` set of subjects is one
+//! A RAM-only run is `DurableRel::ephemeral()`: its sets are gone when the process
+//! exits. A store opened on a directory is the durable one. Each `(namespace, "object#relation")` set of subjects is one
 //! row in a [`Lorelake`], and a row *is* a chunk: the set is serialised, hashed with BLAKE3 and
 //! stored once under its hash, so identical sets share storage and a chunk is re-hashed when it
 //! is read back from disk. Only the `(kind, id) -> hash` index is resident; the sets themselves
@@ -14,13 +14,12 @@
 //!   the in-memory index is rolled back to what disk holds, so a refused write is not visible.
 //! - **Reopening gives the same answers.** The set is the stored row; nothing is derived
 //!   from a side file.
-//! - **The same answers as `RelGraph`.** `check` is the same FIFO userset walk (a member
-//!   containing `#` is expanded, each node once), and a differential test holds the two to
-//!   it. Unlike `RelGraph`, subjects are stored as a list, so a subject that contains a space is
-//!   kept intact rather than split.
+//! - **One relation face.** `check` is the FIFO userset walk (a member containing `#` is expanded, each node
+//!   once). This store replaced the in-memory `RelGraph` (deleted); subjects are stored as a list, so a subject
+//!   that contains a space is kept intact rather than split. `DurableRel::ephemeral()` is the RAM-only form.
 //!
 //! Not here: garbage collection of chunks that a rewritten or deleted set no longer
-//! references (content-addressing keeps them until something collects), `reachable_at_depth`,
+//! references (content-addressing keeps them until something collects),
 //! and any authentication of the caller (the server decides who may write).
 //!
 //! Cost: a seal rewrites the small index files, so a write costs time proportional to the
@@ -229,7 +228,7 @@ impl DurableRel {
     }
 
     /// Whether `subject` is in `{object}#{relation}`, directly or through userset references:
-    /// the same FIFO walk as [`RelGraph::check`](crate::RelGraph::check), reading each set from
+    /// the FIFO userset walk, reading each set from
     /// the chunk store as it is reached.
     pub fn check(&self, ns: &str, object: &str, relation: &str, subject: &str) -> bool {
         let mut worklist = VecDeque::from([format!("{object}#{relation}")]);
@@ -253,6 +252,32 @@ impl DurableRel {
         false
     }
 
+    /// Nodes reachable from `start` in EXACTLY `depth` hops under `relation`: a level frontier, not cumulative,
+    /// never including `start` (depth 0 is the empty set). It walks literal same-relation edges only (a plain
+    /// directed edge `u -> v` is `relate(ns, u, relation, v)`; it does not follow `#` userset references), which is
+    /// what an exact-depth BFS query needs and the existential `check` cannot answer. A reverse relation
+    /// (`relate(ns, v, "{relation}_rev", u)`) plus depth 1 gives parent lookup. Ported from the deleted `RelGraph`.
+    pub fn reachable_at_depth(&self, ns: &str, start: &str, relation: &str, depth: usize) -> Vec<String> {
+        if depth == 0 {
+            return Vec::new();
+        }
+        let mut frontier: BTreeSet<String> = BTreeSet::from([start.to_string()]);
+        let mut visited = frontier.clone();
+        for _ in 0..depth {
+            let mut next = BTreeSet::new();
+            for node in &frontier {
+                for m in self.members(ns, node, relation) {
+                    if !visited.contains(&m) {
+                        next.insert(m);
+                    }
+                }
+            }
+            visited.extend(next.iter().cloned());
+            frontier = next;
+        }
+        frontier.into_iter().collect()
+    }
+
     /// How many sets are stored.
     pub fn len(&self) -> usize {
         self.lake
@@ -270,7 +295,6 @@ impl DurableRel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RelGraph;
 
     fn scratch(label: &str) -> PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -385,7 +409,7 @@ mod tests {
         assert!(r.check("n", "doc:1", "viewer", "user:ann lee"));
         assert!(
             !r.check("n", "doc:1", "viewer", "user:ann"),
-            "RelGraph would have split this"
+            "a space-splitting store would have split this"
         );
         assert_eq!(
             r.members("n", "doc:1", "viewer"),
@@ -477,10 +501,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The durable store and `RelGraph` agree on every check over a generated graph, including
-    /// the removals.
+    /// Over a generated graph with removals, the answers keep the properties the walk is defined by:
+    /// a direct member is always found, and a userset reference passes on every user its target set reaches.
     #[test]
-    fn agrees_with_relgraph_on_generated_graphs() {
+    fn answers_keep_the_userset_laws_on_generated_graphs() {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
         let mut next = move |m: u64| {
             seed ^= seed << 13;
@@ -490,15 +514,7 @@ mod tests {
         };
         let objs = ["doc:a", "doc:b", "group:x", "group:y", "group:z"];
         let rels = ["viewer", "member"];
-        let subs = [
-            "user:1",
-            "user:2",
-            "user:3",
-            "group:x#member",
-            "group:y#member",
-            "group:z#viewer",
-        ];
-        let mut g = RelGraph::new();
+        let subs = ["user:1", "user:2", "user:3", "group:x#member", "group:y#member", "group:z#viewer"];
         let mut d = DurableRel::ephemeral();
         let mut checks = 0;
         for step in 0..600 {
@@ -508,27 +524,49 @@ mod tests {
                 subs[next(subs.len() as u64) as usize],
             );
             if next(4) == 0 {
-                g.unrelate("n", o, rl, s);
                 d.unrelate("n", o, rl, s).unwrap();
             } else {
-                g.relate("n", o, rl, s);
                 d.relate("n", o, rl, s).unwrap();
             }
             if step % 5 == 0 {
                 for o in objs {
                     for rl in rels {
+                        let direct = d.members("n", o, rl);
                         for s in subs {
-                            assert_eq!(
-                                g.check("n", o, rl, s),
-                                d.check("n", o, rl, s),
-                                "step {step}: {o}#{rl} @ {s}"
-                            );
+                            if direct.iter().any(|m| m == s) {
+                                assert!(d.check("n", o, rl, s), "step {step}: direct member {s} of {o}#{rl}");
+                            }
                             checks += 1;
+                        }
+                        for m in direct.iter().filter(|m| m.contains('#')) {
+                            let (obj, rel) = m.split_once('#').unwrap();
+                            for u in ["user:1", "user:2", "user:3"] {
+                                if d.check("n", obj, rel, u) {
+                                    assert!(d.check("n", o, rl, u), "step {step}: {u} reaches {o}#{rl} through {m}");
+                                }
+                                checks += 1;
+                            }
                         }
                     }
                 }
             }
         }
         assert!(checks > 5000);
+    }
+
+    #[test]
+    fn reachable_at_depth_returns_the_exact_level_frontier() {
+        let mut g = DurableRel::ephemeral();
+        for (a, b) in [("a", "b"), ("b", "c"), ("c", "d")] {
+            g.relate("graph", a, "edge", b).unwrap();
+        }
+        assert!(g.reachable_at_depth("graph", "a", "edge", 0).is_empty());
+        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 1), vec!["b".to_string()]);
+        assert_eq!(g.reachable_at_depth("graph", "a", "edge", 3), vec!["d".to_string()]);
+        assert!(g.reachable_at_depth("graph", "a", "edge", 4).is_empty());
+        // a self-loop must not make a node its own parent
+        g.relate("graph", "y", "edge_rev", "x").unwrap();
+        g.relate("graph", "y", "edge_rev", "y").unwrap();
+        assert_eq!(g.reachable_at_depth("graph", "y", "edge_rev", 1), vec!["x".to_string()]);
     }
 }

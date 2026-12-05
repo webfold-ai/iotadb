@@ -73,6 +73,18 @@ struct Table {
     segment: Option<Arc<Vec<u8>>>,
 }
 
+impl Table {
+    /// The cached `LXS3` segment of `docs`, built by the first search after a write.
+    fn cached_segment(&mut self) -> Arc<Vec<u8>> {
+        if let Some(b) = &self.segment {
+            return Arc::clone(b);
+        }
+        let built = Arc::new(Bm25Index::build(self.docs.iter().map(|(id, (text, _))| (*id, text.as_str()))).segment_bytes());
+        self.segment = Some(Arc::clone(&built));
+        built
+    }
+}
+
 enum Entry {
     Put(String, Vec<PostingDoc>),
     Del(String, Vec<u64>),
@@ -313,6 +325,20 @@ impl PostingStore {
         self.tables.contains_key(table)
     }
 
+    /// Exact-token membership: the ids (ascending) whose text contains `token` as a whole indexed token, read from the
+    /// cached `LXS3` segment. `None` for an unknown table. Tokens are `lex_bm25_tokenize` tokens: ASCII alphanumerics,
+    /// case-folded, at least two bytes.
+    pub fn member(&mut self, table: &str, token: &str) -> Option<Result<Vec<u64>, Bm25Error>> {
+        let bytes = self.tables.get_mut(table)?.cached_segment();
+        Some(LexBm25Segment::open(&bytes).map(|s| s.member_ids(token)).ok_or(Bm25Error::Unsupported("the cached segment did not open")))
+    }
+
+    /// [`member`](Self::member) for every token that starts with `prefix`, ids ascending and distinct.
+    pub fn member_prefix(&mut self, table: &str, prefix: &str) -> Option<Result<Vec<u64>, Bm25Error>> {
+        let bytes = self.tables.get_mut(table)?.cached_segment();
+        Some(LexBm25Segment::open(&bytes).map(|s| s.prefix_ids(prefix)).ok_or(Bm25Error::Unsupported("the cached segment did not open")))
+    }
+
     /// `(id, text)` of every document in `table`, in id order, or `None` for an unknown table.
     #[must_use]
     pub fn corpus(&self, table: &str) -> Option<Vec<(u64, String)>> {
@@ -337,14 +363,7 @@ impl PostingStore {
         relax: bool,
     ) -> Option<Result<(Vec<Hit>, crate::query_plan::Report), Bm25Error>> {
         let t = self.tables.get_mut(table)?;
-        let bytes = match &t.segment {
-            Some(b) => Arc::clone(b),
-            None => {
-                let built = Arc::new(Bm25Index::build(t.docs.iter().map(|(id, (text, _))| (*id, text.as_str()))).segment_bytes());
-                t.segment = Some(Arc::clone(&built));
-                built
-            }
-        };
+        let bytes = t.cached_segment();
         let Some(seg) = LexBm25Segment::open(&bytes) else {
             return Some(Err(Bm25Error::Unsupported("the cached segment did not open")));
         };
@@ -369,14 +388,7 @@ impl PostingStore {
         if terms.is_empty() || t.docs.is_empty() {
             return Some(Ok(Vec::new()));
         }
-        let bytes = match &t.segment {
-            Some(b) => Arc::clone(b),
-            None => {
-                let built = Arc::new(Bm25Index::build(t.docs.iter().map(|(id, (text, _))| (*id, text.as_str()))).segment_bytes());
-                t.segment = Some(Arc::clone(&built));
-                built
-            }
-        };
+        let bytes = t.cached_segment();
         let Some(seg) = LexBm25Segment::open(&bytes) else {
             return Some(Err(Bm25Error::Unsupported("the cached segment did not open")));
         };

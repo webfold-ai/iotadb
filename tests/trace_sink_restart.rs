@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use iotadb::trace_sink::{tracenode_ref, TraceField, TraceNodeRecord};
-use iotadb::{load_from_dir, seal_to_dir, IndexInput, LexSegment, Lorelake};
+use iotadb::{load_from_dir, seal_to_dir, IndexInput, Lorelake};
 
 const CHUNK: (usize, usize, usize) = (64, 256, 1024);
 
@@ -294,7 +294,7 @@ fn mutant_drops_index_commit(lake: &mut Lorelake, n: &TraceNodeRecord) {
 /// The `Time` segment is dropped; the `Lex` segment is kept.
 fn mutant_drops_time_segment(lake: &mut Lorelake, n: &TraceNodeRecord) {
     let lex_bytes = n.lex_segment_bytes();
-    let lex = LexSegment::input(&lex_bytes).unwrap();
+    let lex = iotadb::lex_bm25::LexBm25Segment::input(&lex_bytes).unwrap();
     lake.commit_indexed(&tracenode_ref(&n.session_id, &n.id), &n.to_bytes(), &[lex]);
 }
 
@@ -302,7 +302,7 @@ fn mutant_drops_time_segment(lake: &mut Lorelake, n: &TraceNodeRecord) {
 fn mutant_swaps_kind_and_actor(lake: &mut Lorelake, n: &TraceNodeRecord) {
     let lex_bytes =
         iotadb::trace_sink::lex_segment_of([&n.actor, &n.kind, &n.status, &n.confidence]);
-    let lex = LexSegment::input(&lex_bytes).unwrap();
+    let lex = iotadb::lex_bm25::LexBm25Segment::input(&lex_bytes).unwrap();
     let (time_bytes, stamps) = n.time_segment().unwrap();
     lake.commit_indexed(
         &tracenode_ref(&n.session_id, &n.id),

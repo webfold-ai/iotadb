@@ -1587,6 +1587,8 @@ pub struct SearchMemoryStats {
     pub peak_metadata_chunk_bytes: usize,
     pub metadata_records_retained: usize,
     pub segment_reads: usize,
+    /// Metadata chunks opened to fill the hits (and the metadata filter).
+    pub metadata_chunk_reads: usize,
 }
 
 pub fn search_sharded_lake_measured(
@@ -1627,6 +1629,7 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
     // one batch's LXS3 at a time; metadata retains only the final top-k records.
     let mut segment_locations = Vec::new();
     let mut shard_versions: Vec<(String, String)> = Vec::new(); // (ref_name, version_hash)
+    let mut version_zones: Vec<Vec<(u64, u64)>> = Vec::new(); // parallel to shard_versions: Lex doc-id zones
 
     for ref_name in &matching_refs {
         let Some(head) = lake.resolve_ref(ref_name) else {
@@ -1651,6 +1654,9 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
             for seg in &version.toc {
                 if seg.kind == IndexKind::Lex { segment_locations.push((seg.hash.clone(),version_hash.clone())); }
             }
+            // The metadata of a document sits in the version that holds its segment, so a
+            // version whose Lex zones are empty cannot hold a hit; remember the zones.
+            version_zones.push(version.toc.iter().filter(|s| s.kind == IndexKind::Lex && s.zone.rows > 0).map(|s| (s.zone.min, s.zone.max)).collect());
 
             // Walk to parent version (incremental multi-segment batch commit)
             curr = version.parents.first().cloned();
@@ -1664,21 +1670,33 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
         Err(io::Error::other("missing or corrupt search chunk"))
     };
     let mut corpus_stats = crate::lex_bm25::Bm25CorpusStats::default();
+    // Pass 1 also records which segments carry a query term at all (a binary search in the term
+    // directory). A segment without one cannot score a hit, so pass 2 does not read it again.
+    let mut has_term = Vec::with_capacity(segment_locations.len());
     for (hash,_) in &segment_locations {
         let bytes = read_chunk(hash)?;
         memory.peak_segment_bytes = memory.peak_segment_bytes.max(bytes.len());
         memory.segment_reads += 1;
         let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
         corpus_stats.observe(&segment, &term_refs);
+        has_term.push(term_refs.iter().any(|t| segment.find(t).is_some()));
     }
     let mut hits = Vec::new();
-    for (hash,version_hash) in &segment_locations {
+    // The metadata filter of the version the previous segment belonged to; segments of one
+    // version are adjacent in `segment_locations`, so a compacted version is scanned once.
+    let mut allowed_for: Option<(String, Vec<u64>)> = None;
+    for (seg_idx,(hash,version_hash)) in segment_locations.iter().enumerate() {
+        if !has_term[seg_idx] { continue; }
         let mut allowed=Vec::new();
         if let Some(predicate)=predicate {
+            if let Some((v, ids)) = &allowed_for { if v == version_hash { allowed = ids.clone(); } }
+            if allowed_for.as_ref().is_none_or(|(v,_)| v != version_hash) {
             let version=lake.get_version(version_hash).ok_or_else(||io::Error::other("missing filter metadata"))?;
             let mut line=Vec::new();
             let mut retain=|line:&[u8]|->io::Result<()> {for record in decode_metadata_tsv(line) {if predicate(&record) {if allowed.len()>=2_000_000 {return Err(io::Error::other("filter metadata batch exceeds two million IDs"));}allowed.push(record.doc_id);}}Ok(())};
-            for h in &version.chunk_hashes {let bytes=read_chunk(h)?;for part in bytes.split_inclusive(|b|*b==b'\n') {if line.len().saturating_add(part.len())>8*1024*1024{return Err(io::Error::other("metadata row exceeds 8 MiB"));}line.extend_from_slice(part);if part.last()==Some(&b'\n'){retain(&line)?;line.clear();}}}retain(&line)?;allowed.sort_unstable();
+            for h in &version.chunk_hashes {let bytes=read_chunk(h)?;memory.metadata_chunk_reads += 1;for part in bytes.split_inclusive(|b|*b==b'\n') {if line.len().saturating_add(part.len())>8*1024*1024{return Err(io::Error::other("metadata row exceeds 8 MiB"));}line.extend_from_slice(part);if part.last()==Some(&b'\n'){retain(&line)?;line.clear();}}}retain(&line)?;allowed.sort_unstable();
+            allowed_for = Some((version_hash.clone(), allowed.clone()));
+            }
         }
         let bytes = read_chunk(hash)?;
         memory.segment_reads += 1;
@@ -1703,11 +1721,14 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
         std::collections::HashMap::new();
 
     let wanted: std::collections::HashSet<u64> = hits.iter().map(|(id,_)| *id).collect();
-    for (ref_name, version_hash) in &shard_versions {
+    'versions: for ((ref_name, version_hash), zones) in shard_versions.iter().zip(&version_zones) {
+        // Only a version holding a Lex segment whose doc-id zone covers a wanted id can hold its row.
+        if !wanted.iter().any(|id| zones.iter().any(|(lo, hi)| lo <= id && id <= hi)) { continue; }
         let version = lake.get_version(version_hash).ok_or_else(|| io::Error::other("missing metadata version"))?;
         let mut line = Vec::new();
         for hash in &version.chunk_hashes {
             let bytes = read_chunk(hash)?;
+            memory.metadata_chunk_reads += 1;
             memory.peak_metadata_chunk_bytes = memory.peak_metadata_chunk_bytes.max(bytes.len());
             for part in bytes.split_inclusive(|b| *b == b'\n') {
                 if line.len().saturating_add(part.len()) > 8 * 1024 * 1024 { return Err(io::Error::other("metadata row exceeds 8 MiB")); }
@@ -1719,6 +1740,7 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
                     line.clear();
                 }
             }
+            if doc_metadata.len() == wanted.len() { memory.metadata_records_retained = memory.metadata_records_retained.max(doc_metadata.len()); break 'versions; }
         }
         if let Some(record) = wanted_metadata(&line, &wanted) {
             doc_metadata.insert(record.doc_id, (record, ref_name.clone()));
@@ -2502,7 +2524,12 @@ mod tests {
         assert_eq!(bounded.iter().map(|h| (h.doc_id,h.score)).collect::<Vec<_>>(), reference);
         assert!(memory.peak_segment_bytes < buffers.iter().map(Vec::len).sum::<usize>());
         assert!(memory.metadata_records_retained <= 3);
-        assert_eq!(memory.segment_reads, buffers.len() * 2);
+        // Pass 1 opens every segment; pass 2 re-reads only those that carry a query term.
+        let carrying = buffers.iter().filter(|b| { let s = LexBm25Segment::open(b).unwrap(); terms.iter().any(|t| s.find(t).is_some()) }).count();
+        assert_eq!(memory.segment_reads, buffers.len() + carrying);
+        // Metadata resolution stops at the versions that hold a hit, not every chunk of every version.
+        let all_meta_chunks: usize = compacted.list_refs().iter().filter(|r| r.starts_with("crawl_shard")).map(|n| compacted.get_version(&compacted.resolve_ref(n).unwrap()).unwrap().chunk_hashes.len()).sum();
+        assert!(memory.metadata_chunk_reads <= all_meta_chunks, "{} > {}", memory.metadata_chunk_reads, all_meta_chunks);
         // A 128 MiB sparse orphan blob and malformed whole-lake row table must not
         // be read or indexed by a dedicated search snapshot.
         let orphan_hash = "a".repeat(64);

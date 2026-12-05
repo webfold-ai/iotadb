@@ -5,7 +5,7 @@
 //! servelet HTTP stack and the `transport` crate, instead of `monolith::iotadb::*`. Binds:
 //!
 //! - an HTTP port: column/fold, posting, vector faces (via `iotadb::http`), plus a new
-//!   `/rel/*` face wiring the real `iotadb::RelGraph` (authzed-shaped `relate`/`unrelate`/
+//!   `/rel/*` face wiring the real `iotadb::rel_store::DurableRel` (authzed-shaped `relate`/`unrelate`/
 //!   `check`) over HTTP — that Rust API exists in iotadb today but was not previously reachable
 //!   over the wire; this binary is the first thing to expose it as routes.
 //! - a RESP2 port: the row face (`iotadb::resp`), real `redis-cli`/`ioredis` compatible.
@@ -27,10 +27,10 @@ use iotadb::SharedSqlDb;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-/// Shared server state: the RelGraph (rel/edge face) plus the SQL table set the pg-wire face
+/// Shared server state: the DurableRel (rel/edge face) plus the SQL table set the pg-wire face
 /// serves. Distinct from `iotadb::http::demo_state()`/`resp::new_ephemeral_state()`, which own the
 /// column/posting/vector and row faces respectively — four faces, four state owners, matching
-/// iotadb's own "five faces of one Table" framing (the fifth, edge/predicate, is this RelGraph).
+/// iotadb's own "five faces of one Table" framing (the fifth, edge/predicate, is this DurableRel).
 #[derive(Clone)]
 struct RelState {
     graph: Arc<Mutex<DurableRel>>,
@@ -69,7 +69,7 @@ fn rel_error(e: &std::io::Error) -> Response {
     json_response(status, &serde_json::json!({ "error": e.to_string() }))
 }
 
-/// `POST /rel/write` — `RelGraph::relate` (authzed's `WriteRelationships`).
+/// `POST /rel/write` — `DurableRel::relate` (authzed's `WriteRelationships`).
 async fn rel_write(state: RelState, req: Request) -> Response {
     let body: RelRequest = match read_json(&req).await {
         Ok(b) => b,
@@ -82,7 +82,7 @@ async fn rel_write(state: RelState, req: Request) -> Response {
     }
 }
 
-/// `POST /rel/delete` — `RelGraph::unrelate` (authzed's `DeleteRelationships`).
+/// `POST /rel/delete` — `DurableRel::unrelate` (authzed's `DeleteRelationships`).
 async fn rel_delete(state: RelState, req: Request) -> Response {
     let body: RelRequest = match read_json(&req).await {
         Ok(b) => b,
@@ -95,7 +95,7 @@ async fn rel_delete(state: RelState, req: Request) -> Response {
     }
 }
 
-/// `POST /rel/check` — `RelGraph::check` (authzed's `CheckPermission`); the real transitive
+/// `POST /rel/check` — `DurableRel::check` (authzed's `CheckPermission`); the real transitive
 /// userset-rewrite walk (FIFO worklist over `Table<String, ()>`), a faithful port of
 /// `Iotadb.lean:351-357`'s `reach` per iotadb's own doc comments — not a stub.
 async fn rel_check(state: RelState, req: Request) -> Response {

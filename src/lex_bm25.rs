@@ -329,6 +329,32 @@ impl<'a> LexBm25Segment<'a> {
         (start, end)
     }
 
+    /// `bytes` filed as a TOC entry: [`IndexKind::Lex`](crate::IndexKind::Lex) plus the zone read from the
+    /// header. The caller hands this to `Lorelake::commit_indexed`, which routes it through the same
+    /// `put_chunk` a data chunk takes, so identical segment bytes cost zero new objects.
+    #[must_use]
+    pub fn input(bytes: &'a [u8]) -> Option<crate::IndexInput<'a>> {
+        let seg = Self::open(bytes)?;
+        Some(crate::IndexInput { kind: crate::IndexKind::Lex, bytes, zone: seg.zone })
+    }
+
+    /// Membership: the doc ids (ascending) whose text holds `token` as a whole indexed token.
+    /// One binary search in the term directory and one posting-list decode; no scan.
+    #[must_use]
+    pub fn member_ids(&self, token: &str) -> Vec<u64> {
+        self.find(token).and_then(|i| self.postings_at(i)).map(|(ids, _)| ids).unwrap_or_default()
+    }
+
+    /// Membership over every indexed token that starts with `prefix`: ids ascending, distinct.
+    #[must_use]
+    pub fn prefix_ids(&self, prefix: &str) -> Vec<u64> {
+        let (lo, hi) = self.prefix_range(prefix);
+        let mut out: Vec<u64> = (lo..hi).filter_map(|i| self.postings_at(i)).flat_map(|(ids, _)| ids).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// Sum of `(|d|)` for the docs in this segment, in tokens. Identical to `total_tokens()`; kept
     /// for searcher-side readability.
     #[must_use]
@@ -378,17 +404,29 @@ impl Bm25Index {
         docs: impl IntoIterator<Item = (u64, &'a str)>,
         parity_tokenizer: bool,
     ) -> Self {
+        Self::build_tokens(
+            docs.into_iter().map(|(id, text)| {
+                (id, if parity_tokenizer { parity_tokenize(text) } else { lex_bm25_tokenize(text) })
+            }),
+            parity_tokenizer,
+        )
+    }
+
+    /// **Exact-token mode of the one tokenizer.** The caller supplies each document's tokens verbatim (they are
+    /// lowercased here, as every lookup lowercases its needle), so a vocabulary that is not running text, such as
+    /// compound `field=value` keys, goes through the same segment, searcher and `member_ids` as everything else.
+    #[must_use]
+    pub fn build_exact(docs: impl IntoIterator<Item = (u64, Vec<String>)>) -> Self {
+        Self::build_tokens(docs.into_iter().map(|(id, t)| (id, t.into_iter().map(|s| s.to_lowercase()).collect())), false)
+    }
+
+    fn build_tokens(docs: impl IntoIterator<Item = (u64, Vec<String>)>, parity_tokenizer: bool) -> Self {
         let mut postings: Vec<(String, u64, u32)> = Vec::new();
         let mut doc_lens: Vec<(u64, u32)> = Vec::new();
         let mut min_doc = u64::MAX;
         let mut max_doc = 0u64;
         let mut total_tokens: u64 = 0;
-        for (id, text) in docs {
-            let toks: Vec<String> = if parity_tokenizer {
-                parity_tokenize(text)
-            } else {
-                lex_bm25_tokenize(text)
-            };
+        for (id, toks) in docs {
             total_tokens = total_tokens.saturating_add(toks.len() as u64);
             doc_lens.push((id, toks.len() as u32));
             if id < min_doc {
@@ -638,6 +676,18 @@ impl<'a> Bm25Searcher<'a> {
             .iter()
             .map(|s| {
                 let lens = s.doc_lengths();
+                // Dense fast path: `n_docs` distinct ascending ids inside `[min, max]` with
+                // `max - min + 1 == n_docs` are exactly `min..=max`, so the id of length `i` is
+                // `min + i` and no posting list has to be decoded. The corpus ingester assigns
+                // ids this way (`(shard << 32) | local_index`, one batch per segment). Any other
+                // segment takes the walk below, unchanged.
+                let zone = s.zone();
+                if !lens.is_empty()
+                    && lens.len() == s.n_docs()
+                    && zone.max.checked_sub(zone.min).and_then(|d| d.checked_add(1)) == Some(lens.len() as u64)
+                {
+                    return lens.into_iter().enumerate().map(|(i, dl)| (zone.min + i as u64, dl)).collect();
+                }
                 // The doc-lengths block is sorted by doc id ascending; to know which doc id each
                 // length belongs to, walk the segment's postings to collect the set of distinct
                 // doc ids in ascending order. O(terms·avg-posting-len) once per segment at
@@ -1528,23 +1578,11 @@ mod tests {
     // named here so the test plan in the brief is mechanically greppable.
     #[test]
     fn e_old_lxs2_segments_still_open_for_membership() {
-        // The smoke test: build an LXS2 segment with the existing builder, open it, and check
-        // that `find` and `postings_at` still work. If the LXS2 reader were ever broken by a
-        // change to `codec::bitpack_i64`, this turns red.
-        // We delegate to the existing API; the reader is `crate::LexSegment`.
-        let idx = crate::PostingIndex::<u64>::build([
-            (1u64, "alpha bravo charlie"),
-            (2, "alpha charlie"),
-            (3, "bravo charlie"),
-        ]);
-        let seg = idx.segment_bytes();
-        let reader = crate::LexSegment::open(&seg).expect("LXS2 still opens");
-        let ids = reader.search("alpha");
-        assert_eq!(
-            ids,
-            vec![1u64, 2],
-            "LXS2 membership still works after LXS3 added"
-        );
+        // The legacy LXS2 fixture (written by the removed PostingIndex writer) must still open and
+        // answer membership; the full before/after check is in `lib.rs`.
+        let seg = include_bytes!("../tests/fixtures/legacy_persisted/lex_segment_v2.bin");
+        let reader = crate::LexSegment::open(seg).expect("LXS2 still opens");
+        assert_eq!(reader.search("fox"), vec![1u64, 5], "LXS2 membership still works after LXS3 added");
     }
 
     // ── layout / determinism / malformed-input tests ──────────────────────────────────────
@@ -1727,6 +1765,56 @@ mod tests {
         } else {
             panic!();
         }
+    }
+
+    /// Item 183 changed-input regression: a segment whose ids are exactly `min..=max` skips the
+    /// posting walk when the searcher pairs ids with lengths. Scores must equal those of the same
+    /// documents under sparse ids (which still take the walk), tie order included, and an empty
+    /// index must still open and answer nothing.
+    #[test]
+    fn dense_id_fast_path_scores_equal_the_walk() {
+        let texts = [
+            "the quick brown fox", "the lazy dog sleeps", "quick foxes are quick quick",
+            "a dog and a fox", "the the the the", "lazy lazy quick", "unrelated words only",
+        ];
+        let dense: Vec<(u64, &str)> = texts.iter().enumerate().map(|(i, t)| ((1u64 << 32) + 7 + i as u64, *t)).collect();
+        let sparse: Vec<(u64, &str)> = dense.iter().map(|(id, t)| (id * 2 + 1, *t)).collect();
+        let (db, sb) = (Bm25Index::build(dense.clone()).segment_bytes(), Bm25Index::build(sparse.clone()).segment_bytes());
+        let (dseg, sseg) = (LexBm25Segment::open(&db).unwrap(), LexBm25Segment::open(&sb).unwrap());
+        let z = dseg.zone();
+        assert_eq!(z.max - z.min + 1, dseg.n_docs() as u64, "the dense fixture really is dense");
+        let z = sseg.zone();
+        assert_ne!(z.max - z.min + 1, sseg.n_docs() as u64, "the sparse fixture really is not");
+        let (ds, ss) = (Bm25Searcher::new(vec![dseg]), Bm25Searcher::new(vec![sseg]));
+        for terms in [&["quick"][..], &["the", "lazy", "fox"], &["dog", "quick", "words"], &["absent"]] {
+            let got = |s: &Bm25Searcher<'_>| match s.search(terms, SearchMode::Union, TopK::Hits(10)).unwrap() {
+                SearchOutput::Hits(h) => h,
+                SearchOutput::Count(_) => unreachable!(),
+            };
+            let d = got(&ds);
+            let s: Vec<(u64, f32)> = got(&ss).into_iter().map(|(id, sc)| ((id - 1) / 2, sc)).collect();
+            assert_eq!(d, s, "dense fast path and posting walk agree for {terms:?}");
+        }
+        let empty = Bm25Index::build(Vec::<(u64, &str)>::new()).segment_bytes();
+        let es = Bm25Searcher::new(vec![LexBm25Segment::open(&empty).unwrap()]);
+        assert!(matches!(es.search(&["fox"], SearchMode::Union, TopK::Hits(3)).unwrap(), SearchOutput::Hits(h) if h.is_empty()));
+    }
+
+    /// Exact-token mode: compound `field=value` keys that no running-text tokenizer can produce are indexed verbatim
+    /// and answered by the same reader; the token set is exactly what the caller gave (lowercased).
+    #[test]
+    fn exact_mode_indexes_compound_keys_verbatim() {
+        let docs = vec![
+            (0u64, vec!["level=error".to_string(), "service=billing".to_string(), "timeout".to_string()]),
+            (1, vec!["level=info".to_string(), "service=billing".to_string()]),
+            (2, vec!["Level=Error".to_string(), "x".to_string()]),
+        ];
+        let bytes = Bm25Index::build_exact(docs).segment_bytes();
+        let seg = LexBm25Segment::open(&bytes).unwrap();
+        assert_eq!(seg.member_ids("level=error"), vec![0, 2], "case-folded, one-character tokens kept verbatim");
+        assert_eq!(seg.member_ids("service=billing"), vec![0, 1]);
+        assert_eq!(seg.member_ids("x"), vec![2]);
+        assert_eq!(seg.member_ids("level"), Vec::<u64>::new(), "no running-text splitting in exact mode");
     }
 
     // ── private: Rng (same pattern as in lib.rs tests) ────────────────────────────────────

@@ -16,7 +16,7 @@
 //! - the **data** is the node as a hashtrinity `SyntaxTerm`, rendered on the JSON surface
 //!   (`codec::syntax::render_surface`, never `serde_json` — the same wire contract as
 //!   `crate::memory::citation`);
-//! - the **Lex segment** is a [`PostingIndex`] over four pseudo-documents, one per indexed field
+//! - the **Lex segment** is an `LXS3` segment over four pseudo-documents, one per indexed field
 //!   (`kind` = 0, `actor` = 1, `status` = 2, `confidence` = 3), so "which field holds this token"
 //!   is the posting list — a typed query reads the segment, not the chunk;
 //! - the **Time segment** carries `temporal_range` as its zone map, so a window query prunes on
@@ -62,7 +62,8 @@
 use wirefold::codec::syntax::{parse_surface, render_surface, Surface};
 use wirefold::Term;
 
-use crate::{tokenize, IndexInput, IndexKind, LexSegment, Lorelake, PostingIndex};
+use crate::lex_bm25::{lex_bm25_tokenize, Bm25Index, LexBm25Segment};
+use crate::{IndexInput, IndexKind, LexSegment, Lorelake};
 
 /// The minimum wire shape of a `TraceNode` the iotadb sink needs. Matches the
 /// `crate::memory::trace_ontology::TraceNode` field-for-field (as documented there; not compared
@@ -175,7 +176,7 @@ impl TraceNodeRecord {
 #[must_use]
 pub fn lex_segment_of(fields: [&str; 4]) -> Vec<u8> {
     let docs = fields.iter().enumerate().map(|(i, text)| (i as u64, *text));
-    PostingIndex::<u64>::build(docs).segment_bytes()
+    Bm25Index::build(docs).segment_bytes()
 }
 
 /// The ref a node lives under. `<len>:` makes the per-session prefix unambiguous.
@@ -218,7 +219,7 @@ impl Lorelake {
         }
 
         let lex_bytes = node.lex_segment_bytes();
-        let lex = LexSegment::input(&lex_bytes).expect("a segment we just wrote opens");
+        let lex = LexBm25Segment::input(&lex_bytes).expect("a segment we just wrote opens");
         let indexes = [lex, IndexInput::time(&time_bytes, &stamps)];
         Ok(self.commit_indexed(&ref_name, &payload, &indexes))
     }
@@ -253,7 +254,7 @@ impl Lorelake {
         field: TraceField,
         value: &str,
     ) -> Vec<String> {
-        let tokens = tokenize(value);
+        let tokens = lex_bm25_tokenize(value);
         if tokens.is_empty() {
             return Vec::new();
         }
@@ -269,6 +270,11 @@ impl Lorelake {
             let mut buf = Vec::new();
             if !lake.read_chunk_into(&seg.hash, &mut buf) {
                 return false;
+            }
+            // New nodes carry an `LXS3` segment; nodes committed before the consolidation carry the
+            // legacy `LXS2` one, which stays readable (no `LXS2` writer remains).
+            if let Some(lex) = LexBm25Segment::open(&buf) {
+                return tokens.iter().all(|t| lex.member_ids(t).contains(&want));
             }
             let Some(lex) = LexSegment::open(&buf) else {
                 return false;

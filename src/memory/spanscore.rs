@@ -50,14 +50,14 @@ impl SpanFeatures {
         df: &Table<String, i64>,
         store_len: usize,
     ) -> Self {
-        let sentence_tokens = crate::memory::tokenize(sentence);
+        let sentence_tokens = crate::lex_bm25::lex_bm25_tokenize(sentence);
         let mut overlap = 0usize;
         let mut idf_sum = 0.0f64;
         for token in question_tokens {
             if sentence_tokens.contains(token) {
                 overlap += 1;
                 let document_frequency = df.get(token).copied().unwrap_or(0) as f64;
-                idf_sum += ((1.0 + store_len as f64) / (1.0 + document_frequency)).ln();
+                idf_sum += bm25::idf(document_frequency, store_len as f64);
             }
         }
         let coverage = overlap as f64 / question_tokens.len().max(1) as f64;
@@ -171,7 +171,7 @@ fn df_of(store: &MemoryStore) -> Table<String, i64> {
             continue;
         };
         let mut seen: Vec<String> = Vec::new();
-        for token in crate::memory::tokenize(&record.text) {
+        for token in crate::lex_bm25::lex_bm25_tokenize(&record.text) {
             if !seen.contains(&token) {
                 df.add(token.clone(), 1);
                 seen.push(token);
@@ -200,7 +200,7 @@ fn sentences(text: &str) -> Vec<&str> {
 
 fn unique_tokens(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for token in crate::memory::tokenize(text) {
+    for token in crate::lex_bm25::lex_bm25_tokenize(text) {
         if !out.contains(&token) {
             out.push(token);
         }

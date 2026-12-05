@@ -6,7 +6,7 @@
 //! | arm | primitive | answers |
 //! |---|---|---|
 //! | lexical | `lex_bm25` (LXS3, BM25 over tokens) | "these words" |
-//! | keyword | `PostingIndex` (posting face, prefix membership) | "starts with" |
+//! | keyword | `LexBm25Segment::prefix_ids` (posting face, prefix membership) | "starts with" |
 //! | vector  | `mrl::MrlIndex` over the sigma-cell lift | "looks like this" |
 //! | fused   | `vector::rrf` over the three ranked lists | all of the above |
 //!
@@ -22,7 +22,7 @@ use apeiron::cell::{Cell, Sigma};
 use iotadb::lex_bm25::{Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
 use iotadb::mrl::{MrlIndex, MrlProfile};
 use iotadb::vector::{rrf, rrf_weighted, Metric};
-use iotadb::{PostingIndex, Store};
+use iotadb::Store;
 
 const LINES_PER_CHUNK: usize = 40;
 const K: usize = 10;
@@ -174,7 +174,7 @@ fn main() {
     let lexical = Bm25Searcher::new(vec![LexBm25Segment::open(&lex_seg).expect("own segment")]);
 
     // ── arm 2: keyword, posting face ────────────────────────────────────────────────────────────
-    let keyword = PostingIndex::build(corpus.iter().enumerate().map(|(i, (_, t))| (i as u64, t.as_str())));
+    let keyword = LexBm25Segment::open(&lex_seg).expect("own segment"); // the same LXS3 segment: one index, prefix membership
 
     // ── arm 3: vector, MRL over the sigma-cell lift ─────────────────────────────────────────────
     let rows: Vec<(u64, Vec<f32>, usize)> = corpus
@@ -209,7 +209,7 @@ fn main() {
         };
         let mut kw_ids: Vec<u64> = Vec::new();
         for t in &terms {
-            for id in keyword.search_prefix(t) {
+            for id in keyword.prefix_ids(t) {
                 if !kw_ids.contains(&id) {
                     kw_ids.push(id);
                 }

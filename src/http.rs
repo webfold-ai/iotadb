@@ -13,11 +13,11 @@
 //! `fold_group` `lib.rs` already proves (`streaming_law`), just reached over the wire now.
 //!
 //! **Posting is a durable document store** (`posting_durable.rs`: upsert/delete/drop by id, journaled when the server has a
-//! data directory, BM25 at `/<table>/bm25`); the `search`/`search_prefix` membership routes below still rebuild a
-//! `PostingIndex` per request from the table's documents.
+//! data directory, BM25 at `/<table>/bm25`); the `search`/`search_prefix` membership routes read the same cached `LXS3`
+//! segment (`PostingStore::member`, `member_prefix`).
 //!
-//! **Vector is a corpus route, not a live accumulator** — `PostingIndex`/`KdTree` only
-//! support a batch `build` (there's no incremental insert), so `POST /<table>/vector/ingest` just appends to that table's raw `(id, vector)` corpus,
+//! **Vector is a corpus route, not a live accumulator** — the routes build an `LshIndex` per request and
+//! so `POST /<table>/vector/ingest` just appends to that table's raw `(id, vector)` corpus,
 //! and `GET /<table>/search`/`search_prefix` and `POST /<table>/nearest`/`k_nearest` rebuild the
 //! real index fresh from the accumulated corpus on every request. That's an honest, deliberate
 //! choice for this wire surface specifically: `iotadb::Db::search`/`nearest` already demonstrate
@@ -49,7 +49,7 @@
 //! generic wire surface: a record is valid iff it parses as JSON (any well-formed payload a real
 //! caller would enqueue) — malformed JSON is friction, returned separately, never silently dropped.
 
-use super::{fold_group, group_sum, meili, s3, ConsumerGroup, KdTree, Law, Log, Polled, PostingIndex, Versioned};
+use super::{fold_group, group_sum, meili, s3, ConsumerGroup, lsh::LshIndex, Law, Log, Polled, Versioned};
 use crate::posting_durable::{PostingDoc, PostingStore, MAX_DOCS_PER_WRITE, MAX_FIELD_BYTES};
 #[path = "events_http.rs"]
 mod events_http;
@@ -471,21 +471,21 @@ async fn drop_posting(state: SharedPosting, req: Request) -> Response {
     }
 }
 
-/// `GET /<table>/search?q=<token>` — the ids whose text contains `q` as a whole (case-folded) token, via a fresh
-/// [`PostingIndex`] built from the table's corpus. Membership only: no score. See `bm25` for ranked search.
+/// `GET /<table>/search?q=<token>` — the ids whose text contains `q` as a whole (case-folded) token, read from the
+/// cached `LXS3` segment (`PostingStore::member`). Membership only: no score. See `bm25` for ranked search.
 async fn search_posting(state: SharedPosting, req: Request) -> Response {
     let Some(name) = table_param(&req) else { return missing_table_name() };
     let Some(q) = query_param(&req, "q") else {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing ?q=\"}\n".to_string());
     };
-    let docs = match lock_posting(&state) {
-        Ok(s) => s.corpus(&name),
+    let ids = match lock_posting(&state) {
+        Ok(mut s) => s.member(&name, &q),
         Err(r) => return r,
     };
-    let Some(docs) = docs else { return no_such_table(&name) };
-    let idx = PostingIndex::build(docs.iter().map(|(id, t)| (*id, t.as_str())));
+    let Some(ids) = ids else { return no_such_table(&name) };
+    let Ok(ids) = ids else { return bad_request("the table's index did not open") };
     let mut body = String::new();
-    for id in idx.search(&q) {
+    for id in ids {
         body.push_str(&format!("{{\"id\":{id}}}\n"));
     }
     ndjson(StatusCode::OK, body)
@@ -497,14 +497,14 @@ async fn search_prefix_posting(state: SharedPosting, req: Request) -> Response {
     let Some(q) = query_param(&req, "q") else {
         return ndjson(StatusCode::BAD_REQUEST, "{\"error\":\"missing ?q=\"}\n".to_string());
     };
-    let docs = match lock_posting(&state) {
-        Ok(s) => s.corpus(&name),
+    let ids = match lock_posting(&state) {
+        Ok(mut s) => s.member_prefix(&name, &q),
         Err(r) => return r,
     };
-    let Some(docs) = docs else { return no_such_table(&name) };
-    let idx = PostingIndex::build(docs.iter().map(|(id, t)| (*id, t.as_str())));
+    let Some(ids) = ids else { return no_such_table(&name) };
+    let Ok(ids) = ids else { return bad_request("the table's index did not open") };
     let mut body = String::new();
-    for id in idx.search_prefix(&q) {
+    for id in ids {
         body.push_str(&format!("{{\"id\":{id}}}\n"));
     }
     ndjson(StatusCode::OK, body)
@@ -600,7 +600,7 @@ async fn ingest_vector(state: SharedVector, req: Request) -> Response {
 }
 
 /// `POST /<table>/nearest` — body is a bare JSON array (the query vector, e.g. `[0.1,0.2]`);
-/// returns the nearest ingested id via a fresh [`KdTree`] built from the table's accumulated
+/// returns the nearest ingested id via a fresh [`LshIndex`] built from the table's accumulated
 /// points, or `{}` if the table has no points yet.
 async fn nearest_vector(state: SharedVector, req: Request) -> Response {
     let Some(name) = table_param(&req) else { return missing_table_name() };
@@ -613,7 +613,7 @@ async fn nearest_vector(state: SharedVector, req: Request) -> Response {
     if let Some(bad) = dimension_mismatch(pts, &query) {
         return bad;
     }
-    let tree = KdTree::build(pts.iter().map(|(id, v)| (v.clone(), *id)).collect());
+    let tree = LshIndex::build(pts.iter().map(|(id, v)| (v.clone(), *id)).collect());
     match tree.nearest(&query) {
         Some(id) => ndjson(StatusCode::OK, format!("{{\"id\":{id}}}\n")),
         None => ndjson(StatusCode::OK, "{}\n".to_string()),
@@ -634,7 +634,7 @@ async fn k_nearest_vector(state: SharedVector, req: Request) -> Response {
     if let Some(bad) = dimension_mismatch(pts, &query) {
         return bad;
     }
-    let tree = KdTree::build(pts.iter().map(|(id, v)| (v.clone(), *id)).collect());
+    let tree = LshIndex::build(pts.iter().map(|(id, v)| (v.clone(), *id)).collect());
     let mut body = String::new();
     for id in tree.k_nearest(&query, k) {
         body.push_str(&format!("{{\"id\":{id}}}\n"));
@@ -642,10 +642,10 @@ async fn k_nearest_vector(state: SharedVector, req: Request) -> Response {
     ndjson(StatusCode::OK, body)
 }
 
-/// `KdTree` indexes into `query` by every point's own dimension count — a mismatched query length
+/// `LshIndex` indexes into `query` by every point's own dimension count — a mismatched query length
 /// would panic deep in the tree walk instead of failing the request cleanly, so check it here,
-/// once, before `KdTree::build` ever runs. `pts` is stored `(id, vector)` (matching
-/// [`SharedVector`]'s ingest order), the reverse of `KdTree::build`'s own `(vector, id)`.
+/// once, before `LshIndex::build` ever runs. `pts` is stored `(id, vector)` (matching
+/// [`SharedVector`]'s ingest order), the reverse of `LshIndex::build`'s own `(vector, id)`.
 fn dimension_mismatch(pts: &[(u64, Vec<f32>)], query: &[f32]) -> Option<Response> {
     let dims = pts.first()?.1.len();
     (query.len() != dims).then(|| {
