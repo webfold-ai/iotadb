@@ -1,0 +1,90 @@
+# CONSOLIDATION-183: one posting / BM25 / vector / graph implementation
+
+Orca item 183. Base: `origin/main` c6474f5 (checked 2026-12-05). Rule: `src/lib.rs` header ("five faces of ONE
+`wirefold::Table` ... never a sixth engine") and README ("each file exists once"). Every wire is an adapter over the same
+store. Everything below was read from source at c6474f5 unless it says otherwise; nothing was run against CT 590 or any
+live service.
+
+## 1. Inventory
+
+Format key. **LXS3** = `src/lex_bm25.rs` (magic `LXS3`, version 3): term directory + bit-packed posting/tf blocks +
+doc-length block. The CT 590 lake is LXS3 (`corpus_ingest.rs` `flush_batch` writes it with `Bm25Index::build`), and
+`tests/fixtures/legacy_persisted/lex_segment.bin` is LXS3 too (header bytes `4c 58 53 33 03 00 00 00`, read by
+`tests/legacy_persisted.rs:135`). **LXS2** = `LexSegment` (`src/lib.rs:651`), membership only, no frequencies.
+
+### Terms, postings, scores
+
+| Place | What it is | Duplicates | Callers | On-disk |
+|---|---|---|---|---|
+| `bm25/src/lib.rs` (crate `iotadb-bm25`) | the Okapi formula only: `idf`, `tf_norm`, `term`, `Params` | nothing (it is the one formula) | `lex_bm25.rs:751,941`, `query_plan/exec.rs:185`, `query_plan/list.rs:44`, `query_plan/tests.rs:103`, `memory/mod.rs:1269`, `memory/doctree.rs:1565`, `codeindex` (Cargo dep) | none |
+| `src/lex_bm25.rs:346` `Bm25Index` (writer), `:127` `LexBm25Segment` (reader), `:564` `Bm25Searcher`, `:587` `Bm25CorpusStats`, `:963` `lex_bm25_tokenize`, `:1002` `parity_tokenize` | the term index, posting lists, tf, doc lengths, BM25 top-k, multi-segment union | nothing at this level | `posting_durable.rs:36`, `corpus_ingest.rs:27,1666-1690`, `query_plan/{exec,list,parse}.rs`, `codeindex/src/lib.rs:49,664,686,723`, examples `bm25_parity_lex`, `lexbench`, `lanes_bench`, `retrieval_arms`; server via `lake_api.rs` -> `search_sharded_lake*` | **LXS3, deployed (CT 590 lake) and fixture-pinned** |
+| `src/posting_durable.rs:162` `PostingStore` | journal (`posting.log`) + per-table cached LXS3 segment; `bm25` `:377`, `bm25_planned` `:331` | none: it already builds `Bm25Index` and searches through `Bm25Searcher` | `http.rs:53,75,332`, `iotadb-server/src/main.rs:261`, `tests/posting_restart.rs` | journal frames (`iotadb-log`), no index on disk |
+| `src/lib.rs:479` `PostingIndex` + `:423` `TrieNode` + `:468` `tokenize` | in-RAM inverted index and prefix trie, **Unicode** tokenizer that keeps 1-char tokens | LXS3 term directory and `find`/`prefix_range` (`lex_bm25.rs:296,312`) | `http.rs:486,505` (`/:table/search`, `/search_prefix`, rebuilt per request), `meili.rs:367` (rebuilt per query), `Db` cache `lib.rs:8884`, `trace_sink.rs:178`, examples `retrieval_arms`, `competitive_h2h` (bench-h2h tree) | none for the RAM use; LXS2 bytes for `trace_sink` |
+| `src/lib.rs:651` `LexSegment` (LXS2) | membership reader for `PostingIndex::segment_bytes` | LXS3 | `trace_sink.rs:221,273`, `codeindex/src/lib.rs:864` (zone only), `tree_http.rs:645`, `tests/trace_sink_restart.rs` | **LXS2, written by `trace_sink`** |
+| `src/meili.rs:52` `MeiliIndex` + `:346` `search` | RAM `Vec` of raw JSON docs, per-query `PostingIndex::build`, per-term AND, no score | `PostingStore` (docs + cached segment), `http.rs` search | `http.rs` nests it under `/meili`; no durable state | none (RAM only) |
+| `src/query_plan/{mod,exec,list,parse,score}.rs` | planner over a `Bm25Searcher`: `+term -term "phrase"`, MaxScore, fixed-point score cell | calls the one formula and the one searcher; `score.rs` is the merge algebra, not a scorer | `posting_durable.rs:331`, `iotadb-server/src/plan_api.rs` | none |
+| `src/memory/mod.rs:1255-1275` `lexical_score` over `Table<String, Vec<usize>>` | per-record token postings for the memory face | gathers tf/df/len only; formula is `bm25::term` | `memory::*` retrieval | journal |
+| `src/memory/doctree.rs:1565`, `memory/landscape_tree.rs:497` `LexIndex`, `memory/landscape.rs:169`, `memory/spanscore.rs` | doc-tree and landscape lexical arms | formula via `bm25::term`; postings maps are tree-local (heading/card level, not documents) | memory faces, `bin/landscape_mcp.rs` | tree cache, no posting format |
+| `examples/bm25_parity_lex.rs`, `examples/bm25_parity_mf.rs` | parity drivers | none: both call `Bm25Index`/`Bm25Searcher` (no private scorer; checked by grep for `ln(`, `idf`, `k1`) | manual | none |
+
+### Vectors
+
+| Place | What it is | Callers |
+|---|---|---|
+| `src/lsh.rs:87` `LshIndex` | multi-table LSH ANN, exact below a brute-force threshold; the vector face's index | `vector.rs:109,1456,1560`, `Db` cache `lib.rs:8902` |
+| `src/vector.rs:1452` `VectorCollection`, `:729` `QuantIndex` | the vector face (collections, quantised segments `VQS2`, RRF `:276`) | `iotadb-server` vector routes, `tests/legacy_persisted.rs` (`vec_plain.bin`, `quant_segment.bin`, `vec_quant.bin`) |
+| `src/lib.rs:999` `KdTree` | exact k-d tree, superseded by `LshIndex` (its own doc says so, `lib.rs:995`) | `http.rs:616,637` (`/nearest` routes, rebuilt per request), lib tests `:2947-2988` |
+| `src/mrl.rs:172` `MrlIndex` | Matryoshka coarse-to-fine over the vector face | `retrieval_arms`, `competitive_h2h`, memory pipeline |
+
+### Graph vectors
+
+`src/graph_vec.rs` (477 lines): **not in the module tree.** `src/lib.rs` has no `mod graph_vec`, no file, example, test or
+Cargo target refers to it, and the only mention is a doc line (`docs/DESIGN-NOTES.md:67,105`). It has never compiled in this
+crate (it came in with the rename, c9cb2e2). It duplicates nothing that runs; it is a dead copy.
+
+### Chosen survivors
+
+* **Posting / BM25: LXS3 (`lex_bm25`) over `Bm25Index`/`Bm25Searcher`, formula in `iotadb-bm25`.** It is the deployed
+  format, it is fixture-pinned, the durable store (`PostingStore`) and the lake already use it, and it carries the
+  frequencies and lengths the others lack. `iotadb-bm25` stays because it is already the single formula and is a
+  dependency of `codeindex`; folding it into `lex_bm25.rs` would not delete a copy, only move one.
+* **Vector: `LshIndex` through `VectorCollection`.** Already the face's index; `KdTree` is the superseded copy.
+* **Graph vector: none to keep.** `graph_vec.rs` is deleted; the graph face is the ontology `RelGraph` plus `code_edges`.
+* **Store: `PostingStore` (journal) for tables, `Lorelake` for the lake.** Wires hold no index.
+
+### Why the membership wires are not re-pointed blindly
+
+`PostingIndex` and LXS3 do **not** tokenise alike. `tokenize` (`lib.rs:468`) splits on `char::is_alphanumeric`, keeps
+1-character tokens and folds with `to_lowercase` (Unicode); `lex_bm25_tokenize` (`lex_bm25.rs:963`) keeps ASCII
+alphanumerics only and drops tokens of one byte. Pointing `/:table/search` or `/meili/.../search` at LXS3 would change
+answers for non-ASCII and 1-character queries. That is a behaviour change, not a deletion, so it is a decision for the
+owner, recorded in section 4, not something this PR does silently.
+
+## 2. The slow path (read from `iotadb-server/src/lake_api.rs` and `src/corpus_ingest.rs`)
+
+`handle_search` (`lake_api.rs:202`) calls `search_sharded_lake[_filtered]` inside `spawn_blocking` after fanning out to
+peers (each peer bounded by `timeout`, default 2.5 s). The local call is `search_sharded_lake_filtered_measured`
+(`corpus_ingest.rs:1602`). Where the term index is and is not used:
+
+1. **Used:** inside one opened LXS3 segment, `Bm25CorpusStats::observe` (`lex_bm25.rs:593`) and the search both locate a
+   term by binary search (`LexBm25Segment::find`). That is the term index, and it is cheap once the segment is open.
+2. **Not used: segment selection.** `:1610-1655` walks *every* ref whose name starts with the prefix and *every* version
+   of each ref's parent chain, collecting every LXS3 TOC entry. There is no term-level or zone-level pruning, so the
+   number of segments opened is the number of segment batches in the lake (5,373 manifest segments on CT 590).
+3. **Not used: second read.** Pass 1 (`:1667`) opens every segment to sum `N`, tokens and `df`; pass 2 (`:1675`) reads
+   every segment again and builds a `Bm25Searcher` for it, **even when pass 1 saw that none of the query terms is in
+   that segment.** Each segment is therefore read twice from disk or S3.
+4. **Not used: per-segment searcher build.** `search_segment_filtered` (`lex_bm25.rs:608`) calls
+   `Bm25Searcher::with_parity`, whose `seg_doc_lens` (`:630-650`) decodes **every posting list of every term** and puts
+   every doc id in a `HashSet` just to pair doc ids with the doc-length column. That is O(all postings in the segment)
+   per segment per query, regardless of how many query terms match. This is the term index being bypassed for a scan.
+5. **Chunk scan: metadata resolution.** After top-k, `:1706` iterates `shard_versions` (every version of every matching
+   ref) and reads **every `chunk_hashes` entry of every version**, splitting lines, until it has rows for the k wanted
+   ids; it never stops early and never uses which version the hit came from. With 6.54M metadata chunk files this is the
+   O(corpus) chunk open the question describes. A hit is already known to come from one segment of one version.
+6. **Chunk scan: filtered path.** With a metadata predicate, `:1681` reads all `chunk_hashes` of the segment's version
+   **once per segment**. After compaction (`compact_manifests`, `:1515`) a version holds every segment of its ref and all
+   their chunks, so the cost is segments x chunks per query.
+
+Items 3-6 are the fix, in the surviving implementation, without a new index or format (section 3).
+Items 2 and 6's per-version pruning use the zone map already stored in every TOC entry (`IndexSegment.zone`).
