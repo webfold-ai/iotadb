@@ -205,30 +205,33 @@ fn stats(url: &str, key_file: &Path) -> Result<(), String> {
     if s == 200 { Ok(()) } else { Err(format!("HTTP {s}")) }
 }
 
-/// `sample`: recall `n` evenly spaced live records through the BM25 route with six of their own words; every one must
+/// `sample`: recall `n` evenly spaced live records through the BM25 route with their six rarest words (AND); every one must
 /// come back in the top 10 under its own id.
 fn sample(dir: &Path, url: &str, key_file: &Path, n: usize) -> Result<(), String> {
     let key = read_key(key_file)?;
     let docs = live(dir)?;
     let step = (docs.len() / n.max(1)).max(1);
+    // Document frequency over the whole live set: a record is probed with its six RAREST words, joined with AND, so the probe
+    // tests that the stored text is the decoded text (not how well generic words rank).
+    let mut df: BTreeMap<String, usize> = BTreeMap::new();
+    for (text, _) in docs.values() {
+        let toks: BTreeSet<String> = iotadb::lex_bm25::lex_bm25_tokenize(text).into_iter().collect();
+        for t in toks {
+            *df.entry(t).or_default() += 1;
+        }
+    }
     let (mut tried, mut found, mut skipped) = (0usize, 0usize, 0usize);
     let mut missed: Vec<u64> = Vec::new();
     for (id, (text, _)) in docs.iter().step_by(step).take(n) {
-        let mut words: Vec<String> = Vec::new();
-        for t in iotadb::lex_bm25::lex_bm25_tokenize(text) {
-            if t.len() > 3 && !words.contains(&t) {
-                words.push(t);
-            }
-            if words.len() == 6 {
-                break;
-            }
-        }
+        let mut cands: Vec<(usize, String)> = iotadb::lex_bm25::lex_bm25_tokenize(text).into_iter().collect::<BTreeSet<_>>().into_iter().map(|t| (df[&t], t)).collect();
+        cands.sort();
+        let words: Vec<String> = cands.into_iter().take(6).map(|(_, t)| t).collect();
         if words.len() < 3 {
             skipped += 1;
             continue;
         }
         tried += 1;
-        let (s, body) = http("GET", &format!("{}/memory/bm25?q={}&k=10&mode=or", url.trim_end_matches('/'), words.join("%20")), &key, String::new())?;
+        let (s, body) = http("GET", &format!("{}/memory/bm25?q={}&k=10&mode=and", url.trim_end_matches('/'), words.join("%20")), &key, String::new())?;
         if s == 200 && body.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|v| v["id"].as_u64() == Some(*id)) {
             found += 1;
         } else if missed.len() < 10 {
