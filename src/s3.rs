@@ -1033,6 +1033,8 @@ mod tests {
         let body = String::from_utf8(missing.bytes().await.to_vec()).unwrap();
         assert!(body.starts_with("<?xml"), "{body}");
         assert!(body.contains("<Error><Code>NoSuchKey</Code><Message>no such object: b/absent</Message></Error>"), "{body}");
+        let head = router.handle(request(Method::HEAD, "http://s3.local/b/absent")).await;
+        assert_eq!(head.status(), StatusCode::NOT_FOUND, "HEAD of a missing key is 404 too");
     }
 
     // ── gap 3: ranged GET (206 / Content-Range / 416) ───────────────────────────────────────
