@@ -904,7 +904,7 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
     render_surface(&SyntaxTerm::Bu(top), Surface::Json)
 }
 
-fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
+pub fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
     use wirefold::codec::parse_surface;
     use wirefold::codec::Surface;
     use wirefold::codec::SyntaxTerm;
@@ -1006,7 +1006,7 @@ fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
     }
 }
 
-fn parse_seq_key(key: &str) -> Option<u64> {
+pub fn parse_seq_key(key: &str) -> Option<u64> {
     let rest = key.strip_prefix("e/")?;
     rest.parse::<u64>().ok()
 }
