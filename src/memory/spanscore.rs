@@ -57,7 +57,7 @@ impl SpanFeatures {
             if sentence_tokens.contains(token) {
                 overlap += 1;
                 let document_frequency = df.get(token).copied().unwrap_or(0) as f64;
-                idf_sum += ((1.0 + store_len as f64) / (1.0 + document_frequency)).ln();
+                idf_sum += bm25::idf(document_frequency, store_len as f64);
             }
         }
         let coverage = overlap as f64 / question_tokens.len().max(1) as f64;
