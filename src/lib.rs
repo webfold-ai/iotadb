@@ -715,8 +715,6 @@ impl<'a> LexSegment<'a> {
         out.sort_unstable();
         out
     }
-
-    }
 }
 
 // ── vector · resonance-nearest : the ANN face (nearest coordinate) ────────────────────────────────
