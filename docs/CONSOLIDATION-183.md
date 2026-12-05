@@ -328,3 +328,35 @@ no cost claim is made beyond "not measurably different". Decision: the single to
   migration, not a swap.
 * `landscape_tree::lex_tokens` and its idf score repository cards with stopwords and a 4-character stem key; its tests are negative controls for exactly those. There is
   no labelled repository-routing set in the tree and the section set above is not one, so no measurement exists for it; it is left as the one remaining separate scorer.
+
+## 11. Item 187: memoryfold is not a separate store (thin binding, verified migration)
+
+**Cause (from source, line counts of the laptop journal only; no content read).** `KvlogJournal::refresh_from_file` (`journal.rs`) read the whole `.kvlog` with `fs::read`
+and re-parsed every event at open, again at the first replay, and again in `refresh_and_apply` on every tool call (`replay()` also cloned the whole history). The 465 MB
+journal is 1,619 `doc` events (434 MB, 275 KB each) and 12,749 `record` events (5.7 MB). Each document was parsed, cloned and turned into a `DocTree` whose `DocIndex` holds a
+per-node weighted term table, all resident, in every Claude session.
+
+**Mapping of the 13 tools to their one home** (reported to the coordinator first, accepted):
+
+| Tool | Home now |
+|---|---|
+| `memory_record`, `memory_forget`, `memory_recall` | `MemoryService` (`src/memory/service.rs`; dedupe/supersede `MemoryStore::decide`, fusion `MemoryStore::search`) behind `POST /memory/v1/<tool>`; state in one `iotadb-log` journal |
+| `doc_index`, `doc_search` | the same service over `iotadb::memory::doctree` (tree walk and weights unchanged) |
+| `claim_add`, `claim_evidence`, `claim_publish`, `claim_withdraw`, `claim_status`, `claim_predict` | the same service over `ClaimBook` (`memory/claim_book.rs`, the one implementation `iotadb-paper` shares) |
+| `session_search` | `webfold folder-search serve` (webfold `src/folder_ix/serve.rs:1-14,69`: resident mapped index, request `{"q","n"}`, answer `{"hits":[{"path","first_line","last_line","score","snippet"}]}`, request line capped at 64 KiB, `n` bounded). The binding forwards to its socket (`MEMORYFOLD_FOLDER_SEARCH_SOCKET`); the local transcript walker was removed from the binary. What differs, stated: answers are passages (line ranges of the JSONL, one record per line) not parsed turns with a role, and the `provider` and `max_bytes` arguments have no counterpart (one socket serves one directory). conduit `sessions_list`/`session_get`/`sessions_timeline` (`src/sessions/mcp.rs:101-178`) return session metadata (usage, files touched), not content; telos `session_tools.rs` drives live sessions (`session_send`), neither searches text, so neither is a home for this tool |
+| `import_orphans` | becomes the migration below; retire it after the receipt |
+
+**What changed.** `src/memory/service.rs` is the old server logic moved into the library (the same tools and replies; `session_search` and the cross-process refresh removed).
+`LogJournal` (`journal.rs`) is the journal on `iotadb-log`. `iotadb-server/src/memory_api.rs` is the adapter (`POST /memory/v1/<tool>`, `/import`, `GET /digest`), merged before authentication like every other
+face. `src/bin/memoryfold_mcp.rs` is now a client of those routes: it opens no journal, replays nothing, keeps nothing. Documents are not resident in the service either:
+at open each document's tree is built once to take its vocabulary (hashed; `DocTree::vocabulary_hashes`) and whether it has sections (`has_sections`), then dropped; a query
+builds only the trees of documents whose vocabulary holds a query term (a sectionless document is scored whole, so it is always a candidate), through an LRU capped in bytes.
+Tests: `a_reopened_service_holds_no_trees_and_only_candidate_documents_are_built`, `the_tree_cache_is_capped_and_the_answers_do_not_change` (identical hits under a one-tree cache),
+`imported_events_keep_their_ids_into_an_empty_service_and_the_digest_counts_them`, and the ported tool tests (restart survival, claims chains, forged status in the journal is not believed).
+
+**Migration and retirement (the local data is never touched).** `memoryfold-mcp import-orphans [--dry-run]` reads the legacy stores read-only (the canonical
+`~/.local/share/memoryfold/memoryfold.kvlog`, `store.jsonl`, and the orphan kvlogs it always knew), refuses a server that already holds data (so ids and claim chains are preserved),
+appends every event through `POST /memory/v1/import`, then reads `GET /memory/v1/digest` back and compares it with the digest the source implies
+(`digest_of_events`): live and retracted record counts, documents, a SHA-256 over every record's (id, scope, source, retracted, text) and one over every document's (id, text hash).
+`verified: true` in the report is the receipt. Proposed order for the custodian: run `--dry-run`; start `iotadb-server` with `IOTADB_DATA_DIR`; run the import; keep the report;
+only then decide on deleting `~/.local/share/memoryfold` (1.9 GB: the 465 MB kvlog plus `archive/`, `harness/`, `store.jsonl`). Nothing in this change deletes or rewrites it.
