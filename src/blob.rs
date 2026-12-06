@@ -371,12 +371,16 @@ pub enum Mutant {
     GcIgnoreRemoveErrors,
     /// Uploads are accepted while a collection runs.
     NoGcGuard,
+    /// GC treats any all-hex file name as a chunk, whatever its length.
+    GcNoNameLenCheck,
+    /// GC descends into directories whose name is not a two-hex bucket.
+    GcNoBucketCheck,
 }
 
 impl Mutant {
     #[must_use]
     pub fn from_env() -> Mutant {
-        const ALL: [(&str, Mutant); 18] = [
+        const ALL: [(&str, Mutant); 20] = [
             ("blob-skip-digest-check", Mutant::SkipDigestCheck),
             ("blob-ref-early", Mutant::RefEarly),
             ("blob-skip-reverify", Mutant::SkipReverify),
@@ -395,6 +399,8 @@ impl Mutant {
             ("blob-gc-loose-tmp", Mutant::GcLooseTmp),
             ("blob-gc-ignore-remove-errors", Mutant::GcIgnoreRemoveErrors),
             ("blob-no-gc-guard", Mutant::NoGcGuard),
+            ("blob-gc-no-name-len-check", Mutant::GcNoNameLenCheck),
+            ("blob-gc-no-bucket-check", Mutant::GcNoBucketCheck),
         ];
         ALL.iter().find(|(n, _)| crate::mutant::active(n)).map_or(Mutant::None, |(_, m)| *m)
     }
@@ -863,8 +869,12 @@ pub fn gc_root(root: &Path, refs: &[(String, String)], opts: &GcOptions, mutant:
                 continue;
             }
             if !(bname.len() == 2 && is_hex(&bname)) {
-                report.foreign_files += std::fs::read_dir(bucket.path()).map_or(0, |r| r.flatten().count());
-                continue;
+                if mutant == Mutant::GcNoBucketCheck {
+                    applied.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    report.foreign_files += std::fs::read_dir(bucket.path()).map_or(0, |r| r.flatten().count());
+                    continue;
+                }
             }
             let Ok(files) = std::fs::read_dir(bucket.path()) else { continue };
             for file in files.flatten() {
@@ -872,7 +882,14 @@ pub fn gc_root(root: &Path, refs: &[(String, String)], opts: &GcOptions, mutant:
                 let regular = if follow { file.path().is_file() } else { file.file_type().is_ok_and(|t| t.is_file()) };
                 let Ok(meta) = (if follow { std::fs::metadata(file.path()) } else { file.metadata() }) else { continue };
                 let tmp = if loose_tmp { fname.contains(".tmp.") } else { is_our_tmp(&fname) };
-                let named = fname.len() == 62 && is_hex(&fname);
+                let named = if mutant == Mutant::GcNoNameLenCheck {
+                    if fname.len() != 62 && is_hex(&fname) {
+                        applied.fetch_add(1, Ordering::SeqCst);
+                    }
+                    is_hex(&fname)
+                } else {
+                    fname.len() == 62 && is_hex(&fname)
+                };
                 if !regular || !(named || tmp) {
                     report.foreign_files += 1;
                     continue;

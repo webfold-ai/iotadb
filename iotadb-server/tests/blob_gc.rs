@@ -3,6 +3,8 @@
 //! every blob still reads (and a second run finishes), a running server keeps the collector out, and the `mutant_*` rows (built with
 //! `--features mutants`) switch one defect on in the collector and assert the violation IS observed.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,7 +18,7 @@ use sha2::{Digest, Sha256};
 const P: iotadb::blob::ChunkParams = iotadb::blob::ChunkParams { min: 1024, avg: 4096, max: 16 * 1024 };
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    common::free_port()
 }
 
 fn scratch(tag: &str) -> PathBuf {

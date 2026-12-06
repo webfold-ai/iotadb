@@ -1179,3 +1179,58 @@ fn gc_expect_removed_must_match_the_plan_and_list_names_every_file() {
     assert_eq!(done.planned_total(), dry.planned_total());
     assert_eq!(chunk_names(&dir), live_hashes(&live.iter().map(Vec::as_slice).collect::<Vec<_>>()));
 }
+
+// ── the collector's name filters (review follow-up): what is NOT a chunk file is never removed ──────────────────────────
+
+fn p_gc_name_filters(dir: &Path, m: Mutant) -> (Result<(), String>, u64) {
+    let s = open(dir, m);
+    let live = data(260, 20_000);
+    put(&s, "live", &live, 4096).unwrap();
+    let chunks = dir.join("blob").join("chunks");
+    let bucket = std::fs::read_dir(&chunks).unwrap().flatten().map(|e| e.path()).find(|p| p.is_dir()).unwrap();
+    let short61 = bucket.join("a".repeat(61)); // all hex, one character short of a chunk name
+    let long63 = bucket.join("b".repeat(63)); // all hex, one character too long
+    std::fs::write(&short61, b"not a chunk").unwrap();
+    std::fs::write(&long63, b"not a chunk").unwrap();
+    let zz = chunks.join("zz"); // a bucket that is not two hex characters
+    std::fs::create_dir_all(&zz).unwrap();
+    let in_zz = zz.join("cd".repeat(31)); // a well-formed 62-hex name, in the wrong kind of bucket
+    std::fs::write(&in_zz, b"not a chunk").unwrap();
+    let three = chunks.join("abc"); // three hex characters is not a bucket either
+    std::fs::create_dir_all(&three).unwrap();
+    let in_three = three.join("ef".repeat(31));
+    std::fs::write(&in_three, b"not a chunk").unwrap();
+    let r = gc_reviewed(&s);
+    let res = match r {
+        Err(e) => Err(format!("gc failed: {e}")),
+        Ok(rep) => {
+            let gone = [("61-hex name", &short61), ("63-hex name", &long63), ("62-hex name in bucket `zz`", &in_zz), ("62-hex name in bucket `abc`", &in_three)].iter().find(|(_, p)| !p.exists()).map(|(n, _)| *n);
+            if let Some(n) = gone {
+                Err(format!("gc removed a file that is not a chunk of ours: {n}"))
+            } else if rep.foreign_files < 4 {
+                Err(format!("the report counts {} foreign files, expected at least 4", rep.foreign_files))
+            } else if read_all(&s, "live", 0, live.len() as u64 - 1).ok().as_deref() != Some(&live[..]) {
+                Err("the live blob no longer reads".to_string())
+            } else {
+                Ok(())
+            }
+        }
+    };
+    (res, s.mutant_applied())
+}
+
+#[test]
+fn gc_leaves_alone_names_that_are_not_chunk_files() {
+    let (r, applied) = p_gc_name_filters(&scratch("gc-namefilters"), Mutant::None);
+    assert_eq!((r, applied), (Ok(()), 0));
+}
+
+#[test]
+fn each_gc_name_filter_mutant_turns_its_row_red_and_actually_applied() {
+    for (name, mutant) in [("gc-no-name-len-check", Mutant::GcNoNameLenCheck), ("gc-no-bucket-check", Mutant::GcNoBucketCheck)] {
+        let (red, applied) = p_gc_name_filters(&scratch(&format!("gcnf-{name}")), mutant);
+        assert!(applied > 0, "{name}: the mutation did not apply, so this row proves nothing");
+        assert!(red.is_err(), "{name}: the row stayed green with the defect in place");
+        println!("mutant {name}: applied {applied}x, red: {}", red.unwrap_err());
+    }
+}

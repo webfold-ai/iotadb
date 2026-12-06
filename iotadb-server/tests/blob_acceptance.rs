@@ -7,6 +7,8 @@
 //! stored) and is streamed to the socket in 1 MiB blocks, so the CLIENT holds one block too. Peak RSS is the kernel's
 //! `VmHWM` of the server process, reset with `clear_refs` before each phase. Every line printed is `key=value`.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    common::free_port()
 }
 
 fn block(i: u64) -> [u8; 8] {
