@@ -20,6 +20,10 @@ path = "src/main.rs"
 name = "iotadb-mint-key"
 path = "src/mint_key_main.rs"
 
+[[bin]]
+name = "iotadb-blob-gc"
+path = "src/blob_gc_main.rs"
+
 [features]
 default = []
 # AWS-LC FIPS candidate support: forwards to the engine's `fips` feature. This enables the
