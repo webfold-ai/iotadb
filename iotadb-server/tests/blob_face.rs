@@ -7,6 +7,8 @@
 //! engine's write-order trace (`src/blob/tests.rs`). Here SIGKILL covers ORDERING: the ref moves only after the digest
 //! verified and every chunk is durable.
 
+mod common;
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -20,7 +22,7 @@ use sha2::{Digest, Sha256};
 const CHUNKS: &str = "1024,4096,16384";
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    common::free_port()
 }
 
 fn scratch(tag: &str) -> PathBuf {
@@ -263,13 +265,16 @@ fn a_wrong_digest_is_refused_by_name_and_nothing_becomes_visible() {
 
 /// Start a PUT of `total` bytes, send `sent` of them, and wait until some chunks are durable. The connection stays open.
 fn half_upload(ports: Ports, dir: &Path, name: &str, body: &[u8], sent: usize) -> TcpStream {
+    // Wait for chunks of THIS upload, not for the directory to hold four: an earlier committed blob already makes that true, and
+    // the caller then asserts on files the server had not written yet (a timing flake under load).
+    let base = chunk_files(dir);
     let mut s = TcpStream::connect(("127.0.0.1", ports.blob)).unwrap();
     let head = format!("PUT /blob/{name} HTTP/1.1\r\nhost: x\r\nx-content-sha256: {}\r\ncontent-length: {}\r\n\r\n", sha(body), body.len());
     s.write_all(head.as_bytes()).unwrap();
     s.write_all(&body[..sent]).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while chunk_files(dir) < 4 {
-        assert!(Instant::now() < deadline, "no chunk became durable");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while chunk_files(dir) < base + 4 {
+        assert!(Instant::now() < deadline, "no chunk of the upload became durable");
         std::thread::sleep(Duration::from_millis(20));
     }
     s

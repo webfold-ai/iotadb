@@ -135,8 +135,9 @@ contains `.tmp.` in its name, and anything else is left alone and counted as `fo
   no online mode and no HTTP route for it, so it cannot race an upload. (The library call `BlobStore::gc` refuses with `busy` while an upload is in flight,
   and uploads get `503 busy` while it runs.)
 - **Safe to kill.** Only unreferenced files are removed, one at a time. A `kill -9` mid-run leaves every name readable; run it again to finish.
-- **Not in the Docker image** (the image ships only `iotadb-server`): build it with `cargo build --release -p iotadb-server --bin iotadb-blob-gc` and run it
-  against the data volume. Adding it to the image is not done.
+- **In the Docker image** as `/usr/local/bin/iotadb-blob-gc` (next to `iotadb-server`). Run it in a SEPARATE container on the data volume with the server container STOPPED
+  (it takes the store's lock): `docker run --rm -v <volume>:/data --entrypoint iotadb-blob-gc <image> /data --dry-run`, then again with `--expect-removed N`. The image's
+  `iotadb` user (uid 10001) owns `/data`, so the collector runs as the same user as the server.
 - `refs.log` is not compacted (it grows by one record per push, mount and delete).
 
 ## Staging: can it be enabled on an existing iotaDB?
