@@ -240,6 +240,8 @@ fn gc_reclaims_aborted_refused_and_deleted_uploads_and_never_a_live_chunk() {
         assert_eq!(http(port, "HEAD", &format!("/blob/{n}"), &[], b"").0, 404, "{n}");
     }
     // a running server keeps the collector out (control: the same command succeeded while it was stopped)
+    let dry_beside = run_gc(&dir, &["--dry-run"], &[]);
+    assert_eq!(dry_beside.status, Some(1), "a dry run beside a running server is refused too (shared lock): {}", dry_beside.out);
     let refused = run_gc(&dir, &[], &[]);
     assert_eq!(refused.status, Some(1), "the collector must not run beside a live server: {}", refused.out);
     assert!(refused.err.contains("another process") || refused.err.contains("running"), "{}", refused.err);
