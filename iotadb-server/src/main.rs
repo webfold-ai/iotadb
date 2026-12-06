@@ -467,6 +467,15 @@ async fn main() {
                 });
                 let store = iotadb::blob::BlobStore::open(std::path::Path::new(&dir), params)
                     .unwrap_or_else(|e| die(format!("cannot open the blob store in {dir}: {e}")));
+                if let Some(t) = store.torn_tail() {
+                    eprintln!(
+                        "iotadb-server: blob journal: {} bytes at offset {} of refs.log were {} and dropped{}",
+                        t.bytes,
+                        t.offset,
+                        if t.zeroed { "a zero-filled tail" } else { "not a whole record (a torn write, or damage to the last record)" },
+                        t.copy.as_ref().map_or(String::new(), |c| format!("; a copy is kept in {}", c.display()))
+                    );
+                }
                 println!(
                     "  BLOB  :{port}  (PUT/GET/HEAD/DELETE /blob/<name>, POST /blob/<name>/mount?from=; chunks {}/{}/{} bytes; deletes drop the name only, no GC yet)",
                     params.min, params.avg, params.max

@@ -26,7 +26,7 @@
 //! whole-index seal.
 
 use crate::durable_fs::{self, Defect, FsOps, RealFs};
-use crate::resp_durable::refuse_midfile_damage;
+use crate::resp_durable::scan_journal;
 use iotadb_log::{FileWriter, FsyncPolicy, Log, Writer};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
@@ -41,6 +41,23 @@ pub const DEFAULT_CHUNK_PARAMS: ChunkParams = ChunkParams { min: 256 * 1024, avg
 
 /// Names are `^[0-9A-Za-z_./:-]{1,200}$` with the extra rules in [`validate_name`].
 pub const MAX_NAME_LEN: usize = 200;
+
+/// The largest payload `refs.log` ever holds: `S\t<name, at most 200>\t<64 hex>`. A declared record length above this is
+/// damage, not a torn write.
+pub const MAX_JOURNAL_PAYLOAD: u32 = (2 + MAX_NAME_LEN + 1 + 64) as u32;
+
+/// What opening a store dropped from the end of `refs.log`: a torn final record (kept in `refs.log.torn.<offset>`) or a
+/// zero-filled tail. A torn record is one that was never acknowledged, but a damaged length field or checksum on the LAST
+/// record looks the same, so the bytes are kept, never just lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TornTail {
+    pub offset: u64,
+    pub bytes: u64,
+    /// The dropped bytes were all zero.
+    pub zeroed: bool,
+    /// Where the dropped bytes were saved (`None` for a zero tail).
+    pub copy: Option<PathBuf>,
+}
 
 /// The content-defined chunking bounds of one blob store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,18 +339,27 @@ pub enum Mutant {
     MountCopy,
     /// Names are not validated.
     NoNameValidation,
+    /// The journal scan allows any record length up to the log's 1 GiB limit (the pre-fix behaviour).
+    JournalUnbounded,
+    /// A chunk already on disk is trusted by its LENGTH alone.
+    DedupTrustsLength,
+    /// `mount` updates the in-memory index but writes no journal record.
+    MountNoJournal,
 }
 
 impl Mutant {
     #[must_use]
     pub fn from_env() -> Mutant {
-        const ALL: [(&str, Mutant); 6] = [
+        const ALL: [(&str, Mutant); 9] = [
             ("blob-skip-digest-check", Mutant::SkipDigestCheck),
             ("blob-ref-early", Mutant::RefEarly),
             ("blob-skip-reverify", Mutant::SkipReverify),
             ("blob-range-whole", Mutant::RangeWhole),
             ("blob-mount-copy", Mutant::MountCopy),
             ("blob-no-name-validation", Mutant::NoNameValidation),
+            ("blob-journal-unbounded", Mutant::JournalUnbounded),
+            ("blob-dedup-trusts-length", Mutant::DedupTrustsLength),
+            ("blob-mount-no-journal", Mutant::MountNoJournal),
         ];
         ALL.iter().find(|(n, _)| crate::mutant::active(n)).map_or(Mutant::None, |(_, m)| *m)
     }
@@ -356,6 +382,8 @@ struct Inner<F: FsOps, W: Writer> {
     /// How many times a mutated branch ran: a mutant that never applies must fail the selftest.
     applied: AtomicU64,
     chunks_read: AtomicU64,
+    /// What opening dropped from the journal tail, if anything.
+    torn: Option<TornTail>,
 }
 
 /// The blob store. Cheap to clone (a shared handle). All methods block on disk: call them from a blocking thread.
@@ -387,7 +415,6 @@ impl BlobStore {
         let root = data_dir.join("blob");
         std::fs::create_dir_all(&root)?;
         let lock = take_lock(&root)?;
-        refuse_midfile_damage(&root.join("refs.log"))?;
         let writer = FileWriter::open_append(root.join("refs.log"))?;
         let mut store = Self::open_with(data_dir, params, RealFs, Defect::None, Mutant::from_env(), writer, FsyncPolicy::EveryRecord)?;
         store.lock = Some(Arc::new(lock));
@@ -403,12 +430,33 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
     pub fn open_with(data_dir: &Path, params: ChunkParams, mut fs: F, defect: Defect, mutant: Mutant, writer: W, policy: FsyncPolicy) -> Result<Self, BlobError> {
         params.validate()?;
         let root = data_dir.join("blob");
-        refuse_midfile_damage(&root.join("refs.log"))?;
         let mut dirty = BTreeSet::new();
         for d in [root.clone(), root.join("chunks"), root.join("manifests")] {
             durable_fs::create_dir_all_staged(&mut fs, &d, &mut dirty)?;
         }
         durable_fs::sync_dirs(&mut fs, &mut dirty, Defect::None)?;
+        // Look at the journal BEFORE `Log::open` truncates anything. A record this journal writes is at most
+        // MAX_JOURNAL_PAYLOAD bytes, so a longer declared length is damage (never "a final frame cut short"), and what a
+        // torn tail drops is at most one frame; the dropped bytes are kept in `refs.log.torn.<offset>`, never just lost.
+        let unbounded = mutant == Mutant::JournalUnbounded;
+        let scan = scan_journal(&root.join("refs.log"), if unbounded { iotadb_log::MAX_LEN } else { MAX_JOURNAL_PAYLOAD })?;
+        let dropped = scan.total - scan.valid_end;
+        let mut torn = None;
+        if dropped > 0 && scan.zero_tail {
+            torn = Some(TornTail { offset: scan.valid_end, bytes: dropped, zeroed: true, copy: None });
+        } else if dropped > 0 {
+            if !unbounded && dropped > iotadb_log::HEADER_LEN as u64 + u64::from(MAX_JOURNAL_PAYLOAD) {
+                return Err(BlobError::Corrupt(format!("refs.log: {dropped} bytes at offset {} do not form a valid record and are more than one torn record: refusing to open", scan.valid_end)));
+            }
+            use std::io::{Read, Seek, SeekFrom};
+            let mut tail = vec![0u8; usize::try_from(dropped).unwrap_or(usize::MAX).min(64 * 1024 * 1024)];
+            let mut f = std::fs::File::open(root.join("refs.log"))?;
+            f.seek(SeekFrom::Start(scan.valid_end))?;
+            f.read_exact(&mut tail)?;
+            let copy = root.join(format!("refs.log.torn.{}", scan.valid_end));
+            durable_fs::write_file_durable_with(&mut fs, &copy, &tail, Defect::None)?;
+            torn = Some(TornTail { offset: scan.valid_end, bytes: dropped, zeroed: false, copy: Some(copy) });
+        }
         let (log, _report) = Log::open(writer, root.join("refs.log"), policy)?;
         // The journal file itself is a directory entry: make its creation durable before any record relies on it.
         fs.sync_dir(&root)?;
@@ -417,12 +465,18 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
             let rec = rec.map_err(|e| BlobError::Corrupt(format!("refs.log: {e:?}")))?;
             apply_record(&mut refs, &rec.payload)?;
         }
-        Ok(BlobStore { inner: Arc::new(Inner { root, params, fs, defect, mutant, state: Mutex::new(State { refs, log }), applied: AtomicU64::new(0), chunks_read: AtomicU64::new(0) }), lock: None })
+        Ok(BlobStore { inner: Arc::new(Inner { root, params, fs, defect, mutant, state: Mutex::new(State { refs, log }), applied: AtomicU64::new(u64::from(unbounded)), chunks_read: AtomicU64::new(0), torn }), lock: None })
     }
 
     #[must_use]
     pub fn params(&self) -> ChunkParams {
         self.inner.params
+    }
+
+    /// What opening this store dropped from the end of the journal, if anything (the server prints it at start).
+    #[must_use]
+    pub fn torn_tail(&self) -> Option<&TornTail> {
+        self.inner.torn.as_ref()
     }
 
     /// How many times this store's mutated branch ran (0 for `Mutant::None`).
@@ -462,7 +516,15 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
         let path = chunk_file(&self.inner.root, &hash);
         let mut fs = self.inner.fs.clone();
         if fs.file_len(&path) == Some(bytes.len() as u64) {
-            return Ok(hash);
+            // A file of the right length is only a duplicate if its BYTES are ours: a same-length damaged copy is rewritten
+            // (the rename is atomic), so re-pushing content repairs it. Costs one read of each already-stored chunk.
+            if self.inner.mutant == Mutant::DedupTrustsLength {
+                self.inner.applied.fetch_add(1, Ordering::SeqCst);
+                return Ok(hash);
+            }
+            if std::fs::read(&path).is_ok_and(|b| b == bytes) {
+                return Ok(hash);
+            }
         }
         let mut dirty = BTreeSet::new();
         if let Some(parent) = path.parent() {
@@ -478,7 +540,7 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
         let hash = to_hex(&blake3(&bytes));
         let path = manifest_file(&self.inner.root, &hash);
         let mut fs = self.inner.fs.clone();
-        if fs.file_len(&path).is_some() {
+        if fs.file_len(&path).is_some() && std::fs::read(&path).is_ok_and(|b| b == bytes) {
             return Ok(hash);
         }
         let mut dirty = BTreeSet::new();
@@ -591,6 +653,11 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
             self.inner.applied.fetch_add(1, Ordering::SeqCst);
             let bytes = std::fs::read(manifest_file(&self.inner.root, &info.manifest))?;
             std::fs::write(self.inner.root.join("manifests").join(format!("copy-{}", dst.replace('/', "_"))), bytes)?;
+        }
+        if self.inner.mutant == Mutant::MountNoJournal {
+            self.inner.applied.fetch_add(1, Ordering::SeqCst);
+            self.lock().refs.insert(dst.to_string(), info.manifest.clone());
+            return Ok(info);
         }
         self.move_ref(dst, &info.manifest)?;
         Ok(info)

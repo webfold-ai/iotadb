@@ -72,19 +72,41 @@ a resumable append session is a possible follow-up, not built.
 
 Under `<IOTADB_DATA_DIR>/blob/`: `chunks/<2 hex>/<rest>` (BLAKE3 of the chunk, the lake's layout), `manifests/<2 hex>/<rest>` (BLAKE3 of
 the manifest text), `refs.log` (the `iotadb-log` CRC-framed journal, fsync per record) and `refs.lock`. The manifest lists
-`(BLAKE3, byte length)` per chunk, which is the offset table range reads use, plus the blob's SHA-256.
 
+`(BLAKE3, byte length)` per chunk, which is the offset table range reads use, plus the blob's SHA-256.
 A push makes each chunk durable as it completes (temp file, fsync, rename, directory fsync), then the manifest, and only then appends ONE
-record to `refs.log`. A crash before that record leaves the name as it was. A torn final record is dropped at the next start; damage in the
-middle of the journal stops the server instead of opening with the later names silently gone. Names exist only in the journal; they are
-never file system paths. Chunk reads re-hash the bytes. RAM per upload is one chunk (at most `max`) plus a 256 KiB read buffer.
+record to `refs.log`. A crash before that record leaves the name as it was. Names exist only in the journal; they are never file system
+paths. Chunk reads re-hash the bytes. RAM per upload is one chunk (at most `max`) plus a 256 KiB read buffer.
+
+**What a restart does with `refs.log`** (every `refs.log` record is at most 267 bytes of payload, so the scan knows what a real record can be):
+
+- *A record whose declared length is larger than 267 bytes, or a bad checksum with more bytes after it, is damage.* The server refuses to start and the
+  file is left untouched. This includes a length field damaged to any larger value, in any record that is not the very last one.
+- *A zero-filled tail* (the crash case) is dropped silently-but-reported; nothing is lost.
+- *A damaged or cut-short LAST record, whose length is still at most 267, looks exactly like a torn write.* It is dropped (its push was never acknowledged, or the last record is damaged),
+  the server prints a line naming the offset and byte count at start, and **the dropped bytes are kept in `blob/refs.log.torn.<offset>`**. At most
+  one frame (275 bytes) can ever be dropped this way; a larger invalid tail is refused as damage, and so is a last record whose declared length exceeds 267. A length flipped to a
+  value of at most 267 that merely reads as "cut short" is indistinguishable from a torn write; the saved copy is how an operator tells.
+- *`refs.log` deleted or emptied* is an empty server: every name is gone and the chunks remain on disk (re-pushing a blob re-uses them). The server
+  does not notice. Do not run garbage collection on such a store: see "Garbage".
 
 Chunking is content-defined with blob-sized bounds, not the lake's 64 / 256 / 1024 bytes.
+
+**Dedup verifies bytes.** A chunk or manifest file of the right length is compared byte for byte with the incoming bytes and rewritten (atomic rename)
+when it differs, so re-pushing the same content repairs a same-length damaged file. The cost is one read of each already-stored chunk on a push.
+
+## Notes on the HTTP subset
+
+- Two `Authorization` headers: the first is used. Two different `Content-Length` values are refused; a `Content-Length` of digits with leading zeros
+  (`007`) or surrounding spaces is accepted as its number.
+- Connections are admitted before they authenticate. A client that opens `IOTADB_BLOB_MAX_CONNS` (default 256) connections and sends nothing holds them
+  until each is closed by the 10 s head timeout, or 60 s idle between requests, and other clients get `503` meanwhile. Put the listener behind a
+  network boundary; this is the same exposure as any unauthenticated-at-accept listener.
 
 ## Garbage
 
 `DELETE`, an aborted upload and a refused upload (digest mismatch, killed connection) remove or never create the NAME but leave their chunk
-and manifest files on disk until garbage collection (below, PR-B). `refs.log` grows by one record per push, mount and delete and is not compacted.
+and manifest files on disk until garbage collection runs (not in this revision). `refs.log` grows by one record per push, mount and delete and is not compacted.
 
 ## Staging: can it be enabled on an existing iotaDB?
 

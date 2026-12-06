@@ -18,8 +18,16 @@ pub async fn serve(
             biased;
             _ = stop.changed() => break,
             accepted = listener.accept() => {
-                let (stream, peer) = accepted?;
-                stream.set_nodelay(true)?;
+                // An accept error (EMFILE, ECONNABORTED) is the listener's trouble, not a reason to end the whole server: log and go on.
+                let (stream, peer) = match accepted {
+                    Ok(a) => a,
+                    Err(e) => {
+                        eprintln!("iotadb-server: HTTP accept failed: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
+                let _ = stream.set_nodelay(true);
                 let router = router.clone();
                 let tls = tls.clone();
                 connections.spawn(async move {

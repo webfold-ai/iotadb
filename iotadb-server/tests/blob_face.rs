@@ -623,3 +623,46 @@ fn a_second_server_on_one_blob_directory_refuses_to_start() {
     assert_ne!(code, Some(0), "the second server must exit with an error");
     first.kill();
 }
+
+#[test]
+fn accept_failures_do_not_end_the_server() {
+    // The server runs under a low open-file limit and is handed more connections than it can accept: accept fails with EMFILE.
+    // It must log and carry on (it used to exit, taking every face with it), and answer again once the load is gone.
+    let dir = scratch("emfile");
+    let ports = Ports::new();
+    let mut child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("ulimit -n 64; exec \"$0\" \"$@\"")
+        .arg(env!("CARGO_BIN_EXE_iotadb-server"))
+        .args([ports.http.to_string(), ports.resp.to_string(), ports.pg.to_string()])
+        .env_clear()
+        .env("IOTADB_DATA_DIR", &dir)
+        .env("IOTADB_BLOB_PORT", ports.blob.to_string())
+        .env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while TcpStream::connect(("127.0.0.1", ports.blob)).is_err() {
+        assert!(child.try_wait().unwrap().is_none(), "the server did not start under a 64-file limit");
+        assert!(Instant::now() < deadline, "no listener");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], ports.blob));
+    let held: Vec<TcpStream> = (0..150).filter_map(|_| TcpStream::connect_timeout(&addr, Duration::from_millis(200)).ok()).collect();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(child.try_wait().unwrap().is_none(), "the server exited when accept failed");
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if try_request(ports.blob, "HEAD", "/blob/x", &[], b"").is_ok_and(|r| r.status == 404) {
+            break;
+        }
+        assert!(child.try_wait().unwrap().is_none(), "the server exited");
+        assert!(Instant::now() < deadline, "the server never answered again");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}

@@ -86,6 +86,17 @@ pub(crate) fn err(e: impl std::fmt::Debug) -> io::Error {
     io::Error::other(format!("{e:?}"))
 }
 
+/// Where a journal's valid prefix ends. `valid_end < total` means the tail is a torn write (a final frame cut short or
+/// failing its checksum) or a zero-filled tail that `Log::open` will drop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct JournalScan {
+    /// Offset of the first byte that is not part of a whole, checksummed frame.
+    pub valid_end: u64,
+    pub total: u64,
+    /// The bytes from `valid_end` are all zero (a pre-allocated or zero-filled tail, the crash case), not a torn frame.
+    pub zero_tail: bool,
+}
+
 /// Refuse a journal whose damage is not a torn tail, before `Log::open` gets to it.
 ///
 /// `iotadb_log::Log::open` reads the first invalid frame as the torn end of the last write and TRUNCATES the file there.
@@ -93,20 +104,33 @@ pub(crate) fn err(e: impl std::fmt::Debug) -> io::Error {
 /// the damage is in the middle (one flipped byte early in the file and the store opens with only what preceded it). A torn
 /// write can only be at the very end, so a frame that fails its CRC, or has an impossible length, with more bytes after it
 /// than that frame accounts for is damage: this returns `InvalidData` and leaves the file untouched.
+///
+/// This form allows any length up to `iotadb_log::MAX_LEN`, so a length field damaged to a huge value is read as "the final
+/// frame is cut short" and everything from there is dropped. A journal whose records have a known bound must use
+/// [`scan_journal`] with that bound, which treats a larger length as damage.
 pub(crate) fn refuse_midfile_damage(path: &Path) -> io::Result<()> {
+    scan_journal(path, iotadb_log::MAX_LEN).map(|_| ())
+}
+
+/// [`refuse_midfile_damage`] with the largest payload this journal ever writes: a declared length above `max_len` is
+/// DAMAGE, never a torn tail (a torn write cuts a real record short, it does not invent a longer one). Returns where the
+/// valid prefix ends so the caller can decide what to do with the tail (keep a copy, refuse).
+pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan> {
     use std::io::{Read, Seek, SeekFrom};
+    let max_len = max_len.min(iotadb_log::MAX_LEN);
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(JournalScan { valid_end: 0, total: 0, zero_tail: false }),
         Err(e) => return Err(e),
     };
     let total = f.metadata()?.len();
     let mut pos = 0u64;
     let mut header = [0u8; iotadb_log::HEADER_LEN];
+    let torn = |pos: u64| Ok(JournalScan { valid_end: pos, total, zero_tail: false });
     while pos < total {
         let remaining = total - pos;
         if remaining < iotadb_log::HEADER_LEN as u64 {
-            return Ok(()); // a header cut short: torn tail
+            return torn(pos); // a header cut short
         }
         f.seek(SeekFrom::Start(pos))?;
         f.read_exact(&mut header)?;
@@ -114,26 +138,38 @@ pub(crate) fn refuse_midfile_damage(path: &Path) -> io::Result<()> {
         let crc = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("journal {} is damaged at byte {pos} ({what}) with more data after it: refusing to open, because opening would truncate everything from there", path.display()));
         if len == 0 {
-            // `Log` reads a zero length as torn: that is only honest if nothing but zeros follows.
-            let mut rest = vec![0u8; remaining.min(1 << 20) as usize];
-            f.read_exact(&mut rest)?;
-            return if remaining <= (1 << 20) && rest.iter().all(|b| *b == 0) { Ok(()) } else { Err(bad("zero length")) };
+            // `Log` reads a zero length as torn: that is only honest if nothing but zeros follows (the header's own checksum field
+            // included). The header is already consumed, so what is left to read is `remaining - HEADER_LEN`.
+            if crc != 0 {
+                return Err(bad("zero length with a checksum"));
+            }
+            let mut left = remaining - iotadb_log::HEADER_LEN as u64;
+            let mut buf = vec![0u8; 64 * 1024];
+            while left > 0 {
+                let n = left.min(buf.len() as u64) as usize;
+                f.read_exact(&mut buf[..n])?;
+                if buf[..n].iter().any(|b| *b != 0) {
+                    return Err(bad("zero length, then data"));
+                }
+                left -= n as u64;
+            }
+            return Ok(JournalScan { valid_end: pos, total, zero_tail: true });
         }
-        if len > iotadb_log::MAX_LEN {
-            return Err(bad("impossible length"));
+        if len > max_len {
+            return Err(bad("length above the largest record this journal writes"));
         }
         let need = iotadb_log::HEADER_LEN as u64 + u64::from(len);
         if need > remaining {
-            return Ok(()); // the final frame is cut short: torn tail
+            return torn(pos); // the final frame is cut short
         }
         let mut payload = vec![0u8; len as usize];
         f.read_exact(&mut payload)?;
         if iotadb_log::crc32::crc32(&payload) != crc {
-            return if need == remaining { Ok(()) } else { Err(bad("crc mismatch")) };
+            return if need == remaining { torn(pos) } else { Err(bad("crc mismatch")) };
         }
         pos += need;
     }
-    Ok(())
+    Ok(JournalScan { valid_end: total, total, zero_tail: false })
 }
 
 fn corrupt(msg: &str) -> io::Error {
