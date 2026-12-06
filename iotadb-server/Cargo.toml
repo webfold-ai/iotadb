@@ -50,3 +50,5 @@ rustls-pemfile = "2"
 # The integration test generates its own certificate at run time, so no key material is
 # committed to the repository.
 rcgen = "0.13"
+# The blob face tests compute the client's expected SHA-256 themselves.
+sha2 = "0.10"

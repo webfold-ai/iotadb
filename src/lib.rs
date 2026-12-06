@@ -130,6 +130,7 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
 }
 
 pub mod durable_fs;
+pub mod blob;
 pub mod mutant;
 pub mod trace_sink;
 /// FIPS 140-3 candidate identity, runtime indicators, fail-closed checks and a crypto inventory.
