@@ -4,6 +4,7 @@
 pub mod face_auth;
 pub mod operations;
 pub mod drain;
+pub mod blob_http;
 pub mod geo;
 pub mod lake_api;
 pub mod corpus_explorer;

@@ -165,6 +165,14 @@ fn empty_sql_db() -> SharedSqlDb {
     Arc::new(Mutex::new(wirefold::Table::new()))
 }
 
+/// A future that ends when the stop signal fires: stands in for a listener that is not mounted, so the drain can await it.
+fn idle_until_stop(mut stop: tokio::sync::watch::Receiver<bool>) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>> {
+    Box::pin(async move {
+        let _ = stop.wait_for(|v| *v).await;
+        Ok(())
+    })
+}
+
 #[tokio::main]
 async fn main() {
     let drain_secs = std::env::var("IOTADB_DRAIN_SECS").map(|v| v.parse::<u64>().unwrap_or_else(|_| {
@@ -429,8 +437,55 @@ async fn main() {
     let pg_addr = (bind.clone(), pg_port);
     http_router = http_router.layer(iotadb_server::operations::layer(metrics.clone()));
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let stop_rx_blob = stop_rx.clone();
     let http = iotadb_server::drain::serve(http_addr, http_router, tls_config.clone(), stop_rx, std::time::Duration::from_secs(drain_secs));
     tokio::pin!(http);
+    // The blob face (streaming content-addressed blobs) on its own listener: servelet buffers whole request bodies, so
+    // no route on the main HTTP port can stream a PUT (see `blob_http`). Off unless IOTADB_BLOB_PORT is set; it needs
+    // IOTADB_DATA_DIR and is mounted only on a node that also serves the write faces (role `all`).
+    let blob: IoFuture = {
+        let port = std::env::var("IOTADB_BLOB_PORT").ok().filter(|v| !v.trim().is_empty());
+        let die = |msg: String| -> ! {
+            eprintln!("iotadb-server: {msg}");
+            std::process::exit(2)
+        };
+        match port {
+            Some(p) if role == iotadb_server::node_role::NodeRole::All => {
+                let port: u16 = p.trim().parse().unwrap_or_else(|_| die(format!("invalid IOTADB_BLOB_PORT `{p}`")));
+                let Some(dir) = std::env::var("IOTADB_DATA_DIR").ok().filter(|d| !d.trim().is_empty()) else {
+                    die("the blob face keeps its store under IOTADB_DATA_DIR; set it".into());
+                };
+                let params = match std::env::var("IOTADB_BLOB_CHUNK").ok().filter(|v| !v.trim().is_empty()) {
+                    Some(v) => iotadb::blob::ChunkParams::parse(&v).unwrap_or_else(|e| die(format!("IOTADB_BLOB_CHUNK: {e}"))),
+                    None => iotadb::blob::DEFAULT_CHUNK_PARAMS,
+                };
+                let max_bytes = std::env::var("IOTADB_BLOB_MAX_BYTES").ok().filter(|v| !v.trim().is_empty()).map_or(iotadb_server::blob_http::DEFAULT_MAX_BYTES, |v| {
+                    v.trim().parse().unwrap_or_else(|_| die("invalid IOTADB_BLOB_MAX_BYTES".into()))
+                });
+                let store = iotadb::blob::BlobStore::open(std::path::Path::new(&dir), params)
+                    .unwrap_or_else(|e| die(format!("cannot open the blob store in {dir}: {e}")));
+                println!(
+                    "  BLOB  :{port}  (PUT/GET/HEAD/DELETE /blob/<name>, POST /blob/<name>/mount?from=; chunks {}/{}/{} bytes; deletes drop the name only, no GC yet)",
+                    params.min, params.avg, params.max
+                );
+                Box::pin(iotadb_server::blob_http::serve(
+                    (bind.clone(), port),
+                    store,
+                    face_guard.clone(),
+                    iotadb_server::blob_http::BlobHttpConfig { max_bytes },
+                    tls_config.clone(),
+                    stop_rx_blob,
+                    std::time::Duration::from_secs(drain_secs),
+                ))
+            }
+            Some(_) => {
+                println!("  BLOB  not mounted (node role {role:?} does not serve write faces)");
+                idle_until_stop(stop_rx_blob)
+            }
+            None => idle_until_stop(stop_rx_blob),
+        }
+    };
+    tokio::pin!(blob);
     let resp: IoFuture = match tls_config.clone() {
         Some(config) => Box::pin(iotadb::resp::serve_tls(
             resp_addr,
@@ -460,6 +515,7 @@ async fn main() {
     let pg: IoFuture = if role == iotadb_server::node_role::NodeRole::All { pg } else { Box::pin(std::future::pending()) };
     tokio::select! {
         r = &mut http => r.expect("iotadb HTTP server"),
+        r = &mut blob => r.expect("iotadb blob server"),
         r = resp => r.expect("iotadb RESP server"),
         r = pg => r.expect("iotadb PG-wire server"),
         signal = iotadb_server::drain::signal() => {
@@ -467,6 +523,7 @@ async fn main() {
             metrics.draining.store(true, std::sync::atomic::Ordering::SeqCst);
             stop_tx.send_replace(true);
             http.await.expect("drain HTTP server");
+            blob.await.expect("drain blob server");
             // Bounded shutdown also applies to spawn_blocking search/reload work: runtime drop
             // otherwise waits forever for a stuck disk operation after the connection timeout.
             std::process::exit(0);
