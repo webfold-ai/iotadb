@@ -121,15 +121,15 @@ contains `.tmp.` in its name, and anything else is left alone and counted as `fo
 
 **What it refuses (exit 1, nothing removed)**, because each of these looks like a store that lost names, and collecting would then delete their data:
 
-- *The journal names no blob while chunk or manifest files exist* (`refs.log` deleted, emptied or never written). Override for a deliberate wipe: `--allow-empty`.
+- *The journal names no blob while chunk or manifest files exist* (`refs.log` deleted, emptied or never written). Override for a deliberate wipe: `--allow-empty` (a wipe removes more than half the files, so the real run also needs `--expect-removed N` from a dry run that was given `--allow-empty`).
 - *The journal ends in bytes that are not a whole record, or a `refs.log.torn.*` copy exists* (a server start dropped a record: a name may be missing).
-  Review it, then `--accept-torn-tail`.
+  Review it, then `--accept-torn-tail`. The server never deletes `refs.log.torn.*` files: move them away after review, or every collection refuses.
 - *A live manifest is missing or unreadable.* (A live chunk that is missing is reported as `missing_live_chunks`, not repaired.)
 - *The plan removes more than half of the files* and `--expect-removed N` is not given, or N differs from the plan. Run `--dry-run` first and pass its
   `would_remove` number. This catches a journal that silently lost records.
 - *A removal fails* (it stops at the first error; every blob still reads; run it again).
 
-**It never creates or truncates `refs.log`**, and a dry run takes no write lock and changes nothing.
+**It never creates or truncates `refs.log`**, and a dry run takes no write lock and changes nothing. **A dry run always reports** (counts, and `--list` for the files) and never needs `--expect-removed`: the number gate applies to the real run only, and a dry run is how you get the number. The empty-journal and lost-tail refusals apply to dry runs too. A dry run takes a SHARED lock on `blob/refs.lock`, which a running server holds exclusively, so **a dry run beside a running server is refused** (exit 1) like a real run: stop the server first.
 
 - **Offline.** A real run takes `blob/refs.lock`, so it refuses while a server has the directory open: stop the server, run it, start the server. There is
   no online mode and no HTTP route for it, so it cannot race an upload. (The library call `BlobStore::gc` refuses with `busy` while an upload is in flight,
