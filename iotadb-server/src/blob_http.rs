@@ -198,6 +198,8 @@ fn blob_error(e: &BlobError) -> Reply {
         BlobError::NotFound => 404,
         BlobError::DigestMismatch { .. } => 422,
         BlobError::Corrupt(_) | BlobError::Io(_) => 500,
+        BlobError::Busy(_) => 503,
+        BlobError::Refused(_) => 409,
     };
     // The message names the rule, never the caller's input.
     let message = match e {
