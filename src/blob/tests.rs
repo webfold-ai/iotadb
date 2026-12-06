@@ -529,3 +529,172 @@ fn a_second_opener_of_one_directory_is_refused_until_the_first_lets_go() {
     drop(clone);
     assert!(BlobStore::open(&dir, P).is_ok());
 }
+
+// ── garbage collection (PR-B) ───────────────────────────────────────────────────────────────────────────────────────────
+
+fn chunk_names(dir: &Path) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    if let Ok(buckets) = std::fs::read_dir(dir.join("blob").join("chunks")) {
+        for b in buckets.flatten() {
+            for f in std::fs::read_dir(b.path()).unwrap().flatten() {
+                out.insert(format!("{}{}", b.file_name().to_string_lossy(), f.file_name().to_string_lossy()));
+            }
+        }
+    }
+    out
+}
+
+fn live_hashes(blobs: &[&[u8]]) -> std::collections::BTreeSet<String> {
+    blobs.iter().flat_map(|b| crate::chunk(b, P.min, P.avg, P.max).into_iter().map(|c| to_hex(&blake3(c)))).collect()
+}
+
+fn p_gc(dir: &Path, m: Mutant) -> (Result<(), String>, u64) {
+    let s = open(dir, m);
+    let a = data(50, 200_000);
+    let mut b = a.clone();
+    b[100_000] ^= 1;
+    let c = data(52, 150_000);
+    put(&s, "a", &a, 7000).unwrap();
+    put(&s, "b", &b, 7000).unwrap();
+    put(&s, "c", &c, 7000).unwrap();
+    s.delete("c").unwrap(); // deleted: its own chunks are garbage
+    let dead = data(53, 120_000);
+    let mut up = s.begin_upload("aborted", &sha_hex(&dead)).unwrap();
+    up.write(&dead[..90_000]).unwrap();
+    drop(up); // aborted: its chunks are garbage
+    let mut up = s.begin_upload("refused", &sha_hex(b"other")).unwrap();
+    up.write(&data(54, 80_000)).unwrap();
+    assert!(up.finish().is_err()); // refused: its chunks are garbage
+    s.mount("a2", "a").unwrap();
+    s.delete("a").unwrap(); // a2 keeps a's content alive
+    let report = match s.gc(GcOptions::default()) {
+        Ok(r) => r,
+        Err(e) => return (Err(format!("gc failed: {e}")), s.mutant_applied()),
+    };
+    let res = (|| {
+        if read_all(&s, "a2", 0, a.len() as u64 - 1).map_err(|e| format!("a live blob is unreadable after gc: {e}"))? != a {
+            return Err("a live blob reads wrong bytes after gc".to_string());
+        }
+        if read_all(&s, "b", 0, b.len() as u64 - 1).map_err(|e| format!("a live blob is unreadable after gc: {e}"))? != b {
+            return Err("a live blob reads wrong bytes after gc".to_string());
+        }
+        let want = live_hashes(&[&a, &b]);
+        let got = chunk_names(dir);
+        if let Some(missing) = want.difference(&got).next() {
+            return Err(format!("a live chunk was removed: {missing}"));
+        }
+        if got.len() != want.len() {
+            return Err(format!("garbage is left: {} chunk files remain, {} are live", got.len(), want.len()));
+        }
+        if report.removed_chunks == 0 {
+            return Err("the report says nothing was removed".into());
+        }
+        Ok(())
+    })();
+    (res, s.mutant_applied())
+}
+
+fn p_gc_unreadable(dir: &Path, m: Mutant) -> (Result<(), String>, u64) {
+    let s = open(dir, m);
+    put(&s, "a", &data(60, 50_000), 4096).unwrap();
+    put(&s, "b", &data(61, 50_000), 4096).unwrap();
+    let mh = s.stat("a").unwrap().manifest;
+    std::fs::remove_file(manifest_file(&dir.join("blob"), &mh)).unwrap();
+    let before = chunk_names(dir);
+    let r = s.gc(GcOptions::default());
+    let res = if r.is_ok() {
+        Err("gc carried on past a live manifest it could not read".to_string())
+    } else if chunk_names(dir) != before {
+        Err("gc removed files although it aborted".to_string())
+    } else {
+        Ok(())
+    };
+    // the mutant's damage shows as removed files; if it did not abort and did remove, say so too
+    (res, s.mutant_applied())
+}
+
+#[test]
+fn gc_keeps_every_live_chunk_and_reclaims_everything_else() {
+    let (r, applied) = p_gc(&scratch("gc-main"), Mutant::None);
+    assert_eq!((r, applied), (Ok(()), 0));
+    let (r, applied) = p_gc_unreadable(&scratch("gc-unreadable"), Mutant::None);
+    assert_eq!((r, applied), (Ok(()), 0));
+}
+
+#[test]
+fn every_gc_mutant_turns_its_property_red_and_actually_applied() {
+    let table: &[(&str, Mutant, Prop)] = &[
+        ("gc-sweep-live", Mutant::GcSweepLive, p_gc),
+        ("gc-no-sweep", Mutant::GcNoSweep, p_gc),
+        ("gc-ignore-unreadable", Mutant::GcIgnoreUnreadable, p_gc_unreadable),
+    ];
+    for (name, mutant, prop) in table {
+        let (red, applied) = prop(&scratch(&format!("gcmut-{name}")), *mutant);
+        assert!(applied > 0, "{name}: the mutation did not apply, so this row proves nothing");
+        assert!(red.is_err(), "{name}: the property stayed green with the defect in place");
+        println!("mutant {name}: applied {applied}x, red: {}", red.unwrap_err());
+    }
+}
+
+#[test]
+fn gc_survives_a_restart_and_a_second_run_finds_nothing() {
+    let dir = scratch("gc-restart");
+    let a = data(70, 100_000);
+    {
+        let s = open(&dir, Mutant::None);
+        put(&s, "keep", &a, 4096).unwrap();
+        put(&s, "drop", &data(71, 100_000), 4096).unwrap();
+        s.delete("drop").unwrap();
+        let r = s.gc(GcOptions::default()).unwrap();
+        assert!(r.removed_chunks > 0 && r.removed_manifests == 1, "{r:?}");
+    }
+    let s = open(&dir, Mutant::None);
+    assert_eq!(read_all(&s, "keep", 0, a.len() as u64 - 1).unwrap(), a);
+    assert!(matches!(s.stat("drop"), Err(BlobError::NotFound)));
+    let again = s.gc(GcOptions::default()).unwrap();
+    assert_eq!((again.removed_chunks, again.removed_manifests, again.removed_tmp), (0, 0, 0), "{again:?}");
+    assert_eq!(chunk_names(&dir), live_hashes(&[&a]));
+}
+
+#[test]
+fn gc_dry_run_removes_nothing_and_leaves_foreign_files_alone_and_clears_temp_files() {
+    let dir = scratch("gc-misc");
+    let s = open(&dir, Mutant::None);
+    put(&s, "live", &data(72, 50_000), 4096).unwrap();
+    put(&s, "gone", &data(73, 50_000), 4096).unwrap();
+    s.delete("gone").unwrap();
+    let chunks = dir.join("blob").join("chunks");
+    std::fs::create_dir_all(chunks.join("zz")).unwrap();
+    std::fs::write(chunks.join("zz").join("not-ours"), b"x").unwrap(); // a bucket that is not hex
+    std::fs::write(chunks.join("not-a-bucket-file"), b"x").unwrap();
+    let bucket = std::fs::read_dir(&chunks).unwrap().flatten().map(|e| e.path()).find(|p| p.is_dir() && p.file_name().unwrap() != "zz").unwrap();
+    std::fs::write(bucket.join("abcdef.tmp.1.1"), b"half a chunk").unwrap(); // a crash-stranded temp file
+    std::fs::write(bucket.join("README"), b"x").unwrap(); // a file in a real bucket that is not a 62-hex name
+    let before = count_files(&dir.join("blob"));
+    let dry = s.gc(GcOptions { dry_run: true, throttle: None }).unwrap();
+    assert!(dry.dry_run && dry.removed_chunks > 0 && dry.removed_manifests == 1 && dry.removed_tmp == 1, "{dry:?}");
+    assert_eq!(count_files(&dir.join("blob")), before, "a dry run removes nothing");
+    let real = s.gc(GcOptions::default()).unwrap();
+    assert_eq!((real.removed_chunks, real.removed_manifests, real.removed_tmp), (dry.removed_chunks, dry.removed_manifests, dry.removed_tmp));
+    assert!(chunks.join("zz").join("not-ours").exists() && chunks.join("not-a-bucket-file").exists() && bucket.join("README").exists(), "files that are not ours are never touched");
+    assert!(!bucket.join("abcdef.tmp.1.1").exists());
+    assert!(real.foreign_files >= 2, "{real:?}");
+}
+
+#[test]
+fn gc_refuses_while_an_upload_is_in_flight() {
+    let dir = scratch("gc-busy");
+    let s = open(&dir, Mutant::None);
+    let body = data(74, 30_000);
+    let mut up = s.begin_upload("x", &sha_hex(&body)).unwrap();
+    up.write(&body[..10_000]).unwrap();
+    assert!(matches!(s.gc(GcOptions::default()), Err(BlobError::Busy(_))), "its chunks are not referenced yet: sweeping now would corrupt it");
+    up.write(&body[10_000..]).unwrap();
+    up.finish().unwrap();
+    assert!(s.gc(GcOptions::default()).is_ok());
+    assert_eq!(read_all(&s, "x", 0, body.len() as u64 - 1).unwrap(), body);
+    // an upload dropped without finishing releases the guard
+    let up = s.begin_upload("y", &sha_hex(&body)).unwrap();
+    drop(up);
+    assert!(s.gc(GcOptions::default()).is_ok());
+}

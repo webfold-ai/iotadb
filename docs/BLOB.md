@@ -50,7 +50,7 @@ SHA-256 is the name; the server verifies it while streaming).
 | exists / size | `HEAD /blob/<name>` | `200`, `Content-Length`, `X-Content-Sha256`, `Accept-Ranges: bytes`, `ETag` | `404` if absent. No body on any HEAD response, errors included. |
 | pull | `GET /blob/<name>` | `200`, same headers, body streamed | A chunk that fails its integrity re-check cuts the connection mid-body: a short body against `Content-Length` is an error, never wrong bytes. Verify against `X-Content-Sha256` if you want the whole-object check. |
 | range | `GET` + `Range: bytes=a-b` \| `a-` \| `-n` | `206`, `Content-Range: bytes a-b/size`, `Content-Length` of the part | `b` past the end is clamped. Start at or past the size, or `-0`, or any range on an empty blob: `416` with `Content-Range: bytes */size`. A syntactically unusable header (`bytes=5-2`, `items=`, multiple ranges `0-1,5-6`) is ignored and the whole object is served `200`. |
-| delete | `DELETE /blob/<name>` | `204`, no body | `404` if absent. Removes the NAME only. See "Garbage" below. |
+| delete | `DELETE /blob/<name>` | `204`, no body | `404` if absent. Removes the NAME only: **no bytes are freed until `iotadb-blob-gc` runs**, see "Garbage". |
 | mount | `POST /blob/<dst>/mount?from=<src>` (no body) | `201`, body `{"size":N,"sha256":"<hex>","chunks":K,"copied_bytes":0}` | One journal record, no bytes copied. `404` if `<src>` is absent. An existing `<dst>` is replaced. `from` must be the only parameter and a valid name. |
 
 **Errors:** every error except HEAD's and the connection-cap `503` has `Content-Type: application/json` and the body
@@ -81,10 +81,29 @@ never file system paths. Chunk reads re-hash the bytes. RAM per upload is one ch
 
 Chunking is content-defined with blob-sized bounds, not the lake's 64 / 256 / 1024 bytes.
 
-## Garbage
+## Garbage and `iotadb-blob-gc`
 
 `DELETE`, an aborted upload and a refused upload (digest mismatch, killed connection) remove or never create the NAME but leave their chunk
-and manifest files on disk until garbage collection (below, PR-B). `refs.log` grows by one record per push, mount and delete and is not compacted.
+and manifest files on disk. **`DELETE` frees no disk by itself.** The space comes back when the offline collector runs:
+
+```
+iotadb-blob-gc <IOTADB_DATA_DIR> [--dry-run] [--throttle-us N]
+```
+
+Mark-sweep from the names: every name's manifest is read and its chunks are live; every chunk file no live manifest names, every manifest file
+no name points at, and every stranded `.tmp.` file is removed. Files that are not 64-hex names are never touched. It prints `key=value` lines
+(`live_blobs`, `live_chunks`, `removed_chunks`, `removed_chunk_bytes`, `removed_manifests`, `removed_tmp`, `foreign_files`,
+`missing_live_chunks`). Exit 0 done, 1 refused or failed, 2 usage.
+
+- **Offline.** It takes `blob/refs.lock`, so it refuses (exit 1) while a server has the directory open: stop the server, run it, start the server.
+  There is no online mode and no HTTP route for it, so it cannot race an upload.
+- **A live chunk is never removed.** A live manifest that is missing or unreadable aborts the run with nothing removed (liveness cannot be proved).
+  A live chunk file that is already missing is reported (`missing_live_chunks`), not repaired.
+- **Safe to kill.** Only unreferenced files are removed, one at a time. A `kill -9` mid-run leaves every name readable; run it again to finish.
+- **Not in the Docker image** (the image ships only `iotadb-server`): build it with `cargo build --release -p iotadb-server --bin iotadb-blob-gc` and run it
+  against the data volume. Adding it to the image is not done.
+- `refs.log` is not compacted by it (it grows by one record per push, mount and delete).
+- The library call is `BlobStore::gc`; it refuses (`busy`) while an upload is in flight and uploads are refused (`503 busy`) while it runs.
 
 ## Staging: can it be enabled on an existing iotaDB?
 
@@ -92,7 +111,7 @@ I have not inspected or touched any staging instance (CT 5465-side or CT595); th
 
 1. The server binary built from a revision that contains this PR (the face is compiled into `iotadb-server`; there is no separate service).
 2. `IOTADB_BLOB_PORT` set, and that port published (the Dockerfile exposes only 8080, 6379, 5432). `IOTADB_DATA_DIR` must already be a persistent
-   volume (the Docker image mounts `/data`); the blob bytes live there, so size the volume for the blobs (no GC until PR-B's tool is run).
+   volume (the Docker image mounts `/data`); the blob bytes live there, so size the volume for the blobs (space from deletes comes back only when `iotadb-blob-gc` is run with the server stopped).
 3. A kleis key with scope `iotadb:access` for Freighter, sent as `Authorization: Bearer`. For a non-loopback bind: `IOTADB_BIND=<addr>` with
    `IOTADB_ALLOW_NON_LOOPBACK_BIND=<addr>`, and TLS, because the key travels in the request.
 4. A restart of the server (the listener is created at start). Existing faces are unaffected when the variable is unset.
@@ -105,3 +124,4 @@ A fresh instance on CT595 needs the same four things plus a data volume and a kl
 `cargo test -p iotadb-server --test blob_face` (the real server: restart, SIGKILL, auth, hostile names, range and mount edges, limits); add
 `--features mutants` for the three server-level mutant rows. The measurement is `iotadb-server/tests/blob_acceptance.rs` (`--ignored`).
 The S3 face is unchanged (its defects are items 204b / 218).
+Garbage collection: `cargo test -p iotadb --lib blob::` (the GC rows and mutants) and `cargo test -p iotadb-server --test blob_gc` (the real binaries, incl. SIGKILL of a collection mid-way; `--features mutants` for the three collector mutant rows).

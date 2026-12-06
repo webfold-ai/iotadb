@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use wirefold::crypto::{blake3, to_hex};
 
@@ -81,6 +81,8 @@ pub enum BlobError {
     Corrupt(String),
     BadParams(String),
     Io(io::Error),
+    /// A garbage collection is running, or uploads are in flight and a collection was asked for.
+    Busy(&'static str),
 }
 
 impl BlobError {
@@ -94,6 +96,7 @@ impl BlobError {
             BlobError::Corrupt(_) => "corrupt",
             BlobError::BadParams(_) => "bad_params",
             BlobError::Io(_) => "io",
+            BlobError::Busy(_) => "busy",
         }
     }
 }
@@ -108,6 +111,7 @@ impl std::fmt::Display for BlobError {
             BlobError::Corrupt(why) => write!(f, "corrupt blob store: {why}"),
             BlobError::BadParams(why) => write!(f, "{why}"),
             BlobError::Io(e) => write!(f, "io: {e}"),
+            BlobError::Busy(why) => write!(f, "busy: {why}"),
         }
     }
 }
@@ -322,18 +326,27 @@ pub enum Mutant {
     MountCopy,
     /// Names are not validated.
     NoNameValidation,
+    /// GC treats no chunk as live.
+    GcSweepLive,
+    /// GC removes nothing.
+    GcNoSweep,
+    /// GC carries on past a live manifest it cannot read.
+    GcIgnoreUnreadable,
 }
 
 impl Mutant {
     #[must_use]
     pub fn from_env() -> Mutant {
-        const ALL: [(&str, Mutant); 6] = [
+        const ALL: [(&str, Mutant); 9] = [
             ("blob-skip-digest-check", Mutant::SkipDigestCheck),
             ("blob-ref-early", Mutant::RefEarly),
             ("blob-skip-reverify", Mutant::SkipReverify),
             ("blob-range-whole", Mutant::RangeWhole),
             ("blob-mount-copy", Mutant::MountCopy),
             ("blob-no-name-validation", Mutant::NoNameValidation),
+            ("blob-gc-sweep-live", Mutant::GcSweepLive),
+            ("blob-gc-no-sweep", Mutant::GcNoSweep),
+            ("blob-gc-ignore-unreadable", Mutant::GcIgnoreUnreadable),
         ];
         ALL.iter().find(|(n, _)| crate::mutant::active(n)).map_or(Mutant::None, |(_, m)| *m)
     }
@@ -356,6 +369,9 @@ struct Inner<F: FsOps, W: Writer> {
     /// How many times a mutated branch ran: a mutant that never applies must fail the selftest.
     applied: AtomicU64,
     chunks_read: AtomicU64,
+    /// Uploads begun and not yet finished or dropped; a collection refuses to run while any is in flight.
+    active: Arc<AtomicUsize>,
+    gc_running: AtomicBool,
 }
 
 /// The blob store. Cheap to clone (a shared handle). All methods block on disk: call them from a blocking thread.
@@ -417,7 +433,7 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
             let rec = rec.map_err(|e| BlobError::Corrupt(format!("refs.log: {e:?}")))?;
             apply_record(&mut refs, &rec.payload)?;
         }
-        Ok(BlobStore { inner: Arc::new(Inner { root, params, fs, defect, mutant, state: Mutex::new(State { refs, log }), applied: AtomicU64::new(0), chunks_read: AtomicU64::new(0) }), lock: None })
+        Ok(BlobStore { inner: Arc::new(Inner { root, params, fs, defect, mutant, state: Mutex::new(State { refs, log }), applied: AtomicU64::new(0), chunks_read: AtomicU64::new(0), active: Arc::new(AtomicUsize::new(0)), gc_running: AtomicBool::new(false) }), lock: None })
     }
 
     #[must_use]
@@ -453,7 +469,14 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
     pub fn begin_upload(&self, name: &str, expected_sha256: &str) -> Result<Upload<F, W>, BlobError> {
         self.check_name(name)?;
         let expected = parse_sha256(expected_sha256)?;
-        Ok(Upload { store: self.clone(), name: name.to_string(), expected, sha: Sha256::new(), chunker: StreamChunker::new(self.inner.params), chunks: Vec::new(), total: 0, early_done: false })
+        // Count this upload BEFORE looking at the GC flag; the collection sets its flag BEFORE looking at the count: one of
+        // the two always sees the other.
+        self.inner.active.fetch_add(1, Ordering::SeqCst);
+        let active = ActiveGuard(self.inner.active.clone());
+        if self.inner.gc_running.load(Ordering::SeqCst) {
+            return Err(BlobError::Busy("a garbage collection is running; retry shortly"));
+        }
+        Ok(Upload { _active: active, store: self.clone(), name: name.to_string(), expected, sha: Sha256::new(), chunker: StreamChunker::new(self.inner.params), chunks: Vec::new(), total: 0, early_done: false })
     }
 
     /// Store one chunk durably, deduplicated by content. Returns its BLAKE3 hex.
@@ -603,6 +626,144 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
         v.sort();
         v
     }
+
+    /// Mark-sweep garbage collection of chunks and manifests no name reaches.
+    ///
+    /// MARK: every name's manifest is loaded and its chunks are the live set. A live manifest that cannot be read or
+    /// decoded ABORTS the collection with nothing removed (liveness cannot be proved, so nothing is unreferenced).
+    /// SWEEP: every chunk file not in the live set, every manifest file no name points at, and every stranded temp file is
+    /// removed. Files whose names are not 64 lowercase hex (in a 2 + 62 bucket) are not ours and are left alone.
+    ///
+    /// SAFE TO KILL: only unreferenced files are ever removed, one at a time, so a kill at any point leaves a store in
+    /// which every name still reads; running the collection again finishes the job. It refuses while an upload is in
+    /// flight (`Busy`), and uploads are refused while it runs. The store's `refs.lock` is what keeps another process out
+    /// (see `iotadb-blob-gc`): run it with the server stopped.
+    pub fn gc(&self, opts: GcOptions) -> Result<GcReport, BlobError> {
+        let inner = &self.inner;
+        if inner.gc_running.swap(true, Ordering::SeqCst) {
+            return Err(BlobError::Busy("a garbage collection is already running"));
+        }
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _reset = Reset(&inner.gc_running);
+        if inner.active.load(Ordering::SeqCst) > 0 {
+            return Err(BlobError::Busy("uploads are in flight"));
+        }
+        // Names can only be added now by a mount of a name in this snapshot (uploads are refused), so the snapshot's live set
+        // covers every name that can exist while the sweep runs.
+        let refs = self.names();
+        let mut report = GcReport { live_blobs: refs.len(), dry_run: opts.dry_run, ..GcReport::default() };
+        let mut live_manifests: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut live_chunks: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (_, mh) in &refs {
+            if !live_manifests.insert(mh.clone()) {
+                continue;
+            }
+            match self.load_manifest(mh) {
+                Ok(m) => live_chunks.extend(m.chunks.into_iter().map(|(h, _)| h)),
+                Err(_) if inner.mutant == Mutant::GcIgnoreUnreadable => {
+                    inner.applied.fetch_add(1, Ordering::SeqCst);
+                }
+                Err(e) => return Err(BlobError::Corrupt(format!("garbage collection aborted, nothing removed: a live manifest is unreadable ({e})"))),
+            }
+        }
+        report.live_manifests = live_manifests.len();
+        report.live_chunks = live_chunks.len();
+        report.missing_live_chunks = live_chunks.iter().filter(|h| !chunk_file(&inner.root, h).is_file()).count();
+        let sweep_live = inner.mutant == Mutant::GcSweepLive;
+        let no_sweep = inner.mutant == Mutant::GcNoSweep;
+        for (kind, live) in [("chunks", &live_chunks), ("manifests", &live_manifests)] {
+            let Ok(buckets) = std::fs::read_dir(inner.root.join(kind)) else { continue };
+            for bucket in buckets.flatten() {
+                let bname = bucket.file_name().to_string_lossy().to_string();
+                let Ok(files) = std::fs::read_dir(bucket.path()) else { continue };
+                for file in files.flatten() {
+                    let fname = file.file_name().to_string_lossy().to_string();
+                    let Ok(meta) = file.metadata() else { continue };
+                    let tmp = durable_fs::is_tmp_name(&fname);
+                    let hash = format!("{bname}{fname}");
+                    let ours = meta.is_file() && bname.len() == 2 && is_hex(&bname) && (tmp || (fname.len() == 62 && is_hex(&fname)));
+                    if !ours {
+                        report.foreign_files += 1;
+                        continue;
+                    }
+                    let is_live = !tmp && live.contains(&hash);
+                    if is_live && !sweep_live {
+                        continue;
+                    }
+                    if no_sweep {
+                        inner.applied.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    if is_live {
+                        inner.applied.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if !opts.dry_run {
+                        match std::fs::remove_file(file.path()) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                            Err(e) => return Err(BlobError::Io(e)),
+                        }
+                        if let Some(d) = opts.throttle {
+                            std::thread::sleep(d);
+                        }
+                    }
+                    match (kind, tmp) {
+                        (_, true) => report.removed_tmp += 1,
+                        ("chunks", false) => {
+                            report.removed_chunks += 1;
+                            report.removed_chunk_bytes += meta.len();
+                        }
+                        _ => report.removed_manifests += 1,
+                    }
+                }
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// What [`BlobStore::gc`] is asked to do.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GcOptions {
+    /// Count what would be removed, remove nothing.
+    pub dry_run: bool,
+    /// Sleep this long after each removal (polite on a shared disk; also what the kill test uses to catch a run mid-way).
+    pub throttle: Option<std::time::Duration>,
+}
+
+/// What a collection found and removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GcReport {
+    pub live_blobs: usize,
+    pub live_manifests: usize,
+    pub live_chunks: usize,
+    /// Chunks a live manifest names whose file is absent (corruption: reported, not repaired).
+    pub missing_live_chunks: usize,
+    pub removed_chunks: usize,
+    pub removed_chunk_bytes: u64,
+    pub removed_manifests: usize,
+    pub removed_tmp: usize,
+    /// Entries under chunks/ and manifests/ that are not ours (left alone).
+    pub foreign_files: usize,
+    pub dry_run: bool,
+}
+
+fn is_hex(s: &str) -> bool {
+    s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Counts an upload in flight for as long as it lives.
+struct ActiveGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn apply_record(refs: &mut HashMap<String, String>, payload: &[u8]) -> Result<(), BlobError> {
@@ -648,6 +809,7 @@ pub struct Upload<F: FsOps + Clone + Send + Sync + 'static = RealFs, W: Writer +
     chunks: Vec<(String, u64)>,
     total: u64,
     early_done: bool,
+    _active: ActiveGuard,
 }
 
 impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> Upload<F, W> {
@@ -679,7 +841,7 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> Uploa
 
     /// End of body: verify the digest, make the manifest durable, move the ref. On a digest mismatch NOTHING moves.
     pub fn finish(self) -> Result<BlobInfo, BlobError> {
-        let Upload { store, name, expected, sha, mut chunker, mut chunks, total, .. } = self;
+        let Upload { store, name, expected, sha, mut chunker, mut chunks, total, _active, .. } = self;
         chunker.finish(&mut |c| {
             let hash = store.put_chunk(c)?;
             chunks.push((hash, c.len() as u64));
