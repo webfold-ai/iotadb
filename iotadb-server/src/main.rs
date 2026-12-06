@@ -477,7 +477,7 @@ async fn main() {
                     );
                 }
                 println!(
-                    "  BLOB  :{port}  (PUT/GET/HEAD/DELETE /blob/<name>, POST /blob/<name>/mount?from=; chunks {}/{}/{} bytes; deletes drop the name only, no GC yet)",
+                    "  BLOB  :{port}  (PUT/GET/HEAD/DELETE /blob/<name>, POST /blob/<name>/mount?from=; chunks {}/{}/{} bytes; DELETE drops the name only; space comes back with iotadb-blob-gc)",
                     params.min, params.avg, params.max
                 );
                 Box::pin(iotadb_server::blob_http::serve(
