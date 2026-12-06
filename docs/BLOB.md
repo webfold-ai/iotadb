@@ -1,58 +1,107 @@
 # The blob face
 
 Streaming, content-addressed storage for large immutable objects (OCI layers first). Code: `src/blob.rs` (engine, in the
-`iotadb` crate) and `iotadb-server/src/blob_http.rs` (the HTTP listener). Item 202 / 204a.
+`iotadb` crate) and `iotadb-server/src/blob_http.rs` (the HTTP listener). Items 202 / 204a.
 
-## What it does
+This file is the client contract: a client (Freighter's `IotaDbBlobBackend`) can be written from it without reading the code.
 
-| Operation | Route | Behaviour |
-| --- | --- | --- |
-| push | `PUT /blob/<name>` + `X-Content-Sha256: <64 hex>` + `Content-Length` | Streams the body in bounded RAM (one chunk, at most 4 MiB, plus the chunk list). SHA-256 is computed while streaming. Digest mismatch is refused `422 digest_mismatch` before any ref moves. Success is `201`. |
-| pull | `GET /blob/<name>` | Streams chunk by chunk, each chunk re-hashed (BLAKE3) before it is sent. `Range: bytes=a-b`, `a-`, `-n` answer `206` with `Content-Range`; outside the object is `416`. A multi-range or malformed `Range` is served whole. A chunk that fails its re-hash cuts the connection mid-body. |
-| exists | `HEAD /blob/<name>` | `200` with `Content-Length` and `X-Content-Sha256`, or `404`. |
-| delete | `DELETE /blob/<name>` | Removes the NAME. **The chunk and manifest bytes stay on disk until a garbage collector exists** (item 202 PR-B). |
-| mount | `POST /blob/<name>/mount?from=<other>` | One ref record. No chunk or manifest bytes are copied. |
+## Deviation: its own listener, and why
 
-OCI digests map to names the caller chooses, for example `oci/blobs/sha256-<hex>`. The native chunk key is BLAKE3, so
-a SHA-256 cannot be a chunk key; it is the name, and the server verified it while streaming.
+The blob face is NOT a route on the server's main HTTP port. The servelet HTTP stack iotaDB is pinned to (rev 098a594,
+`servelet-h1/src/wire.rs`, `read_request_buffered`) reads the whole request body into a `Vec` before any handler runs and refuses a
+body over 8 MiB, so no route there can stream a PUT, whatever the handler does. The blob face therefore runs a small HTTP/1.1
+listener of its own (`blob_http.rs`) on `IOTADB_BLOB_PORT`.
 
-## Storage
+The eventual fix is a **servelet change, in another repository** (`webfold-ai/servelet`): a streaming-request-body seam (a route that
+opts in receives the body as an async reader with its own limit instead of a buffered `Vec`), then a servelet pin bump in this repo's
+`Cargo.toml` and the blob routes mounted on the main router behind the existing gate. That needs its own item in that repository; it
+is not done and not started here. Until then this listener is the supported path, with the subset below.
 
-Under `<IOTADB_DATA_DIR>/blob/`: `chunks/<2 hex>/<rest>` (BLAKE3 of the chunk, the lake's layout), `manifests/<2 hex>/<rest>`
-(BLAKE3 of the manifest text) and `refs.log` (the `iotadb-log` CRC-framed journal, fsync per record). The manifest lists
-`(BLAKE3, byte length)` per chunk, which is the offset table range reads use, and the blob's SHA-256.
+## Enabling it
 
-A push makes each chunk durable as it completes (temp file, fsync, rename, directory fsync), then the manifest, and only then
-appends ONE record to `refs.log`. A crash before that record leaves the name as it was. Names exist only in the journal; they
-are never file system paths.
+| Setting | Meaning |
+| --- | --- |
+| `IOTADB_BLOB_PORT=<port>` | Turns the face on. **No default: unset means off.** Needs `IOTADB_DATA_DIR`; the server refuses to start without it. Not mounted when `IOTADB_NODE_ROLE` is not `all`. |
+| bind address | `IOTADB_BIND`, **default `127.0.0.1`** (same as every face). A non-loopback bind needs `IOTADB_ALLOW_NON_LOOPBACK_BIND=<that address>`. |
+| TLS | The server's own TLS configuration (`tls.rs`) applies to this listener too. |
+| auth | The same kleis check as the other faces: `IOTADB_KLEIS_DIR` + `IOTADB_AUTH_TENANT`. Without them the server refuses to start unless `IOTADB_ALLOW_UNAUTHENTICATED=i-understand-every-face-is-open` (loopback only, tests). There is no unauthenticated route. |
+| `IOTADB_BLOB_CHUNK=min,avg,max` | Chunking bytes. Default 262144,1048576,4194304. |
+| `IOTADB_BLOB_MAX_BYTES` | Largest `Content-Length` a PUT may declare. Default 64 GiB. |
+| `IOTADB_BLOB_MAX_CONNS` | Connections served at once. Default 256; one more is answered `503` and closed. |
 
-Chunking is content-defined with blob-sized bounds, default 256 KiB / 1 MiB / 4 MiB (`IOTADB_BLOB_CHUNK=min,avg,max`), not the
-lake's 64 / 256 / 1024 bytes.
+One server process per data directory: a second process on the same directory is refused (`blob/refs.lock`).
 
-## Names
+## The HTTP contract
 
-`^[0-9A-Za-z_./:-]{1,200}$`, checked on the raw path (no percent-decoding), plus: no `..` anywhere, no leading or trailing `/`,
-no `//`, no `.` segment, no name that ends in `/mount` (the mount route's segment).
+All requests are HTTP/1.1 with keep-alive. Every route needs the credential; authentication runs on the request head, before the path
+is looked at and before any body byte is read.
 
-## Running it
+**Auth header:** `Authorization: Bearer <kleis key>`. The key must belong to the server's tenant and carry scope `iotadb:access`.
+No `Basic`, no query-string keys. `401` = missing/unknown/wrong-tenant key (`www-authenticate: Bearer`), `403` = valid key without the scope.
 
-`IOTADB_BLOB_PORT=<port>` with `IOTADB_DATA_DIR` set. Off otherwise; not mounted on a node whose role is not `all`. Optional:
-`IOTADB_BLOB_CHUNK`, `IOTADB_BLOB_MAX_BYTES` (default 64 GiB; a larger `Content-Length` is refused `413` before the body is read).
-Authentication is the same kleis check as the other faces (`Authorization: Bearer <key>`, scope `iotadb:access`), run on the request head
-before the path is looked at; the same `IOTADB_BIND` and TLS configuration apply.
+**Names:** the path after `/blob/` is the blob name, used raw (no percent-decoding). `^[0-9A-Za-z_./:-]{1,200}$`, and in addition no `..`
+anywhere, no leading or trailing `/`, no `//`, no `.` segment, and no name ending in `/mount`. Anything else is `400 invalid_name`
+before any side effect. A client should map an OCI digest to a name such as `oci/blobs/sha256-<hex>` (the native chunk key is BLAKE3, so the
+SHA-256 is the name; the server verifies it while streaming).
 
-## Why its own port, and what is not covered
+| Operation | Request | Success | Notes |
+| --- | --- | --- | --- |
+| push | `PUT /blob/<name>`, **`X-Content-Sha256: <64 lowercase hex>`** (optionally `sha256:` prefixed), **`Content-Length: <n>`** | `201`, body `{"size":N,"sha256":"<hex>","chunks":K}`, `ETag: "<sha256>"` | The header is required (`428 digest_required` without it). Chunked request bodies are not supported (`411 length_required`). `Expect: 100-continue` is honoured. Re-PUT of a name replaces it atomically; re-PUT of identical content is fine. |
+| exists / size | `HEAD /blob/<name>` | `200`, `Content-Length`, `X-Content-Sha256`, `Accept-Ranges: bytes`, `ETag` | `404` if absent. No body on any HEAD response, errors included. |
+| pull | `GET /blob/<name>` | `200`, same headers, body streamed | A chunk that fails its integrity re-check cuts the connection mid-body: a short body against `Content-Length` is an error, never wrong bytes. Verify against `X-Content-Sha256` if you want the whole-object check. |
+| range | `GET` + `Range: bytes=a-b` \| `a-` \| `-n` | `206`, `Content-Range: bytes a-b/size`, `Content-Length` of the part | `b` past the end is clamped. Start at or past the size, or `-0`, or any range on an empty blob: `416` with `Content-Range: bytes */size`. A syntactically unusable header (`bytes=5-2`, `items=`, multiple ranges `0-1,5-6`) is ignored and the whole object is served `200`. |
+| delete | `DELETE /blob/<name>` | `204`, no body | `404` if absent. Removes the NAME only. See "Garbage" below. |
+| mount | `POST /blob/<dst>/mount?from=<src>` (no body) | `201`, body `{"size":N,"sha256":"<hex>","chunks":K,"copied_bytes":0}` | One journal record, no bytes copied. `404` if `<src>` is absent. An existing `<dst>` is replaced. `from` must be the only parameter and a valid name. |
 
-The servelet HTTP stack iotaDB is pinned to (rev 098a594) reads the whole request body into memory and refuses more than 8 MiB, so no
-route on the main HTTP port can stream a PUT. The blob listener therefore parses a small HTTP/1.1 subset itself: `Content-Length`
-request bodies only (a chunked PUT is `411`), no pipelining beyond keep-alive. A streaming-body seam in servelet would let this move to
-the main port.
+**Errors:** every error except HEAD's and the connection-cap `503` has `Content-Type: application/json` and the body
+`{"error":"<code>","message":"<text>"}`; the message never echoes the request's name. Codes: `invalid_name` 400, `bad_digest` 400,
+`bad_request` 400, `digest_required` 428, `length_required` 411, `too_large` 413, `digest_mismatch` 422 (message names the expected
+and the actual SHA-256), `not_found` 404, `method_not_allowed` 405 (with `Allow`), `range_not_satisfiable` 416, `unauthorized` 401,
+`forbidden` 403, `head_too_large` 431, `busy` 503, `corrupt` 500, `io` 500. A digest mismatch leaves no name and no ref.
 
-Not done here: chunk GC (aborted, refused and deleted blobs' chunks are not reclaimed); `refs.log` compaction (it grows by one record per
-push, mount and delete); the S3 face is unchanged (its defects are item 204b / 218).
+**Connection behaviour a client must expect:** a refusal that happens before the request body was read (auth, name, missing/bad
+header, size limit) is sent with `Connection: close`, and a client still writing its body may get a reset: read the response, do not
+treat the reset as the answer. A body that stalls for 30 s, or ends early, abandons the upload with nothing visible. The request
+head must arrive within 10 s.
+
+**What this face does not have:** OCI-style resumable upload sessions (`POST` start, `PATCH` chunks, `PUT` finish). It takes the whole
+blob in one `PUT`. A registry front-end that must accept `PATCH` chunks has to stage them itself (on its own disk) and `PUT` once on commit;
+a resumable append session is a possible follow-up, not built.
+
+## Storage and durability
+
+Under `<IOTADB_DATA_DIR>/blob/`: `chunks/<2 hex>/<rest>` (BLAKE3 of the chunk, the lake's layout), `manifests/<2 hex>/<rest>` (BLAKE3 of
+the manifest text), `refs.log` (the `iotadb-log` CRC-framed journal, fsync per record) and `refs.lock`. The manifest lists
+`(BLAKE3, byte length)` per chunk, which is the offset table range reads use, plus the blob's SHA-256.
+
+A push makes each chunk durable as it completes (temp file, fsync, rename, directory fsync), then the manifest, and only then appends ONE
+record to `refs.log`. A crash before that record leaves the name as it was. A torn final record is dropped at the next start; damage in the
+middle of the journal stops the server instead of opening with the later names silently gone. Names exist only in the journal; they are
+never file system paths. Chunk reads re-hash the bytes. RAM per upload is one chunk (at most `max`) plus a 256 KiB read buffer.
+
+Chunking is content-defined with blob-sized bounds, not the lake's 64 / 256 / 1024 bytes.
+
+## Garbage
+
+`DELETE`, an aborted upload and a refused upload (digest mismatch, killed connection) remove or never create the NAME but leave their chunk
+and manifest files on disk until garbage collection (below, PR-B). `refs.log` grows by one record per push, mount and delete and is not compacted.
+
+## Staging: can it be enabled on an existing iotaDB?
+
+I have not inspected or touched any staging instance (CT 5465-side or CT595); this is what the face needs, from the code:
+
+1. The server binary built from a revision that contains this PR (the face is compiled into `iotadb-server`; there is no separate service).
+2. `IOTADB_BLOB_PORT` set, and that port published (the Dockerfile exposes only 8080, 6379, 5432). `IOTADB_DATA_DIR` must already be a persistent
+   volume (the Docker image mounts `/data`); the blob bytes live there, so size the volume for the blobs (no GC until PR-B's tool is run).
+3. A kleis key with scope `iotadb:access` for Freighter, sent as `Authorization: Bearer`. For a non-loopback bind: `IOTADB_BIND=<addr>` with
+   `IOTADB_ALLOW_NON_LOOPBACK_BIND=<addr>`, and TLS, because the key travels in the request.
+4. A restart of the server (the listener is created at start). Existing faces are unaffected when the variable is unset.
+
+A fresh instance on CT595 needs the same four things plus a data volume and a kleis directory for the tenant.
 
 ## Tests
 
 `cargo test -p iotadb --lib blob::` (engine, incl. the mutation table and the write-order trace) and
-`cargo test -p iotadb-server --test blob_face` (the real server: restart, SIGKILL, auth, hostile names, limits); add
+`cargo test -p iotadb-server --test blob_face` (the real server: restart, SIGKILL, auth, hostile names, range and mount edges, limits); add
 `--features mutants` for the three server-level mutant rows. The measurement is `iotadb-server/tests/blob_acceptance.rs` (`--ignored`).
+The S3 face is unchanged (its defects are items 204b / 218).

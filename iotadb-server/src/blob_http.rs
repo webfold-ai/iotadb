@@ -34,6 +34,16 @@ const READ_PIECE: usize = 256 * 1024;
 pub struct BlobHttpConfig {
     /// The largest `Content-Length` a PUT may declare; larger is refused 413 before a body byte is read.
     pub max_bytes: u64,
+    /// Connections served at once; one more is answered `503` and closed. Each upload holds at most one chunk plus a read
+    /// buffer in RAM (4 MiB + 256 KiB by default), so this bounds the face's memory.
+    pub max_conns: usize,
+}
+
+pub const DEFAULT_MAX_CONNS: usize = 256;
+
+/// A `Content-Length` is ASCII digits only: no sign, no space, no hex, at most 19 digits (`u64::parse` alone accepts `+5`).
+fn strict_len(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 19 && v.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
@@ -108,6 +118,9 @@ async fn read_head<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Result<Head, HeadEr
         let k = k.to_ascii_lowercase();
         let v = v.trim().to_string();
         if k == "content-length" {
+            if !strict_len(&v) {
+                return Err(HeadErr::Refuse(400, "bad_request"));
+            }
             // Two different Content-Length values is a request-smuggling shape.
             if headers.iter().any(|(hk, hv)| *hk == k && *hv != v) {
                 return Err(HeadErr::Refuse(400, "bad_request"));
@@ -135,6 +148,7 @@ fn reason(status: u16) -> &'static str {
         416 => "Range Not Satisfiable",
         422 => "Unprocessable Content",
         428 => "Precondition Required",
+        503 => "Service Unavailable",
         431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",
     }
@@ -372,7 +386,7 @@ async fn put<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufRead
     let Some(len) = head.header("content-length") else {
         return refuse(Reply::error(411, "length_required", "a PUT needs Content-Length"));
     };
-    let Ok(len) = len.parse::<u64>() else {
+    let Some(len) = Some(len).filter(|l| strict_len(l)).and_then(|l| l.parse::<u64>().ok()) else {
         return refuse(Reply::error(400, "bad_request", "Content-Length is not a number"));
     };
     let Some(expected) = head.header("x-content-sha256") else {
@@ -499,6 +513,7 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     let mut connections = JoinSet::new();
+    let permits = Arc::new(tokio::sync::Semaphore::new(cfg.max_conns.max(1)));
     loop {
         tokio::select! {
             biased;
@@ -506,8 +521,22 @@ pub async fn serve(
             accepted = listener.accept() => {
                 let (stream, _peer) = accepted?;
                 stream.set_nodelay(true)?;
+                let Ok(permit) = permits.clone().try_acquire_owned() else {
+                    // Over the cap: say so and close, without reading anything (in its own task, bounded, so a peer that
+                    // never reads cannot hold the accept loop).
+                    tokio::spawn(async move {
+                        let mut stream = stream;
+                        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                            let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                            let _ = stream.shutdown().await;
+                        })
+                        .await;
+                    });
+                    continue;
+                };
                 let (store, auth, tls) = (store.clone(), auth.clone(), tls.clone());
                 connections.spawn(async move {
+                    let _permit = permit;
                     match tls {
                         Some(config) => {
                             if let Ok(s) = tokio_rustls::TlsAcceptor::from(config).accept(stream).await {

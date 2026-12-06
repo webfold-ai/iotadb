@@ -462,6 +462,9 @@ async fn main() {
                 let max_bytes = std::env::var("IOTADB_BLOB_MAX_BYTES").ok().filter(|v| !v.trim().is_empty()).map_or(iotadb_server::blob_http::DEFAULT_MAX_BYTES, |v| {
                     v.trim().parse().unwrap_or_else(|_| die("invalid IOTADB_BLOB_MAX_BYTES".into()))
                 });
+                let max_conns = std::env::var("IOTADB_BLOB_MAX_CONNS").ok().filter(|v| !v.trim().is_empty()).map_or(iotadb_server::blob_http::DEFAULT_MAX_CONNS, |v| {
+                    v.trim().parse().unwrap_or_else(|_| die("invalid IOTADB_BLOB_MAX_CONNS".into()))
+                });
                 let store = iotadb::blob::BlobStore::open(std::path::Path::new(&dir), params)
                     .unwrap_or_else(|e| die(format!("cannot open the blob store in {dir}: {e}")));
                 println!(
@@ -472,7 +475,7 @@ async fn main() {
                     (bind.clone(), port),
                     store,
                     face_guard.clone(),
-                    iotadb_server::blob_http::BlobHttpConfig { max_bytes },
+                    iotadb_server::blob_http::BlobHttpConfig { max_bytes, max_conns },
                     tls_config.clone(),
                     stop_rx_blob,
                     std::time::Duration::from_secs(drain_secs),

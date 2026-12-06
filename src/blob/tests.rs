@@ -473,3 +473,59 @@ fn the_commit_protocol_holds_and_each_ordering_defect_breaks_it() {
         println!("defect {name}: red: {}", r.unwrap_err());
     }
 }
+
+// ── restart edge cases: a torn ref record, mid-file damage, a second opener ────────────────────────────────────────────
+
+#[test]
+fn a_torn_final_ref_record_is_dropped_and_the_store_keeps_working() {
+    let dir = scratch("torn");
+    {
+        let s = open(&dir, Mutant::None);
+        put(&s, "a", &data(30, 20_000), 4096).unwrap();
+        put(&s, "b", &data(31, 20_000), 4096).unwrap();
+    }
+    let log = dir.join("blob").join("refs.log");
+    let bytes = std::fs::read(&log).unwrap();
+    for cut in [1usize, 5, 9, 20] {
+        std::fs::write(&log, &bytes[..bytes.len() - cut]).unwrap();
+        let s = open(&dir, Mutant::None);
+        assert!(s.stat("a").is_ok(), "cut {cut}: the record before the tear survives");
+        assert!(matches!(s.stat("b"), Err(BlobError::NotFound)), "cut {cut}: the torn record is dropped, not half-applied");
+        put(&s, "c", &data(32, 5000), 1000).unwrap();
+        drop(s);
+        let s = open(&dir, Mutant::None);
+        assert!(s.stat("a").is_ok() && s.stat("c").is_ok() && s.stat("b").is_err(), "cut {cut}: appends after recovery are durable");
+        std::fs::write(&log, &bytes).unwrap();
+    }
+}
+
+#[test]
+fn damage_in_the_middle_of_the_journal_is_refused_and_the_file_is_left_alone() {
+    let dir = scratch("midfile");
+    {
+        let s = open(&dir, Mutant::None);
+        for (i, n) in ["a", "b", "c"].iter().enumerate() {
+            put(&s, n, &data(40 + i as u64, 10_000), 4096).unwrap();
+        }
+    }
+    let log = dir.join("blob").join("refs.log");
+    let mut bytes = std::fs::read(&log).unwrap();
+    bytes[12] ^= 0xff; // inside the first record's payload
+    std::fs::write(&log, &bytes).unwrap();
+    let w = FileWriter::open_append(&log).unwrap();
+    let r = BlobStore::open_with(&dir, P, RealFs, Defect::None, Mutant::None, w, FsyncPolicy::EveryRecord);
+    assert!(r.is_err(), "a journal damaged before its end must stop the store, not open it with the later names silently gone");
+    assert_eq!(std::fs::read(&log).unwrap(), bytes, "and the file is untouched");
+}
+
+#[test]
+fn a_second_opener_of_one_directory_is_refused_until_the_first_lets_go() {
+    let dir = scratch("lock");
+    let first = BlobStore::open(&dir, P).unwrap();
+    assert!(BlobStore::open(&dir, P).is_err(), "two writers would interleave their appends");
+    let clone = first.clone();
+    drop(first);
+    assert!(BlobStore::open(&dir, P).is_err(), "a live clone still holds the lock");
+    drop(clone);
+    assert!(BlobStore::open(&dir, P).is_ok());
+}

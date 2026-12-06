@@ -26,6 +26,7 @@
 //! whole-index seal.
 
 use crate::durable_fs::{self, Defect, FsOps, RealFs};
+use crate::resp_durable::refuse_midfile_damage;
 use iotadb_log::{FileWriter, FsyncPolicy, Log, Writer};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
@@ -360,12 +361,23 @@ struct Inner<F: FsOps, W: Writer> {
 /// The blob store. Cheap to clone (a shared handle). All methods block on disk: call them from a blocking thread.
 pub struct BlobStore<F: FsOps + Clone + Send + Sync + 'static = RealFs, W: Writer + Send + 'static = FileWriter> {
     inner: Arc<Inner<F, W>>,
+    /// The single-writer lock (`blob/refs.lock`), held for the life of every clone of a store opened by [`BlobStore::open`].
+    lock: Option<Arc<std::fs::File>>,
 }
 
 impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> Clone for BlobStore<F, W> {
     fn clone(&self) -> Self {
-        BlobStore { inner: self.inner.clone() }
+        BlobStore { inner: self.inner.clone(), lock: self.lock.clone() }
     }
+}
+
+/// Take the exclusive single-writer lock of a blob directory (`refs.lock`). A second server, or a GC run, on the same
+/// directory is refused instead of interleaving appends with this one.
+pub fn take_lock(root: &Path) -> Result<std::fs::File, BlobError> {
+    std::fs::create_dir_all(root)?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("refs.lock"))?;
+    f.try_lock().map_err(|e| BlobError::Io(io::Error::new(io::ErrorKind::WouldBlock, format!("blob store {} is already open in another process ({e})", root.display()))))?;
+    Ok(f)
 }
 
 impl BlobStore {
@@ -374,8 +386,12 @@ impl BlobStore {
     pub fn open(data_dir: &Path, params: ChunkParams) -> Result<BlobStore, BlobError> {
         let root = data_dir.join("blob");
         std::fs::create_dir_all(&root)?;
+        let lock = take_lock(&root)?;
+        refuse_midfile_damage(&root.join("refs.log"))?;
         let writer = FileWriter::open_append(root.join("refs.log"))?;
-        Self::open_with(data_dir, params, RealFs, Defect::None, Mutant::from_env(), writer, FsyncPolicy::EveryRecord)
+        let mut store = Self::open_with(data_dir, params, RealFs, Defect::None, Mutant::from_env(), writer, FsyncPolicy::EveryRecord)?;
+        store.lock = Some(Arc::new(lock));
+        Ok(store)
     }
 }
 
@@ -387,6 +403,7 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
     pub fn open_with(data_dir: &Path, params: ChunkParams, mut fs: F, defect: Defect, mutant: Mutant, writer: W, policy: FsyncPolicy) -> Result<Self, BlobError> {
         params.validate()?;
         let root = data_dir.join("blob");
+        refuse_midfile_damage(&root.join("refs.log"))?;
         let mut dirty = BTreeSet::new();
         for d in [root.clone(), root.join("chunks"), root.join("manifests")] {
             durable_fs::create_dir_all_staged(&mut fs, &d, &mut dirty)?;
@@ -400,7 +417,7 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
             let rec = rec.map_err(|e| BlobError::Corrupt(format!("refs.log: {e:?}")))?;
             apply_record(&mut refs, &rec.payload)?;
         }
-        Ok(BlobStore { inner: Arc::new(Inner { root, params, fs, defect, mutant, state: Mutex::new(State { refs, log }), applied: AtomicU64::new(0), chunks_read: AtomicU64::new(0) }) })
+        Ok(BlobStore { inner: Arc::new(Inner { root, params, fs, defect, mutant, state: Mutex::new(State { refs, log }), applied: AtomicU64::new(0), chunks_read: AtomicU64::new(0) }), lock: None })
     }
 
     #[must_use]

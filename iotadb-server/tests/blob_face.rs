@@ -495,3 +495,131 @@ fn mutant_no_name_validation_lets_a_hostile_name_in() {
     assert_eq!(r.status, 201, "the mutant did not apply (the real code answers 400): {}", r.text());
     srv.kill();
 }
+
+#[test]
+fn range_and_mount_edge_cases() {
+    let dir = scratch("edges");
+    let srv = Server::open(Ports::new(), &dir);
+    let p = srv.ports.blob;
+    let body = data(21, 1000);
+    assert_eq!(put(p, "b", &body, &sha(&body)).status, 201);
+    let rng = |r: &str| get(p, "b", Some(r));
+    let whole = |r: &str| {
+        let x = rng(r);
+        assert_eq!((x.status, x.body.len()), (200, 1000), "{r}: an unusable range header is ignored, the whole object is served");
+    };
+    for r in ["bytes=5-2", "bytes=abc", "items=0-5", "bytes=0-99999999999999999999", "bytes=", "bytes=-", "bytes=1-2-3", "bytes= 1 - 2 x"] {
+        whole(r);
+    }
+    let part = |r: &str, a: usize, b: usize| {
+        let x = rng(r);
+        assert_eq!((x.status, x.h("content-range").to_string(), x.body.clone()), (206, format!("bytes {a}-{b}/1000"), body[a..=b].to_vec()), "{r}");
+    };
+    part("bytes=900-5000", 900, 999);
+    part("bytes=-5000", 0, 999);
+    part("bytes=999-999", 999, 999);
+    part("bytes=0-0", 0, 0);
+    part("bytes=-1", 999, 999);
+    for r in ["bytes=1000-", "bytes=-0", "bytes=1000-1000", "bytes=5000-6000"] {
+        let x = rng(r);
+        assert_eq!((x.status, x.h("content-range")), (416, "bytes */1000"), "{r}");
+    }
+    // an empty blob: readable, and every range is unsatisfiable
+    assert_eq!(put(p, "empty", b"", &sha(b"")).status, 201);
+    let e = get(p, "empty", None);
+    assert_eq!((e.status, e.body.len(), e.h("content-length")), (200, 0, "0"));
+    assert_eq!(get(p, "empty", Some("bytes=0-0")).status, 416);
+    assert_eq!(head(p, "empty").h("content-length"), "0");
+    // mount edge cases
+    assert_eq!(request(p, "POST", "/blob/b/mount?from=b", &[], b"").status, 201, "mounting a name onto itself is a no-op ref add");
+    assert_eq!(get(p, "b", None).body, body);
+    assert_eq!(put(p, "other", b"other bytes", &sha(b"other bytes")).status, 201);
+    assert_eq!(request(p, "POST", "/blob/other/mount?from=b", &[], b"").status, 201, "mount onto an existing name replaces it");
+    assert_eq!(get(p, "other", None).body, body);
+    for t in ["/blob/m/mount", "/blob/m/mount?from=", "/blob/m/mount?from=b&x=1", "/blob/m/mount?x=b", "/blob/m/mount?from=b&from=b", "/blob/m/mount?from=../b", "/blob/../m/mount?from=b", "/blob/m/mount?from=%62"] {
+        let r = request(p, "POST", t, &[], b"");
+        assert_eq!(r.status, 400, "{t}: {}", r.text());
+    }
+    assert_eq!(request(p, "POST", "/blob/m/mount?from=nothere", &[], b"").status, 404);
+    assert_eq!(request(p, "POST", "/blob/m/mount?from=b", &[], b"x").status, 400, "a body on a mount is refused");
+    assert_eq!(head(p, "m").status, 404, "no failed mount left a name behind");
+    // PUT over an existing name replaces it atomically
+    let new = data(22, 300);
+    assert_eq!(put(p, "b", &new, &sha(&new)).status, 201);
+    assert_eq!(get(p, "b", None).body, new);
+    // a Content-Length that is not plain digits is refused
+    for cl in ["+5", "0x5", "5 5", "-1", "5,5", "٥"] {
+        let mut s = TcpStream::connect(("127.0.0.1", p)).unwrap();
+        s.write_all(format!("PUT /blob/cl HTTP/1.1\r\nhost: x\r\nx-content-sha256: {}\r\ncontent-length: {cl}\r\nconnection: close\r\n\r\nhello", sha(b"hello")).as_bytes()).unwrap();
+        let r = read_response(&mut BufReader::new(s), false).unwrap();
+        assert_eq!(r.status, 400, "content-length {cl:?}");
+    }
+    assert_eq!(head(p, "cl").status, 404);
+    // two different Content-Length values is a smuggling shape
+    let mut s = TcpStream::connect(("127.0.0.1", p)).unwrap();
+    s.write_all(format!("PUT /blob/cl HTTP/1.1\r\nhost: x\r\nx-content-sha256: {}\r\ncontent-length: 5\r\ncontent-length: 6\r\nconnection: close\r\n\r\nhello", sha(b"hello")).as_bytes()).unwrap();
+    assert_eq!(read_response(&mut BufReader::new(s), false).unwrap().status, 400);
+    srv.kill();
+}
+
+#[test]
+fn connections_over_the_cap_are_answered_503_and_the_cap_frees_up() {
+    let dir = scratch("conncap");
+    let ports = Ports::new();
+    let srv = Server::start(ports, &dir, &[("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open"), ("IOTADB_BLOB_MAX_CONNS", "2")]);
+    let (a, b) = (TcpStream::connect(("127.0.0.1", ports.blob)).unwrap(), TcpStream::connect(("127.0.0.1", ports.blob)).unwrap());
+    // The server accepts connections in order; poll until the two held ones have taken the permits, then the next is over the cap.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    loop {
+        let mut third = TcpStream::connect(("127.0.0.1", ports.blob)).unwrap();
+        third.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        third.write_all(b"HEAD /blob/x HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n").unwrap();
+        let st = read_response(&mut BufReader::new(third), true).map(|r| r.status).map_err(|e| e.to_string());
+        seen.push(format!("{st:?}"));
+        if st == Ok(503) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the cap of 2 never produced a 503; answers seen: {seen:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop((a, b));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if try_request(ports.blob, "HEAD", "/blob/x", &[], b"").is_ok_and(|r| r.status == 404) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the cap never freed up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    srv.kill();
+}
+
+#[test]
+fn a_second_server_on_one_blob_directory_refuses_to_start() {
+    let dir = scratch("twoservers");
+    let first = Server::open(Ports::new(), &dir);
+    let second = Ports::new();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
+    cmd.args([second.http.to_string(), second.resp.to_string(), second.pg.to_string()])
+        .env_clear()
+        .env("IOTADB_DATA_DIR", &dir)
+        .env("IOTADB_BLOB_PORT", second.blob.to_string())
+        .env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let code = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st.code();
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("a second server on the same data directory started");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_ne!(code, Some(0), "the second server must exit with an error");
+    first.kill();
+}
