@@ -519,8 +519,16 @@ pub async fn serve(
             biased;
             _ = stop.changed() => break,
             accepted = listener.accept() => {
-                let (stream, _peer) = accepted?;
-                stream.set_nodelay(true)?;
+                // An accept error (EMFILE, ECONNABORTED) is the listener's trouble, not a reason to end the server: log and go on.
+                let (stream, _peer) = match accepted {
+                    Ok(a) => a,
+                    Err(e) => {
+                        eprintln!("iotadb-server: blob face accept failed: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
+                let _ = stream.set_nodelay(true);
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
                     // Over the cap: say so and close, without reading anything (in its own task, bounded, so a peer that
                     // never reads cannot hold the accept loop).

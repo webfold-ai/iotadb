@@ -529,3 +529,193 @@ fn a_second_opener_of_one_directory_is_refused_until_the_first_lets_go() {
     drop(clone);
     assert!(BlobStore::open(&dir, P).is_ok());
 }
+
+// ── journal damage rows (G1): length fields, zero tails, a damaged last record ──────────────────────────────────────────
+
+/// Six acknowledged pushes (names of equal length, so every journal frame is 77 bytes). Returns the journal bytes and the
+/// start offset of each frame.
+fn six_pushes(dir: &Path) -> (PathBuf, Vec<u8>, Vec<usize>) {
+    {
+        let s = open(dir, Mutant::None);
+        for i in 0..6 {
+            put(&s, &format!("n{i}"), &data(80 + i, 3000), 1000).unwrap();
+        }
+    }
+    let log = dir.join("blob").join("refs.log");
+    let bytes = std::fs::read(&log).unwrap();
+    let mut starts = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        starts.push(at);
+        at += 8 + u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
+    }
+    assert_eq!((starts.len(), bytes.len()), (6, 462), "six 77-byte frames");
+    (log, bytes, starts)
+}
+
+fn try_open(dir: &Path, m: Mutant) -> Result<BlobStore, BlobError> {
+    let w = FileWriter::open_append(dir.join("blob").join("refs.log")).unwrap();
+    BlobStore::open_with(dir, P, RealFs, Defect::None, m, w, FsyncPolicy::EveryRecord)
+}
+
+#[test]
+fn a_length_field_damaged_in_the_middle_is_refused_and_the_file_is_left_alone() {
+    let rows: &[(&str, usize, u32)] = &[
+        ("record 2 -> 0x00010000", 2, 0x0001_0000),
+        ("record 2 -> 0x01000000", 2, 0x0100_0000),
+        ("record 2 -> 0x3fffffff", 2, 0x3fff_ffff),
+        ("record 2 -> 0x0000ffff", 2, 0x0000_ffff),
+        ("record 0 -> 0x00010000", 0, 0x0001_0000),
+        ("record 0 -> 0x3fffffff", 0, 0x3fff_ffff),
+        ("record 4 -> 0x00010000", 4, 0x0001_0000),
+    ];
+    for (tag, rec, newlen) in rows {
+        let dir = scratch(&format!("lenover-{rec}-{newlen:x}"));
+        let (log, mut bytes, starts) = six_pushes(&dir);
+        bytes[starts[*rec]..starts[*rec] + 4].copy_from_slice(&newlen.to_be_bytes());
+        std::fs::write(&log, &bytes).unwrap();
+        assert!(try_open(&dir, Mutant::None).is_err(), "{tag}: the store must refuse, not open with the later names gone");
+        assert_eq!(std::fs::read(&log).unwrap(), bytes, "{tag}: and the journal is untouched");
+    }
+    // every single-bit flip of record 2's length field
+    for bit in 0..32u32 {
+        let dir = scratch(&format!("lenflip-{bit}"));
+        let (log, mut bytes, starts) = six_pushes(&dir);
+        let at = starts[2] + (bit / 8) as usize;
+        bytes[at] ^= 1 << (7 - bit % 8);
+        std::fs::write(&log, &bytes).unwrap();
+        assert!(try_open(&dir, Mutant::None).is_err(), "bit {bit} of record 2's length: refused");
+        assert_eq!(std::fs::read(&log).unwrap(), bytes, "bit {bit}: journal untouched");
+    }
+}
+
+#[test]
+fn a_zero_filled_tail_is_a_torn_tail_not_damage() {
+    for zeros in [1usize, 7, 8, 9, 64, 4096, 200_000] {
+        let dir = scratch(&format!("zerotail-{zeros}"));
+        let (log, bytes, _) = six_pushes(&dir);
+        let mut z = bytes.clone();
+        z.extend(std::iter::repeat(0u8).take(zeros));
+        std::fs::write(&log, &z).unwrap();
+        let s = try_open(&dir, Mutant::None).unwrap_or_else(|e| panic!("{zeros} zero bytes: {e}"));
+        assert_eq!(s.names().len(), 6, "{zeros} zero bytes: every acknowledged name is still there");
+        put(&s, "after", &data(99, 2000), 500).unwrap();
+        drop(s);
+        let s = try_open(&dir, Mutant::None).unwrap();
+        assert_eq!(s.names().len(), 7, "{zeros} zero bytes: an append after the recovery is durable");
+    }
+    // control: a non-zero byte inside the "zero tail" is damage, not a tail
+    let dir = scratch("zerotail-dirty");
+    let (log, bytes, _) = six_pushes(&dir);
+    let mut z = bytes.clone();
+    z.extend(std::iter::repeat(0u8).take(100));
+    z[bytes.len() + 50] = 7;
+    std::fs::write(&log, &z).unwrap();
+    assert!(try_open(&dir, Mutant::None).is_err());
+}
+
+#[test]
+fn a_damaged_last_record_is_dropped_and_its_bytes_are_kept() {
+    // (name, edit to the journal, bytes the last frame leaves behind)
+    type Edit = fn(&mut Vec<u8>, &[usize]);
+    let rows: &[(&str, Edit)] = &[
+        ("payload byte flipped", |b, s| b[s[5] + 20] ^= 0xff),
+        ("checksum flipped", |b, s| b[s[5] + 5] ^= 0x01),
+        ("length +128 (reads as cut short)", |b, s| b[s[5] + 3] ^= 0x80),
+        ("cut short by 30 bytes", |b, _| b.truncate(b.len() - 30)),
+        ("cut after the header", |b, s| b.truncate(s[5] + 8)),
+    ];
+    for (tag, edit) in rows {
+        let dir = scratch(&format!("lastrec-{}", tag.replace(' ', "-").replace(['(', ')', '+'], "")));
+        let (log, mut bytes, starts) = six_pushes(&dir);
+        let intact_last = bytes[starts[5]..].to_vec();
+        edit(&mut bytes, &starts);
+        let damaged_last = bytes[starts[5]..].to_vec();
+        std::fs::write(&log, &bytes).unwrap();
+        let s = try_open(&dir, Mutant::None).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        assert_eq!(s.names().len(), 5, "{tag}: the damaged last record looks like a torn write and is dropped");
+        let t = s.torn_tail().unwrap_or_else(|| panic!("{tag}: the drop must be reported")).clone();
+        assert_eq!((t.offset, t.bytes, t.zeroed), (starts[5] as u64, damaged_last.len() as u64, false), "{tag}");
+        let copy = t.copy.clone().expect("a copy of the dropped bytes");
+        assert_eq!(std::fs::read(&copy).unwrap(), damaged_last, "{tag}: the dropped bytes are kept, byte for byte");
+        assert!(intact_last.len() >= damaged_last.len());
+        put(&s, "after", &data(98, 2000), 500).unwrap();
+        drop(s);
+        assert_eq!(try_open(&dir, Mutant::None).unwrap().names().len(), 6, "{tag}: appends after the recovery are durable");
+    }
+}
+
+fn p_journal_overshoot(dir: &Path, m: Mutant) -> (Result<(), String>, u64) {
+    let (log, mut bytes, starts) = six_pushes(dir);
+    bytes[starts[2]..starts[2] + 4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    std::fs::write(&log, &bytes).unwrap();
+    match try_open(dir, m) {
+        Err(_) if std::fs::read(&log).unwrap() == bytes => (Ok(()), 0),
+        Err(_) => (Err("refused but changed the file".into()), 0),
+        Ok(s) => (Err(format!("opened with {} of 6 names and truncated the journal to {} bytes", s.names().len(), std::fs::metadata(&log).unwrap().len())), s.mutant_applied()),
+    }
+}
+
+fn p_dedup_repair(dir: &Path, m: Mutant) -> (Result<(), String>, u64) {
+    let s = open(dir, m);
+    let body = data(90, 60_000);
+    let info = put(&s, "a", &body, 4096).unwrap();
+    let mf = s.load_manifest(&info.manifest).unwrap();
+    let path = chunk_file(&dir.join("blob"), &mf.chunks[2].0);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[0] ^= 0xff; // same length, wrong bytes
+    std::fs::write(&path, bytes).unwrap();
+    put(&s, "b", &body, 4096).unwrap(); // re-push the same content
+    let res = match read_all(&s, "b", 0, body.len() as u64 - 1) {
+        Ok(b) if b == body => Ok(()),
+        Ok(_) => Err("wrong bytes".to_string()),
+        Err(e) => Err(format!("a same-length damaged chunk survived a re-push of its content: {e}")),
+    };
+    (res, s.mutant_applied())
+}
+
+fn p_mount_journaled(dir: &Path, m: Mutant) -> (Result<(), String>, u64) {
+    let s = open(dir, m);
+    put(&s, "src", &data(91, 20_000), 4096).unwrap();
+    s.mount("dst", "src").unwrap();
+    let applied = s.mutant_applied();
+    drop(s);
+    let again = open(dir, Mutant::None);
+    let res = if again.stat("dst").is_ok() { Ok(()) } else { Err("a mount acknowledged before the restart is gone after it".to_string()) };
+    (res, applied)
+}
+
+#[test]
+fn every_review_mutant_turns_its_property_red_and_actually_applied() {
+    let table: &[(&str, Mutant, Prop)] = &[
+        ("journal-unbounded", Mutant::JournalUnbounded, p_journal_overshoot),
+        ("dedup-trusts-length", Mutant::DedupTrustsLength, p_dedup_repair),
+        ("mount-no-journal", Mutant::MountNoJournal, p_mount_journaled),
+    ];
+    for (name, mutant, prop) in table {
+        let (green, applied) = prop(&scratch(&format!("rev-{name}-base")), Mutant::None);
+        assert_eq!((green.clone(), applied), (Ok(()), 0), "{name}: the property must pass on the real code and apply nothing");
+        let (red, applied) = prop(&scratch(&format!("rev-{name}")), *mutant);
+        assert!(applied > 0, "{name}: the mutation did not apply, so this row proves nothing");
+        assert!(red.is_err(), "{name}: the property stayed green with the defect in place");
+        println!("mutant {name}: applied {applied}x, red: {}", red.unwrap_err());
+    }
+}
+
+#[test]
+fn a_last_record_whose_length_exceeds_any_real_record_is_refused_not_dropped() {
+    for (tag, newlen) in [("+256", 77u32 + 256), ("65536", 0x0001_0000), ("1 GiB-1", 0x3fff_ffff), ("max+1", MAX_JOURNAL_PAYLOAD + 1)] {
+        let dir = scratch(&format!("lastlen-{}", tag.replace(['+', ' ', '-'], "")));
+        let (log, mut bytes, starts) = six_pushes(&dir);
+        bytes[starts[5]..starts[5] + 4].copy_from_slice(&newlen.to_be_bytes());
+        std::fs::write(&log, &bytes).unwrap();
+        assert!(try_open(&dir, Mutant::None).is_err(), "{tag}: a length no record of this journal can have is damage even in the last record");
+        assert_eq!(std::fs::read(&log).unwrap(), bytes, "{tag}: untouched");
+    }
+    // control: the largest legal length on a cut-short last record is a torn tail
+    let dir = scratch("lastlen-legal");
+    let (log, mut bytes, starts) = six_pushes(&dir);
+    bytes[starts[5]..starts[5] + 4].copy_from_slice(&MAX_JOURNAL_PAYLOAD.to_be_bytes());
+    std::fs::write(&log, &bytes).unwrap();
+    assert_eq!(try_open(&dir, Mutant::None).unwrap().names().len(), 5);
+}
