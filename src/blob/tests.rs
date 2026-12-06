@@ -697,6 +697,30 @@ fn every_review_mutant_turns_its_property_red_and_actually_applied() {
         let (green, applied) = prop(&scratch(&format!("rev-{name}-base")), Mutant::None);
         assert_eq!((green.clone(), applied), (Ok(()), 0), "{name}: the property must pass on the real code and apply nothing");
         let (red, applied) = prop(&scratch(&format!("rev-{name}")), *mutant);
+        assert!(applied > 0, "{name}: the mutation did not apply, so this row proves nothing");
+        assert!(red.is_err(), "{name}: the property stayed green with the defect in place");
+        println!("mutant {name}: applied {applied}x, red: {}", red.unwrap_err());
+    }
+}
+
+#[test]
+fn a_last_record_whose_length_exceeds_any_real_record_is_refused_not_dropped() {
+    for (tag, newlen) in [("+256", 77u32 + 256), ("65536", 0x0001_0000), ("1 GiB-1", 0x3fff_ffff), ("max+1", MAX_JOURNAL_PAYLOAD + 1)] {
+        let dir = scratch(&format!("lastlen-{}", tag.replace(['+', ' ', '-'], "")));
+        let (log, mut bytes, starts) = six_pushes(&dir);
+        bytes[starts[5]..starts[5] + 4].copy_from_slice(&newlen.to_be_bytes());
+        std::fs::write(&log, &bytes).unwrap();
+        assert!(try_open(&dir, Mutant::None).is_err(), "{tag}: a length no record of this journal can have is damage even in the last record");
+        assert_eq!(std::fs::read(&log).unwrap(), bytes, "{tag}: untouched");
+    }
+    // control: the largest legal length on a cut-short last record is a torn tail
+    let dir = scratch("lastlen-legal");
+    let (log, mut bytes, starts) = six_pushes(&dir);
+    bytes[starts[5]..starts[5] + 4].copy_from_slice(&MAX_JOURNAL_PAYLOAD.to_be_bytes());
+    std::fs::write(&log, &bytes).unwrap();
+    assert_eq!(try_open(&dir, Mutant::None).unwrap().names().len(), 5);
+}
+
 // ── garbage collection (PR-B) ───────────────────────────────────────────────────────────────────────────────────────────
 
 fn chunk_names(dir: &Path) -> std::collections::BTreeSet<String> {
@@ -768,7 +792,7 @@ fn p_gc_unreadable(dir: &Path, m: Mutant) -> (Result<(), String>, u64) {
     let mh = s.stat("a").unwrap().manifest;
     std::fs::remove_file(manifest_file(&dir.join("blob"), &mh)).unwrap();
     let before = chunk_names(dir);
-    let r = s.gc(GcOptions::default());
+    let r = gc_reviewed(&s);
     let res = if r.is_ok() {
         Err("gc carried on past a live manifest it could not read".to_string())
     } else if chunk_names(dir) != before {
@@ -804,21 +828,6 @@ fn every_gc_mutant_turns_its_property_red_and_actually_applied() {
 }
 
 #[test]
-fn a_last_record_whose_length_exceeds_any_real_record_is_refused_not_dropped() {
-    for (tag, newlen) in [("+256", 77u32 + 256), ("65536", 0x0001_0000), ("1 GiB-1", 0x3fff_ffff), ("max+1", MAX_JOURNAL_PAYLOAD + 1)] {
-        let dir = scratch(&format!("lastlen-{}", tag.replace(['+', ' ', '-'], "")));
-        let (log, mut bytes, starts) = six_pushes(&dir);
-        bytes[starts[5]..starts[5] + 4].copy_from_slice(&newlen.to_be_bytes());
-        std::fs::write(&log, &bytes).unwrap();
-        assert!(try_open(&dir, Mutant::None).is_err(), "{tag}: a length no record of this journal can have is damage even in the last record");
-        assert_eq!(std::fs::read(&log).unwrap(), bytes, "{tag}: untouched");
-    }
-    // control: the largest legal length on a cut-short last record is a torn tail
-    let dir = scratch("lastlen-legal");
-    let (log, mut bytes, starts) = six_pushes(&dir);
-    bytes[starts[5]..starts[5] + 4].copy_from_slice(&MAX_JOURNAL_PAYLOAD.to_be_bytes());
-    std::fs::write(&log, &bytes).unwrap();
-    assert_eq!(try_open(&dir, Mutant::None).unwrap().names().len(), 5);
 fn gc_survives_a_restart_and_a_second_run_finds_nothing() {
     let dir = scratch("gc-restart");
     let a = data(70, 100_000);

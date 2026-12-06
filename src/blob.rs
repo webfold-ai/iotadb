@@ -870,7 +870,7 @@ pub fn gc_root(root: &Path, refs: &[(String, String)], opts: &GcOptions, mutant:
             for file in files.flatten() {
                 let fname = file.file_name().to_string_lossy().to_string();
                 let regular = if follow { file.path().is_file() } else { file.file_type().is_ok_and(|t| t.is_file()) };
-                let Ok(meta) = if follow { std::fs::metadata(file.path()) } else { file.metadata() } else { continue };
+                let Ok(meta) = (if follow { std::fs::metadata(file.path()) } else { file.metadata() }) else { continue };
                 let tmp = if loose_tmp { fname.contains(".tmp.") } else { is_our_tmp(&fname) };
                 let named = fname.len() == 62 && is_hex(&fname);
                 if !regular || !(named || tmp) {
@@ -918,6 +918,10 @@ pub fn gc_root(root: &Path, refs: &[(String, String)], opts: &GcOptions, mutant:
             )));
         }
     }
+    // A dry run exists to produce the number the real run needs, so the size gate applies to the real run only.
+    if opts.dry_run {
+        return Ok(report);
+    }
     let planned = report.planned_total();
     if let Some(n) = opts.expect_removed {
         if n != planned {
@@ -932,9 +936,6 @@ pub fn gc_root(root: &Path, refs: &[(String, String)], opts: &GcOptions, mutant:
                 report.files_seen
             )));
         }
-    }
-    if opts.dry_run {
-        return Ok(report);
     }
     // SWEEP
     let ignore_errors = mutant == Mutant::GcIgnoreRemoveErrors;
