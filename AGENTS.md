@@ -68,13 +68,22 @@ A claim is a record whose metadata carries `claim.*` keys; the chains are rebuil
   exist under `.github/`; they are not the gate and their status is not evidence. `docs/NIX.md` records the gates that
   were red when it was written (fmt, doc, audit configuration, an example that does not compile); re-run before relying
   on that table.
-- **`cargo build --locked` no longer fails (checked 2026-11-26 at f669b79).** `box-run <dir> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin cargo metadata --locked --format-version 1` exited 0 from a worktree of `origin/main`, so the lock is current. The finding below was true on 2026-11-22 and is kept for the history; re-run the command before relying on either state. Checked 2026-11-22 at 5b4b587: from a clean worktree,
-  `box-run <dir> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin cargo metadata --locked --format-version 1`
-  exited 101 with `cannot update the lock file ... because --locked was passed to prevent this`. PR #29 had fixed an
-  earlier instance of the same problem (merged 2026-11-17); main went stale again afterwards. To see whether it is still
-  true, run the same command on a fresh worktree of `origin/main`; it should exit 0 when the lock is current. Until it is
-  fixed, build without `--locked` and record the source revision and the binary's sha256 with every result. Fixing it is a
-  small iotaDB change: regenerate and commit `Cargo.lock`.
+- **`cargo build --locked` fails whenever a manifest changes without `Cargo.lock`; check it, do not assume it.** The
+  gate is `scripts/lock-drift-gate.sh` (`cargo metadata --locked --format-version 1`, seconds, no compile); run it
+  before you rely on the lock, and put the regenerated `Cargo.lock` in the SAME commit as the manifest change that
+  caused the drift. The drift is silent otherwise: an unlocked `cargo check` / `cargo test` (what
+  `.github/workflows/ci.yml` runs) rewrites the lock in place and reports green.
+  Measured history, newest first:
+  - 2026-12-06 at `cf9bd5f` (main `33ca3fa9`): `iotadb-server/Cargo.toml` gained `sha2 = "0.10"` and `Cargo.lock` was
+    not touched, so `cargo build --locked -p iotadb` AND `cargo build --locked -p iotadb-server --bins` both exited
+    101 with `cannot update the lock file ... because --locked was passed to prevent this` (measured on the box).
+    Fixed by a one-line lock regeneration: `cargo update -w` reported `Locking 0 packages to latest compatible
+    versions` and added only the `sha2 0.10.9` edge to the `iotadb-server` package block. No third-party version and
+    no git-dependency rev moved.
+  - 2026-11-26 at `f669b79`: `cargo metadata --locked --format-version 1` exited 0; the lock was current then.
+  - 2026-11-22 at `5b4b587`: `cargo metadata --locked --format-version 1` exited 101. PR #29 had fixed an earlier
+    instance (merged 2026-11-17); main went stale again afterwards. Until it is fixed, build without `--locked` and
+    record the source revision and the binary's sha256 with every result.
 - The Dockerfile tries `--locked` first and falls back to an unlocked build, which hides this failure; do not read a
   green image build as proof the lock is current.
 - Compare every input to GitHub's head before you build or test: `git fetch`, then `git rev-parse origin/main` against
