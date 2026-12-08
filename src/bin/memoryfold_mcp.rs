@@ -7,8 +7,10 @@
 //! - `doc_index { doc_id, path? | text?, format? }`: build a PageIndex-shaped document tree;
 //!   the doc text is journaled, so the index survives the source file moving.
 //! - `doc_search { query, doc_id?, beam?, max_hits? }`: PageIndex tree walk.
-//! - `import-orphans [--dry-run]`: fold the legacy JSONL stores and orphan `.webfold/memory.kvlog`
-//!   files into the canonical `<dir>/memoryfold.kvlog`. Idempotent: re-runs add zero events
+//! - `import-orphans [--dry-run] [--kvlog PATH]...`: fold the legacy JSONL stores and orphan kvlog memory
+//!   stores into the canonical `<dir>/memoryfold.kvlog`. The memoryfold-named orphans under `$HOME` are found on
+//!   their own; stores that earlier agents wrote under other names are passed explicitly (`--kvlog PATH`, the
+//!   tool's `kvlog_paths`, or the `MEMORYFOLD_LEGACY_KVLOG` path list). Idempotent: re-runs add zero events
 //!   because the canonical store is the only writer.
 //!
 //! # Persistence contract (every clause is exercised by the tests in this file and in
@@ -1049,9 +1051,10 @@ fn tools() -> Value {
         },
         {
             "name": "import_orphans",
-            "description": "Fold the legacy JSONL store and the orphan `.webfold/memory.kvlog` files into the canonical `<dir>/memoryfold.kvlog`. Idempotent (a re-run adds zero events because the canonical store is the only writer). Never deletes or modifies the originals.",
+            "description": "Fold the legacy JSONL store and the orphan kvlog memory stores into the canonical `<dir>/memoryfold.kvlog`. The memoryfold-named orphans under $HOME are found on their own; stores that earlier agents wrote under other names are imported when their paths are passed in `kvlog_paths` (or listed in MEMORYFOLD_LEGACY_KVLOG). Idempotent (a re-run adds zero events because the canonical store is the only writer). Never deletes or modifies the originals.",
             "inputSchema": {"type": "object", "properties": {
-                "dry_run": {"type": "boolean", "description": "Print the plan and the counts without writing to the canonical store."}
+                "dry_run": {"type": "boolean", "description": "Print the plan and the counts without writing to the canonical store."},
+                "kvlog_paths": {"type": "array", "items": {"type": "string"}, "description": "Kvlog memory stores to import in addition to the ones found under $HOME (for example stores an earlier agent wrote)."}
             }}
         }
     ])
@@ -1106,7 +1109,16 @@ fn main() -> ExitCode {
     if args.len() >= 2 && args[1] == "import-orphans" {
         // Standalone mode: run the importer and exit. Useful for ops + scripts.
         let dry_run = args.iter().any(|a| a == "--dry-run");
-        return match run_import_orphans(dry_run) {
+        let mut extra: Vec<PathBuf> = Vec::new();
+        let mut it = args.iter().skip(2);
+        while let Some(a) = it.next() {
+            if a == "--kvlog" {
+                if let Some(p) = it.next() {
+                    extra.push(PathBuf::from(p));
+                }
+            }
+        }
+        return match run_import_orphans(dry_run, &extra) {
             Ok(report) => {
                 println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
                 ExitCode::SUCCESS
@@ -1160,12 +1172,12 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Discover and ingest every orphan store that A7 names. The canonical store is the ONLY
-/// writer; we never delete or modify the originals. Idempotent: a re-run adds zero events
-/// because the canonical store is the single sink.
-fn run_import_orphans(dry_run: bool) -> Result<Value, String> {
+/// Discover and ingest every orphan store that A7 names, plus the kvlog stores the caller
+/// passes explicitly. The canonical store is the ONLY writer; we never delete or modify the
+/// originals. Idempotent: a re-run adds zero events because the canonical store is the single sink.
+fn run_import_orphans(dry_run: bool, extra_kvlog: &[PathBuf]) -> Result<Value, String> {
     let dir = store_dir();
-    let sources = discover_orphan_stores(&dir);
+    let sources = discover_orphan_stores(&dir, extra_kvlog);
     let mut report = json!({
         "dry_run": dry_run,
         "canonical_store": dir.join(format!("{KVLOG_COLL}.kvlog")).to_string_lossy(),
@@ -1194,7 +1206,7 @@ fn run_import_orphans(dry_run: bool) -> Result<Value, String> {
                 }
             }
             OrphanSource::KvlogLegacy(path) => {
-                // The legacy `.webfold/memory.kvlog` files are hex-encoded msgpack maps
+                // The legacy kvlog stores are hex-encoded msgpack maps
                 // (the `rel.kvlog` mention index is a different schema and is skipped).
                 match iotadb::memory::journal::LegacyKvlogJournal::probe(&path) {
                     iotadb::memory::journal::LegacyKind::Records => {
@@ -1257,22 +1269,24 @@ enum OrphanSource {
     KvlogLegacy(PathBuf),
 }
 
-/// A7's fragmentation list plus the two big real orphans named in the follow-up task
-/// (`~/projects/.webfold/memory.kvlog`, the webfold-coding-agent `--repo` store), with
-/// the current canonical store skipped. Re-scans on every invocation — cheap (a few
-/// `exists` checks) and matches the idempotent model.
-fn discover_orphan_stores(canonical_dir: &Path) -> Vec<OrphanSource> {
+/// A7's fragmentation list (the memoryfold-named stores under `$HOME`), plus every kvlog store
+/// the caller names: `kvlog_paths` / `--kvlog` on the call, or the `MEMORYFOLD_LEGACY_KVLOG`
+/// path list (the platform's path-list separator, as for `PATH`) for stores an earlier agent
+/// wrote under another name. The current canonical store is skipped. Re-scans on every
+/// invocation — cheap (a few `exists` checks) and matches the idempotent model.
+fn discover_orphan_stores(canonical_dir: &Path, extra_kvlog: &[PathBuf]) -> Vec<OrphanSource> {
     let canonical = canonical_dir.join(format!("{KVLOG_COLL}.kvlog"));
     let mut out = Vec::new();
     let home = env::var("HOME").unwrap_or_default();
-    let candidates: Vec<PathBuf> = vec![
+    let mut candidates: Vec<PathBuf> = vec![
         PathBuf::from(&home).join(".local/share/memoryfold/store.jsonl"),
         PathBuf::from(&home).join(".memoryfold/memory.kvlog"),
         PathBuf::from(&home).join(".memoryfold/rel.kvlog"),
-        PathBuf::from(&home).join(".webfold/memory.kvlog"),
-        PathBuf::from(&home).join("projects/.webfold/memory.kvlog"),
-        PathBuf::from(&home).join("projects/webfold-coding-agent/--repo/.webfold/memory.kvlog"),
     ];
+    candidates.extend(extra_kvlog.iter().cloned());
+    if let Ok(list) = env::var("MEMORYFOLD_LEGACY_KVLOG") {
+        candidates.extend(env::split_paths(&list));
+    }
     for p in candidates {
         if !p.exists() {
             continue;
@@ -1297,7 +1311,17 @@ fn import_orphans(server: &mut Server, args: &Value) -> Result<Value, String> {
     if server.journal.is_none() {
         return Err("import_orphans requires a durable store (start without MEMORYFOLD_EPHEMERAL=1)".into());
     }
-    let report = run_import_orphans(dry_run)?;
+    let kvlog_paths: Vec<PathBuf> = args
+        .get("kvlog_paths")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let report = run_import_orphans(dry_run, &kvlog_paths)?;
     Ok(report)
 }
 
@@ -1385,7 +1409,30 @@ mod tests {
         let init = handle(&mut s, &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "memoryfold");
         let list = handle(&mut s, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 12);
+        let tools = list["result"]["tools"].as_array().unwrap();
+        // Six memory tools, six claim tools (claim_predict is the thirteenth tool overall) and
+        // import_orphans.
+        assert_eq!(tools.len(), 13, "{tools:?}");
+        for name in [
+            "memory_record",
+            "memory_recall",
+            "doc_index",
+            "session_search",
+            "doc_search",
+            "memory_forget",
+            "claim_add",
+            "claim_evidence",
+            "claim_publish",
+            "claim_withdraw",
+            "claim_status",
+            "claim_predict",
+            "import_orphans",
+        ] {
+            assert!(
+                tools.iter().any(|t| t["name"] == name),
+                "tools/list is missing {name}"
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
         let _ = s.warnings;
     }

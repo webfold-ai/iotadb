@@ -10,7 +10,7 @@ use super::*;
 // §3. PALANTIR-STYLE ONTOLOGY PRIMITIVES — the type system we extracted from Foundry
 // ═══════════════════════════════════════════════════════════════════════════════
 //
-// These primitives collapse Palantir's Ontology into the same Webfold schema/entity
+// These primitives collapse Palantir's Ontology into the same in-house schema/entity
 // model. They are the vocabulary the webgui, workflows, and IotaDB store share.
 //
 //   Object type  ↔ Schema  (the type contract)

@@ -437,7 +437,7 @@ fn a_short_all_terms_query_relaxes_but_an_explicit_plus_does_not() {
 }
 
 #[test]
-fn degenerate_queries_are_empty_and_phrases_are_flagged_unverified() {
+fn degenerate_queries_are_empty_and_phrases_are_flagged_unconfirmed() {
     let docs = vec![
         (1u64, "red apple pie".to_string()),
         (2, "apple red tart".to_string()),
@@ -453,14 +453,14 @@ fn degenerate_queries_are_empty_and_phrases_are_flagged_unverified() {
         assert!(search(s, "+zzzz red", false, &o).hits.is_empty());
         assert!(search(s, "red -red", false, &o).hits.is_empty());
         let p = search(s, "\"red apple\"", false, &o);
-        assert!(p.report.phrase_unverified);
+        assert!(p.report.phrase_unconfirmed);
         assert_eq!(
             p.hits.len(),
             2,
             "word order is not checked, and the report says so"
         );
         assert!(p.report.notes.iter().any(|n| n.contains("word order")));
-        assert!(!search(s, "red apple", false, &o).report.phrase_unverified);
+        assert!(!search(s, "red apple", false, &o).report.phrase_unconfirmed);
     });
 }
 

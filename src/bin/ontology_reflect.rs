@@ -1,6 +1,6 @@
 //! ontology_reflect — the reflective ontology CLI (iotadb).
 //!
-//! Ported from `Webfold/biota` `bin/src/ontology_reflect.rs` (it was the only
+//! Ported from the in-house `biota` repository's `bin/src/ontology_reflect.rs` (it was the only
 //! non-duplicate piece of biota's ontology copy), retargeted at `iotadb::ontology` (imports) and the shipped `assets/ontologies/` core (default path;
 //! it used to read `$FOLD_ROOT/benchmarks/intl/`). One fix: a leading `--flag` is no longer taken as the core path.
 //!

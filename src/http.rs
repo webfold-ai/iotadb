@@ -588,8 +588,8 @@ async fn bm25_posting(state: SharedPosting, req: Request) -> Response {
                     body.push_str(&format!("{{\"id\":{},\"score\":{},\"payload\":{}}}\n", h.id, h.score, json_str(&h.payload)));
                 }
                 let plan = format!(
-                    "strategy={:?};relaxed={};phrase_unverified={};scored={};total={}",
-                    report.strategy, report.relaxed, report.phrase_unverified, report.postings_scored, report.postings_total
+                    "strategy={:?};relaxed={};phrase_unconfirmed={};scored={};total={}",
+                    report.strategy, report.relaxed, report.phrase_unconfirmed, report.postings_scored, report.postings_total
                 );
                 ndjson(StatusCode::OK, body).with_header("x-iotadb-plan", plan.as_str())
             }
@@ -1101,12 +1101,12 @@ mod tests {
         let r = client.get(format!("{base}/pages/bm25?mode=auto&q=%2Bquick+-lazy")).send().await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
         let plan = r.headers().get("x-iotadb-plan").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        assert!(plan.contains("relaxed=false") && plan.contains("phrase_unverified=false"), "{plan}");
+        assert!(plan.contains("relaxed=false") && plan.contains("phrase_unconfirmed=false"), "{plan}");
         assert_eq!(ids(&r.text().await.unwrap()), vec![1], "quick without lazy");
         // A phrase is answered as its words and the header says so.
         let r = client.get(format!("{base}/pages/bm25?mode=auto&q=%22brown+fox%22")).send().await.unwrap();
         let plan = r.headers().get("x-iotadb-plan").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        assert!(plan.contains("phrase_unverified=true"), "{plan}");
+        assert!(plan.contains("phrase_unconfirmed=true"), "{plan}");
         assert_eq!(ids(&r.text().await.unwrap()), vec![1]);
         // A short all-terms query relaxes on request.
         let r = client.get(format!("{base}/pages/bm25?mode=auto&all=1&relax=1&k=5&q=quick+brown+dog")).send().await.unwrap();

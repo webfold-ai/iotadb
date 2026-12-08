@@ -40,5 +40,9 @@ iotadb-bench-crdt = { path = "../iotadb-bench-crdt" }
 iotadb-bench-store = { path = "../iotadb-bench-store" }
 iotadb-bench-replication = { path = "../iotadb-bench-replication" }
 iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "c9cb2e28ed68ea476ad886edab8a1fc9f1bc293d", package = "iotadb" }
+# The URL names the dependency's real source: a private in-house repository that still lives under the
+# former organisation's GitHub org (see the workspace manifest). Moving this crate onto apeiron is the follow-up.
+# The URL names the dependency's real source: a private in-house repository that still lives under the
+# former organisation's GitHub org (see the workspace manifest). Moving this crate onto apeiron is the follow-up.
 hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0" }
 criterion = { version = "0.5", features = ["html_reports"] }

@@ -4,8 +4,8 @@
 //! `auto/crates/` (auto-passes, auto-runtime, auto-model, auto-dsl,
 //! auto-frontier, etc.). Per the user's directive:
 //!
-//!   move ... out of the auto folder and into the webfold ecosystem
-//!   (verdict, memoryfold, conduit, webfold agent based on fork of
+//!   move ... out of the auto folder and into the Webfold ecosystem
+//!   (verdict, memoryfold, conduit, the agent based on a fork of
 //!   omp.sh rust core etc).
 //!
 //! Today this module hosts:
@@ -16,9 +16,9 @@
 //!   leakage screen. The noise-adjusted floor (`delta`) was sourced from
 //!   `auto_runtime::Guard::build_conformal`; that port is Phase 2.
 //!
-//! The WebfoldCoding adapter (`Domain::WebfoldCoding` in RRSI's
-//! original layout) lives in webfold-coding-agent because it bridges the
+//! The coding-agent adapter (`Domain::CodingAgent` in RRSI's original
+//! layout) lives in the coding-agent harness because it bridges the
 //! harness search loop into pi-coding-agent's `ExtensionAPI` — that
-//! adapter is Webfold-runtime-specific.
+//! adapter is specific to that runtime.
 
 pub mod rrsi;

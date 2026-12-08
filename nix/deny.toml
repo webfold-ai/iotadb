@@ -13,8 +13,8 @@
 #   - cargo-audit: rustsec advisory database (the canonical CVE feed for
 #     the Rust ecosystem).
 #
-# Together: the supply-chain gate enforces Webfold's policy that no Webfold
-# substrate crate ships a known-vulnerable dep or an incompatible license
+# Together: the supply-chain gate enforces the repository's policy that no
+# crate in the Webfold stack ships a known-vulnerable dep or an incompatible license
 # without an explicit exception. Both checks fail the PR; caretaker's
 # release-pr job will not merge until they're green.
 
@@ -58,9 +58,9 @@ confidence-threshold = 0.93
 ignore = true
 
 [bans]
-# Banned crates — keep this list SHORT. The Webfold substrate (memoryfold,
-# hashtrinity, apeiron, kleis, iotadb, modelfold, verdict, guardfold,
-# telos, sangsec) is a path-dep stack, not a crates.io dep. Anything else
+# Banned crates — keep this list SHORT. The Webfold stack (memoryfold,
+# apeiron, kleis, iotadb, modelfold, verdict, guardfold,
+# telos, talon) is a git-pinned stack, not a crates.io dep. Anything else
 # pulled from crates.io must have a justified reason.
 multiple-versions = "warn"
 wildcards = "deny"

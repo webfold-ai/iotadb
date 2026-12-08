@@ -1,4 +1,4 @@
-//! The webfold-experiments adapter: the stdout of one of the 246 experiment binaries.
+//! The experiments-bin adapter: the captured stdout of one of the experiment binaries.
 //!
 //! The bins print a human report, not a machine format:
 //!
@@ -29,12 +29,12 @@ use crate::experiment::source::{
     AdapterError, NormalizedRun, SourceAdapter, SourceArtifact, SourceFormat, as_str,
 };
 
-/// Reads a webfold-experiments binary's captured stdout.
+/// Reads an experiment binary's captured stdout.
 pub struct ExperimentsBinAdapter;
 
 impl SourceAdapter for ExperimentsBinAdapter {
     fn format(&self) -> SourceFormat {
-        SourceFormat::WebfoldExperiments
+        SourceFormat::ExperimentsBin
     }
 
     fn absorb(&self, path: &Path) -> Result<Vec<NormalizedRun>, AdapterError> {
@@ -92,7 +92,7 @@ fn absorb_stdout(path: &Path, root: &Path) -> Result<NormalizedRun, AdapterError
         .and_then(|m| as_str(m, "model"))
         .or_else(|| header_title(&text))
         .unwrap_or_else(|| bin.clone());
-    let suite = get("family").unwrap_or_else(|| "webfold-experiments".to_string());
+    let suite = get("family").unwrap_or_else(|| "experiments-bin".to_string());
     let target = get("benchmark").unwrap_or_else(|| bin.clone());
 
     let binary_sha256 = meta.as_ref().and_then(|m| as_str(m, "binary_sha256"));
@@ -105,8 +105,8 @@ fn absorb_stdout(path: &Path, root: &Path) -> Result<NormalizedRun, AdapterError
     let dataset_digest = dataset.as_deref().and_then(|p| file_digest(Path::new(p))).unwrap_or_else(|| "unknown".to_string());
     let fingerprint = Fingerprint::new(&suite, &target, &variant, &config_digest, &dataset_digest);
 
-    let run_id = format!("webfold-experiments:{bin}:{}", &sha256_hex(text.as_bytes())[..12]);
-    let mut run = RunRecord::new(run_id.clone(), &fingerprint, SourceFormat::WebfoldExperiments.as_str(), &path.display().to_string());
+    let run_id = format!("experiments-bin:{bin}:{}", &sha256_hex(text.as_bytes())[..12]);
+    let mut run = RunRecord::new(run_id.clone(), &fingerprint, SourceFormat::ExperimentsBin.as_str(), &path.display().to_string());
     run.identity = Identity { binary_sha256, source_sha256, ..Identity::default() };
     run.status = "completed".to_string();
 

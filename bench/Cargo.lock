@@ -534,7 +534,7 @@ dependencies = [
 [[package]]
 name = "biota-http-server"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/biota?rev=1c131604cba96cfd9b99f3a1c807fcd68c47d40f#1c131604cba96cfd9b99f3a1c807fcd68c47d40f"
+source = "git+https://github.com/webfold-ai/biota?rev=1c131604cba96cfd9b99f3a1c807fcd68c47d40f#1c131604cba96cfd9b99f3a1c807fcd68c47d40f"
 dependencies = [
  "base64 0.21.7",
  "bytes",
@@ -2006,18 +2006,6 @@ name = "iotadb-bench-replication"
 version = "0.1.0"
 
 [[package]]
-name = "iotadb-bench-s3chaos"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "aws-config",
- "aws-sdk-s3",
- "bytes",
- "rand",
- "rand_chacha 0.9.0",
- "tokio",
-]
-
 [[package]]
 name = "iotadb-bench-store"
 version = "0.1.0"

@@ -60,7 +60,8 @@ A claim is a record whose metadata carries `claim.*` keys; the chains are rebuil
 
 ## Building, and the `Cargo.lock` finding
 
-- Build on the box, never on the workstation: `~/.claude/bin/box-run <dir> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin cargo build --release -p iotadb-server`.
+- Build on the box, never on the workstation: `~/.claude/bin/box-run <dir> -- env PATH="$HOME/.cargo/bin:/usr/bin:/bin" cargo build --release -p iotadb-server`
+  (`<box-home>` below is the build box user's home directory).
   Private git dependencies authenticate through the forwarded ssh agent; `box-run` sets the git rewrite variables. Do not
   pipe the build through `tail` (the exit code becomes the filter's); `box-run` flattens its command with `$*`, so pass
   environment as `env VAR=val`, not `sh -c 'export ...'`; it refuses below 12 GB free on the box.
@@ -68,13 +69,18 @@ A claim is a record whose metadata carries `claim.*` keys; the chains are rebuil
   exist under `.github/`; they are not the gate and their status is not evidence. `docs/NIX.md` records the gates that
   were red when it was written (fmt, doc, audit configuration, an example that does not compile); re-run before relying
   on that table.
-- **`cargo build --locked` no longer fails (checked 2026-11-26 at f669b79).** `box-run <dir> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin cargo metadata --locked --format-version 1` exited 0 from a worktree of `origin/main`, so the lock is current. The finding below was true on 2026-11-22 and is kept for the history; re-run the command before relying on either state. Checked 2026-11-22 at 5b4b587: from a clean worktree,
-  `box-run <dir> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin cargo metadata --locked --format-version 1`
-  exited 101 with `cannot update the lock file ... because --locked was passed to prevent this`. PR #29 had fixed an
-  earlier instance of the same problem (merged 2026-11-17); main went stale again afterwards. To see whether it is still
-  true, run the same command on a fresh worktree of `origin/main`; it should exit 0 when the lock is current. Until it is
-  fixed, build without `--locked` and record the source revision and the binary's sha256 with every result. Fixing it is a
-  small iotaDB change: regenerate and commit `Cargo.lock`.
+- **The lock's history, measured.** `box-run <dir> -- env PATH="$HOME/.cargo/bin:/usr/bin:/bin" cargo metadata --locked --format-version 1`
+  exited 101 at 5b4b587 (2026-11-22: a stale lock; PR #29 had fixed an earlier instance on 2026-11-17), exited 0 at
+  f669b79 (2026-11-26), and exited 101 again at 33ca3fa9 (2026-12-07: `cf9bd5f` added a dependency edge to
+  `iotadb-server/Cargo.toml` without touching the lock; the lock was repaired in the publication clearing PR). It goes
+  stale whenever a manifest changes without a lock update, so run the same command on a fresh worktree of `origin/main`
+  before relying on `--locked`; it exits 0 when the lock is current. The gate is
+  `scripts/lock-drift-gate.sh` (the same `cargo metadata --locked`, wrapped, with the remediation text); run it before
+  you rely on the lock, and put the regenerated `Cargo.lock` in the SAME commit as the manifest change that caused
+  the drift — an unlocked `cargo check` / `cargo test` (what `.github/workflows/ci.yml` runs) rewrites the lock in
+  place and reports green, so the drift is silent otherwise. When it is stale, fix it by regenerating and
+  committing `Cargo.lock`; until then, build without `--locked` and record the source revision and the binary's sha256
+  with every result.
 - The Dockerfile tries `--locked` first and falls back to an unlocked build, which hides this failure; do not read a
   green image build as proof the lock is current.
 - Compare every input to GitHub's head before you build or test: `git fetch`, then `git rev-parse origin/main` against
@@ -82,15 +88,15 @@ A claim is a record whose metadata carries `claim.*` keys; the chains are rebuil
   the consumer's `Cargo.toml` and compose files. Never test against a binary built earlier; rebuild from current main,
   delete the old output first, and record the source sha and the binary sha256 in the evidence.
 - A prebuilt current server on the box (as of 2026-11-21, not re-checked): a fresh clone under
-  `/home/user-admin/factory/.src/iotadb-main` (the directory exists: checked 2026-11-22), built with
+  `<box-home>/factory/.src/iotadb-main` (the directory exists: checked 2026-11-22), built with
   `cargo build --release -p iotadb-server` WITHOUT `--locked`, binary kept under
-  `/home/user-admin/factory/.artifacts/iotadb-<sha>/iotadb-server`. A `nohup`ed build loses the forwarded ssh agent, so run
+  `<box-home>/factory/.artifacts/iotadb-<sha>/iotadb-server`. A `nohup`ed build loses the forwarded ssh agent, so run
   it through `box-run`. Rebuild from current main rather than trusting that binary.
 - The low-footprint cargo settings for the box are `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_INCREMENTAL=0`. Do not run
   `cargo test -p memoryfold` without `--lib`: it builds about 90 bench binaries (about 8 GB).
 - **`cargo test --test <name>` has the same effect, and it filled the box disk on 2026-11-26.** An integration test makes cargo build
   every `[[bin]]` of the package first, and `src/bin/` holds about 90 bench binaries. In a fresh worktree on the box that is a new
-  target directory under `/home/user-admin/factory/.target/<worktree>` of about 31 GB; the box went from 31.6 GB free to 0 MB and
+  target directory under `<box-home>/factory/.target/<worktree>` of about 31 GB; the box went from 31.6 GB free to 0 MB and
   `box-run` then refused every build (it needs 6000 MB). Use `--lib` for unit tests, reuse one warm worktree for integration tests
   instead of creating a new worktree (a new worktree is a new target directory), and delete a finished worktree's target directory.
 

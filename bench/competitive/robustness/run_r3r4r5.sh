@@ -8,11 +8,11 @@ ok()   { echo "  PASS: $1"; PASS=$((PASS+1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL+1)); }
 
 echo "== R3: duplicate re-ingest is idempotent =="
-H1=$(curl -s -X POST "$WIRE/qw/api/v1/webfold-logs/search" -H 'Content-Type: application/json' -d '{"query":"level:error","max_hits":0}' | python3 -c "import json,sys;print(json.load(sys.stdin)['num_hits'])")
+H1=$(curl -s -X POST "$WIRE/qw/api/v1/iotadb-logs/search" -H 'Content-Type: application/json' -d '{"query":"level:error","max_hits":0}' | python3 -c "import json,sys;print(json.load(sys.stdin)['num_hits'])")
 head -5000 fixtures/logs.ndjson > /tmp/r3-dup.ndjson
-curl -s -X POST --data-binary @/tmp/r3-dup.ndjson "$WIRE/qw/api/v1/webfold-logs/ingest" > /dev/null
-curl -s -X POST --data-binary @/tmp/r3-dup.ndjson "$WIRE/qw/api/v1/webfold-logs/ingest" > /dev/null
-H2=$(curl -s -X POST "$WIRE/qw/api/v1/webfold-logs/search" -H 'Content-Type: application/json' -d '{"query":"level:error","max_hits":0}' | python3 -c "import json,sys;print(json.load(sys.stdin)['num_hits'])")
+curl -s -X POST --data-binary @/tmp/r3-dup.ndjson "$WIRE/qw/api/v1/iotadb-logs/ingest" > /dev/null
+curl -s -X POST --data-binary @/tmp/r3-dup.ndjson "$WIRE/qw/api/v1/iotadb-logs/ingest" > /dev/null
+H2=$(curl -s -X POST "$WIRE/qw/api/v1/iotadb-logs/search" -H 'Content-Type: application/json' -d '{"query":"level:error","max_hits":0}' | python3 -c "import json,sys;print(json.load(sys.stdin)['num_hits'])")
 ADDED=$((H2 - H1))
 # 5000 lines => 200 expected error-level lines; exact idempotency = exactly that, once
 if [ "$ADDED" -eq 0 ]; then ok "re-ingest of 5000 already-ingested lines added 0 (idempotent, got $ADDED)"; else fail "re-ingest added $ADDED hits (expected 0 — duplicates are being double-counted)"; fi
@@ -25,7 +25,7 @@ mkdir -p /tmp/wire-r4-probe && chmod 500 /tmp/wire-r4-probe
 (IOTADB_WIRE_DIR=/tmp/wire-r4-probe BIND=127.0.0.1:8097 nohup ~/.cache/cargo-target/release/iotadb-telemetry-wire > /tmp/wire-r4.log 2>&1 &)
 sleep 2
 head -100 fixtures/logs.ndjson > /tmp/r4-line.ndjson
-curl -s -X POST --data-binary @/tmp/r4-line.ndjson http://127.0.0.1:8097/qw/api/v1/webfold-logs/ingest > /dev/null
+curl -s -X POST --data-binary @/tmp/r4-line.ndjson http://127.0.0.1:8097/qw/api/v1/iotadb-logs/ingest > /dev/null
 sleep 1.5
 WIREH=$(curl -s http://127.0.0.1:8097/healthz)
 echo "$WIREH" | grep -q '"seal_errors":[1-9]' && ok "seal errors counted + exposed on /healthz ($WIREH)" || fail "seal errors not surfaced: $WIREH"
@@ -34,11 +34,11 @@ chmod 755 /tmp/wire-r4-probe 2>/dev/null
 
 echo "== R5: concurrent ingest + search (10 parallel workers) =="
 for i in $(seq 10); do
-  (curl -s -X POST --data-binary @/tmp/r3-dup.ndjson "$WIRE/qw/api/v1/webfold-logs/ingest" > /dev/null) &
+  (curl -s -X POST --data-binary @/tmp/r3-dup.ndjson "$WIRE/qw/api/v1/iotadb-logs/ingest" > /dev/null) &
 done
 ERRS=0
 for i in $(seq 50); do
-  C=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$WIRE/qw/api/v1/webfold-logs/search" -H 'Content-Type: application/json' -d '{"query":"level:error","max_hits":1}')
+  C=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$WIRE/qw/api/v1/iotadb-logs/search" -H 'Content-Type: application/json' -d '{"query":"level:error","max_hits":1}')
   [ "$C" != "200" ] && ERRS=$((ERRS+1))
 done
 wait

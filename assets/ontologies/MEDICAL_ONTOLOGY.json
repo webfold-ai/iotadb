@@ -230,9 +230,9 @@
         {"property_type_id": "headers_en", "name": "headers_en", "field_type": {"type": "String"},
          "description": "list-valued per language: verified header strings for the block"},
         {"property_type_id": "headers_es", "name": "headers_es", "field_type": {"type": "String"},
-         "description": "list-valued per language: empty = unverified, NOT shipped"},
+         "description": "list-valued per language: empty = not verified, NOT shipped"},
         {"property_type_id": "headers_nl", "name": "headers_nl", "field_type": {"type": "String"},
-         "description": "list-valued per language: empty = unverified, NOT shipped"}
+         "description": "list-valued per language: empty = not verified, NOT shipped"}
       ]
     },
     {
@@ -249,9 +249,9 @@
         {"property_type_id": "en_synonyms", "name": "en_synonyms", "field_type": {"type": "String"},
          "description": "list-valued: lowercase terms"},
         {"property_type_id": "es_synonyms", "name": "es_synonyms", "field_type": {"type": "String"},
-         "description": "list-valued: lowercase terms; empty = unverified, NOT shipped"},
+         "description": "list-valued: lowercase terms; empty = not verified, NOT shipped"},
         {"property_type_id": "nl_synonyms", "name": "nl_synonyms", "field_type": {"type": "String"},
-         "description": "list-valued: lowercase terms; empty = unverified, NOT shipped"}
+         "description": "list-valued: lowercase terms; empty = not verified, NOT shipped"}
       ]
     },
     {
@@ -264,11 +264,11 @@
         {"property_type_id": "cue_kind", "name": "cue_kind", "field_type": {"type": "String"},
          "description": "negation | hedge | postop"},
         {"property_type_id": "cues_en", "name": "cues_en", "field_type": {"type": "String"},
-         "description": "list-valued: lowercase cue strings; empty = unverified, NOT shipped"},
+         "description": "list-valued: lowercase cue strings; empty = not verified, NOT shipped"},
         {"property_type_id": "cues_es", "name": "cues_es", "field_type": {"type": "String"},
-         "description": "list-valued: lowercase cue strings; empty = unverified, NOT shipped"},
+         "description": "list-valued: lowercase cue strings; empty = not verified, NOT shipped"},
         {"property_type_id": "cues_nl", "name": "cues_nl", "field_type": {"type": "String"},
-         "description": "list-valued: lowercase cue strings; empty = unverified, NOT shipped"}
+         "description": "list-valued: lowercase cue strings; empty = not verified, NOT shipped"}
       ]
     }
   ],
@@ -306,7 +306,7 @@
        "tricompartmental_oa_family": ["medial_oa", "lateral_oa", "pf_oa"]
      }},
     {"link_type_id": "report_cue_negates", "name": "reportCueNegates", "source_type": "report_cue", "target_type": "knee_finding", "cardinality": "MANY_TO_MANY",
-     "description": "Which knee_finding labels a cue class resolves. negation → Asserted::Negated; hedge → Hedged (hedging is NOT lexicographic where unverified — plan §3, the Unknown class absorbs it); postop masks the meniscus/ligament labels only (grade-3 meniscal signal persists indefinitely after repair — plan §3, research §4f).",
+     "description": "Which knee_finding labels a cue class resolves. negation → Asserted::Negated; hedge → Hedged (hedging is NOT lexicographic where the hedge is not verified — plan §3, the Unknown class absorbs it); postop masks the meniscus/ligament labels only (grade-3 meniscal signal persists indefinitely after repair — plan §3, research §4f).",
      "negates": {
        "negation_cue": ["acl_tear", "mcl_tear", "medial_meniscus_tear", "lateral_meniscus_tear", "medial_oa", "lateral_oa", "pf_oa", "effusion", "synovitis", "bakers_cyst", "contusion", "fracture"],
        "hedge_cue": ["acl_tear", "mcl_tear", "medial_meniscus_tear", "lateral_meniscus_tear", "medial_oa", "lateral_oa", "pf_oa", "effusion", "synovitis", "bakers_cyst", "contusion", "fracture"],

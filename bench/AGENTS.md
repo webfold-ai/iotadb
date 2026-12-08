@@ -32,7 +32,7 @@ HashMap is false and will be corrected publicly (it was, 2026-09-29, RESULTS.md)
 ## Definition of Done (DoD)
 
 `governance/STANDARD.md` (five pillars, aeneas/lean for algebraic kernels,
-`governance/bin/webfold-governance-check` enforces). Claims: `MEASURED-*` needs a dated raw
+`governance/bin/governance-check` enforces). Claims: `MEASURED-*` needs a dated raw
 file + paired `.provenance.json`; `VERIFIED` needs the Lean theorem. No claim upgrades by
 editing prose.
 
@@ -53,10 +53,14 @@ editing prose.
   per-dir ≤ 12 files; and performance claims carry a sibling evidence pointer.
   Pillars 5 + 5b.
 
-The check is `webfold-governance-check` (run from any repo root or `--repo PATH`).
-Wave 1 of the spbench/caretaker/faultbox meta-lift lands all of [a]–[e] green for
-`iotadb-bench` (proof/S3Chaos.lean is the aeneas artifact; S3ChaosProofs.lean the
-hand-written theorems; crates/iotadb-bench-s3chaos/ the lifted Antithesis workload).
+The check is `governance-check` (run from any repo root or `--repo PATH`).
+Wave 1 of the meta-lift landed all of [a]–[e] green on the S3 chaos workload: an
+Aeneas-extracted Lean model and hand-written theorems over a workload lifted from a
+third-party repository. That unit (the `iotadb-bench-s3chaos` crate, `proof/` and
+`tools/iotadb-bench/`) was removed on 2026-12-08, before the repository was made
+public: the upstream repository carries no licence, so the lifted code could not be
+published under any licence. It is recoverable from the repository's history once
+upstream publishes one, or the workload is reimplemented.
 
 ## Peer benchmarks
 

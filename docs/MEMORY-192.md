@@ -66,17 +66,17 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-Key: on CT595, with the unit stopped, `iotadb-mint-key /var/lib/iotadb-memory/kleis memory laptop /root/memory.key` (creates the file 0600, prints only the key id), copy
+Key: on the memory host's container, with the unit stopped, `iotadb-mint-key /var/lib/iotadb-memory/kleis memory laptop /root/memory.key` (creates the file 0600, prints only the key id), copy
 the file to the laptop as `~/.config/iotadb/memory.key` (0600), start the unit. The laptop reaches it through a tunnel to the loopback port, for example
-`ssh -N -J root@192.0.2.103 -L 127.0.0.1:18081:127.0.0.1:18081 root@192.0.2.103` (the route and the jump are an assumption, not tested here).
+`ssh -N -J root@<pve-host> -L 127.0.0.1:18081:127.0.0.1:18081 root@<memory-host>` (the route and the jump are an assumption, not tested here).
 Session config: `IOTADB_MEMORY_URL=http://127.0.0.1:18081`, `IOTADB_MEMORY_KEY_FILE=$HOME/.config/iotadb/memory.key`.
 
 ## Migration of ~/.local/share/memoryfold (verified copy; nothing deleted or modified)
 
-Done on the build box (`user@192.0.2.63`, directory `/home/user-admin/factory/mem192/`), staging only; production ingest is the owner's step with the same commands.
+Done on the build box (directory `<box-scratch>/mem192/`), staging only; production ingest is the owner's step with the same commands.
 
 1. **Copy** (a file copy; only these two files; `archive/` and `harness/` were neither copied nor opened):
-   `rsync -a --partial --inplace memoryfold.kvlog store.jsonl box:/home/user-admin/factory/mem192/src/`. `sha256sum` of source and copy are identical
+   `rsync -a --partial --inplace memoryfold.kvlog store.jsonl box:<box-scratch>/mem192/src/`. `sha256sum` of source and copy are identical
    (`MANIFEST.src.sha256` = `MANIFEST.copy.sha256`): `memoryfold.kvlog` 465,079,075 B
    `7c3804cea77bc7ea11b3a75ed9d635916d41d6c572a534b860a0e406730bdb55`, `store.jsonl` 1,263,138 B
    `7cf960cb1154bbe4dc6b64b943c14a0172839d9d9ab1d3bcc231d7323bf10c2c` (full values; re-checked on the box after the fixes below).
@@ -133,17 +133,17 @@ lexical matching, and 64 cases cannot resolve small differences; nothing here me
 ## Owner steps (install on the laptop; nothing here replaces the current telos-mcp)
 
 Binary: telos-mcp built from telos main `42fa65c` (release), on the build box at
-`/home/user-admin/factory/.artifacts/telos-mcp-42fa65c/telos-mcp`, sha256 `e1c55819f28d6cedb671f830dcab99bd959c348baefdf7d55807c5f87ee1f9f2`.
+`<box-scratch>/.artifacts/telos-mcp-42fa65c/telos-mcp`, sha256 `e1c55819f28d6cedb671f830dcab99bd959c348baefdf7d55807c5f87ee1f9f2`.
 
 ```sh
 # 1. the binary, beside (not over) the current one
-SSH_AUTH_SOCK=/run/user/1000/gcr/ssh scp user@192.0.2.63:/home/user-admin/factory/.artifacts/telos-mcp-42fa65c/telos-mcp ~/.local/bin/telos-mcp-next
+SSH_AUTH_SOCK=/run/user/1000/gcr/ssh scp box:<box-scratch>/.artifacts/telos-mcp-42fa65c/telos-mcp ~/.local/bin/telos-mcp-next
 chmod 755 ~/.local/bin/telos-mcp-next
 sha256sum ~/.local/bin/telos-mcp-next    # must print e1c55819f28d6cedb671f830dcab99bd959c348baefdf7d55807c5f87ee1f9f2
 
 # 2. the key: from CT595 through the PVE host (pinned host key), mode 0600; the value is never printed
 mkdir -p ~/.config/iotadb
-( umask 077; SSH_AUTH_SOCK=/run/user/1000/gcr/ssh ssh -o BatchMode=yes -o UserKnownHostsFile=$HOME/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@192.0.2.103 'pct exec 595 -- cat /etc/iotadb-memory/memory.key' > ~/.config/iotadb/memory.key )
+( umask 077; SSH_AUTH_SOCK=/run/user/1000/gcr/ssh ssh -o BatchMode=yes -o UserKnownHostsFile=$HOME/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@<pve-host> 'pct exec <ct> -- cat /etc/iotadb-memory/memory.key' > ~/.config/iotadb/memory.key )
 stat -c '%a %n' ~/.config/iotadb/memory.key    # 600
 
 # 3. the tunnel on 127.0.0.1:18081 (the client refuses any non-loopback URL)
@@ -153,7 +153,7 @@ cat > ~/.config/systemd/user/iotadb-memory-tunnel.service <<'UNIT'
 Description=Loopback tunnel to the iotaDB memory instance (CT595 through the PVE host)
 [Service]
 Environment=SSH_AUTH_SOCK=/run/user/1000/gcr/ssh
-ExecStart=/usr/bin/socat TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork "EXEC:/usr/bin/ssh -o BatchMode=yes -o UserKnownHostsFile=%h/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@192.0.2.103 pct exec 595 -- nc 127.0.0.1 18081"
+ExecStart=/usr/bin/socat TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork "EXEC:/usr/bin/ssh -o BatchMode=yes -o UserKnownHostsFile=%h/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@<pve-host> pct exec <ct> -- nc 127.0.0.1 18081"
 Restart=on-failure
 RestartSec=5
 [Install]

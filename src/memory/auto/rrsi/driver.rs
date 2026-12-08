@@ -666,7 +666,7 @@ impl<D: Domain> SearchLoop<D> {
         // slot + tag-validity at the public API surface.
         let _ = builder; // ensure the builder type is referenced.
                          // Critic — precheck + regex scope. The witness set comes
-                         // from the Domain adapter — WebfoldCoding's evolve_ids are
+                         // from the Domain adapter — the coding-agent adapter's evolve_ids are
                          // the recorded corpus the leakage screen checks against.
                          // The class is 0 (the canonical "task" class); the pattern
                          // is `.*` (every witness is allowed; the leakage denylist
@@ -772,9 +772,9 @@ mod tests {
     use modelfold::auto::Witness;
 
     /// The test-only stub that lives alongside `domain::Domain` here. The
-    /// WebfoldCoding adapter (in webfold-coding-agent) is the production
+    /// coding-agent adapter (in the coding-agent harness) is the production
     /// implementation; tests use this stand-in because it's local to the
-    /// search loop crate and avoids a memoryfold→webfold-coding-agent
+    /// search loop crate and avoids a memoryfold→harness
     /// dep cycle.
     struct StubDomain;
     impl crate::memory::auto::rrsi::domain::Domain for StubDomain {
@@ -782,7 +782,7 @@ mod tests {
             "stub"
         }
         fn critic_patterns(&self) -> Vec<(String, String)> {
-            vec![(r"webfold-[a-z0-9-]+".to_owned(), "task id hard-coded".to_owned())]
+            vec![(r"sample-task-[a-z0-9-]+".to_owned(), "task id hard-coded".to_owned())]
         }
         fn harness_path(&self) -> &str {
             "."
@@ -1090,7 +1090,7 @@ mod tests {
                     component: Component::Prompt,
                     hypothesis: Some("hard-code".to_owned()),
                 }],
-                diff: "+TASK_NAME = 'webfold-cli-help'\n".to_owned(),
+                diff: "+TASK_NAME = 'sample-task-cli-help'\n".to_owned(),
                 branch: None,
                 commit: None,
                 ev: None,

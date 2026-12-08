@@ -101,7 +101,7 @@ crate, not a sibling project:
 
 | job | the primitive | what this crate does with it |
 |---|---|---|
-| repo → chunks → BM25 ranking | `memory::codegraph_index::WebfoldCodeIndex` | **delegates** — `memory_search()` is the reference the segment is checked against |
+| repo → chunks → BM25 ranking | `memory::codegraph_index::MemoryCodeIndex` | **delegates** — `memory_search()` is the reference the segment is checked against |
 | PageIndex tree over a corpus | `memory::doctree` (`DocTree`, `search_trace`, `to_pageindex_json`) | not used yet; it is the arm that replaces the definition boost |
 | repo → crate → section tree | `memory::landscape_tree` | not used yet |
 | reversible zoom levels | `memory::pyramid` (2…32 terms) | not used yet |

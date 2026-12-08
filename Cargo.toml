@@ -43,11 +43,15 @@ kleis = { path = "auth/kleis", default-features = false }
 # ── absorbed from memoryfold (2026-11-19) ────────────────────────────────────
 # The episodic-memory surface was a separate crate in this repository; it is now
 # `crate::memory`. These are the dependencies it brought with it.
-# sangsec was renamed to webfold-ai/talon; the rev is identical to the one it
-# pinned, so this is a URL change and not a resolution change.
-sangsec = { git = "https://github.com/webfold-ai/sangsec", rev = "05fec3b239f228ff450f2a6ab43afd66511dbe5c" }
+# sangsec was renamed to webfold-ai/talon (the package kept its name). Pinned to talon's default-branch head of
+# 2026-12-07: from that rev its manifest names webfold-ai/modelfold and webfold-ai/verdict itself (the former org
+# only resolves through a redirect) and it no longer carries the milter adapter.
+sangsec = { git = "https://github.com/webfold-ai/talon", rev = "129bf177389d23113d0c07179d30af6b37a95e4c" }
 pii-core = { git = "https://github.com/webfold-ai/terredactal", rev = "b9ec6403f0b2a8a18a170f82af8bee12bfb35b55", package = "pii-core", default-features = false }
-modelfold = { git = "https://github.com/webfold-ai/modelfold", rev = "1c19cc8c98b48834e72b325c8a172543190d6ad6" }
+# Pinned to the rev talon also pins, so the graph holds one modelfold. It is the first rev that pins a transcode whose
+# manifest declares its licence (86f18808); the removals after it (the vision module, the in-tree boost) are not
+# consumed from here.
+modelfold = { git = "https://github.com/webfold-ai/modelfold", rev = "6b6189d45569337e05a6433ac63756ed8d81bad1" }
 guardfold = { git = "https://github.com/webfold-ai/guardfold", rev = "1c40b98fd1cceae7b94696feb56eda70c29ee365" }
 aim-core = { git = "https://github.com/webfold-ai/aim", package = "aim-core", rev = "db1826fc0986f0f6f7dac582674ce631dcc3934b" }
 regex = "1"

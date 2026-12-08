@@ -6,7 +6,7 @@ license = "Apache-2.0"
 rust-version = "1.89" # File::try_lock (the single-writer LOCK)
 description = "The credential plane on iotadb — API keys (Unkey) + secrets (OpenBao) as one engine: kv (keyed record) + rel (policy graph) + fold (ratelimit/lease) over the .kvlog AOF. Zero-dep."
 
-# Imported from Webfold/kleis (b915834, which includes PR #6 "aws-lc-rs ... DO NOT MERGE before the hash-migration decision") as `auth/kleis`, a member of the iotadb workspace (B.1 module map). Only the root `kleis` crate came across:
+# Imported from the former kleis repository at commit b915834 (which includes its PR #6 "aws-lc-rs ... DO NOT MERGE before the hash-migration decision") as `auth/kleis`, a member of the iotadb workspace (B.1 module map). Only the root `kleis` crate came across:
 # the `provider/` sub-workspace (the absorbed sauthy/rauthy application) is NOT part of this increment, because its
 # `provider/src/bin/rauthy` declares hashtrinity under two names and cannot resolve (RN-M1b baseline doc, B.6 step 4.5).
 # The columnar face's `sangorm` is this repo's own `iotadb` package, by path: one engine, not a pinned git copy.

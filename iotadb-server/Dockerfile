@@ -3,12 +3,13 @@
 # Build from the REPOSITORY ROOT (the server is a member of the iotadb workspace and depends on the engine by path):
 #     docker build -f iotadb-server/Dockerfile -t iotadb-server .
 #
-# The workspace's git dependencies (hashtrinity, transport, servelet) are in private Webfold repositories, so the
-# build stage needs git credentials. Pass them as a BuildKit secret (a .netrc in the usual format); the secret is
-# mounted for that one RUN and is not stored in any layer:
+# The workspace's git dependencies are public (the webfold-ai organisation, pinned by revision) and the rest come
+# from crates.io, so the build stage needs no credentials. The optional BuildKit secret below (a .netrc in the usual
+# format) is only for a build from a checkout whose git dependencies are not all public; it is mounted for that one RUN
+# and is not stored in any layer:
 #     docker build -f iotadb-server/Dockerfile --secret id=netrc,src=$HOME/.netrc -t iotadb-server .
 #
-# Without credentials, build the binaries on the host (`cargo build --release -p iotadb-server --bins`, glibc, same Debian
+# To skip the in-image build, build the binaries on the host (`cargo build --release -p iotadb-server --bins`, glibc, same Debian
 # release as the runtime stage), copy iotadb-server AND iotadb-blob-gc to .prebuilt/ and use the prebuilt stage instead:
 #     docker build -f iotadb-server/Dockerfile --build-arg BIN_SOURCE=prebuilt -t iotadb-server .
 ARG BIN_SOURCE=build

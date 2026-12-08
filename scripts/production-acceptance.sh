@@ -12,7 +12,7 @@
 # On the build box (one package per invocation, because the box's target cap and the house
 # rule about one heavy consumer at a time):
 #
-#   ~/.claude/bin/box-run <worktree> -- env PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin \
+#   ~/.claude/bin/box-run <worktree> -- env PATH="$HOME/.cargo/bin:/usr/bin:/bin" \
 #       bash scripts/production-acceptance.sh <gate> [<gate> ...]
 #
 # With no gate named, every gate runs in order. The gates are:

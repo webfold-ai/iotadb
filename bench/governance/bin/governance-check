@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# webfold-governance-check: enforces the DoD standard extracted in governance/STANDARD.md
-# from Webfold/webfold PR #3 (feat/dod-acceptance-criteria-governance). Runnable from any
+# governance-check: enforces the DoD standard extracted in governance/STANDARD.md
+# from the webfold repository's PR #3 (feat/dod-acceptance-criteria-governance). Runnable from any
 # repo root, or against any repo via --repo. Bash does the argv hand-off; python3 does the
 # structural checks, exactly the split tools/webfold/check.sh itself uses for its own
 # perimeter audit.
 set -euo pipefail
 
 if ! command -v python3 >/dev/null 2>&1; then
-    echo "webfold-governance-check: python3 is required and was not found on PATH" >&2
+    echo "governance-check: python3 is required and was not found on PATH" >&2
     exit 2
 fi
 
@@ -178,7 +178,7 @@ def check_proof(repo, lake_timeout):
     else:
         c.status = "PASS"
         if lake_ok is None:
-            c.add("PASS with lake build unverified (lake not installed) — 0 sorry / 0 axiom by grep only")
+            c.add("PASS with lake build unconfirmed (lake not installed) — 0 sorry / 0 axiom by grep only")
         else:
             c.add("lake build exit 0, 0 sorry, 0 axiom across proof/*.lean")
     return c
@@ -387,19 +387,19 @@ def check_claims(repo, strict):
         c.add("no README.md or docs/ found to scan for performance claims")
         return c
 
-    unverified = []
+    unconfirmed = []
     for path in candidates:
-        unverified.extend(scan_claims_in_file(repo, path))
+        unconfirmed.extend(scan_claims_in_file(repo, path))
 
     c.evidence.append(f"scanned {len(candidates)} file(s) for performance-claim shapes (Nx, N%, faster, speedup)")
-    if unverified:
+    if unconfirmed:
         c.status = "FAIL" if strict else "WARN"
-        for u in unverified:
-            c.add(f"UNVERIFIED-CLAIM {u['file']}:{u['line']}: {u['text']}")
+        for u in unconfirmed:
+            c.add(f"UNSUPPORTED-CLAIM {u['file']}:{u['line']}: {u['text']}")
     else:
         c.status = "PASS"
         c.add("every performance-claim-shaped line has a sibling evidence pointer nearby")
-    c.unverified_claims = unverified
+    c.unconfirmed_claims = unconfirmed
     return c
 
 
@@ -461,7 +461,7 @@ def check_arc_block(repo, n_commits, strict):
 # ---------------------------------------------------------------------------
 
 def main():
-    ap = argparse.ArgumentParser(prog="webfold-governance-check")
+    ap = argparse.ArgumentParser(prog="governance-check")
     ap.add_argument("--repo", default=".", help="target repo root (default: cwd)")
     ap.add_argument("--json", action="store_true", help="machine-readable JSON output")
     ap.add_argument("--tool-name", default=None, help="override tools/<name> auto-detection")
@@ -518,7 +518,7 @@ def main():
         }
         print(json.dumps(out, indent=2))
     else:
-        print(f"=== webfold-governance-check: {repo} ===")
+        print(f"=== governance-check: {repo} ===")
         for c in checks:
             marker = {"PASS": "PASS", "FAIL": "FAIL", "WARN": "WARN", "SKIP": "SKIP", "N/A": "N/A "}[c.status]
             print(f"[{c.id}] {c.name:<28} {marker}")

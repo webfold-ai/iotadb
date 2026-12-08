@@ -30,3 +30,6 @@ Cargo.lock
 .harness/
 .boxrun/
 .box/
+
+# Python bytecode
+__pycache__/

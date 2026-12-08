@@ -1,0 +1,33 @@
+name: lock-drift
+
+# The gate that would have caught the 2026-12-06 drift.
+#
+# `ci.yml` runs `cargo check` / `cargo test` / `cargo clippy` WITHOUT `--locked`, so a manifest change
+# that forgets `Cargo.lock` rewrites the lock in place on the runner and every job reports green. On
+# 2026-12-06 commit cf9bd5f added `sha2 = "0.10"` to `iotadb-server/Cargo.toml` and did not touch the
+# lock, so `cargo build --locked` exited 101 on main from then until PR #138 repaired it.
+#
+# `cargo metadata --locked` is the cheap form of the same check: the drift is a resolution failure,
+# raised before anything is compiled, so this job takes seconds rather than a full workspace build.
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/**']
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    name: Cargo.lock matches the manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - name: Run the lock-drift gate
+        run: sh scripts/lock-drift-gate.sh

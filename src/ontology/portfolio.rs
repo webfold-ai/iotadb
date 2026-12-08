@@ -201,7 +201,7 @@ pub fn portfolio_ontology() -> Ontology {
             ],
         ),
         // Target fields are the usual measurable-target shape. The live Operately goal read for
-        // this schema had an empty target list, so the field set is UNVERIFIED against a payload.
+        // this schema had an empty target list, so the field set is NOT CHECKED against a payload.
         obj(
             "ot.goal_target",
             "Goal target",
@@ -913,7 +913,7 @@ mod coverage {
                 "published_at",
             ],
         ),
-        // UNVERIFIED: this instance has no check-in to read; these are the fields the MCP verbs
+        // NOT CHECKED: this instance has no check-in to read; these are the fields the MCP verbs
         // (`acknowledge_*_check_in`) and the goal and project payloads imply.
         (
             "operately.check_in",
@@ -1206,7 +1206,7 @@ mod coverage {
             "operately.document.current_version" => vec![Prop("ot.page.revision")],
             "operately.document.published_at" => vec![Prop("ot.page.published_day")],
 
-            // ── Operately check-in (UNVERIFIED against a live payload) ──
+            // ── Operately check-in (NOT CHECKED against a live payload) ──
             "operately.check_in.description" => vec![Prop("ot.check_in.description")],
             "operately.check_in.author" => vec![Link("lt.checkin_author")],
             "operately.check_in.day" => vec![
@@ -1318,10 +1318,10 @@ mod coverage {
         }
     }
 
-    /// The unmapped set is small, named, and exactly the unverified shapes. Growing it needs a
+    /// The unmapped set is small, named, and exactly the unconfirmed shapes. Growing it needs a
     /// deliberate edit here.
     #[test]
-    fn the_unmapped_set_is_exactly_the_unverified_shapes() {
+    fn the_unmapped_set_is_exactly_the_unconfirmed_shapes() {
         let mut unmapped: Vec<String> = all_keys()
             .into_iter()
             .filter(|k| {

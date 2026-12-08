@@ -1,7 +1,7 @@
 # Quickwit index config for the C1 log fixture (CONTRACTS.md).
 # doc_mapping: the fixture's NDJSON fields; ts is the timestamp field (ms).
 version: 0.8
-index_id: webfold-logs
+index_id: iotadb-logs
 doc_mapping:
   field_mappings:
     - name: ts

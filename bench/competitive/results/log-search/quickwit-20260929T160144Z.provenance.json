@@ -1,6 +1,6 @@
 {
  "git_sha": "a2a3936ce4a427cba18eb8aca1aded240ea4d64c",
  "peer_image": "pinned-image:docker.io/quickwit/quickwit:0.8.2",
- "host": "dev-box 192.0.2.103-class",
+ "host": "dev-box (build-box class)",
  "rustc": "n/a-peer"
 }

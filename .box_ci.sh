@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-export PATH=/home/user-admin/.cargo/bin:/usr/bin:/bin
+export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:/usr/bin:/bin"
 export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_INCREMENTAL=0
 cargo test -p iotadb --lib corpus_ingest::tests

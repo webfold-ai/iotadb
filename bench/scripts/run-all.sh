@@ -24,14 +24,14 @@ BENCHES="crdt_correctness store_throughput ontology_merge replication_latency"
 
 for arg in "$@"; do
     case "$arg" in
-        dev)      PROFILE=dev;       TARGET="/home/user/projects/.agent-work/cargo-target-iotadb-bench" ;;
-        release)  PROFILE=release;   TARGET="/home/user/projects/.agent-work/cargo-target-iotadb-bench" ;;
+        dev)      PROFILE=dev;       TARGET="${XDG_CACHE_HOME:-$HOME/.cache}/iotadb-bench-target" ;;
+        release)  PROFILE=release;   TARGET="${XDG_CACHE_HOME:-$HOME/.cache}/iotadb-bench-target" ;;
         bench=*)  BENCHES="${arg#bench=}" ;;
         *)        echo "unknown arg: $arg" >&2; exit 1 ;;
     esac
 done
 
-TARGET=${TARGET:-/home/user/projects/.agent-work/cargo-target-iotadb-bench}
+TARGET=${TARGET:-${XDG_CACHE_HOME:-$HOME/.cache}/iotadb-bench-target}
 mkdir -p "$TARGET"
 export CARGO_TARGET_DIR="$TARGET"
 

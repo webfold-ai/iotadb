@@ -1,11 +1,11 @@
 # kleis
 
-kleis extracted from fold monorepo. Webfold primitives underneath.
+kleis, extracted from the fold monorepo, on the Webfold primitives.
 
 ## What it is
 
-kleis is part of the Webfold substrate — a Rust-native stack extracted from
-the Webfold fold monorepo and now published as a stand-alone crate.
+kleis is part of the Webfold stack — a Rust-native stack extracted from
+the fold monorepo and kept as a stand-alone crate.
 
 ## Build
 
@@ -284,8 +284,8 @@ Pin via Cargo:
 kleis = { path = "../kleis" }
 ```
 
-Webfold substrate: crates.io: `kleis`
+Part of the Webfold stack: a member of the iotadb workspace (`auth/kleis`); not on crates.io.
 
 ## License
 
-SPDX: `MIT`. Webfold substrate (fold-extracted).
+SPDX: `Apache-2.0` — the crate manifest's `license` field; the text is `LICENSE` at the workspace root.

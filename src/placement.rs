@@ -507,7 +507,7 @@ pub enum CopyVerdict {
     /// window. We say it is stale; we do not report it as good, and it does not count.
     Stale,
     /// Present and key-consistent, but never verified. We do not know that it is there.
-    Unverified,
+    Unconfirmed,
     /// The writer last saw the copy missing.
     Missing,
     /// The writer last saw the copy corrupt (its bytes did not hash to the copy's hash).
@@ -783,7 +783,7 @@ impl LocationIndex {
             LocationState::Missing => CopyVerdict::Missing,
             LocationState::Corrupt => CopyVerdict::Corrupt,
             LocationState::Present => match copy.last_verified {
-                None => CopyVerdict::Unverified,
+                None => CopyVerdict::Unconfirmed,
                 Some(at) => {
                     let age = now.saturating_sub(at);
                     if age <= self.verify_ttl_secs {
@@ -1416,11 +1416,11 @@ mod tests {
 
     /// A copy that was never verified is not good: we do not know that it is there.
     #[test]
-    fn an_unverified_copy_is_not_good() {
+    fn an_unconfirmed_copy_is_not_good() {
         let mut index = index();
         index.insert_location(copy(HASH_A, "b1", &format!("chunks/{HASH_A}"), None));
         let stat = index.stat_at(HASH_A, NOW);
-        assert_eq!(stat.locations[0].verdict, CopyVerdict::Unverified);
+        assert_eq!(stat.locations[0].verdict, CopyVerdict::Unconfirmed);
         assert!(matches!(
             stat.protection,
             ProtectionStatus::Insufficient { good_copies: 0, .. }
@@ -1605,7 +1605,7 @@ mod tests {
         assert_eq!(
             Location::from_term(&location.to_term()).expect("location"),
             location,
-            "an unverified copy round-trips too"
+            "an unconfirmed copy round-trips too"
         );
 
         let backend = backend("b1");

@@ -57,11 +57,11 @@ Only git-tracked files are visible to Nix: `git add` new files first. Required N
 - `flake.nix`, `flake.lock`: inputs pinned by rev in the URL and by narHash in the lock (`tas-nix`, and the six
   git sources of `Cargo.lock`: apeiron, wirefold, aim, relayfold, servelet, transport). Toolchain: `rustChannel = "1.99.0"`
   (the repository has no `rust-toolchain.toml`; CI uses `stable`).
-- `nix/deny.toml`: `deny.toml` is not valid TOML (`unknown-git` is defined twice under `[sources]`; `allow-org`
-  is a string where cargo-deny wants a table), so neither `cargo deny` nor Nix can read it. `nix/deny.toml` is
-  that policy with exactly those two lines repaired and `allow-git` left empty for the flake to fill with the
-  git inputs (instead of the wildcard `https://github.com/webfold-ai/*`). **Please repair `deny.toml` itself** and
-  delete the copy.
+- `nix/deny.toml`: at the time of that gate run `deny.toml` was not valid TOML (`unknown-git` was defined twice
+  under `[sources]`; `allow-org` was a string where cargo-deny wants a table), so neither `cargo deny` nor Nix
+  could read it. `deny.toml` is valid now (cargo-deny 0.20.2 reads it and `cargo deny --workspace check licenses
+  sources` passes at head; checked 2026-12-08). `nix/deny.toml` remains the Nix gate's copy of the policy with
+  `allow-git` left empty for the flake to fill with the git inputs.
 - Two pipelines are composed in `flake.nix`: the library defaults (fmt, doc, deny, audit, SBOM) and one with
   `cargoExtraArgs = "--locked --workspace --lib"` for test and clippy. The repository's CI runs
   `cargo test --workspace --lib`; the default `cargo test` also builds the examples and `examples/mrl_bench.rs`

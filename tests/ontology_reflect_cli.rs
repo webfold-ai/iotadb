@@ -1,4 +1,4 @@
-//! Smoke tests for the `ontology_reflect` binary (ported from Webfold/biota `bin/src/`).
+//! Smoke tests for the `ontology_reflect` binary (ported from the in-house `biota` repository).
 //! They run the real binary against the UNIVERSAL core shipped in `assets/ontologies/`.
 
 use std::path::PathBuf;

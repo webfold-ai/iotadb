@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   # Three coordinated gates — all must pass for the workflow to succeed.
-  # caretakers (Ptyktos/caretaker) consumes these three signals and the
+  # caretaker (webfold-ai/caretaker) consumes these three signals and the
   # upstream evidence JSON for the supply-chain-control decision; a red
   # signal on any of them blocks release-pr from merging.
 
@@ -50,6 +50,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
       - name: Run cargo-deny (BLOCKING on policy violations)
         uses: EmbarkStudios/cargo-deny-action@3f4a782664881cf5725d0ffd23969fcce89fd868 # v1
+        with:
+          # The root manifest is a package: without --workspace only the engine's graph is checked.
+          arguments: --workspace --all-features
 
   sbom:
     name: SBOM + Provenance
@@ -60,20 +63,20 @@ jobs:
       - name: Install cyclonedx-bom
         run: cargo install --locked cargo-cyclonedx
       - name: Generate CycloneDX SBOM
-        run: cargo cyclonedx --format json --output-filename ptyktos-coding-agent.sbom.json
+        run: cargo cyclonedx --format json --output-filename iotadb.sbom.json
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ptyktos-coding-agent-sbom
-          path: ptyktos-coding-agent.sbom.json
+          name: iotadb-sbom
+          path: iotadb.sbom.json
           retention-days: 90
 
-  # caretakers-specific bridge — the cross-repo compliance signal that
-  # Ptyktos/caretaker consumes. caretakers records the SBOM + the audit
+  # The caretaker bridge — the cross-repo compliance signal that caretaker
+  # consumes. It records the SBOM + the audit
   # + the deny result into the supply-chain evidence stream; the release
   # gate reads them at merge-time.
   evidence:
-    name: Emit supply-chain evidence (for caretakers)
+    name: Emit supply-chain evidence (for caretaker)
     runs-on: ubuntu-latest
     if: always()
     needs: [audit, deny, sbom]
@@ -85,12 +88,12 @@ jobs:
           mkdir -p evidence
           {
             echo "{"
-            echo "  \"event\": \"ptyktos.supply_chain.audit\","
+            echo "  \"event\": \"webfold.supply_chain.audit\","
             echo "  \"ts\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
-            echo "  \"repo\": \"Ptyktos/ptyktos-coding-agent\","
+            echo "  \"repo\": \"webfold-ai/iotadb\","
             echo "  \"audit\": \"${{ needs.audit.result }}\","
             echo "  \"deny\": \"${{ needs.deny.result }}\","
-            echo "  \"sbom_path\": \"ptyktos-coding-agent.sbom.json\""
+            echo "  \"sbom_path\": \"iotadb.sbom.json\""
             echo "}"
           } > evidence/supply-chain.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
