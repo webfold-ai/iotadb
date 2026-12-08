@@ -6,6 +6,10 @@ license = "Apache-2.0"
 description = "Distributed replication for iotaDB: a deterministic Raft core, a durable replicated log and a multi-process transport."
 
 [dependencies]
+# The accept-error guard (`AcceptGuard`) and the `Acceptor` seam live in the engine crate, so the
+# node's accept loop uses the SAME rate limiter and back-off as every server face instead of a
+# second copy. This is the only reason the cluster depends on the engine.
+iotadb = { path = ".." }
 # The replicated log is the house journal, not a second one: CRC framing, fsync policies and
 # the recovery scan all come from `iotadb-log`.
 iotadb-log = { version = "0.1.0", path = "../iotadb-log" }

@@ -2160,6 +2160,7 @@ dependencies = [
 name = "iotadb-cluster"
 version = "0.1.0"
 dependencies = [
+ "iotadb",
  "iotadb-log",
  "rustls",
  "rustls-pemfile",

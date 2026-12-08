@@ -14,7 +14,14 @@
 //!    carries the suppressed count.
 //!
 //! The back-off starts at [`BACKOFF_MIN`] and doubles to [`BACKOFF_MAX`] while failing; the first
-//! successful accept resets it.
+//! successful accept resets it. The rate-limit clock does **not** reset on success: a listener that
+//! flaps between failure and success is one incident, and its recovery line is charged to the same
+//! interval, so flapping cannot flood the log either.
+//!
+//! What it does not do: classify the error. A permanent `EBADF` or `EINVAL` on a listener is
+//! retried forever at the [`BACKOFF_MAX`] ceiling, writing one line per [`LOG_INTERVAL`] that names
+//! the error: visible, never a flood, never escalated. Escalation is the caller's policy; this
+//! module owns the log rate and the back-off, not a metric system.
 //!
 //! [`Acceptor`] is the seam: an accept loop is written against the trait, so a test can hand it a
 //! listener that yields injected errors ([`FaultyAcceptor`]) and prove the loop survives them.
@@ -22,7 +29,9 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
@@ -115,19 +124,29 @@ impl AcceptGuard {
         wait
     }
 
-    /// Record a successful accept: the back-off resets, and if the listener had been failing one
-    /// line says so, carrying the count of failures that were suppressed.
-    pub fn on_success(&mut self, _now: Instant, sink: &mut dyn FnMut(&str)) {
+    /// Record a successful accept: the back-off resets. If the listener had been failing, a line
+    /// says so carrying the count of failures suppressed since the last line -- but the line is
+    /// charged to the same interval as a failure line, so a listener flapping every 100 ms writes
+    /// at most one line per interval, not one per recovery. The suppressed count is kept when the
+    /// line is not due, so the next written line still reports it.
+    pub fn on_success(&mut self, now: Instant, sink: &mut dyn FnMut(&str)) {
         self.backoff = BACKOFF_MIN;
-        if self.failing {
-            self.failing = false;
-            self.last_line = None;
+        if !self.failing {
+            return;
+        }
+        self.failing = false;
+        let due = match self.last_line {
+            None => true,
+            Some(at) => now.duration_since(at) >= self.interval,
+        };
+        if due {
             let line = format!(
                 "iotadb-server: {} accept recovered after {} suppressed failure(s)",
                 self.label, self.suppressed
             );
-            self.suppressed = 0;
             sink(&line);
+            self.last_line = Some(now);
+            self.suppressed = 0;
         }
     }
 
@@ -142,7 +161,24 @@ pub fn stderr_sink() -> impl FnMut(&str) {
     |line: &str| eprintln!("{line}")
 }
 
+/// Wait out an accept back-off, but wake at once when the server is asked to stop.
+///
+/// Returns `true` when the stop watch changed (the caller breaks its loop) and `false` when the
+/// back-off elapsed normally. Selecting on the stop keeps a shutdown prompt even at the
+/// [`BACKOFF_MAX`] ceiling, instead of delaying it by up to a second per listener.
+pub async fn backoff_or_stop(
+    wait: Duration,
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = stop.changed() => true,
+        _ = tokio::time::sleep(wait) => false,
+    }
+}
+
 /// The error an injected accept failure carries: EMFILE on unix, a plain error elsewhere.
+#[cfg(test)]
 fn injected_error() -> io::Error {
     #[cfg(unix)]
     {
@@ -158,12 +194,16 @@ fn injected_error() -> io::Error {
 /// with an injected error instead of accepting; at zero it delegates to the real listener.
 ///
 /// The budget is shared (`budget_handle`) so a test can arm the failures, assert the loop survives
-/// them, and then let the listener serve again — the listener is never re-bound.
-pub struct FaultyAcceptor {
+/// them, and then let the listener serve again — the listener is never re-bound. It is
+/// `cfg(test)`: this crate's own unit tests are the only callers, and it is not part of the
+/// public API.
+#[cfg(test)]
+pub(crate) struct FaultyAcceptor {
     inner: TcpListener,
     budget: Arc<AtomicUsize>,
 }
 
+#[cfg(test)]
 impl FaultyAcceptor {
     /// Wrap a bound listener.
     pub fn new(inner: TcpListener) -> Self {
@@ -184,16 +224,15 @@ impl FaultyAcceptor {
     }
 }
 
+#[cfg(test)]
 impl Acceptor for FaultyAcceptor {
-    fn accept(&mut self) -> impl Future<Output = io::Result<(TcpStream, SocketAddr)>> + Send {
-        async move {
-            let left = self.budget.load(Ordering::SeqCst);
-            if left > 0 {
-                self.budget.store(left - 1, Ordering::SeqCst);
-                return Err(injected_error());
-            }
-            self.inner.accept().await
+    async fn accept(&mut self) -> io::Result<(TcpStream, SocketAddr)> {
+        let left = self.budget.load(Ordering::SeqCst);
+        if left > 0 {
+            self.budget.store(left - 1, Ordering::SeqCst);
+            return Err(injected_error());
         }
+        self.inner.accept().await
     }
 }
 
@@ -213,15 +252,14 @@ mod tests {
         (lines, sink)
     }
 
-    /// 241: the flood. A listener that fails at 100 Hz for a second, then succeeds, writes two
-    /// lines — the first failure and the recovery — and the recovery line carries the count of the
-    /// failures that were never written.
+    /// 241: the flood. A listener that fails at 100 Hz for a second writes one line at once and
+    /// counts the rest. The recovery is charged to the same interval (N1), so it is not written
+    /// yet; the next line, after the interval, still carries the suppressed count.
     #[test]
-    fn one_hundred_failures_per_second_writes_at_most_two_lines() {
+    fn one_hundred_failures_per_second_writes_one_line_and_the_recovery_waits() {
         let (lines, mut sink) = collector();
         let mut guard = AcceptGuard::new("RESP");
-        let t0 = Instant::now();
-        let mut now = t0;
+        let mut now = Instant::now();
         for _ in 0..100 {
             guard.on_error(now, &injected_error(), &mut sink);
             now += Duration::from_millis(10);
@@ -236,16 +274,46 @@ mod tests {
             "the first line names the failure"
         );
         guard.on_success(now, &mut sink);
+        assert_eq!(
+            lines.borrow().len(),
+            1,
+            "the recovery line is charged to the same interval"
+        );
+        now += LOG_INTERVAL;
+        guard.on_error(now, &injected_error(), &mut sink);
         let written = lines.borrow();
-        assert!(
-            written.len() <= 2,
-            "100 Hz for one second must not flood the log: {} lines",
-            written.len()
+        assert_eq!(
+            written.len(),
+            2,
+            "after the interval one line is due: {written:?}"
         );
         assert!(
-            written[1].contains("99 suppressed"),
-            "the clearing line carries the suppressed count: {}",
+            written[1].contains("99 more failure"),
+            "the written line carries the suppressed count: {}",
             written[1]
+        );
+    }
+
+    /// N1: a listener that alternates failure and success every 100 ms for 10 s is ONE incident.
+    /// The rate-limit clock survives each recovery, so the whole probe writes the first line plus
+    /// at most one for the interval. The budget for 10 s is 2 lines; the assertion allows 4 as a
+    /// margin. This probe has exactly one due line (the first at t=0; no event reaches t=10 s).
+    #[test]
+    fn a_flapping_listener_does_not_flood_across_recoveries() {
+        let (lines, mut sink) = collector();
+        let mut guard = AcceptGuard::new("RESP");
+        let mut now = Instant::now();
+        for _ in 0..100 {
+            guard.on_error(now, &injected_error(), &mut sink);
+            now += Duration::from_millis(50);
+            guard.on_success(now, &mut sink);
+            now += Duration::from_millis(50);
+        }
+        let written = lines.borrow();
+        assert!(
+            written.len() <= 4,
+            "10 s of 100 ms flapping must stay near the 10 s budget (2 lines, margin 4), got {}: {written:?}",
+            written.len()
         );
     }
 
@@ -317,6 +385,32 @@ mod tests {
         let mut guard = AcceptGuard::new("HTTP");
         guard.on_success(Instant::now(), &mut sink);
         assert!(lines.borrow().is_empty(), "no failure, no line");
+    }
+
+    /// N6: a stop during the back-off wins the select instead of waiting out the sleep. Time is
+    /// paused, so the assertion is on the virtual clock and the stop event, not a wall-clock
+    /// upper bound: a timeout would advance 30 s, the stop advances nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_the_backoff_returns_at_once() {
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let started = tokio::time::Instant::now();
+        let wait = Duration::from_secs(30);
+        let waiter = tokio::spawn(async move { backoff_or_stop(wait, &mut rx).await });
+        tokio::task::yield_now().await;
+        tx.send(true).unwrap();
+        assert!(waiter.await.unwrap(), "the stop branch returned true");
+        assert!(
+            started.elapsed() < wait,
+            "the stop waited out the back-off: {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// N6: without a stop the helper times out and says so (`false`).
+    #[tokio::test(start_paused = true)]
+    async fn the_backoff_without_a_stop_elapses() {
+        let (_tx, mut rx) = tokio::sync::watch::channel(false);
+        assert!(!backoff_or_stop(Duration::from_millis(250), &mut rx).await);
     }
 
     /// The seam itself: an armed budget fails `accept()`, a disarmed one delegates to the listener.

@@ -1080,7 +1080,7 @@ pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>, access: Acce
 /// is logged through the rate-limited [`AcceptGuard`], the loop backs off, and the listener stays
 /// registered so every other face keeps serving. Nothing here returns an error, so a caller can
 /// never end the server by way of `accept()`.
-pub async fn serve_on<A: crate::accept::Acceptor>(mut listener: A, state: Arc<RespState>, access: Access) {
+pub(crate) async fn serve_on<A: crate::accept::Acceptor>(mut listener: A, state: Arc<RespState>, access: Access) {
     let mut guard = crate::accept::AcceptGuard::new("RESP");
     loop {
         let (stream, _) = match crate::accept::Acceptor::accept(&mut listener).await {
@@ -1089,6 +1089,17 @@ pub async fn serve_on<A: crate::accept::Acceptor>(mut listener: A, state: Arc<Re
                 accepted
             }
             Err(e) => {
+                #[cfg(feature = "mutants")]
+                if crate::mutant::active("resp-accept-fatal") {
+                    // The mutation control: before the fix an accept error propagated out of
+                    // this loop and `main` panicked on it. Reproduce that observable (the
+                    // process ends) so the regression row can be shown to fail for the right
+                    // reason. Debug `mutants` builds only.
+                    eprintln!(
+                        "iotadb-server: RESP accept failed (mutant resp-accept-fatal): {e}"
+                    );
+                    std::process::exit(101);
+                }
                 let wait = guard.on_error(Instant::now(), &e, &mut crate::accept::stderr_sink());
                 tokio::time::sleep(wait).await;
                 continue;
@@ -1119,7 +1130,7 @@ pub async fn serve_tls(
 
 /// The TLS RESP2 accept loop over an already-bound listener; see [`serve_on`] for the accept-error
 /// contract, which is the same here.
-pub async fn serve_tls_on<A: crate::accept::Acceptor>(
+pub(crate) async fn serve_tls_on<A: crate::accept::Acceptor>(
     mut listener: A,
     state: Arc<RespState>,
     access: Access,
@@ -1402,7 +1413,7 @@ pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb, access: 
 /// accept errors through). An accept error is this listener's trouble: logged through the
 /// rate-limited [`AcceptGuard`], backed off, listener still registered, every other face still
 /// serving. It never returns an error.
-pub async fn pg_serve_on<A: crate::accept::Acceptor>(mut listener: A, db: crate::SharedSqlDb, access: Access) {
+pub(crate) async fn pg_serve_on<A: crate::accept::Acceptor>(mut listener: A, db: crate::SharedSqlDb, access: Access) {
     let mut guard = crate::accept::AcceptGuard::new("PG-wire");
     loop {
         let (stream, _) = match crate::accept::Acceptor::accept(&mut listener).await {
@@ -1436,7 +1447,7 @@ pub async fn pg_serve_tls(
 
 /// The TLS PG accept loop over an already-bound listener; see [`pg_serve_on`] for the accept-error
 /// contract, which is the same here.
-pub async fn pg_serve_tls_on<A: crate::accept::Acceptor>(
+pub(crate) async fn pg_serve_tls_on<A: crate::accept::Acceptor>(
     mut listener: A,
     db: crate::SharedSqlDb,
     access: Access,

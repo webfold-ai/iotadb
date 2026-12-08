@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
@@ -124,18 +124,24 @@ impl Node {
     /// # Errors
     /// When the listener cannot be bound.
     pub async fn run(self: Arc<Self>) -> std::io::Result<()> {
-        let listener = TcpListener::bind(self.listen).await?;
+        let mut listener = TcpListener::bind(self.listen).await?;
         let acceptor = match &self.tls {
             Some(files) => Some(build_tls(files)?),
             None => None,
         };
         let accept_node = Arc::clone(&self);
         tokio::spawn(async move {
+            // The same guard as every server face: an accept error (EMFILE, ENFILE,
+            // ECONNABORTED) is this listener's trouble, not the node's, and it is logged at most
+            // once per interval with a back-off instead of a hot spin.
+            let mut guard = iotadb::accept::AcceptGuard::new("cluster");
             loop {
-                let (stream, _peer) = match listener.accept().await {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
+                let (stream, _peer) = accept_resilient(
+                    &mut listener,
+                    &mut guard,
+                    &mut iotadb::accept::stderr_sink(),
+                )
+                .await;
                 let node = Arc::clone(&accept_node);
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
@@ -450,4 +456,89 @@ impl Client {
 #[must_use]
 pub fn role_name(role: Role) -> &'static str {
     role.as_str()
+}
+
+/// Accept one peer, surviving accept errors: the shared [`iotadb::accept::AcceptGuard`]
+/// rate-limits the log and returns the back-off, so an EMFILE storm neither ends the node nor
+/// hot-spins this loop. The listener is never re-bound.
+async fn accept_resilient<A: iotadb::accept::Acceptor>(
+    listener: &mut A,
+    guard: &mut iotadb::accept::AcceptGuard,
+    sink: &mut (dyn FnMut(&str) + Send),
+) -> (TcpStream, SocketAddr) {
+    loop {
+        match iotadb::accept::Acceptor::accept(listener).await {
+            Ok(accepted) => {
+                guard.on_success(Instant::now(), sink);
+                return accepted;
+            }
+            Err(e) => {
+                let wait = guard.on_error(Instant::now(), &e, sink);
+                tokio::time::sleep(wait).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A listener that injects `left` EMFILE errors, then delegates to the real one, counting
+    /// every `accept()` call so the test can see the loop is not spinning.
+    struct Flaky {
+        inner: TcpListener,
+        left: Arc<AtomicUsize>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl iotadb::accept::Acceptor for Flaky {
+        async fn accept(&mut self) -> io::Result<(TcpStream, SocketAddr)> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.left.load(Ordering::SeqCst) > 0 {
+                self.left.fetch_sub(1, Ordering::SeqCst);
+                return Err(io::Error::from_raw_os_error(24)); // EMFILE
+            }
+            self.inner.accept().await
+        }
+    }
+
+    /// N3: the cluster accept loop goes through `AcceptGuard`, so injected accept errors are
+    /// logged once, backed off (three errors = 100 + 200 + 400 ms), and the loop accepts again.
+    #[tokio::test]
+    async fn an_accept_error_backs_off_and_recovers() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let left = Arc::new(AtomicUsize::new(3));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut flaky = Flaky {
+            inner: listener,
+            left: Arc::clone(&left),
+            calls: Arc::clone(&calls),
+        };
+        let mut guard = iotadb::accept::AcceptGuard::new("cluster");
+        let mut lines: Vec<String> = Vec::new();
+        let mut sink = |line: &str| lines.push(line.to_string());
+        let client = tokio::spawn(async move { TcpStream::connect(addr).await.unwrap() });
+        let _accepted = accept_resilient(&mut flaky, &mut guard, &mut sink).await;
+        client.await.unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            4,
+            "three failures then one accept, not a hot spin"
+        );
+        assert_eq!(
+            lines.len(),
+            1,
+            "only the first failure is written inside the interval: {lines:?}"
+        );
+        assert!(lines[0].contains("cluster accept failed"), "{}", lines[0]);
+        assert_eq!(
+            guard.backoff(),
+            iotadb::accept::BACKOFF_MIN,
+            "the successful accept resets the back-off"
+        );
+    }
 }
