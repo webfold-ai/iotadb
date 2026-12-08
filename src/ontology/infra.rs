@@ -28,14 +28,14 @@
 //!   guests are flattened into generic `PlatformEntity` rows (`id = 100000 + vmid`,
 //!   `opsfold/src/collect/pve.rs:7`) with no cluster/node grouping, no hardware attributes, and
 //!   no EVPN/SDN zone modelling. This is the real gap.
-//! - **The gap has a real, dated shape to design against**: `docs/fmea/edge-network.md` and
-//!   `docs/rfcs/0023-edge-network-pilot.md` (infrastructure repository) document two live Proxmox
+//! - **The gap has a real, dated shape to design against**: the infrastructure repository's edge-network
+//!   FMEA and its RFC 0023 (the two-cluster pilot) document two live Proxmox
 //!   clusters (`cluster-a`, `cluster-b`), a hardware asymmetry between them (`cluster-a`: one 1GbE NIC,
 //!   not bonded; `cluster-b`: two 2.5GbE NICs, LACP-bonded `bond0`) that FM-TCZ-01/FM-TCZ-05
 //!   name as a real failure mode (a single NIC failure or a large LINSTOR/DRBD resync on `cluster-a`
 //!   can sever or starve both control-plane and storage traffic at once, because they share the
 //!   one physical link), and a working EVPN pilot (controller `edge-ctrl-1`, ASN 64512, zone
-//!   `zone-a`, VLAN/VNI 104, vnet `vnet104`, subnet `zone-a-192.0.2.104-24`). None of that is data
+//!   `zone-a`, VLAN/VNI 104, vnet `vnet104`, subnet `zone-a-192.0.2.0-24`). None of that is data
 //!   anywhere today — it is prose. This module is the schema that would let it become rows.
 //!
 //! Security/GRC and observability are deliberately **not** touched here: opsfold's
@@ -111,9 +111,9 @@ fn link(id: &str, name: &str, from: &str, to: &str, card: Cardinality) -> LinkTy
 }
 
 /// The infra ontology: Proxmox cluster/node/VM topology, physical NIC/bond hardware, and the
-/// EVPN/SDN zones layered on top. Grounded in the `cluster-a`/`cluster-b` pilot
-/// (`docs/fmea/edge-network.md`, `docs/rfcs/0023-edge-network-pilot.md` in the
-/// infrastructure repository) rather than authored speculatively.
+/// EVPN/SDN zones layered on top. Grounded in a two-cluster pilot (the infrastructure
+/// repository's edge-network FMEA and its RFC 0023) rather than authored speculatively. The
+/// cluster, node, zone and subnet names below are placeholders in its shape.
 pub fn infra_ontology() -> Ontology {
     let text = || value_type("infra.vt.text", "Text", FieldType::String);
     let number = || value_type("infra.vt.number", "Number", FieldType::Number);
@@ -151,7 +151,7 @@ pub fn infra_ontology() -> Ontology {
         "infra.proxmox_cluster",
         "Proxmox cluster",
         "A Proxmox VE cluster (corosync quorum group). E.g. `cluster-a`, `cluster-b` — both \
-         `expected_votes = 2` with no qdevice per FM-TCZ-03 in edge-network.md, which is \
+         `expected_votes = 2` with no qdevice per the FMEA's FM-TCZ-03, which is \
          exactly the split-brain risk this field set exists to make queryable.",
         vec![
             prop("infra.proxmox_cluster.id", "id", text(), true, "Cluster name, e.g. \"cluster-a\"."),
@@ -250,7 +250,7 @@ pub fn infra_ontology() -> Ontology {
     );
 
     // ── EVPN/SDN — the Proxmox SDN layer on top of the cluster, per RFC 0023 §4.6/§11.3 and the
-    // `zone-a` pilot's applied config (controller/zone/vnet/subnet, in that containment order).
+    // pilot's applied config (controller/zone/vnet/subnet, in that containment order).
     let evpn_controller = ot(
         "infra.evpn_controller",
         "EVPN controller",
@@ -314,15 +314,15 @@ pub fn infra_ontology() -> Ontology {
     let evpn_subnet = ot(
         "infra.evpn_subnet",
         "EVPN subnet",
-        "The IPv4 subnet bound to an EVPN vnet. E.g. `zone-a-192.0.2.104-24`, gateway \
-         `192.0.2.104` (RFC 0023 lines 227-248).",
+        "The IPv4 subnet bound to an EVPN vnet. E.g. `zone-a-192.0.2.0-24`, gateway \
+         `192.0.2.1` (RFC 0023 lines 227-248).",
         vec![
             prop(
                 "infra.evpn_subnet.id",
                 "id",
                 text(),
                 true,
-                "Subnet name, e.g. \"zone-a-192.0.2.104-24\".",
+                "Subnet name, e.g. \"zone-a-192.0.2.0-24\".",
             ),
             prop(
                 "infra.evpn_subnet.vnet_id",
@@ -336,14 +336,14 @@ pub fn infra_ontology() -> Ontology {
                 "cidr",
                 text(),
                 true,
-                "e.g. \"192.0.2.104/24\".",
+                "e.g. \"192.0.2.0/24\".",
             ),
             prop(
                 "infra.evpn_subnet.gateway",
                 "gateway",
                 text(),
                 false,
-                "e.g. \"192.0.2.104\".",
+                "e.g. \"192.0.2.1\".",
             ),
         ],
         &["infra.lt.subnet_vnet"],
@@ -437,8 +437,8 @@ pub fn infra_ontology() -> Ontology {
         ontology_id: "infra".into(),
         name: "Infra".into(),
         description: "Proxmox cluster/node/VM topology, physical NIC/bond hardware, and the \
-                       EVPN/SDN zones layered on top — grounded in the cluster-a/cluster-b pilot \
-                       (edge-network.md, RFC 0023). Deliberately does not re-model DCIM \
+                       EVPN/SDN zones layered on top — grounded in the two-cluster pilot \
+                       (the edge-network FMEA, RFC 0023). Deliberately does not re-model DCIM \
                        racks (opsfold::netops::dcim), BGP sessions (opsfold::netops::BgpSession), \
                        or interface/routing config (netfold::NetworkModel) — see this module's \
                        doc comment."

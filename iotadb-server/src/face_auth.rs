@@ -386,7 +386,7 @@ mod tests {
             Some("true"),
             Some("yes"),
             Some("0.0.0.0 "),
-            Some("192.0.2.10"),
+            Some("192.0.2.5"),
         ] {
             let mut extra = vec![(ENV_BIND, "0.0.0.0")];
             if let Some(a) = ack {
