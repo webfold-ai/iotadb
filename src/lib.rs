@@ -238,6 +238,11 @@ pub mod lex_bm25;
 /// walking every segment of every version.
 pub mod term_dir;
 
+/// The term-addressed CONTIGUOUS posting pack over a shard's `LXS3` segments: one byte range per
+/// (shard, term) holding every posting the shard has for that term, so a query reads one range
+/// instead of every segment the term appears in.
+pub mod posting_pack;
+
 /// Zero-Raw-HTML Sharded `LXS3` + `Lorelake` + `s3_loop` Corpus Ingest & Serving.
 pub mod corpus_ingest;
 
@@ -2587,6 +2592,41 @@ impl ChunkStore {
         *buf = bytes;
         true
     }
+
+    /// Read a BYTE RANGE of one chunk into `buf` — `pread` at the offset, no whole-file read.
+    ///
+    /// This exists for the posting pack ([`crate::posting_pack`]), whose whole point is that a
+    /// term's postings are one contiguous range inside a large chunk: reading the whole chunk to
+    /// reach it would put the fan-out back. A range cannot be verified against the chunk's
+    /// content hash (the hash covers the whole object), so this read does NOT re-hash; the caller
+    /// verifies what it asked for with the checksum its directory carries. Returns `false` when
+    /// the chunk is absent or shorter than `offset + len`.
+    #[must_use]
+    pub fn read_chunk_range(&self, hash: &str, offset: u64, len: usize, buf: &mut Vec<u8>) -> bool {
+        buf.clear();
+        if let Some(bytes) = self.chunks.get(&hash.to_string()) {
+            let start = usize::try_from(offset).ok().filter(|s| *s <= bytes.len());
+            let Some(start) = start else { return false };
+            let Some(end) = start.checked_add(len).filter(|e| *e <= bytes.len()) else { return false };
+            buf.extend_from_slice(&bytes[start..end]);
+            return true;
+        }
+        let Some(dir) = self.backed.get(&hash.to_string()) else {
+            return false;
+        };
+        use std::os::unix::fs::FileExt;
+        let Ok(file) = std::fs::File::open(chunk_path(dir, hash)) else {
+            return false;
+        };
+        let Ok(size) = file.metadata().map(|m| m.len()) else {
+            return false;
+        };
+        if offset.checked_add(len as u64).map(|e| e > size).unwrap_or(true) {
+            return false;
+        }
+        buf.resize(len, 0);
+        file.read_exact_at(buf, offset).is_ok()
+    }
 }
 
 // ── the table of contents: co-located index segments ─────────────────────────────────────────────
@@ -2629,6 +2669,10 @@ pub enum IndexKind {
     /// The term-addressed directory ([`term_dir`]): term → the `Lex` segment chunks that hold it.
     /// Not a searchable face of its own — it is the address book a `Lex` query resolves through.
     TermDir,
+    /// The term-addressed contiguous posting pack ([`posting_pack`]): term → ONE byte range holding
+    /// every posting the shard has for it. Not a searchable face of its own — it is the address a
+    /// `Lex` query reads its postings from.
+    PostPack,
 }
 
 impl IndexKind {
@@ -2641,6 +2685,7 @@ impl IndexKind {
             IndexKind::Vec => 'v',
             IndexKind::Time => 't',
             IndexKind::TermDir => 'd',
+            IndexKind::PostPack => 'p',
         }
     }
 
@@ -2651,6 +2696,7 @@ impl IndexKind {
             'v' => Some(IndexKind::Vec),
             't' => Some(IndexKind::Time),
             'd' => Some(IndexKind::TermDir),
+            'p' => Some(IndexKind::PostPack),
             _ => None,
         }
     }
@@ -3634,6 +3680,13 @@ impl Lorelake {
     #[must_use]
     pub fn read_chunk_into(&self, hash: &str, buf: &mut Vec<u8>) -> bool {
         self.chunks.read_chunk_into(hash, buf)
+    }
+
+    /// Read a byte range of one chunk (see [`ChunkStore::read_chunk_range`]). Not re-hashed: a
+    /// range is verified by the checksum the caller asked for, not by the whole-object hash.
+    #[must_use]
+    pub fn read_chunk_range(&self, hash: &str, offset: u64, len: usize, buf: &mut Vec<u8>) -> bool {
+        self.chunks.read_chunk_range(hash, offset, len, buf)
     }
 
     /// All known chunk hashes (resident + backed, deduped).

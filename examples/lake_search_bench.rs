@@ -31,8 +31,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use iotadb::corpus_ingest::{
-    build_shard_term_directory, search_sharded_lake_measured, term_dir_ref, validate_lake_dir,
-    IngestConfig, RawRecord, SearchMemoryStats, StreamingIngester,
+    build_shard_posting_pack, build_shard_term_directory, search_sharded_lake_measured, term_dir_ref,
+    validate_lake_dir, IngestConfig, RawRecord, SearchMemoryStats, StreamingIngester,
 };
 
 /// Deterministic per-run state: a plain LCG, so a corpus is byte-identical across runs and
@@ -135,7 +135,7 @@ fn proc_read_bytes() -> u64 {
 /// exist (or don't). A kind marker is the first character of a TOC entry, and TOC entries only
 /// ever follow a tab (fifth field, entry one) or a comma (later entries), so these byte patterns
 /// cannot match a hash or a number.
-fn manifest_toc_kinds(dir: &Path) -> (u64, u64) {
+fn manifest_toc_kinds(dir: &Path) -> (u64, u64, u64) {
     let bytes = std::fs::read(dir.join("manifests")).unwrap_or_default();
     let count = |needle: &[u8]| -> u64 {
         let mut n = 0u64;
@@ -150,7 +150,8 @@ fn manifest_toc_kinds(dir: &Path) -> (u64, u64) {
     };
     let lex = count(b",l:") + count(b"\t[l:") + count(b"\tl:");
     let dir_entries = count(b",d:") + count(b"\t[d:") + count(b"\td:");
-    (lex, dir_entries)
+    let pack_entries = count(b",p:") + count(b"\t[p:") + count(b"\tp:");
+    (lex, dir_entries, pack_entries)
 }
 
 /// Evict the corpus's own page-cache pages (`POSIX_FADV_DONTNEED`), the standard unprivileged
@@ -220,6 +221,10 @@ fn run_queries(
                 "segment_reads": stats.segment_reads, "segment_bytes_read": stats.segment_bytes_read,
                 "directory_chunk_reads": stats.directory_chunk_reads,
                 "directory_bytes_read": stats.directory_bytes_read,
+                "pack": stats.pack, "pack_fallback_reason": stats.pack_fallback_reason,
+                "pack_chunk_reads": stats.pack_chunk_reads, "pack_range_reads": stats.pack_range_reads,
+                "pack_bytes_read": stats.pack_bytes_read,
+                "scoring_micros": stats.scoring_micros, "metadata_micros": stats.metadata_micros,
                 "metadata_chunk_reads": stats.metadata_chunk_reads,
                 "proc_read_bytes": proc_delta,
                 "top_score": hits.first().map(|h| h.score),
@@ -430,7 +435,7 @@ fn main() {
         "{}",
         serde_json::json!({"phase": "build-total", "ms": t0.elapsed().as_millis()})
     );
-    let (lex_kinds, dir_kinds) = manifest_toc_kinds(&dir);
+    let (lex_kinds, dir_kinds, _pack_kinds_before) = manifest_toc_kinds(&dir);
     println!(
         "{}",
         serde_json::json!({"phase": "manifest-toc", "lex_entries": lex_kinds, "termdir_entries": dir_kinds})
@@ -471,6 +476,89 @@ fn main() {
     }
     // The corpus statistics the two paths scored with must agree field for field; the hit
     // equality above already implies it, and the diag lines make any drift visible.
+    // ── 5. build the contiguous posting packs: one byte range per term per shard ───────────
+    let tmp = dir.join(".postpack-tmp");
+    let t0 = Instant::now();
+    if cold {
+        let evicted = evict_corpus_pages(&dir);
+        println!("{}", serde_json::json!({"phase": "evict", "query": "(pack-build)", "evicted_bytes": evicted}));
+    }
+    {
+        let mut lake = validate_lake_dir(&dir).expect("reopen for pack build");
+        let shard_refs: Vec<String> = lake
+            .list_refs()
+            .into_iter()
+            .filter(|r| r.starts_with("crawl_shard"))
+            .collect();
+        for shard in &shard_refs {
+            let t1 = Instant::now();
+            let built = build_shard_posting_pack(&mut lake, shard, &tmp).expect("build pack");
+            println!(
+                "{}",
+                serde_json::json!({
+                    "phase": "pack-build", "shard": shard,
+                    "segments": built.directory.segments.len(),
+                    "buckets": built.directory.bucket_count,
+                    "pack_chunks": built.directory.pack_chunks.len(),
+                    "n_docs": built.directory.n_docs,
+                    "distinct_terms": built.distinct_terms,
+                    "postings": built.postings,
+                    "pack_bytes": built.pack_bytes,
+                    "directory_bytes": built.directory_bytes,
+                    "ms": t1.elapsed().as_millis(),
+                })
+            );
+        }
+        iotadb::seal_to_dir(&lake, &dir).expect("seal pack");
+    }
+    println!(
+        "{}",
+        serde_json::json!({"phase": "pack-build-total", "ms": t0.elapsed().as_millis()})
+    );
+    let (_, _, pack_kinds) = manifest_toc_kinds(&dir);
+    println!("{}", serde_json::json!({"phase": "manifest-toc-pack", "postpack_entries": pack_kinds}));
+
+    // ── 6. pack: the same lake from disk, the same queries, no segment opened ──────────────
+    let lake = validate_lake_dir(&dir).expect("reopen pack");
+    let pack_results = run_queries(&lake, &queries, "pack", cold, &dir);
+    let pack_health = iotadb::corpus_ingest::posting_pack_health(&lake, "crawl_shard");
+    println!(
+        "{}",
+        serde_json::json!({
+            "phase": "pack-health",
+            "shards": pack_health.len(),
+            "with_pack": pack_health.iter().filter(|s| s.pack_present).count(),
+            "bound_to_current_head": pack_health.iter().filter(|s| s.bound_to_current_head).count(),
+        })
+    );
+
+    // ── parity: the pack path must return exactly what the scan returned ────────────────────
+    for (scan, packed) in scan_results.iter().zip(pack_results.iter()) {
+        assert_eq!(scan.query, packed.query);
+        assert_eq!(
+            scan.hits, packed.hits,
+            "query `{}`: the pack path must answer exactly what the scan answers (same hits, same scores, same order)",
+            scan.query
+        );
+        assert!(packed.stats.pack, "query `{}`: expected the posting pack to be used", scan.query);
+        assert_eq!(
+            packed.stats.segment_reads, 0,
+            "query `{}`: the pack path must open no segment",
+            scan.query
+        );
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "phase": "pack-parity",
+            "verdict": "pack hits == scan hits for every query",
+            "scan_segment_bytes_total": scan_results.iter().map(|r| r.stats.segment_bytes_read).sum::<u64>(),
+            "addressed_segment_bytes_total": addressed_results.iter().map(|r| r.stats.segment_bytes_read).sum::<u64>(),
+            "pack_bytes_total": pack_results.iter().map(|r| r.stats.pack_bytes_read).sum::<u64>(),
+            "now_ns": now_ns(),
+        })
+    );
+
     dump_corpus_stats(&lake, &queries);
     println!(
         "{}",
