@@ -767,9 +767,17 @@ impl Explorer {
                 t.1 += d.hosts.len() as u64;
                 t.2 += d.page_count;
             }
+            // Term-directory health: whether the addressed search path is live right now. A
+            // shard whose directory is missing or stale has every search on it walking every
+            // segment again — correct, but the latency the deployment exists to avoid.
+            let dir_health = iotadb::corpus_ingest::term_directory_health(&*self.lake.pin().await, collection);
+            let dirs_current = dir_health.iter().filter(|s| s.bound_to_current_head).count();
+            let dirs_present = dir_health.iter().filter(|s| s.directory_present).count();
+            let shards_total = dir_health.len();
             return json(
                 StatusCode::OK,
-                &serde_json::json!({"total_docs":c.total_docs,"unique_hosts":hosts,"unique_domains":c.domains.len(),"tld_breakdown":tlds.into_iter().map(|(tld,(domain_count,host_count,page_count))|serde_json::json!({"tld":tld,"domain_count":domain_count,"host_count":host_count,"page_count":page_count})).collect::<Vec<_>>(),"shards":c.shards,"manifest_lines":c.manifest_lines,"index_bytes":c.index_bytes,"peers_queried":queried,"peers_failed":failed,"catalog_built_at":c.catalog_built_at}),
+                &serde_json::json!({"total_docs":c.total_docs,"unique_hosts":hosts,"unique_domains":c.domains.len(),"tld_breakdown":tlds.into_iter().map(|(tld,(domain_count,host_count,page_count))|serde_json::json!({"tld":tld,"domain_count":domain_count,"host_count":host_count,"page_count":page_count})).collect::<Vec<_>>(),"shards":c.shards,"manifest_lines":c.manifest_lines,"index_bytes":c.index_bytes,"peers_queried":queried,"peers_failed":failed,"catalog_built_at":c.catalog_built_at,
+                    "term_directory":{"shards":shards_total,"with_directory":dirs_present,"bound_to_current_head":dirs_current,"shards_detail":dir_health.into_iter().map(|s|serde_json::json!({"shard":s.shard,"directory_present":s.directory_present,"current":s.bound_to_current_head})).collect::<Vec<_>>()}}),
             );
         }
         let limit = number(&p, "limit", 50);

@@ -67,6 +67,7 @@ Options:
   --shard-prefix <name>    Ref prefix for shards (default: crawl_shard)
   --out-dir <dir>          Directory to seal Lorelake to (default: ./lake_data)
   --compact               Offline manifest compaction (flattens all live batches); no --input needed
+  --build-termdir         Offline term-directory build (one addressed directory per shard ref); no --input needed
   --s3-bearer-key-file <path> Owner-only Bearer key file (or IOTADB_S3_BEARER_KEY_FILE)
   --s3-publish             Publish sealed chunks and manifests to S3 via s3_loop
   --s3-endpoint <url>      S3 endpoint URL (or env IOTADB_S3_ENDPOINT)
@@ -348,6 +349,56 @@ fn main() -> ExitCode {
     run(std::env::args().skip(1).collect())
 }
 
+/// `--build-termdir`: read the sealed lake, build one term-addressed directory per shard ref, and
+/// seal the result back. This is the ONE pass that reads every segment; after it a search resolves
+/// its segments through the directory. It writes only new chunks, one new manifest per shard and
+/// the refs file — no existing chunk or manifest is rewritten.
+fn build_term_directories(dir: &Path, shard_prefix: &str) -> ExitCode {
+    let mut lake = match iotadb::corpus_ingest::validate_lake_dir(dir) {
+        Ok(lake) => lake,
+        Err(e) => return fail(&format!("cannot load the lake in {}: {e}", dir.display())),
+    };
+    let shards: Vec<String> = lake
+        .list_refs()
+        .into_iter()
+        .filter(|r| r.starts_with(shard_prefix))
+        .collect();
+    if shards.is_empty() {
+        return fail(&format!("no shard ref starts with `{shard_prefix}`"));
+    }
+    for shard in &shards {
+        let t0 = Instant::now();
+        match iotadb::corpus_ingest::build_shard_term_directory(&mut lake, shard) {
+            Ok(directory) => println!(
+                "{}",
+                serde_json::json!({
+                    "shard": shard,
+                    "segments": directory.segments.len(),
+                    "buckets": directory.bucket_count,
+                    "n_docs": directory.n_docs,
+                    "distinct_terms": directory.segments.iter().map(|s| s.terms).sum::<u64>(),
+                    "ms": t0.elapsed().as_millis() as u64,
+                })
+            ),
+            Err(e) => return fail(&format!("term directory for {shard} failed: {e}")),
+        }
+    }
+    match iotadb::seal_to_dir(&lake, dir) {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "sealed": true, "chunks_written": report.chunks_written,
+                    "chunks_skipped": report.chunks_skipped, "versions": report.versions,
+                    "refs": report.refs, "bytes_written": report.bytes_written,
+                })
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&format!("seal failed: {e}")),
+    }
+}
+
 fn run(args: Vec<String>) -> ExitCode {
     if args.is_empty() || has_flag(&args, "--help") || has_flag(&args, "-h") {
         eprintln!("{USAGE}");
@@ -360,6 +411,12 @@ fn run(args: Vec<String>) -> ExitCode {
             Ok(report) => { println!("{}", serde_json::to_string(&report).unwrap()); ExitCode::SUCCESS }
             Err(e) => fail(&format!("compaction failed: {e}")),
         };
+    }
+
+    if has_flag(&args, "--build-termdir") {
+        let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
+        let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
+        return build_term_directories(Path::new(&dir), &shard_prefix);
     }
     let input_paths = collect_inputs(&args);
     if input_paths.is_empty() {

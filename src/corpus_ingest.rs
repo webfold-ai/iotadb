@@ -1567,6 +1567,250 @@ fn wanted_metadata(line: &[u8], wanted: &std::collections::HashSet<u64>) -> Opti
     decode_metadata_tsv(line).into_iter().next()
 }
 
+/// The ref a shard's term directory is committed under. The `lexdir:` prefix keeps it out of the
+/// `crawl_shard` collection the catalog and the shard walk enumerate.
+#[must_use]
+pub fn term_dir_ref(shard_ref: &str) -> String {
+    format!("lexdir:{shard_ref}")
+}
+
+/// Build (or rebuild) the term-addressed directory for one shard ref and commit it to `lake`.
+///
+/// This is the one pass that reads every `LXS3` segment of the shard's history; after it, a search
+/// resolves its segments through the directory and reads only those. The directory is bound to the
+/// head it was built for — a later commit moves the head and the directory stops being used until
+/// it is rebuilt, so a stale directory can never answer for a lake it was not built from.
+pub fn build_shard_term_directory(
+    lake: &mut Lorelake,
+    shard_ref: &str,
+) -> io::Result<crate::term_dir::TermDirectory> {
+    let segments = read_shard_segments(lake, shard_ref, &|hash| {
+        let mut bytes = Vec::new();
+        if lake.read_chunk_into(hash, &mut bytes) {
+            return Ok(bytes);
+        }
+        Err(io::Error::other("missing or corrupt search chunk"))
+    })?;
+    commit_shard_term_directory(lake, shard_ref, &segments)
+}
+
+/// One shard's `LXS3` segments, in the order the shard's history walk yields them — the order a
+/// search's `segment_locations` uses, which is what a directory's segment table is bound to.
+pub struct ShardSegments {
+    /// The shard head the walk started from.
+    pub head: String,
+    /// `(chunk hash, segment bytes)`.
+    pub segments: Vec<(String, Vec<u8>)>,
+}
+
+/// Read one shard's segments. `read_chunk` exists for the cold-start case (a chunk that is not
+/// resident and has to come from S3); a resident or backed lake reads through the closure's own
+/// `read_chunk_into`.
+pub fn read_shard_segments(
+    lake: &Lorelake,
+    shard_ref: &str,
+    read_chunk: &dyn Fn(&str) -> io::Result<Vec<u8>>,
+) -> io::Result<ShardSegments> {
+    let head = lake
+        .resolve_ref(shard_ref)
+        .ok_or_else(|| io::Error::other("missing shard ref"))?;
+    let mut locations: Vec<String> = Vec::new();
+    let mut curr = Some(head.clone());
+    let mut visited = std::collections::HashSet::new();
+    while let Some(version_hash) = curr {
+        if !visited.insert(version_hash.clone()) {
+            break;
+        }
+        let Some(version) = lake.get_version(&version_hash) else {
+            break;
+        };
+        for seg in &version.toc {
+            if seg.kind == IndexKind::Lex {
+                locations.push(seg.hash.clone());
+            }
+        }
+        curr = version.parents.first().cloned();
+    }
+    let mut segments = Vec::with_capacity(locations.len());
+    for hash in locations {
+        let bytes = read_chunk(&hash)?;
+        segments.push((hash, bytes));
+    }
+    Ok(ShardSegments { head, segments })
+}
+
+/// Build the directory over already-read segments and commit it under [`term_dir_ref`].
+pub fn commit_shard_term_directory(
+    lake: &mut Lorelake,
+    shard_ref: &str,
+    segments: &ShardSegments,
+) -> io::Result<crate::term_dir::TermDirectory> {
+    let built = crate::term_dir::build(
+        &segments.head,
+        segments.segments.iter().map(|(hash, bytes)| (hash.clone(), bytes.as_slice())),
+    )
+    .ok_or_else(|| io::Error::other("a segment could not be opened; term directory refused"))?;
+
+    let mut chunks: Vec<Vec<u8>> = Vec::with_capacity(1 + built.buckets.len());
+    chunks.push(built.top);
+    chunks.extend(built.buckets);
+    let inputs: Vec<crate::IndexInput<'_>> = chunks
+        .iter()
+        .map(|bytes| crate::IndexInput {
+            kind: IndexKind::TermDir,
+            bytes: bytes.as_slice(),
+            zone: crate::partition::PartitionStats { min: 0, max: 0, rows: 0 },
+        })
+        .collect();
+    let version_hash = lake.commit_indexed(&term_dir_ref(shard_ref), b"", &inputs);
+    let version = lake
+        .get_version(&version_hash)
+        .ok_or_else(|| io::Error::other("term directory version missing after commit"))?;
+    let mut directory = built.directory;
+    directory.buckets = version
+        .toc
+        .iter()
+        .filter(|s| s.kind == IndexKind::TermDir)
+        .skip(1)
+        .map(|s| s.hash.clone())
+        .collect();
+    Ok(directory)
+}
+
+/// Health probe for `/lake/stats`: per shard ref, whether a term directory exists and whether it
+/// is bound to the shard's CURRENT head (the binding lives in the directory's top chunk, so this
+/// reads one small chunk per existing directory). A shard that reports `current: false` after an
+/// ingest is the operator's signal to re-run `iotadb-corpus-ingest --build-termdir` — until then
+/// every search on it silently pays the full walk again.
+pub struct ShardDirectoryState {
+    pub shard: String,
+    pub directory_present: bool,
+    pub bound_to_current_head: bool,
+}
+
+#[must_use]
+pub fn term_directory_health(lake: &Lorelake, shard_prefix: &str) -> Vec<ShardDirectoryState> {
+    let mut out = Vec::new();
+    for shard in lake.list_refs().into_iter().filter(|r| r.starts_with(shard_prefix)) {
+        let Some(head) = lake.resolve_ref(&shard) else { continue };
+        let Some(dir_head) = lake.resolve_ref(&term_dir_ref(&shard)) else {
+            out.push(ShardDirectoryState { shard, directory_present: false, bound_to_current_head: false });
+            continue;
+        };
+        let present_and_current = lake.get_version(&dir_head)
+            .and_then(|v| v.toc.iter().find(|s| s.kind == IndexKind::TermDir).map(|s| s.hash.clone()))
+            .map(|top_hash| {
+                let mut bytes = Vec::new();
+                lake.read_chunk_into(&top_hash, &mut bytes)
+                    && crate::term_dir::TermDirectory::from_bytes(&bytes)
+                        .is_some_and(|d| d.head == head)
+            })
+            .unwrap_or(false);
+        out.push(ShardDirectoryState { shard, directory_present: true, bound_to_current_head: present_and_current });
+    }
+    out
+}
+
+/// Resolve the segments a query must read through the shards' term directories.
+///
+/// `None` — meaning "walk every segment" — unless EVERY ref in `ref_spans` carries a directory
+/// that is bound to the head this walk resolved and whose segment table matches the walk exactly.
+/// A partial or stale answer is never used: a directory that named one segment too few would make
+/// a search miss hits, which is worse than the scan it replaces.
+fn addressed_plan(
+    lake: &Lorelake,
+    read_chunk: &dyn Fn(&str) -> io::Result<Vec<u8>>,
+    ref_spans: &[(String, String, usize, usize)],
+    segment_locations: &[(String, String)],
+    term_refs: &[&str],
+    memory: &mut SearchMemoryStats,
+) -> Result<Option<(crate::lex_bm25::Bm25CorpusStats, Vec<bool>)>, &'static str> {
+    if ref_spans.is_empty() {
+        return Ok(None);
+    }
+    // Classify the refs first — absent vs partial is a property of the REF set, decided before
+    // any chunk is read, so the reported reason never depends on iteration order.
+    let mut present = 0usize;
+    for (ref_name, _, _, _) in ref_spans {
+        if lake.resolve_ref(&term_dir_ref(ref_name)).is_some() {
+            present += 1;
+        }
+    }
+    if present == 0 {
+        return Err(FALLBACK_NO_DIRECTORY);
+    }
+    if present < ref_spans.len() {
+        return Err(FALLBACK_PARTIAL_DIRECTORY);
+    }
+    // Now verify: the first failing ref (in walk order) names the reason.
+    let mut n_docs = 0usize;
+    let mut total_tokens = 0u64;
+    let mut df: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut candidates = vec![false; segment_locations.len()];
+    for (ref_name, head, start, len) in ref_spans {
+        let dir_head = lake
+            .resolve_ref(&term_dir_ref(ref_name))
+            .ok_or(FALLBACK_NO_DIRECTORY)?;
+        let Some(version) = lake.get_version(&dir_head) else {
+            return Err(FALLBACK_DIRECTORY_DAMAGED);
+        };
+        let dirs: Vec<&crate::IndexSegment> =
+            version.toc.iter().filter(|s| s.kind == IndexKind::TermDir).collect();
+        let Some(top) = dirs.first() else {
+            return Err(FALLBACK_DIRECTORY_DAMAGED);
+        };
+        let Ok(top_bytes) = read_chunk(&top.hash) else {
+            return Err(FALLBACK_DIRECTORY_DAMAGED);
+        };
+        memory.directory_chunk_reads += 1;
+        memory.directory_bytes_read += top_bytes.len() as u64;
+        let Some(directory) = crate::term_dir::TermDirectory::from_bytes(&top_bytes) else {
+            return Err(FALLBACK_DIRECTORY_DAMAGED);
+        };
+        if &directory.head != head {
+            return Err(FALLBACK_STALE_HEAD);
+        }
+        if directory.segments.len() != *len || dirs.len() != 1 + directory.bucket_count as usize {
+            return Err(FALLBACK_SEGMENT_TABLE_MISMATCH);
+        }
+        for (i, stat) in directory.segments.iter().enumerate() {
+            if stat.hash != segment_locations[start + i].0 {
+                return Err(FALLBACK_SEGMENT_TABLE_MISMATCH);
+            }
+        }
+        n_docs += directory.n_docs as usize;
+        total_tokens += directory.total_tokens;
+        let mut seen = std::collections::HashSet::new();
+        for term in term_refs {
+            let key = term.to_lowercase();
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let term_key = crate::term_dir::term_key(term);
+            let Some(bucket) = dirs.get(1 + directory.bucket_of(&term_key)) else {
+                return Err(FALLBACK_DIRECTORY_DAMAGED);
+            };
+            let Ok(bucket_bytes) = read_chunk(&bucket.hash) else {
+                return Err(FALLBACK_DIRECTORY_DAMAGED);
+            };
+            memory.directory_chunk_reads += 1;
+            memory.directory_bytes_read += bucket_bytes.len() as u64;
+            match directory.lookup(&bucket_bytes, &term_key) {
+                Some((count, ordinals)) => {
+                    df.insert(key, count as usize);
+                    for ordinal in ordinals {
+                        candidates[start + ordinal as usize] = true;
+                    }
+                }
+                None => {
+                    df.insert(key, 0);
+                }
+            }
+        }
+    }
+    Ok(Some((crate::lex_bm25::Bm25CorpusStats::from_parts(n_docs, total_tokens, df), candidates)))
+}
+
 /// Execute a multi-segment `LXS3` BM25 search across sharded segments in Lorelake.
 ///
 /// Can query local resident/backed chunks or lazy cold-started S3 chunks via `s3_client`.
@@ -1580,6 +1824,15 @@ pub fn search_sharded_lake(
     search_sharded_lake_measured(lake, collection_or_prefix, query, limit, s3_client, &mut SearchMemoryStats::default())
 }
 
+/// The reasons a search walks every segment instead of dereferencing a term directory.
+/// Surfaced on `SearchMemoryStats::fallback_reason`, the `/lake/search` response and the server
+/// log — a fallback is correct but slow, and it must never be silent.
+pub const FALLBACK_NO_DIRECTORY: &str = "no-directory";
+pub const FALLBACK_PARTIAL_DIRECTORY: &str = "partial-directory";
+pub const FALLBACK_STALE_HEAD: &str = "stale-head";
+pub const FALLBACK_SEGMENT_TABLE_MISMATCH: &str = "segment-table-mismatch";
+pub const FALLBACK_DIRECTORY_DAMAGED: &str = "directory-damaged";
+
 /// Algorithmic working-set measurements, excluding the caller's resident lake.
 #[derive(Default, Debug)]
 pub struct SearchMemoryStats {
@@ -1589,6 +1842,20 @@ pub struct SearchMemoryStats {
     pub segment_reads: usize,
     /// Metadata chunks opened to fill the hits (and the metadata filter).
     pub metadata_chunk_reads: usize,
+    /// Bytes of `LXS3` segment read by the search (both passes).
+    pub segment_bytes_read: u64,
+    /// Term-directory chunks opened by the addressed path (top chunk + one bucket per query term).
+    pub directory_chunk_reads: usize,
+    /// Bytes of term-directory chunk read by the addressed path.
+    pub directory_bytes_read: u64,
+    /// Whether this search resolved its segments through a term directory instead of walking
+    /// every segment of every version.
+    pub addressed: bool,
+    /// Why the search walked every segment instead of using a term directory. `None` when the
+    /// addressed path was taken, or when there was no shard to search at all. A fallback is
+    /// correct but slow, so it is never silent: the server logs it and the /lake/search
+    /// response carries it.
+    pub fallback_reason: Option<&'static str>,
 }
 
 pub fn search_sharded_lake_measured(
@@ -1601,7 +1868,10 @@ pub fn search_sharded_lake_measured(
 pub fn search_sharded_lake_filtered(lake:&Lorelake,collection:&str,query:&str,limit:usize,s3:Option<&crate::s3_loop::Client>,predicate:&dyn Fn(&DocMetadataRecord)->bool)->io::Result<Vec<ShardedSearchResult>> {
     search_sharded_lake_filtered_measured(lake,collection,query,limit,s3,&mut SearchMemoryStats::default(),Some(predicate))
 }
-fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&str,query:&str,limit:usize,s3_client:Option<&crate::s3_loop::Client>,memory:&mut SearchMemoryStats,predicate:Option<&dyn Fn(&DocMetadataRecord)->bool>)->io::Result<Vec<ShardedSearchResult>> {
+/// [`search_sharded_lake_filtered`] with the [`SearchMemoryStats`] face a caller needs to see
+/// which path ran and what it read. The server's `/lake/search` uses this one so a scan fallback
+/// is observable instead of silent.
+pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&str,query:&str,limit:usize,s3_client:Option<&crate::s3_loop::Client>,memory:&mut SearchMemoryStats,predicate:Option<&dyn Fn(&DocMetadataRecord)->bool>)->io::Result<Vec<ShardedSearchResult>> {
     let query_terms = lex_bm25_tokenize(query);
     if query_terms.is_empty() || limit == 0 {
         return Ok(Vec::new());
@@ -1630,6 +1900,9 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
     let mut segment_locations = Vec::new();
     let mut shard_versions: Vec<(String, String)> = Vec::new(); // (ref_name, version_hash)
     let mut version_zones: Vec<Vec<(u64, u64)>> = Vec::new(); // parallel to shard_versions: Lex doc-id zones
+    // (ref_name, head version, first index into `segment_locations`, segment count) — the span a
+    // term directory is bound to.
+    let mut ref_spans: Vec<(String, String, usize, usize)> = Vec::new();
 
     for ref_name in &matching_refs {
         let Some(head) = lake.resolve_ref(ref_name) else {
@@ -1639,6 +1912,7 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
         // Traverse the commit history of this shard ref to collect all segment batches
         let mut curr = Some(head.clone());
         let mut visited_versions = std::collections::HashSet::new();
+        let span_start = segment_locations.len();
 
         while let Some(version_hash) = curr {
             if !visited_versions.insert(version_hash.clone()) {
@@ -1661,6 +1935,12 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
             // Walk to parent version (incremental multi-segment batch commit)
             curr = version.parents.first().cloned();
         }
+        ref_spans.push((
+            ref_name.clone(),
+            head.clone(),
+            span_start,
+            segment_locations.len() - span_start,
+        ));
     }
 
     let read_chunk = |hash: &str| -> io::Result<Vec<u8>> {
@@ -1670,16 +1950,36 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
         Err(io::Error::other("missing or corrupt search chunk"))
     };
     let mut corpus_stats = crate::lex_bm25::Bm25CorpusStats::default();
-    // Pass 1 also records which segments carry a query term at all (a binary search in the term
-    // directory). A segment without one cannot score a hit, so pass 2 does not read it again.
-    let mut has_term = Vec::with_capacity(segment_locations.len());
-    for (hash,_) in &segment_locations {
-        let bytes = read_chunk(hash)?;
-        memory.peak_segment_bytes = memory.peak_segment_bytes.max(bytes.len());
-        memory.segment_reads += 1;
-        let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
-        corpus_stats.observe(&segment, &term_refs);
-        has_term.push(term_refs.iter().any(|t| segment.find(t).is_some()));
+    // The addressed path: when every shard ref carries a term directory bound to the head this
+    // walk resolved, the query terms name the segments to read and the corpus statistics come
+    // from the directory. Nothing else is opened.
+    let mut has_term = match addressed_plan(lake, &read_chunk, &ref_spans, &segment_locations, &term_refs, memory) {
+        Ok(Some((stats, candidates))) => {
+            memory.addressed = true;
+            corpus_stats = stats;
+            candidates
+        }
+        // A fallback is correct but slow, and it must never be silent: the reason is surfaced
+        // by the caller (server log line and /lake/search response field).
+        Err(reason) => {
+            memory.fallback_reason = Some(reason);
+            Vec::new()
+        }
+        Ok(None) => Vec::new(), // no shard to search at all; nothing to accelerate
+    };
+    if !memory.addressed {
+        // Pass 1 also records which segments carry a query term at all (a binary search in the term
+        // directory). A segment without one cannot score a hit, so pass 2 does not read it again.
+        has_term = Vec::with_capacity(segment_locations.len());
+        for (hash,_) in &segment_locations {
+            let bytes = read_chunk(hash)?;
+            memory.peak_segment_bytes = memory.peak_segment_bytes.max(bytes.len());
+            memory.segment_reads += 1;
+            memory.segment_bytes_read += bytes.len() as u64;
+            let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
+            corpus_stats.observe(&segment, &term_refs);
+            has_term.push(term_refs.iter().any(|t| segment.find(t).is_some()));
+        }
     }
     let mut hits = Vec::new();
     // The metadata filter of the version the previous segment belonged to; segments of one
@@ -1700,6 +2000,7 @@ fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&st
         }
         let bytes = read_chunk(hash)?;
         memory.segment_reads += 1;
+        memory.segment_bytes_read += bytes.len() as u64;
         let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
         if let crate::lex_bm25::SearchOutput::Hits(batch) = corpus_stats.search_segment_filtered(segment, &term_refs, limit,&|id|predicate.is_none() || allowed.binary_search(&id).is_ok())
             .map_err(|e| io::Error::other(format!("BM25 search error: {e}")))? {
@@ -2031,6 +2332,213 @@ mod tests {
         let q_hits = search_sharded_lake(&corpus.lake, "crawl_shard", "quantum", 10, None).unwrap();
         assert!(!q_hits.is_empty());
         assert_eq!(q_hits[0].canonical_url, "https://unsw.edu.au/quantum/computing");
+    }
+
+    fn directory_fixture() -> ShardedCorpus {
+        let docs = vec![
+            RawRecord {
+                url: "https://bom.gov.au/climate/warning".to_string(),
+                warc_record_id: "urn:uuid:warc-bom-1".to_string(),
+                warc_date: "2026-11-28T03:00:00Z".to_string(),
+                html_or_text: "<html><head><title>BOM Weather Warning</title></head><body><h1>Severe Tropical Cyclone Warning</h1><p>Category 4 tropical cyclone approaching the Queensland coast.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+            RawRecord {
+                url: "https://csiro.au/oceans/research".to_string(),
+                warc_record_id: "urn:uuid:warc-csiro-2".to_string(),
+                warc_date: "2026-11-28T03:05:00Z".to_string(),
+                html_or_text: "<html><head><title>CSIRO Marine Observations</title></head><body><h1>Ocean Temperature Sensors</h1><p>Coral reef biodiversity monitoring in tropical Queensland waters.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+            RawRecord {
+                url: "https://unsw.edu.au/quantum/computing".to_string(),
+                warc_record_id: "urn:uuid:warc-unsw-3".to_string(),
+                warc_date: "2026-11-28T03:10:00Z".to_string(),
+                html_or_text: "<html><head><title>UNSW Quantum Lab</title></head><body><h1>Silicon Spin Qubits</h1><p>Scalable error correction architectures for silicon quantum processors.</p></body></html>".to_string(),
+                is_html: true,
+                title: None,
+            },
+        ];
+        let config = IngestConfig {
+            tld: Some(".au".to_string()),
+            host_allowlist: None,
+            n_shards: 2,
+            shard_prefix: "crawl_shard".to_string(),
+        };
+        ingest_records(docs, &config)
+    }
+
+    /// The addressed path must return what the scan returns — same hits, same scores — while
+    /// reading only the segments the query terms name. This is the property the change exists for.
+    #[test]
+    fn directory_search_matches_the_scan() {
+        let mut corpus = directory_fixture();
+
+        let mut scan = SearchMemoryStats::default();
+        let scanned = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut scan).unwrap();
+        assert!(!scanned.is_empty());
+        assert!(!scan.addressed);
+
+        for shard in &corpus.shard_refs {
+            build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
+        }
+
+        let mut addressed = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut addressed).unwrap();
+        assert!(addressed.addressed, "the directory must be used");
+        assert_eq!(hits, scanned, "the addressed path must answer exactly what the scan answers");
+        assert!(addressed.segment_bytes_read < scan.segment_bytes_read);
+        assert!(addressed.directory_chunk_reads > 0);
+
+        // A term no document contains costs no segment read at all on the addressed path.
+        let mut absent = SearchMemoryStats::default();
+        let none = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "zzzznotaword", 10, None, &mut absent).unwrap();
+        assert!(none.is_empty());
+        assert!(absent.addressed);
+        assert_eq!(absent.segment_reads, 0);
+    }
+
+    /// The negative control: a directory built for an older head must NOT be used once the shard
+    /// has moved on, and the answer must still be the scan's answer.
+    #[test]
+    fn a_stale_directory_is_not_used() {
+        let mut corpus = directory_fixture();
+        for shard in &corpus.shard_refs {
+            build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
+        }
+        // One more batch lands on one shard: its head moves, its directory is now stale.
+        let extra = RawRecord {
+            url: "https://bom.gov.au/climate/cyclone".to_string(),
+            warc_record_id: "urn:uuid:warc-bom-9".to_string(),
+            warc_date: "2026-11-28T04:00:00Z".to_string(),
+            html_or_text: "<html><head><title>Cyclone Bulletin</title></head><body><p>Another tropical cyclone update for the coast.</p></body></html>".to_string(),
+            is_html: true,
+            title: None,
+        };
+        let mut ingester = StreamingIngester::new(
+            IngestConfig {
+                tld: Some(".au".to_string()),
+                host_allowlist: None,
+                n_shards: 2,
+                shard_prefix: "crawl_shard".to_string(),
+            },
+            25_000,
+            None,
+            Some(corpus.lake.clone()),
+        );
+        ingester.process_record(extra);
+        let next = ingester.finish();
+        corpus.lake = next.lake;
+
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert!(!hits.is_empty());
+        assert!(!memory.addressed, "a stale directory must fall back to the walk");
+        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_STALE_HEAD));
+    }
+
+    /// The fallback must never be silent: every reason a search walks instead of dereferencing
+    /// is carried on the stats face the server logs and returns. Absent vs partial is decided by
+    /// the ref set alone; stale by the head binding — so the reasons do not depend on walk order.
+    #[test]
+    fn every_fallback_reason_is_visible() {
+        // No directory anywhere.
+        let mut corpus = directory_fixture();
+        let mut memory = SearchMemoryStats::default();
+        search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_NO_DIRECTORY));
+
+        // A directory on one shard only: the lake is partial, whatever the walk order.
+        let mut corpus = directory_fixture();
+        build_shard_term_directory(&mut corpus.lake, &corpus.shard_refs[0]).expect("directory");
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert!(!hits.is_empty());
+        assert!(!memory.addressed);
+        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_PARTIAL_DIRECTORY));
+
+        // Directories on every shard, then a NEW batch lands on ONE shard: the lake has a
+        // directory for every ref, so the reason is the stale head, not absence or partiality.
+        for shard in &corpus.shard_refs {
+            build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
+        }
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert!(!hits.is_empty());
+        assert!(memory.addressed);
+        let extra = RawRecord {
+            url: "https://bom.gov.au/climate/cyclone".to_string(),
+            warc_record_id: "urn:uuid:warc-bom-9".to_string(),
+            warc_date: "2026-11-28T04:00:00Z".to_string(),
+            html_or_text: "<html><body><p>Cyclone watch issued for the tropical coast.</p></body></html>".to_string(),
+            is_html: true,
+            title: None,
+        };
+        let mut ingester = StreamingIngester::new(
+            IngestConfig {
+                tld: Some(".au".to_string()),
+                host_allowlist: None,
+                n_shards: 2,
+                shard_prefix: "crawl_shard".to_string(),
+            },
+            25_000,
+            None,
+            Some(corpus.lake.clone()),
+        );
+        ingester.process_record(extra);
+        corpus.lake = ingester.finish().lake;
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert!(!hits.is_empty());
+        assert!(!memory.addressed);
+        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_STALE_HEAD));
+    }
+
+    /// `/lake/stats`'s health probe: absent before the build, bound to the current head after
+    /// it, and stale the moment a shard's head moves.
+    #[test]
+    fn term_directory_health_tracks_absent_current_and_stale() {
+        let mut corpus = directory_fixture();
+    fn health_of(lake: &Lorelake) -> Vec<(String, bool, bool)> {
+        term_directory_health(lake, "crawl_shard")
+            .into_iter()
+            .map(|s| (s.shard, s.directory_present, s.bound_to_current_head))
+            .collect()
+    }
+    assert!(health_of(&corpus.lake).iter().all(|(_, present, _)| !present));
+        for shard in &corpus.shard_refs {
+            build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
+        }
+        let after = health_of(&corpus.lake);
+        assert_eq!(after.len(), 2);
+        assert!(after.iter().all(|(_, present, current)| *present && *current));
+
+        // One more batch on one shard: that shard's directory is stale, the other still current.
+        let extra = RawRecord {
+            url: "https://bom.gov.au/climate/warning-2".to_string(),
+            warc_record_id: "urn:uuid:warc-bom-10".to_string(),
+            warc_date: "2026-11-28T05:00:00Z".to_string(),
+            html_or_text: "<html><body><p>Follow-up tropical warning details.</p></body></html>".to_string(),
+            is_html: true,
+            title: None,
+        };
+        let mut ingester = StreamingIngester::new(
+            IngestConfig {
+                tld: Some(".au".to_string()),
+                host_allowlist: None,
+                n_shards: 2,
+                shard_prefix: "crawl_shard".to_string(),
+            },
+            25_000,
+            None,
+            Some(corpus.lake.clone()),
+        );
+        ingester.process_record(extra);
+        corpus.lake = ingester.finish().lake;
+        let stale = health_of(&corpus.lake);
+        assert_eq!(stale.iter().filter(|(_, _, current)| !*current).count(), 1, "exactly the re-fed shard went stale");
     }
 
     fn make_warc_response_record(uri: &str, record_id: &str, date: &str, html: &str) -> Vec<u8> {
