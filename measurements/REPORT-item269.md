@@ -141,3 +141,46 @@ than the 324 s scan, linear). If the after-number for a common term shows someth
   hypervisor; no restart, no write, no filtered queries).
 - Tests at b223db4: 1,350 lib tests pass (1 pre-existing FIPS failure, red with the diff stashed too);
   corpus_ontology 5/5; face_auth_lake 7/7.
+
+## 6. Deployed after-numbers (measured 2026-12-08, post rebuild+restart by the coordinator; binary iotadb-server-532b8b2)
+
+Catalog warm: `/lake/stats` → `term_directory` **shards 8, with_directory 8, bound_to_current_head 8** (detail: all 8 present+current);
+total_docs 6,077,343, index_bytes 14,667,286,343, catalog_built_at 1796698462. All queries served `search_path: "term-directory"`,
+`fallback_reason: null`.
+
+| query (deployed 6,077,343 docs) | wall | segment_reads | segment_bytes_read | directory_bytes |
+|---|---|---|---|---|
+| zzzznotaword (absent) | **0.027 s** | **0** | **0** | 7,342,180 |
+| quokka (rare) | 42.4 s | 1,414 | 1,661,093,580 | 6,971,164 |
+| koala | 45.2 s | 9,333 | 7,809,382,407 | 6,783,364 |
+| cyclone (common) | **33.4 s** | 7,165 | 7,035,994,561 | 6,913,268 |
+| (before, scan: absent Q1 | 324 s | — | 29.33 GB | —) | |
+
+`/lake/domains` regression after restart: `tld=.gov.au` → 313 (first business.gov.au); `tld=gov.au` → **313** (dotless now
+equal — the normalize_tld fix is live in iotadb-server-532b8b2).
+
+Curve correction, plainly stated: the curve predicted ~140-160 s / ~14.67 GB for the common term; the real number is
+**33.4 s / 7.04 GB (9.7× over the 324 s scan)**. The curve was wrong in the GOOD direction: my synthetic corpus spread the
+marker term uniformly so it sat in EVERY segment (addressed = one full pass, linear); the real corpus's cyclone sits in only
+7,165 of ~49,952 reachable segment entries (14.3%), so the directory skipped 86% of the store. Real terms have real skews —
+the addressed path's skip rate is the term's segment-absence rate, which on real corpora is large even for common words.
+
+## 7. The owner's pivot — where the millisecond engine actually is (answered from code + store)
+
+1. **`/lake/search` bypasses the posting face entirely.** The durable posting face is `iotadb::posting_durable::PostingStore`,
+   opened from `IOTADB_DATA_DIR/posting.log` (`iotadb-server/src/main.rs:269`), mounted only on the demo HTTP state
+   (`src/http.rs:50,69`; document tables of `PostingDoc{id,text,payload}`, upsert at `posting_durable.rs:279`, BM25 search at
+   `posting_durable.rs:383`). `iotadb-server/src/lake_api.rs` and `src/corpus_ingest.rs` contain **zero** references to it —
+   `/lake/search` (lake_api.rs:202 → corpus_ingest.rs:1794) goes straight to the Lex segment walk.
+2. **What is stored:** the manifest format can only hold four kinds (src/lib.rs:2616 `IndexKind`; tags `l`/`v`/`t`/`d`,
+   lib.rs:2641-2650 — kinds are single-char TOC markers in the TSV manifests, not JSON `kind` fields, which is why the grep
+   found nothing). The deployed lake holds only `l` (+ tonight's `d`). The posting face's own journal,
+   `/var/lib/lorelake/data/posting.log`, is **318 bytes, untouched since Nov 28 03:10** — the millisecond engine exists on
+   this box but is EMPTY; the corpus was never loaded into it.
+3. **What the ms path needs:** documents UPSERTED with their full text (`PostingDoc{id,text,payload}`) — and the lake cannot
+   supply that: the ingest is Zero-Raw-HTML (`DocMetadataRecord`, corpus_ingest.rs:589, keeps only
+   url/sha/warc-ids/title/excerpt; LXS3 keeps tokenized postings + doc lengths, not text). So filling the posting face for this
+   corpus means **re-upserting the 6,077,343 source documents** (a rebuild-class load through the posting API, ≤10k
+   docs/write) — **no offline flag exists** (`--compact` and `--build-termdir` are the only offline passes). An offline
+   LXS3→posting-face converter would be new engine capability; the LXS3 postings hold (term→doc,tf) so a converter is
+   plausible but is a build, not a flag.
