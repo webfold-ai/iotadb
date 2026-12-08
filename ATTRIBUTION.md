@@ -73,9 +73,8 @@ The repository's only `LICENSE` is the Apache License 2.0 (added 2026-11-11). No
 header. `deny.toml` carried an unused `FSL-1.1-ALv2` allowance — for substrate dependencies, never used by a
 locked package — from 2026-11-11 until #102 removed it on 2026-11-29.
 
-## Owner confirmations
+## Owner confirmation
 
-- The copyright line in `NOTICE` and `LICENSE` is "Copyright 2026 Webfold contributors" (2026), the line the
-  caretaker repository was published with. Orca item 59 also records an owner answer naming TWN Group Pty Ltd as
-  the first-party holder (events e1205 and e1218), which guardfold, autofold and terredactal use. Which line
-  applies to iotaDB is the owner's to confirm; nothing else in this file depends on it.
+- The first-party copyright holder is TWN Group Pty Ltd (the owner's answer on Orca item 59, events e1205, e1208
+  and e1218: "copyright is TWN Group Pty Ltd", except for upstream code that was lifted, which keeps its real
+  holders, licences and attribution). `NOTICE` and `LICENSE` carry that line.

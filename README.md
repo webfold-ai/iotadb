@@ -88,6 +88,7 @@ iotadb = { git = "https://github.com/webfold-ai/iotadb" }
 - It does not provide TLS on its network ports.
 - It does not provide clustering in the server.
 - It makes no performance claim in this README. Benchmarks live in `bench/`, a separate Cargo workspace; each result needs its own receipt.
+  That workspace pins a private research dependency and is not needed for the default build.
 
 ## Licence
 
