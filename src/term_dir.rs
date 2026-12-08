@@ -206,10 +206,22 @@ impl Bucket {
             }
             entries.push((key, df, ordinals));
         }
+        // A binary search is only correct on strictly ascending keys. An unsorted bucket is a
+        // damaged or wrongly-written chunk: accepting it turns a PRESENT term into a silent
+        // miss — a narrower result set reported as success, the one defect this path must never
+        // have. Refuse to parse it; the caller falls back to the walk.
+        if !entries.windows(2).all(|w| w[0].0 < w[1].0) {
+            return None;
+        }
         Some(Bucket { entries })
     }
 
     /// Binary search for `key`.
+    ///
+    /// A `None` here means "the key is not in this bucket" — trustworthy ONLY because
+    /// [`Bucket::from_bytes`] refuses to parse an unsorted bucket, so the search ran over
+    /// validated, strictly-ascending data. A caller reading raw chunk bytes must parse with
+    /// [`Bucket::from_bytes`] itself and treat a parse failure as damage, never as absence.
     #[must_use]
     pub fn lookup(&self, key: &[u8; TERM_KEY_LEN]) -> Option<(u64, Vec<u32>)> {
         self.entries
@@ -281,21 +293,33 @@ where
         let spread = u32::from_le_bytes([key[0], key[1], key[2], key[3]]) as usize;
         per_bucket[spread % bucket_count as usize].push((key, df, ordinals));
     }
-    let mut buckets = Vec::with_capacity(bucket_count as usize);
+    let mut bucket_bytes = Vec::with_capacity(bucket_count as usize);
     for entries in &mut per_bucket {
         entries.sort_by(|a, b| a.0.as_slice().cmp(b.0.as_slice()));
-        buckets.push(Bucket { entries: std::mem::take(entries) }.to_bytes());
+        bucket_bytes.push(Bucket { entries: std::mem::take(entries) }.to_bytes());
     }
-
+    // The top chunk declares its bucket chunks by their CONTENT HASH — the same blake3 name the
+    // store's `put_chunk` uses — so the persisted directory is self-describing and a reader can
+    // cross-check the version's TOC against it. (The first revision serialized an empty list and
+    // the reader fell back to TOC order; that spelling stays accepted.)
+    let bucket_hashes: Vec<String> = bucket_bytes
+        .iter()
+        .map(|b| {
+            wirefold::crypto::blake3(b)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        })
+        .collect();
     let directory = TermDirectory {
         head: head.to_string(),
         segments: table,
         n_docs,
         total_tokens,
         bucket_count,
-        buckets: vec![String::new(); bucket_count as usize],
+        buckets: bucket_hashes,
     };
-    Some(BuiltDirectory { top: directory.to_bytes(), buckets, directory })
+    Some(BuiltDirectory { top: directory.to_bytes(), buckets: bucket_bytes, directory })
 }
 
 fn push_str(out: &mut Vec<u8>, s: &str) {

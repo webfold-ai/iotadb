@@ -1666,15 +1666,22 @@ pub fn commit_shard_term_directory(
     let version = lake
         .get_version(&version_hash)
         .ok_or_else(|| io::Error::other("term directory version missing after commit"))?;
-    let mut directory = built.directory;
-    directory.buckets = version
+    // The top chunk declares its bucket chunks by content hash; the version's TOC must agree.
+    // A disagreement means the store names chunks differently than the directory assumed —
+    // refuse to publish a self-inconsistent directory rather than let a reader trust it.
+    let toc_buckets: Vec<String> = version
         .toc
         .iter()
         .filter(|s| s.kind == IndexKind::TermDir)
         .skip(1)
         .map(|s| s.hash.clone())
         .collect();
-    Ok(directory)
+    if toc_buckets != built.directory.buckets {
+        return Err(io::Error::other(
+            "committed bucket hashes disagree with the directory's declared hashes",
+        ));
+    }
+    Ok(built.directory)
 }
 
 /// Health probe for `/lake/stats`: per shard ref, whether a term directory exists and whether it
@@ -1778,6 +1785,22 @@ fn addressed_plan(
                 return Err(FALLBACK_SEGMENT_TABLE_MISMATCH);
             }
         }
+        // A self-describing top chunk declares its bucket hashes; when it does, the TOC must
+        // agree — a positional swap or a stale TOC is damage, not an answer. The first
+        // revision's empty list stays accepted (TOC order only).
+        if directory.buckets.iter().any(|b| !b.is_empty()) {
+            for (i, declared) in directory.buckets.iter().enumerate() {
+                if declared.is_empty() {
+                    continue;
+                }
+                let Some(toc_bucket) = dirs.get(1 + i) else {
+                    return Err(FALLBACK_DIRECTORY_DAMAGED);
+                };
+                if toc_bucket.hash != *declared {
+                    return Err(FALLBACK_DIRECTORY_DAMAGED);
+                }
+            }
+        }
         n_docs += directory.n_docs as usize;
         total_tokens += directory.total_tokens;
         let mut seen = std::collections::HashSet::new();
@@ -1795,19 +1818,32 @@ fn addressed_plan(
             };
             memory.directory_chunk_reads += 1;
             memory.directory_bytes_read += bucket_bytes.len() as u64;
-            match directory.lookup(&bucket_bytes, &term_key) {
+            // Parse the bucket EXPLICITLY and treat a parse failure as damage. A binary search
+            // over unvalidated bytes can miss a PRESENT term — a narrower result set reported
+            // as success with fallback_reason=null, the one defect this path must never have.
+            let Some(bucket) = crate::term_dir::Bucket::from_bytes(&bucket_bytes) else {
+                return Err(FALLBACK_DIRECTORY_DAMAGED);
+            };
+            match bucket.lookup(&term_key) {
                 Some((count, ordinals)) => {
                     // The bucket entry holds the SHARD's document frequency; the corpus df is
                     // the sum over shards. Accumulate — an insert here would let the last
                     // shard's df silently replace the corpus's, and every score would follow it.
                     *df.entry(key).or_insert(0usize) += count as usize;
                     for ordinal in ordinals {
+                        // A bucket ordinal outside this directory's own segment table is a
+                        // content problem: the bucket and the top chunk's segment table
+                        // disagree. Fall back to the walk — never panic the search worker.
+                        if (ordinal as usize) >= *len {
+                            return Err(FALLBACK_DIRECTORY_DAMAGED);
+                        }
                         candidates[start + ordinal as usize] = true;
                     }
                 }
                 None => {
-                    // Absent from this shard contributes 0 — but a df another shard already
-                    // contributed must stand.
+                    // The bucket parsed and is strictly sorted, so a miss is a trustworthy
+                    // absence: the term is genuinely not in this shard. A df another shard
+                    // already contributed must stand.
                     df.entry(key).or_insert(0usize);
                 }
             }
@@ -2411,9 +2447,118 @@ mod tests {
         assert_eq!(absent.segment_reads, 0);
     }
 
-    /// The negative control: a directory built for an older head must NOT be used once the shard
-    /// has moved on, and the answer must still be the scan's answer.
+    /// Commit a tampered term-directory version for one shard: a top chunk whose declared
+    /// bucket hash names the TAMPERED bucket, plus the tampered bucket bytes at their TOC
+    /// position. This is how a wrongly-written directory reaches a reader: every chunk is
+    /// validly content-addressed and internally consistent — the bytes ARE what was committed —
+    /// so only reader-side structural validation can catch a wrong writer.
+    fn commit_tampered_bucket(
+        lake: &mut Lorelake,
+        shard_ref: &str,
+        term: &str,
+        tampered: &[u8],
+    ) {
+        let blake3_hex = |bytes: &[u8]| -> String {
+            wirefold::crypto::blake3(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        let dir_ref = crate::corpus_ingest::term_dir_ref(shard_ref);
+        let dir_head = lake.resolve_ref(&dir_ref).expect("termdir ref");
+        let version = lake.get_version(&dir_head).expect("termdir version").clone();
+        let dirs: Vec<&crate::IndexSegment> = version
+            .toc
+            .iter()
+            .filter(|s| s.kind == IndexKind::TermDir)
+            .collect();
+        let top_hash = dirs[0].hash.clone();
+        let mut top_bytes = Vec::new();
+        assert!(lake.read_chunk_into(&top_hash, &mut top_bytes));
+        let mut directory = crate::term_dir::TermDirectory::from_bytes(&top_bytes).expect("top");
+        let bucket_ordinal = directory.bucket_of(&crate::term_dir::term_key(term));
+        let position = 1 + bucket_ordinal;
+        directory.buckets[bucket_ordinal] = blake3_hex(tampered);
+        let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(dirs.len());
+        for (i, seg) in dirs.iter().enumerate() {
+            buffers.push(if i == 0 {
+                directory.to_bytes()
+            } else if i == position {
+                tampered.to_vec()
+            } else {
+                let mut b = Vec::new();
+                assert!(lake.read_chunk_into(&seg.hash, &mut b));
+                b
+            });
+        }
+        let inputs: Vec<crate::IndexInput<'_>> = buffers
+            .iter()
+            .map(|bytes| crate::IndexInput {
+                kind: IndexKind::TermDir,
+                bytes: bytes.as_slice(),
+                zone: crate::partition::PartitionStats { min: 0, max: 0, rows: 0 },
+            })
+            .collect();
+        lake.commit_indexed(&dir_ref, b"", &inputs);
+    }
+
+    /// M1: a bucket ordinal outside the directory's own segment table must fall back to the
+    /// walk with a reason — never index out of bounds and never 500 the search worker.
     #[test]
+    fn an_out_of_range_bucket_ordinal_falls_back_not_panics() {
+        let mut corpus = directory_fixture();
+        let baseline = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut SearchMemoryStats::default()).unwrap();
+        assert!(!baseline.is_empty());
+        for shard in &corpus.shard_refs {
+            build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
+        }
+        // A validly-written but wrongly-built bucket: the term is present with df 1 and a
+        // wildly out-of-range segment ordinal (the reviewer's repro: len 128, index 1000047).
+        let forged = crate::term_dir::Bucket {
+            entries: vec![(
+                crate::term_dir::term_key("cyclone"),
+                1,
+                vec![1_000_047u32],
+            )],
+        }
+        .to_bytes();
+        commit_tampered_bucket(&mut corpus.lake, &corpus.shard_refs[0], "cyclone", &forged);
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert_eq!(hits, baseline, "the tampered directory must not change the answer");
+        assert!(!memory.addressed, "an out-of-range ordinal must not be trusted");
+        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_DIRECTORY_DAMAGED));
+    }
+
+    /// M2: a deliberately UNSORTED bucket (validly content-addressed bytes whose writer broke
+    /// the order) must be REFUSED as damage — a binary search over it would miss a present
+    /// term and silently narrow the result set while reporting search_path=term-directory.
+    #[test]
+    fn an_unsorted_bucket_falls_back_instead_of_narrowing() {
+        let mut corpus = directory_fixture();
+        let baseline = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut SearchMemoryStats::default()).unwrap();
+        assert!(!baseline.is_empty());
+        for shard in &corpus.shard_refs {
+            build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
+        }
+        // Two real keys in deliberately DESCENDING order (the descending comparison makes the
+        // violation order-independent): a correct reader would find cyclone, a binary search
+        // over the broken order may miss it and silently narrow the result set.
+        let k1 = crate::term_dir::term_key("cyclone");
+        let k2 = crate::term_dir::term_key("aaadecoy");
+        let (first, second) = if k1 > k2 { (k1, k2) } else { (k2, k1) };
+        let forged = crate::term_dir::Bucket {
+            entries: vec![(first, 1, vec![0u32]), (second, 1, vec![0u32])],
+        }
+        .to_bytes();
+        commit_tampered_bucket(&mut corpus.lake, &corpus.shard_refs[0], "cyclone", &forged);
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert_eq!(hits, baseline, "the tampered bucket must not narrow the result set");
+        assert!(!memory.addressed, "an unsorted bucket must not be trusted");
+        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_DIRECTORY_DAMAGED));
+    }
+
     fn a_stale_directory_is_not_used() {
         let mut corpus = directory_fixture();
         for shard in &corpus.shard_refs {
