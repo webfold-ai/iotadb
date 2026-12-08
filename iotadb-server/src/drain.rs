@@ -1,7 +1,10 @@
 //! Stop accepting first, then retain connection tasks through response writes, bounded by timeout.
 //! Uses the existing servelet HTTP parser/writer for both plaintext and TLS.
 use iotadb::http_stack::{serve_connection, Router};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 
 pub async fn serve(
@@ -13,17 +16,22 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     let mut connections = JoinSet::new();
+    // An accept error is this listener's trouble, not a reason to end the server: the guard writes
+    // at most one line per interval (plus one when it clears) and returns the back-off.
+    let mut guard = iotadb::accept::AcceptGuard::new("HTTP");
     loop {
         tokio::select! {
             biased;
             _ = stop.changed() => break,
             accepted = listener.accept() => {
-                // An accept error (EMFILE, ECONNABORTED) is the listener's trouble, not a reason to end the whole server: log and go on.
                 let (stream, peer) = match accepted {
-                    Ok(a) => a,
+                    Ok(a) => {
+                        guard.on_success(Instant::now(), &mut iotadb::accept::stderr_sink());
+                        a
+                    }
                     Err(e) => {
-                        eprintln!("iotadb-server: HTTP accept failed: {e}");
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        let wait = guard.on_error(Instant::now(), &e, &mut iotadb::accept::stderr_sink());
+                        tokio::time::sleep(wait).await;
                         continue;
                     }
                 };
