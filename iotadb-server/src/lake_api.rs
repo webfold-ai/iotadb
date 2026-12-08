@@ -304,8 +304,12 @@ async fn handle_search(
                     }
                     let value: serde_json::Value = serde_json::from_slice(&response.bytes().await)
                         .map_err(|_| "invalid JSON")?;
-                    serde_json::from_value::<Vec<ShardedSearchResult>>(value["results"].clone())
-                        .map_err(|_| "invalid results")
+                    let hits = serde_json::from_value::<Vec<ShardedSearchResult>>(value["results"].clone())
+                        .map_err(|_| "invalid results")?;
+                    // A peer that fell back to the walk says so; the merged response must carry
+                    // that, or a slow-but-correct peer is invisible behind this one's numbers.
+                    let fallback = value["fallback_reason"].as_str().map(str::to_string);
+                    Ok((hits, fallback))
                 };
                 (
                     index,
@@ -369,8 +373,11 @@ async fn handle_search(
     let mut peers_responded = 0;
     while let Some(result) = tasks.join_next().await {
         match result {
-            Ok((_, Ok(peer_hits))) => {
+            Ok((index, Ok((peer_hits, peer_fallback)))) => {
                 peers_responded += 1;
+                if let Some(reason) = peer_fallback {
+                    warnings.push(format!("peer {index}: scan fallback ({reason})"));
+                }
                 hits.extend(peer_hits);
             }
             Ok((index, Err(reason))) => warnings.push(format!("peer {index}: {reason}")),
