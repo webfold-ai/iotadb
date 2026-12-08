@@ -355,9 +355,8 @@ async fn handle_search(
     let mut warnings = Vec::new();
     let mut local_failed = false;
     let (local, memory) = match local {
-        Ok(Ok((hits, memory))) => (Ok(hits), memory),
-        Ok(Err(_)) => (Err(()), SearchMemoryStats::default()),
-        Err(_) => (Err(()), SearchMemoryStats::default()),
+        Ok((searched, memory)) => (searched, memory),
+        Err(_) => (Err(std::io::Error::other("search task failed")), SearchMemoryStats::default()),
     };
     let mut hits = match local {
         Ok(hits) => hits,

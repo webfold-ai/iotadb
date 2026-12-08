@@ -153,8 +153,7 @@ fn manifest_toc_kinds(dir: &Path) -> (u64, u64) {
 struct QueryResult {
     query: String,
     wall_ms: u128,
-    hits: usize,
-    top_url: Option<String>,
+    hits: Vec<iotadb::corpus_ingest::ShardedSearchResult>,
     stats: SearchMemoryStats,
     proc_bytes: u64,
 }
@@ -178,6 +177,7 @@ fn run_queries(
             "{}",
             serde_json::json!({
                 "phase": phase, "query": q, "wall_ms": wall, "hits": hits.len(), "top_url": top,
+                "top_scores": hits.iter().take(5).map(|h| h.score).collect::<Vec<_>>(),
                 "addressed": stats.addressed, "fallback_reason": stats.fallback_reason,
                 "segment_reads": stats.segment_reads, "segment_bytes_read": stats.segment_bytes_read,
                 "directory_chunk_reads": stats.directory_chunk_reads,
@@ -187,9 +187,90 @@ fn run_queries(
                 "top_score": hits.first().map(|h| h.score),
             })
         );
-        out.push(QueryResult { query: q.clone(), wall_ms: wall, hits: hits.len(), top_url: top, stats, proc_bytes: proc_delta });
+        out.push(QueryResult { query: q.clone(), wall_ms: wall, hits, stats, proc_bytes: proc_delta });
     }
     out
+}
+
+/// Print the corpus statistics both paths feed the scorer, side by side: what a full walk's
+/// `observe` accumulates, and what the term directory carries. Any field that differs explains a
+/// score difference between the paths; the parity assertion needs ALL of them equal.
+fn dump_corpus_stats(lake: &iotadb::Lorelake, queries: &[String]) {
+    use iotadb::lex_bm25::{Bm25CorpusStats, LexBm25Segment};
+    let mut observe_stats = Bm25CorpusStats::default();
+    let mut segments_seen = 0usize;
+    for ref_name in lake.list_refs().into_iter().filter(|r| r.starts_with("crawl_shard")) {
+        let Some(head) = lake.resolve_ref(&ref_name) else { continue };
+        let mut curr = Some(head);
+        let mut visited = std::collections::HashSet::new();
+        while let Some(vh) = curr {
+            if !visited.insert(vh.clone()) {
+                break;
+            }
+            let Some(version) = lake.get_version(&vh) else { break };
+            for seg in &version.toc {
+                if seg.kind == iotadb::IndexKind::Lex {
+                    let mut bytes = Vec::new();
+                    if !lake.read_chunk_into(&seg.hash, &mut bytes) {
+                        continue;
+                    }
+                    if let Some(segment) = LexBm25Segment::open(&bytes) {
+                        let term_refs: Vec<&str> = queries.iter().map(|s| s.as_str()).collect();
+                        observe_stats.observe(&segment, &term_refs);
+                        segments_seen += 1;
+                    }
+                }
+            }
+            curr = version.parents.first().cloned();
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "phase": "diag-observe", "segments": segments_seen,
+            "n_docs": observe_stats.totals().0, "total_tokens": observe_stats.totals().1,
+            "df": queries.iter().map(|q| serde_json::json!({"term": q, "df": observe_stats.df_of(q)})).collect::<Vec<_>>(),
+        })
+    );
+    // The directory's numbers, straight from the top chunks.
+    let mut dir_n_docs = 0u64;
+    let mut dir_total_tokens = 0u64;
+    let mut dir_df: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    let mut dir_segments = 0usize;
+    for ref_name in lake.list_refs().into_iter().filter(|r| r.starts_with("crawl_shard")) {
+        let Some(dir_head) = lake.resolve_ref(&term_dir_ref(&ref_name)) else { continue };
+        let Some(version) = lake.get_version(&dir_head) else { continue };
+        let Some(top) = version.toc.iter().find(|s| s.kind == iotadb::IndexKind::TermDir) else { continue };
+        let mut bytes = Vec::new();
+        if !lake.read_chunk_into(&top.hash, &mut bytes) {
+            continue;
+        }
+        let Some(directory) = iotadb::term_dir::TermDirectory::from_bytes(&bytes) else { continue };
+        dir_n_docs += directory.n_docs;
+        dir_total_tokens += directory.total_tokens;
+        dir_segments += directory.segments.len();
+        for q in queries {
+            let key = iotadb::term_dir::term_key(q);
+            let bucket_ordinal = directory.bucket_of(&key);
+            let Some(bucket_hash) = directory.buckets.get(bucket_ordinal) else { continue };
+            let Some(top_bucket) = version.toc.iter().filter(|s| s.kind == iotadb::IndexKind::TermDir).nth(1 + bucket_ordinal) else { continue };
+            let mut bucket_bytes = Vec::new();
+            if !lake.read_chunk_into(&top_bucket.hash, &mut bucket_bytes) {
+                continue;
+            }
+            if let Some((df, ordinals)) = directory.lookup(&bucket_bytes, &key) {
+                *dir_df.entry(q.clone()).or_insert(0u64) += df;
+                let _ = ordinals;
+            }
+        }
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "phase": "diag-directory", "segments": dir_segments,
+            "n_docs": dir_n_docs, "total_tokens": dir_total_tokens, "df": dir_df,
+        })
+    );
 }
 
 fn main() {
@@ -198,6 +279,8 @@ fn main() {
     let mut shards = 8usize;
     let mut dir = std::path::PathBuf::from(".box/lake-bench");
     let mut queries: Vec<String> = vec!["cyclone".into(), "climate".into(), "zzzznotaword".into()];
+    let mut diag_only = false;
+    let mut print_hits = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -208,11 +291,34 @@ fn main() {
             "--queries" => {
                 queries = args.next().unwrap().split(',').map(str::to_string).collect();
             }
+            "--diag-only" => diag_only = true,
+            "--print-hits" => print_hits = true,
             other => panic!("unknown arg {other}"),
         }
     }
 
     // ── 1. ingest (skipped when the sealed lake already exists) ─────────────────────────────
+    if diag_only || print_hits {
+        let lake = validate_lake_dir(&dir).expect("reopen");
+        if diag_only {
+            dump_corpus_stats(&lake, &queries);
+        } else {
+            let mut stats = SearchMemoryStats::default();
+            for q in &queries {
+                let hits = search_sharded_lake_measured(&lake, "crawl_shard", q, 10, None, &mut stats)
+                    .expect("search");
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "query": q, "addressed": stats.addressed,
+                        "fallback_reason": stats.fallback_reason,
+                        "hits": hits,
+                    })
+                );
+            }
+        }
+        return;
+    }
     if !dir.join("manifests").exists() {
         let t0 = Instant::now();
         let config = IngestConfig {
@@ -300,13 +406,12 @@ fn main() {
         })
     );
 
-    // ── parity: the addressed path must return exactly what the scan returned ──────────────
+    // ── parity: the addressed path must return exactly what the scan returned ───────────────
     for (scan, addressed) in scan_results.iter().zip(addressed_results.iter()) {
         assert_eq!(scan.query, addressed.query);
         assert_eq!(
-            (scan.hits, &scan.top_url),
-            (addressed.hits, &addressed.top_url),
-            "query `{}`: the addressed path must answer exactly what the scan answers",
+            scan.hits, addressed.hits,
+            "query `{}`: the addressed path must answer exactly what the scan answers (same hits, same scores, same order)",
             scan.query
         );
         assert!(
@@ -320,6 +425,9 @@ fn main() {
             scan.query
         );
     }
+    // The corpus statistics the two paths scored with must agree field for field; the hit
+    // equality above already implies it, and the diag lines make any drift visible.
+    dump_corpus_stats(&lake, &queries);
     println!(
         "{}",
         serde_json::json!({

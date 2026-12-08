@@ -662,6 +662,12 @@ impl Bm25CorpusStats {
     pub fn totals(&self) -> (usize, u64) {
         (self.n_docs, self.total_tokens)
     }
+    /// The corpus document frequency observed for `term` so far — the diagnostic face the
+    /// term-directory parity check reads. Same key semantics as `find`: lowercased.
+    #[must_use]
+    pub fn df_of(&self, term: &str) -> usize {
+        self.df.get(&term.to_lowercase()).copied().unwrap_or(0)
+    }
     /// Apply metadata membership before top-k, preserving corpus-wide BM25 statistics.
     pub fn search_segment_filtered(&self, segment: LexBm25Segment<'_>, terms: &[&str], limit: usize, allowed: &impl Fn(u64)->bool) -> std::result::Result<SearchOutput,Bm25Error> {
         let mut searcher = Bm25Searcher::with_parity(vec![segment], ScoringParity::RawDl);

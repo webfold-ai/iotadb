@@ -1797,13 +1797,18 @@ fn addressed_plan(
             memory.directory_bytes_read += bucket_bytes.len() as u64;
             match directory.lookup(&bucket_bytes, &term_key) {
                 Some((count, ordinals)) => {
-                    df.insert(key, count as usize);
+                    // The bucket entry holds the SHARD's document frequency; the corpus df is
+                    // the sum over shards. Accumulate — an insert here would let the last
+                    // shard's df silently replace the corpus's, and every score would follow it.
+                    *df.entry(key).or_insert(0usize) += count as usize;
                     for ordinal in ordinals {
                         candidates[start + ordinal as usize] = true;
                     }
                 }
                 None => {
-                    df.insert(key, 0);
+                    // Absent from this shard contributes 0 — but a df another shard already
+                    // contributed must stand.
+                    df.entry(key).or_insert(0usize);
                 }
             }
         }
@@ -1967,6 +1972,11 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
         }
         Ok(None) => Vec::new(), // no shard to search at all; nothing to accelerate
     };
+    if std::env::var("IOTADB_SEARCH_DEBUG").is_ok() {
+        let (n, t) = corpus_stats.totals();
+        let dfs = term_refs.iter().map(|t| format!("{}={}", t, corpus_stats.df_of(t))).collect::<Vec<_>>().join(",");
+        eprintln!("[search-debug] addressed={} n_docs={n} total_tokens={t} df={dfs}", addressed = memory.addressed);
+    }
     if !memory.addressed {
         // Pass 1 also records which segments carry a query term at all (a binary search in the term
         // directory). A segment without one cannot score a hit, so pass 2 does not read it again.
@@ -2356,7 +2366,7 @@ mod tests {
                 url: "https://unsw.edu.au/quantum/computing".to_string(),
                 warc_record_id: "urn:uuid:warc-unsw-3".to_string(),
                 warc_date: "2026-11-28T03:10:00Z".to_string(),
-                html_or_text: "<html><head><title>UNSW Quantum Lab</title></head><body><h1>Silicon Spin Qubits</h1><p>Scalable error correction architectures for silicon quantum processors.</p></body></html>".to_string(),
+                html_or_text: "<html><head><title>UNSW Quantum Lab</title></head><body><h1>Silicon Spin Qubits</h1><p>Scalable error correction architectures for silicon quantum processors, after the cyclone season.</p></body></html>".to_string(),
                 is_html: true,
                 title: None,
             },
@@ -2380,6 +2390,7 @@ mod tests {
         let scanned = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut scan).unwrap();
         assert!(!scanned.is_empty());
         assert!(!scan.addressed);
+        assert_eq!(scan.fallback_reason, Some(crate::corpus_ingest::FALLBACK_NO_DIRECTORY));
 
         for shard in &corpus.shard_refs {
             build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
