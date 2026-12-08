@@ -110,9 +110,16 @@ terms per shard, 14.67 GB of Lex segments.
   independent review (measured, not assumed):** the spill is 28 bytes per posting per shard (du-watcher peak 2.29 GB vs
   1.70 GB final at 500k), so at the 290-440M postings/shard estimate that is **8-12 GB of transient spill per shard**, not
   the ~1-2 GB this report first said. Peak RSS is one segment plus one partition only in phase A; phase B and the commit
-  hold every run and every bucket entry, which the review measured at 1.10 GB RSS at 500k and **extrapolates to ~9-12 GiB
-  per build process at the deployed vocabulary** (256 KiB x bucket count of BufWriters, ~64 B x 59-67M terms, plus the pack
-  chunks at commit). That exceeds CT 590's 8 GB guest: a memory decision is required before the deployed build.
+  hold every run and every bucket entry, which the review measured at 1.10 GB RSS at 500k and extrapolated to ~9-12 GiB
+  per build process at the deployed vocabulary (256 KiB x bucket count of BufWriters, ~64 B x 59-67M terms, plus the pack
+  chunks at commit). **Measured afterwards at the DEPLOYED bucket count (16,384) on the box's 500k corpus, one shard per
+  process: peak RSS 0.58-0.59 GiB** (59 segments, 86.5k terms, 22.6M postings, 94 MB pack per shard). The 256 KiB ×
+  16,384 writer buffers are address-space reservation, not resident: with sparse buckets the same build peaked at 0.07
+  GiB, so only the pages a bucket actually writes are resident. Scaling the measured vocabulary and pack components to
+  60M terms gives **~5-6 GiB per shard (EXTRAPOLATION)**, which fits the 8 GB guest with little headroom - the build is
+  already one shard at a time. **A separate hard precondition: the build keeps one file descriptor per bucket open, so
+  `ulimit -n` must exceed bucket_count + segments. The box's default 1024 made it FAIL (EMFILE, `build` returned None);
+  at 65,536 it ran.** Raise the limit (systemd `LimitNOFILE`) before the deployed run.
 * **Read**: per query per shard the pack path reads one top chunk (the segment table: 6,244 × ~92 B ≈ 0.57 MB), one
   bucket chunk (60M / 16,384 buckets ≈ 3,662 entries × 32 B ≈ 117 KB) and the term's run (4.17 B × corpus df).
   For eight shards that is **~5.5 MB of fixed directory plus the run — against 7.04 GB today, roughly 1,000× less**,
@@ -169,7 +176,9 @@ carries no metadata. That path is unchanged and still segment-bound.
 ## Operator procedure (NOT run — read-only rules forbid touching the deployed lake)
 
 1. Install the new binary as `iotadb-server-<sha>` and `ln -sfn` the `iotadb-server` symlink; keep the old target
-   name for rollback. Check the guest's RAM against the ~9-12 GiB peak RSS above first.
+   name for rollback. Set `LimitNOFILE`/`ulimit -n` above bucket_count + segments (16,384 buckets => at least ~17k;
+   65,536 is safe) - the default 1,024 fails the build with EMFILE. Check the guest's RAM against the ~5-6 GiB
+   extrapolated per-shard peak above (one shard at a time; 8 GB fits with little headroom).
 2. `systemctl stop lorelake`; back up BOTH `refs` AND `manifests` (`cp -a refs refs.pre-postpack-<stamp>`,
    `cp -a manifests manifests.pre-postpack-<stamp>`). The manifests snapshot is what makes rollback real.
 3. `iotadb-corpus-ingest --build-postpack --out-dir /var/lib/lorelake/lake --shard-prefix crawl_shard
@@ -182,6 +191,9 @@ carries no metadata. That path is unchanged and still segment-bound.
    Restoring `refs` alone is insufficient: a pre-pack binary refuses the lake while the manifests file still carries
    the `p` version lines (`manifest hash mismatch`, regression test
    `a_pack_version_is_not_readable_by_a_pre_pack_reader`). The `p` chunks are then unreferenced garbage.
+   **The cost, stated plainly: a pre-pack reader recomputes a different version hash, so the pack and pre-pack
+   versions are NOT interchangeable at runtime. 'Roll back the pack' is a lake restart plus a refs/manifests restore
+   plus a binary downgrade - not a flag flip - and queries are down for the length of that sequence.**
 
 ## Housekeeping
 
