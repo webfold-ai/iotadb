@@ -86,8 +86,11 @@ fn make_doc(doc: usize, rng: &mut Rng) -> RawRecord {
     if doc % 12 == 0 {
         body.push_str("climate climate policy ");
     }
-    if doc % 1999 == 0 {
-        body.push_str("koala habitat ");
+    // Rare with a FIXED document count: koala lives only in the first 40k docs, so its df and
+    // its segment count stay constant as the corpus grows — the curve branch that shows whether
+    // the addressed read volume is flat or grows with the corpus.
+    if doc % 1999 == 0 && doc < 40_000 {
+        body.push_str("koala habitat survey ");
     }
     // ~2.4 KB of text per document mirrors the deployment's index-bytes-per-document ratio
     // (14.67 GB of Lex segments over 6,077,343 documents). Pad deterministically if short.
@@ -150,6 +153,34 @@ fn manifest_toc_kinds(dir: &Path) -> (u64, u64) {
     (lex, dir_entries)
 }
 
+/// Evict the corpus's own page-cache pages (`POSIX_FADV_DONTNEED`), the standard unprivileged
+/// cold-cache technique: the measured phase then reads its data from disk, while binary and
+/// library pages stay warm — cold-DATA, not cold-machine. Returns the bytes evicted.
+#[cfg(target_os = "linux")]
+fn evict_corpus_pages(dir: &Path) -> u64 {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
+    }
+    fn walk(path: &Path, evicted: &mut u64) {
+        let Ok(entries) = std::fs::read_dir(path) else { return };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, evicted);
+            } else if let Ok(f) = std::fs::File::open(&p) {
+                let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                // 4 = POSIX_FADV_DONTNEED.
+                unsafe { posix_fadvise(f.as_raw_fd(), 0, 0, 4) };
+                *evicted += len;
+            }
+        }
+    }
+    let mut evicted = 0u64;
+    walk(dir, &mut evicted);
+    evicted
+}
+
 struct QueryResult {
     query: String,
     wall_ms: u128,
@@ -162,9 +193,15 @@ fn run_queries(
     lake: &iotadb::Lorelake,
     queries: &[String],
     phase: &str,
+    cold: bool,
+    dir: &Path,
 ) -> Vec<QueryResult> {
     let mut out = Vec::new();
     for q in queries {
+        if cold {
+            let evicted = evict_corpus_pages(dir);
+            println!("{}", serde_json::json!({"phase": "evict", "query": q, "evicted_bytes": evicted}));
+        }
         let before = proc_read_bytes();
         let t0 = Instant::now();
         let mut stats = SearchMemoryStats::default();
@@ -177,6 +214,7 @@ fn run_queries(
             "{}",
             serde_json::json!({
                 "phase": phase, "query": q, "wall_ms": wall, "hits": hits.len(), "top_url": top,
+                "cold": cold,
                 "top_scores": hits.iter().take(5).map(|h| h.score).collect::<Vec<_>>(),
                 "addressed": stats.addressed, "fallback_reason": stats.fallback_reason,
                 "segment_reads": stats.segment_reads, "segment_bytes_read": stats.segment_bytes_read,
@@ -278,9 +316,10 @@ fn main() {
     let mut batch = 8_608usize;
     let mut shards = 8usize;
     let mut dir = std::path::PathBuf::from(".box/lake-bench");
-    let mut queries: Vec<String> = vec!["cyclone".into(), "climate".into(), "zzzznotaword".into()];
+    let mut queries: Vec<String> = vec!["cyclone".into(), "climate".into(), "koala".into(), "zzzznotaword".into()];
     let mut diag_only = false;
     let mut print_hits = false;
+    let mut cold = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -293,6 +332,7 @@ fn main() {
             }
             "--diag-only" => diag_only = true,
             "--print-hits" => print_hits = true,
+            "--cold" => cold = true,
             other => panic!("unknown arg {other}"),
         }
     }
@@ -356,11 +396,15 @@ fn main() {
         "{}",
         serde_json::json!({"phase": "reopen-scan", "refs": lake.list_refs().len()})
     );
-    let scan_results = run_queries(&lake, &queries, "scan");
+    let scan_results = run_queries(&lake, &queries, "scan", cold, &dir);
     drop(lake);
 
     // ── 3. build the term directories: the one pass that reads every segment ───────────────
     let t0 = Instant::now();
+    if cold {
+        let evicted = evict_corpus_pages(&dir);
+        println!("{}", serde_json::json!({"phase": "evict", "query": "(build)", "evicted_bytes": evicted}));
+    }
     {
         let mut lake = validate_lake_dir(&dir).expect("reopen for build");
         let shard_refs: Vec<String> = lake
@@ -394,7 +438,7 @@ fn main() {
 
     // ── 4. addressed: same lake from disk, same queries ────────────────────────────────────
     let lake = validate_lake_dir(&dir).expect("reopen addressed");
-    let addressed_results = run_queries(&lake, &queries, "addressed");
+    let addressed_results = run_queries(&lake, &queries, "addressed", cold, &dir);
     let health = iotadb::corpus_ingest::term_directory_health(&lake, "crawl_shard");
     println!(
         "{}",
