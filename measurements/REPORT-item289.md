@@ -106,8 +106,13 @@ terms per shard, 14.67 GB of Lex segments.
 * **Build time**: the pass reads every segment once (14.67 GB at the 105-110 MB/s anchor the item-269 report
   measured → ~2.5-4 min), writes ~25-32 GB of new chunks (~4-6 min at ~100 MB/s) and groups/sorts the postings
   (0.29 µs/posting measured at 500k → ~1.5-2.5 min/shard at 290-440M postings). **Order 10-25 minutes for the whole
-  lake**, with the caveat that the per-partition grouping has not been run at a 60M-term vocabulary; the pass spills
-  to `bucket_count` partition files precisely so that peak RAM stays one partition.
+  lake**, with the caveat that the per-partition grouping has not been run at a 60M-term vocabulary. **Corrected by the
+  independent review (measured, not assumed):** the spill is 28 bytes per posting per shard (du-watcher peak 2.29 GB vs
+  1.70 GB final at 500k), so at the 290-440M postings/shard estimate that is **8-12 GB of transient spill per shard**, not
+  the ~1-2 GB this report first said. Peak RSS is one segment plus one partition only in phase A; phase B and the commit
+  hold every run and every bucket entry, which the review measured at 1.10 GB RSS at 500k and **extrapolates to ~9-12 GiB
+  per build process at the deployed vocabulary** (256 KiB x bucket count of BufWriters, ~64 B x 59-67M terms, plus the pack
+  chunks at commit). That exceeds CT 590's 8 GB guest: a memory decision is required before the deployed build.
 * **Read**: per query per shard the pack path reads one top chunk (the segment table: 6,244 × ~92 B ≈ 0.57 MB), one
   bucket chunk (60M / 16,384 buckets ≈ 3,662 entries × 32 B ≈ 117 KB) and the term's run (4.17 B × corpus df).
   For eight shards that is **~5.5 MB of fixed directory plus the run — against 7.04 GB today, roughly 1,000× less**,
@@ -119,12 +124,15 @@ terms per shard, 14.67 GB of Lex segments.
 * `src/posting_pack.rs` (new) — one contiguous run per (shard, term): delta-varint `(doc_id, tf, doc_len)`,
   doc ids ascending; a top chunk (head, segment table, `N`, `total_tokens`, bucket + pack chunk addresses), bucket
   chunks (`key12 | n | chunk | offset | len | crc32`) and ~32 MiB pack chunks. A run never straddles a chunk, so a
-  term's whole posting list is ONE byte range. The build spills to partition files, so peak RAM is one segment plus
-  one partition, not the shard.
+  term's whole posting list is ONE byte range. The build spills to partition files; peak RAM is one segment plus one
+  partition in phase A only - phase B and the commit hold every run and bucket entry (~9-12 GiB extrapolated at the
+  deployed vocabulary, see above), so it is not bounded by one partition.
 * `src/lib.rs` — `IndexKind::PostPack` (`p`) and `ChunkStore::read_chunk_range` / `Lorelake::read_chunk_range`: a
   `pread` at an offset. A range cannot be re-hashed against the chunk's content hash, so the directory carries a
-  CRC32 of the run and the reader verifies that instead. An old binary skips an unknown `p` TOC tag
-  (`decode_toc`, `src/lib.rs:6215`), so a `p` chunk can never break a reader that predates it.
+  CRC32 of the run and the reader verifies that instead. **Corrected by the review:** an old binary DOES skip an unknown
+  `p` TOC tag (`decode_toc`, `src/lib.rs:6215`), but because the version hash covers the TOC it then recomputes a
+  different hash and refuses the lake with `manifest hash mismatch` (`src/corpus_ingest.rs:1466`). A `p` chunk therefore
+  does break a reader that predates it, and rollback is NOT a binary swap alone (see the operator procedure).
 * `src/corpus_ingest.rs` — `post_pack_ref`, `build_shard_posting_pack`, `commit_shard_posting_pack`,
   `posting_pack_health`, and `pack_search` (`:1990`): an UNFILTERED query resolves through the packs when EVERY
   shard ref has a pack bound to the head being walked and its segment table matches that walk; otherwise it falls
@@ -138,11 +146,14 @@ terms per shard, 14.67 GB of Lex segments.
 * `iotadb-server` — `/lake/search` reports `search_path: "posting-pack"`, `pack_*` counters and
   `scoring_micros` / `metadata_micros`; `/lake/stats` reports `posting_pack` health per shard.
 
-Tests: `cargo test --lib -p iotadb` on the box — **1,358 passed, 1 failed** (`fips::tests::the_banner_...`, red on
-the base commit too), 6 ignored. New tests: run round-trip and damage refusal, directory round-trip and damage
-refusal, case-folded keys, one contiguous run holding both segments' postings, pack-vs-scan exact parity over four
-queries (single-term, two-term, rare, absent), stale pack not used, partial pack not used, filtered query does not
-use the pack.
+Tests: `cargo test --lib -p iotadb` on the box at the review-disposition head — **1,363 passed, 1 failed**
+(`fips::tests::the_banner_...`, red on the base commit too), 6 ignored. New tests: run round-trip and damage refusal,
+directory round-trip and damage refusal, case-folded keys, one contiguous run holding both segments' postings,
+pack-vs-scan exact parity over five queries (single-term, two-term, rare, absent, DUPLICATE term — the last one fails
+with the pack scoring a duplicate once and the scan twice, measured 2.000000x), stale pack not used, partial pack not
+used, filtered query does not use the pack, a hash-consistent UNSORTED pack bucket falls back instead of narrowing,
+a bucket refuses unsorted or duplicate keys, a bucket-supplied count cannot reserve past the run, and a pack version
+is not readable by a pre-pack reader (the rollback fact). `cargo metadata --locked` passes on this head.
 
 ## What this does NOT fix — the next bottleneck, measured
 
@@ -157,15 +168,20 @@ carries no metadata. That path is unchanged and still segment-bound.
 
 ## Operator procedure (NOT run — read-only rules forbid touching the deployed lake)
 
-1. Install the new binary; keep the old one for rollback.
-2. `systemctl stop lorelake`; back up `refs`.
+1. Install the new binary as `iotadb-server-<sha>` and `ln -sfn` the `iotadb-server` symlink; keep the old target
+   name for rollback. Check the guest's RAM against the ~9-12 GiB peak RSS above first.
+2. `systemctl stop lorelake`; back up BOTH `refs` AND `manifests` (`cp -a refs refs.pre-postpack-<stamp>`,
+   `cp -a manifests manifests.pre-postpack-<stamp>`). The manifests snapshot is what makes rollback real.
 3. `iotadb-corpus-ingest --build-postpack --out-dir /var/lib/lorelake/lake --shard-prefix crawl_shard
-   --tmp-dir /var/lib/lorelake/lake/.postpack-tmp` — writes only new chunks, one `lexpost:` ref per shard, and the
-   refs file. **Needs ~25-32 GB of free disk and, transiently, ~1-2 GB of spill per shard.**
+   --tmp-dir /var/lib/lorelake/lake/.postpack-tmp` (niced) — writes only new chunks, one `lexpost:` ref per shard, and
+   the refs file. **Needs ~25-32 GB of free disk and, transiently, 8-12 GB of spill per shard.**
 4. Start the server; the lake watcher reloads on the new refs. Verify `/lake/stats` → `posting_pack` shows
    `shards 8, with_pack 8, bound_to_current_head 8`, then a single-term `/lake/search` →
    `search_path: "posting-pack"`, `pack_fallback_reason: null`.
-5. Rollback: stop, restore `refs`, reinstall the old binary, start. The `p` chunks are unreferenced garbage.
+5. Rollback: stop, restore BOTH `refs` and `manifests` from the snapshots, `ln -sfn` the old binary target, start.
+   Restoring `refs` alone is insufficient: a pre-pack binary refuses the lake while the manifests file still carries
+   the `p` version lines (`manifest hash mismatch`, regression test
+   `a_pack_version_is_not_readable_by_a_pre_pack_reader`). The `p` chunks are then unreferenced garbage.
 
 ## Housekeeping
 

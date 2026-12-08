@@ -123,6 +123,11 @@ pub fn encode_run(pairs: &[(u64, u32, u32)]) -> Vec<u8> {
 /// Decode one term's run. `None` when the bytes do not decode to exactly `n` ascending postings.
 #[must_use]
 pub fn decode_run(bytes: &[u8], n: u32) -> Option<Vec<(u64, u32, u32)>> {
+    // `n` is bucket-supplied: each posting is at least three varint bytes, so a count larger
+    // than that bound is damage, not a reason to reserve address space for it.
+    if n as usize > bytes.len() / 3 {
+        return None;
+    }
     let mut out = Vec::with_capacity(n as usize);
     let mut at = 0usize;
     let mut previous = 0u64;
@@ -299,6 +304,12 @@ impl PackBucket {
                 key,
                 PackEntry { n: r.u32()?, chunk: r.u32()?, offset: r.u32()?, len: r.u32()?, crc: r.u32()? },
             ));
+        }
+        // A binary search is only correct on strictly ascending keys. An unsorted or
+        // duplicate-key bucket is a writer defect: refuse it as damage so a lookup miss can
+        // only mean absence in a bucket that was actually validated (the M-C review finding).
+        if entries.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+            return None;
         }
         Some(PackBucket { entries })
     }
@@ -602,6 +613,23 @@ mod tests {
         assert!(PackDirectory::from_bytes(&truncated).is_none());
         assert!(PackBucket::from_bytes(b"nope").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bucket_refuses_unsorted_or_duplicate_keys() {
+        let entry = PackEntry { n: 1, chunk: 0, offset: 0, len: 3, crc: 0 };
+        let sorted = PackBucket { entries: vec![([1u8; PACK_KEY_LEN], entry), ([2u8; PACK_KEY_LEN], entry)] };
+        assert!(PackBucket::from_bytes(&sorted.to_bytes()).is_some());
+        let unsorted = PackBucket { entries: vec![([2u8; PACK_KEY_LEN], entry), ([1u8; PACK_KEY_LEN], entry)] };
+        assert!(PackBucket::from_bytes(&unsorted.to_bytes()).is_none());
+        let duplicate = PackBucket { entries: vec![([1u8; PACK_KEY_LEN], entry), ([1u8; PACK_KEY_LEN], entry)] };
+        assert!(PackBucket::from_bytes(&duplicate.to_bytes()).is_none());
+    }
+
+    #[test]
+    fn a_bucket_supplied_count_cannot_reserve_more_than_the_run_could_hold() {
+        // A count far larger than the bytes could encode must be refused before reserving.
+        assert!(decode_run(&[], u32::MAX).is_none());
     }
 
     #[test]

@@ -2101,6 +2101,7 @@ fn pack_search(
         }
         if directory.segments.len() != *len
             || toc.len() != 1 + directory.bucket_count as usize + directory.pack_chunks.len()
+            || start.checked_add(*len).map_or(true, |end| end > segment_locations.len())
         {
             return Err(FALLBACK_PACK_SEGMENT_TABLE_MISMATCH);
         }
@@ -2111,12 +2112,18 @@ fn pack_search(
         }
         n_docs += directory.n_docs as usize;
         total_tokens += directory.total_tokens;
-        let mut seen = std::collections::HashSet::new();
+        // A repeated query term is READ once and SCORED once per occurrence. The scan's union
+        // fold iterates `terms` verbatim, so `cyclone cyclone` contributes its score twice
+        // (with df counted once); the pack must mirror that exactly, or a duplicate query gives
+        // the pack path half the scan's score - the M-A review finding.
+        let mut first_for_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (term_idx, term) in term_refs.iter().enumerate() {
             let key = term.to_lowercase();
-            if !seen.insert(key.clone()) {
+            if let Some(&first) = first_for_key.get(&key) {
+                per_term[term_idx] = per_term[first].clone();
                 continue;
             }
+            first_for_key.insert(key.clone(), term_idx);
             let pack_key = crate::posting_pack::pack_key(term);
             let bucket_ordinal = directory.bucket_of(&pack_key);
             let Some(bucket) = toc.get(1 + bucket_ordinal) else {
@@ -2806,7 +2813,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
 
         let mut scan = SearchMemoryStats::default();
-        let queries = ["cyclone", "tropical cyclone", "quantum", "zzzznotaword"];
+        // `cyclone cyclone` is the M-A case: the scan's union fold scores a duplicated term
+        // twice (df once), and the pack must do exactly the same. It went red before the fix
+        // because the pack de-duplicated the term and the scan did not (scan scores were
+        // exactly 2.000000x the pack's).
+        let queries = ["cyclone", "tropical cyclone", "quantum", "zzzznotaword", "cyclone cyclone"];
         let expected: Vec<Vec<ShardedSearchResult>> = queries
             .iter()
             .map(|q| search_sharded_lake_measured(&corpus.lake, "crawl_shard", q, 10, None, &mut scan).unwrap())
@@ -2884,6 +2895,109 @@ mod tests {
         assert!(!hits.is_empty());
         assert!(!memory.pack);
         assert_eq!(memory.pack_fallback_reason, Some(crate::corpus_ingest::FALLBACK_PACK_PARTIAL));
+    }
+
+    /// Commit a pack version whose bucket for `term` was rewritten by `tamper`: the top chunk's
+    /// declared bucket hash names the tampered bytes, so the directory is self-consistent and
+    /// only reader-side structural validation can refuse it.
+    fn commit_tampered_pack_bucket(
+        lake: &mut Lorelake,
+        shard_ref: &str,
+        term: &str,
+        tamper: impl Fn(&mut crate::posting_pack::PackBucket),
+    ) {
+        let blake3_hex = |bytes: &[u8]| -> String {
+            wirefold::crypto::blake3(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        let pack_ref = crate::corpus_ingest::post_pack_ref(shard_ref);
+        let head = lake.resolve_ref(&pack_ref).expect("pack ref");
+        let version = lake.get_version(&head).expect("pack version").clone();
+        let segs: Vec<&crate::IndexSegment> = version.toc.iter().filter(|s| s.kind == IndexKind::PostPack).collect();
+        let mut top_bytes = Vec::new();
+        assert!(lake.read_chunk_into(&segs[0].hash, &mut top_bytes));
+        let mut directory = crate::posting_pack::PackDirectory::from_bytes(&top_bytes).expect("top");
+        let ordinal = directory.bucket_of(&crate::posting_pack::pack_key(term));
+        let position = 1 + ordinal;
+        let mut bucket_bytes = Vec::new();
+        assert!(lake.read_chunk_into(&segs[position].hash, &mut bucket_bytes));
+        let mut bucket = crate::posting_pack::PackBucket::from_bytes(&bucket_bytes).expect("bucket");
+        tamper(&mut bucket);
+        let tampered = bucket.to_bytes();
+        directory.buckets[ordinal] = blake3_hex(&tampered);
+        let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(segs.len());
+        for (i, seg) in segs.iter().enumerate() {
+            buffers.push(if i == 0 {
+                directory.to_bytes()
+            } else if i == position {
+                tampered.clone()
+            } else {
+                let mut b = Vec::new();
+                assert!(lake.read_chunk_into(&seg.hash, &mut b));
+                b
+            });
+        }
+        let inputs: Vec<crate::IndexInput<'_>> = buffers
+            .iter()
+            .map(|bytes| crate::IndexInput {
+                kind: IndexKind::PostPack,
+                bytes: bytes.as_slice(),
+                zone: crate::partition::PartitionStats { min: 0, max: 0, rows: 0 },
+            })
+            .collect();
+        lake.commit_indexed(&pack_ref, b"", &inputs);
+    }
+
+    /// M-C: a hash-consistent but UNSORTED pack bucket must be refused as damage and fall back
+    /// to the walk. A binary search over it can miss a present term, and a miss that counts as
+    /// absence returns a NARROWER result set while reporting a clean pack path.
+    #[test]
+    fn an_unsorted_pack_bucket_falls_back_instead_of_narrowing() {
+        let mut corpus = directory_fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        let baseline = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut SearchMemoryStats::default()).unwrap();
+        assert!(!baseline.is_empty());
+        for shard in &corpus.shard_refs {
+            build_shard_posting_pack(&mut corpus.lake, shard, tmp.path()).expect("pack");
+        }
+        commit_tampered_pack_bucket(&mut corpus.lake, &corpus.shard_refs[0], "cyclone", |bucket| {
+            if bucket.entries.len() >= 2 {
+                bucket.entries.swap(0, 1);
+            } else {
+                // Equal keys are refused too, so a one-term bucket still exercises the check.
+                let first = bucket.entries[0].clone();
+                bucket.entries.push(first);
+            }
+        });
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert_eq!(hits, baseline, "the tampered bucket must not narrow the result set");
+        assert!(!memory.pack, "an unsorted bucket must not be trusted");
+        assert_eq!(memory.pack_fallback_reason, Some(crate::corpus_ingest::FALLBACK_PACK_DAMAGED));
+    }
+
+    /// M-D: a pre-pack reader drops the unknown `p` TOC entries, so its recomputed version hash
+    /// no longer equals the hash in `refs`/`manifests` and it REFUSES the whole lake. That is why
+    /// rollback is not a binary swap alone: the manifests file is snapshotted before the build
+    /// and restored with `refs`. This test encodes the failure so the procedure cannot regress.
+    #[test]
+    fn a_pack_version_is_not_readable_by_a_pre_pack_reader() {
+        let mut corpus = directory_fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        for shard in &corpus.shard_refs {
+            build_shard_posting_pack(&mut corpus.lake, shard, tmp.path()).expect("pack");
+        }
+        for shard in &corpus.shard_refs {
+            let head = corpus.lake.resolve_ref(&crate::corpus_ingest::post_pack_ref(shard)).expect("pack ref");
+            let version = corpus.lake.get_version(&head).expect("version").clone();
+            assert_eq!(version.content_hash(), head, "the new reader validates the pack version");
+            let mut old_reader = version.clone();
+            old_reader.toc.retain(|s| s.kind != IndexKind::PostPack);
+            assert_ne!(
+                old_reader.content_hash(),
+                head,
+                "a pre-pack reader must disagree: that mismatch is the 'manifest hash mismatch' it refuses on"
+            );
+        }
     }
 
     /// A metadata-filtered query keeps the directory path: the pack carries no metadata.
