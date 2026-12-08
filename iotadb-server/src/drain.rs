@@ -31,7 +31,10 @@ pub async fn serve(
                     }
                     Err(e) => {
                         let wait = guard.on_error(Instant::now(), &e, &mut iotadb::accept::stderr_sink());
-                        tokio::time::sleep(wait).await;
+                        // Select the stop during the back-off: a 1 s ceiling must not delay a shutdown.
+                        if iotadb::accept::backoff_or_stop(wait, &mut stop).await {
+                            break;
+                        }
                         continue;
                     }
                 };

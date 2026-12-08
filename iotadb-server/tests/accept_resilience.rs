@@ -273,3 +273,73 @@ fn a_healthy_server_writes_no_accept_lines() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// N7: the mutation control for the row above. With the historical defect switched back on
+/// (`IOTADB_MUTANT=resp-accept-fatal`) the server MUST end on an accept error -- that is exactly
+/// what the fixed row proves it no longer does. Only a `mutants` build runs it:
+/// `cargo test -p iotadb-server --features mutants --test accept_resilience`.
+#[cfg(feature = "mutants")]
+#[test]
+fn the_resp_accept_fatal_mutant_ends_the_server() {
+    let dir = scratch("mutant");
+    let stderr_path = dir.join("server.stderr");
+    let (http, resp, pg, blob) = (
+        common::free_port(),
+        common::free_port(),
+        common::free_port(),
+        common::free_port(),
+    );
+    let stderr_file = std::fs::File::create(&stderr_path).unwrap();
+    let mut child: Child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("ulimit -n 64; exec \"$0\" \"$@\"")
+        .arg(env!("CARGO_BIN_EXE_iotadb-server"))
+        .args([http.to_string(), resp.to_string(), pg.to_string()])
+        .env_clear()
+        .env("IOTADB_DATA_DIR", &dir)
+        .env("IOTADB_BLOB_PORT", blob.to_string())
+        .env(
+            "IOTADB_ALLOW_UNAUTHENTICATED",
+            "i-understand-every-face-is-open",
+        )
+        .env("IOTADB_MUTANT", "resp-accept-fatal")
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr_file))
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while TcpStream::connect(("127.0.0.1", resp)).is_err() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the server did not start"
+        );
+        assert!(Instant::now() < deadline, "no RESP listener");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut held = Vec::new();
+    for _ in 0..150 {
+        if let Ok(s) = TcpStream::connect_timeout(
+            &SocketAddr::from(([127, 0, 0, 1], resp)),
+            Duration::from_millis(200),
+        ) {
+            held.push(s);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the mutant did not reproduce the defect: the server is still alive"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(
+        !status.success(),
+        "the mutant must end the server as the old defect did: {status:?}"
+    );
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
