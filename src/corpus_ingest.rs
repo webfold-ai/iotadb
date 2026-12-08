@@ -1972,11 +1972,6 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
         }
         Ok(None) => Vec::new(), // no shard to search at all; nothing to accelerate
     };
-    if std::env::var("IOTADB_SEARCH_DEBUG").is_ok() {
-        let (n, t) = corpus_stats.totals();
-        let dfs = term_refs.iter().map(|t| format!("{}={}", t, corpus_stats.df_of(t))).collect::<Vec<_>>().join(",");
-        eprintln!("[search-debug] addressed={} n_docs={n} total_tokens={t} df={dfs}", addressed = memory.addressed);
-    }
     if !memory.addressed {
         // Pass 1 also records which segments carry a query term at all (a binary search in the term
         // directory). A segment without one cannot score a hit, so pass 2 does not read it again.
@@ -1990,6 +1985,11 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
             corpus_stats.observe(&segment, &term_refs);
             has_term.push(term_refs.iter().any(|t| segment.find(t).is_some()));
         }
+    }
+    if std::env::var("IOTADB_SEARCH_DEBUG").is_ok() {
+        let (n, t) = corpus_stats.totals();
+        let dfs = term_refs.iter().map(|t| format!("{}={}", t, corpus_stats.df_of(t))).collect::<Vec<_>>().join(",");
+        eprintln!("[search-debug] addressed={} n_docs={n} total_tokens={t} df={dfs}", addressed = memory.addressed);
     }
     let mut hits = Vec::new();
     // The metadata filter of the version the previous segment belonged to; segments of one
