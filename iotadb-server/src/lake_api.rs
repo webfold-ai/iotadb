@@ -213,13 +213,13 @@ async fn handle_search(
         .unwrap_or_else(|| "crawl_shard".to_string());
     let filters = if req.method() == Method::POST {
         serde_json::from_slice::<SearchRequestBody>(req.body())
-            .map(|b| (b.domain, b.tld, b.host, b.path_prefix))
+            .map(|b| (b.domain, b.tld.map(|t| crate::corpus_explorer::normalize_tld(&t)), b.host, b.path_prefix))
             .unwrap_or_default()
     } else {
         let p = crate::corpus_explorer::params(&req);
         (
             p.get("domain").cloned(),
-            p.get("tld").cloned(),
+            p.get("tld").map(|t| crate::corpus_explorer::normalize_tld(t)),
             p.get("host").cloned(),
             p.get("path_prefix").cloned(),
         )

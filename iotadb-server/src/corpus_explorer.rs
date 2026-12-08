@@ -119,6 +119,19 @@ pub fn address(url: &str) -> Option<(String, String, String, String)> {
     };
     Some((host, domain, tld, clipped(path, 4096)))
 }
+/// The caller form of a `tld` filter, normalized to the catalog's stored form (dot-prefixed,
+/// lowercase: `.gov.au`). Callers send both `gov.au` and `.gov.au`; the catalog always stores
+/// the dot-prefixed form (`address` builds it that way), so an exact compare returned zero rows
+/// for every dotless query — a tld the catalog demonstrably holds. Idempotent.
+#[must_use]
+pub fn normalize_tld(t: &str) -> String {
+    let core = t.trim().trim_start_matches('.').to_ascii_lowercase();
+    if core.is_empty() {
+        return String::new();
+    }
+    format!(".{core}")
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Slice {
     pub query: Option<String>,
@@ -160,7 +173,7 @@ impl Page {
             && s.host.as_ref().is_none_or(|h| h == &self.host)
             && s.tld
                 .as_ref()
-                .is_none_or(|t| address(&self.url).is_some_and(|a| &a.2 == t))
+                .is_none_or(|t| address(&self.url).is_some_and(|a| a.2 == normalize_tld(t)))
             && s.path_prefix
                 .as_ref()
                 .is_none_or(|p| self.path.starts_with(p))
@@ -678,7 +691,7 @@ impl Explorer {
             let slice = Slice {
                 domain: p.get("domain").cloned(),
                 host: p.get("host").cloned(),
-                tld: p.get("tld").cloned(),
+                tld: p.get("tld").map(|t| normalize_tld(t)),
                 path_prefix: p.get("path_prefix").cloned(),
                 query: p.get("q").cloned(),
                 limit: None,
@@ -789,7 +802,7 @@ impl Explorer {
             .domains
             .values()
             .filter(|d| {
-                p.get("tld").is_none_or(|t| &d.tld == t)
+                p.get("tld").is_none_or(|t| normalize_tld(t) == d.tld)
                     && p.get("q")
                         .is_none_or(|q| d.domain.contains(&q.to_lowercase()))
                     && p.get("prefix")

@@ -1,0 +1,41 @@
+{"batch":8608,"bytes_written":941754943,"chunks_written":5413,"docs":500000,"docs_indexed":500000,"docs_seen":500000,"docs_simhash_deduped":0,"ingest_ms":293547,"lxs3_bytes":595864605,"metadata_bytes":345889579,"phase":"ingest","shards":8}
+{"phase":"reopen-scan","refs":8}
+{"evicted_bytes":942193183,"phase":"evict","query":"cyclone"}
+[search-debug] addressed=false n_docs=500000 total_tokens=212982146 df=cyclone=7576
+{"addressed":false,"cold":true,"directory_bytes_read":0,"directory_chunk_reads":0,"fallback_reason":"no-directory","hits":10,"metadata_chunk_reads":107,"phase":"scan","proc_read_bytes":604229632,"query":"cyclone","segment_bytes_read":1191729210,"segment_reads":944,"top_score":6.0022501945495605,"top_scores":[6.0022501945495605,5.998124122619629,5.9898881912231445,5.9898881912231445,5.9898881912231445],"top_url":"https://host20087.example.au/docs/page-341484.html","wall_ms":2747}
+{"evicted_bytes":942193183,"phase":"evict","query":"climate"}
+[search-debug] addressed=false n_docs=500000 total_tokens=212982146 df=climate=41667
+{"addressed":false,"cold":true,"directory_bytes_read":0,"directory_chunk_reads":0,"fallback_reason":"no-directory","hits":10,"metadata_chunk_reads":107,"phase":"scan","proc_read_bytes":604229632,"query":"climate","segment_bytes_read":1191729210,"segment_reads":944,"top_score":3.5600223541259766,"top_scores":[3.5600223541259766,3.555131196975708,3.555131196975708,3.555131196975708,3.552690267562866],"top_url":"https://host20087.example.au/docs/page-341484.html","wall_ms":2739}
+{"evicted_bytes":942193183,"phase":"evict","query":"koala"}
+[search-debug] addressed=false n_docs=500000 total_tokens=212982146 df=koala=21
+{"addressed":false,"cold":true,"directory_bytes_read":0,"directory_chunk_reads":0,"fallback_reason":"no-directory","hits":10,"metadata_chunk_reads":102,"phase":"scan","proc_read_bytes":604286976,"query":"koala","segment_bytes_read":618784581,"segment_reads":490,"top_score":10.582438468933105,"top_scores":[10.582438468933105,10.582438468933105,10.582438468933105,10.571752548217773,10.571752548217773],"top_url":"https://host1293.example.au/docs/page-21989.html","wall_ms":1650}
+{"evicted_bytes":942193183,"phase":"evict","query":"zzzznotaword"}
+[search-debug] addressed=false n_docs=500000 total_tokens=212982146 df=zzzznotaword=0
+{"addressed":false,"cold":true,"directory_bytes_read":0,"directory_chunk_reads":0,"fallback_reason":"no-directory","hits":0,"metadata_chunk_reads":0,"phase":"scan","proc_read_bytes":596811776,"query":"zzzznotaword","segment_bytes_read":595864605,"segment_reads":472,"top_score":null,"top_scores":[],"top_url":null,"wall_ms":1531}
+{"evicted_bytes":942193183,"phase":"evict","query":"(build)"}
+{"buckets":32,"ms":635,"n_docs":62509,"phase":"build","segments":59,"shard":"crawl_shard_3"}
+{"buckets":32,"ms":638,"n_docs":62509,"phase":"build","segments":59,"shard":"crawl_shard_7"}
+{"buckets":32,"ms":550,"n_docs":62458,"phase":"build","segments":59,"shard":"crawl_shard_5"}
+{"buckets":32,"ms":568,"n_docs":62522,"phase":"build","segments":59,"shard":"crawl_shard_0"}
+{"buckets":32,"ms":610,"n_docs":62526,"phase":"build","segments":59,"shard":"crawl_shard_1"}
+{"buckets":32,"ms":616,"n_docs":62458,"phase":"build","segments":59,"shard":"crawl_shard_4"}
+{"buckets":32,"ms":593,"n_docs":62509,"phase":"build","segments":59,"shard":"crawl_shard_6"}
+{"buckets":32,"ms":533,"n_docs":62509,"phase":"build","segments":59,"shard":"crawl_shard_2"}
+{"ms":5263,"phase":"build-total"}
+{"lex_entries":472,"phase":"manifest-toc","termdir_entries":264}
+{"evicted_bytes":1008232587,"phase":"evict","query":"cyclone"}
+[search-debug] addressed=true n_docs=500000 total_tokens=212982146 df=cyclone=7576
+{"addressed":true,"cold":true,"directory_bytes_read":2162864,"directory_chunk_reads":16,"fallback_reason":null,"hits":10,"metadata_chunk_reads":107,"phase":"addressed","proc_read_bytes":606425088,"query":"cyclone","segment_bytes_read":595864605,"segment_reads":472,"top_score":6.0022501945495605,"top_scores":[6.0022501945495605,5.998124122619629,5.9898881912231445,5.9898881912231445,5.9898881912231445],"top_url":"https://host20087.example.au/docs/page-341484.html","wall_ms":1702}
+{"evicted_bytes":1008232587,"phase":"evict","query":"climate"}
+[search-debug] addressed=true n_docs=500000 total_tokens=212982146 df=climate=41667
+{"addressed":true,"cold":true,"directory_bytes_read":2093280,"directory_chunk_reads":16,"fallback_reason":null,"hits":10,"metadata_chunk_reads":107,"phase":"addressed","proc_read_bytes":606359552,"query":"climate","segment_bytes_read":595864605,"segment_reads":472,"top_score":3.5600223541259766,"top_scores":[3.5600223541259766,3.555131196975708,3.555131196975708,3.555131196975708,3.552690267562866],"top_url":"https://host20087.example.au/docs/page-341484.html","wall_ms":1648}
+{"evicted_bytes":1008232587,"phase":"evict","query":"koala"}
+[search-debug] addressed=true n_docs=500000 total_tokens=212982146 df=koala=21
+{"addressed":true,"cold":true,"directory_bytes_read":2172628,"directory_chunk_reads":16,"fallback_reason":null,"hits":10,"metadata_chunk_reads":102,"phase":"addressed","proc_read_bytes":32641024,"query":"koala","segment_bytes_read":22919976,"segment_reads":18,"top_score":10.582438468933105,"top_scores":[10.582438468933105,10.582438468933105,10.582438468933105,10.571752548217773,10.571752548217773],"top_url":"https://host1293.example.au/docs/page-21989.html","wall_ms":109}
+{"evicted_bytes":1008232587,"phase":"evict","query":"zzzznotaword"}
+[search-debug] addressed=true n_docs=500000 total_tokens=212982146 df=zzzznotaword=0
+{"addressed":true,"cold":true,"directory_bytes_read":2068288,"directory_chunk_reads":16,"fallback_reason":null,"hits":0,"metadata_chunk_reads":0,"phase":"addressed","proc_read_bytes":2105344,"query":"zzzznotaword","segment_bytes_read":0,"segment_reads":0,"top_score":null,"top_scores":[],"top_url":null,"wall_ms":9}
+{"bound_to_current_head":8,"phase":"health","shards":8,"with_directory":8}
+{"df":[{"df":7576,"term":"cyclone"},{"df":41667,"term":"climate"},{"df":21,"term":"koala"},{"df":0,"term":"zzzznotaword"}],"n_docs":500000,"phase":"diag-observe","segments":472,"total_tokens":212982146}
+{"df":{"climate":41667,"cyclone":7576,"koala":21},"n_docs":500000,"phase":"diag-directory","segments":472,"total_tokens":212982146}
+{"addressed_segment_bytes_total":1214649186,"now_ns":1796695255278097247,"phase":"parity","scan_segment_bytes_total":3598107606,"verdict":"addressed hits == scan hits for every query"}

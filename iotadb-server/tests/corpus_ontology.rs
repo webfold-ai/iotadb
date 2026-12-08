@@ -262,6 +262,17 @@ async fn federated_catalog_pages_and_transforms() {
         get(&node.base, "/lake/domains?tld=.gov.au&q=bom").await["items"][0]["domain"],
         "bom.gov.au"
     );
+    // The dotless form callers also send must return the same rows as the dot form — the
+    // catalog stores tlds dot-prefixed, and an exact compare used to zero out every dotless
+    // query for a tld the corpus demonstrably holds.
+    assert_eq!(
+        get(&node.base, "/lake/domains?tld=gov.au&q=bom").await["items"][0]["domain"],
+        "bom.gov.au"
+    );
+    assert_eq!(
+        get(&node.base, "/lake/domains?tld=gov.au").await["total_domains"],
+        get(&node.base, "/lake/domains?tld=.gov.au").await["total_domains"]
+    );
     assert_eq!(
         get(&node.base, "/lake/domains?tld=.edu.au").await["items"][0]["domain"],
         "uni.edu.au"
@@ -307,6 +318,18 @@ async fn federated_catalog_pages_and_transforms() {
             .unwrap()
             .iter()
             .all(|h| h["canonical_url"].as_str().unwrap().contains("acme.com.au")));
+    }
+    // The dotless tld form must filter search exactly like the dot form (GET and POST).
+    for form in ["com.au", "COM.au"] {
+        let hits = get(&node.base, &format!("/lake/search?q=climate&domain=acme.com.au&tld={form}")).await;
+        assert!(!hits["results"].as_array().unwrap().is_empty(), "dotless tld {form} returned no rows");
+        let posted = post(
+            &node.base,
+            "/lake/search",
+            json!({"query":"climate","domain":"acme.com.au","tld":form}),
+        )
+        .await;
+        assert!(!posted["results"].as_array().unwrap().is_empty());
     }
     let r = Client::new()
         .get(format!("{}/lake/stats", node.base))
