@@ -74,7 +74,11 @@ A claim is a record whose metadata carries `claim.*` keys; the chains are rebuil
   f669b79 (2026-11-26), and exited 101 again at 33ca3fa9 (2026-12-07: `cf9bd5f` added a dependency edge to
   `iotadb-server/Cargo.toml` without touching the lock; the lock was repaired in the publication clearing PR). It goes
   stale whenever a manifest changes without a lock update, so run the same command on a fresh worktree of `origin/main`
-  before relying on `--locked`; it exits 0 when the lock is current. When it is stale, fix it by regenerating and
+  before relying on `--locked`; it exits 0 when the lock is current. The gate is
+  `scripts/lock-drift-gate.sh` (the same `cargo metadata --locked`, wrapped, with the remediation text); run it before
+  you rely on the lock, and put the regenerated `Cargo.lock` in the SAME commit as the manifest change that caused
+  the drift — an unlocked `cargo check` / `cargo test` (what `.github/workflows/ci.yml` runs) rewrites the lock in
+  place and reports green, so the drift is silent otherwise. When it is stale, fix it by regenerating and
   committing `Cargo.lock`; until then, build without `--locked` and record the source revision and the binary's sha256
   with every result.
 - The Dockerfile tries `--locked` first and falls back to an unlocked build, which hides this failure; do not read a
