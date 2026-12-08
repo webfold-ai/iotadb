@@ -68,6 +68,8 @@ Options:
   --out-dir <dir>          Directory to seal Lorelake to (default: ./lake_data)
   --compact               Offline manifest compaction (flattens all live batches); no --input needed
   --build-termdir         Offline term-directory build (one addressed directory per shard ref); no --input needed
+  --build-postpack        Offline contiguous posting-pack build (one byte range per term per shard ref); no --input needed
+  --tmp-dir <path>        Scratch directory for --build-postpack spill files (default: <out-dir>/.postpack-tmp)
   --s3-bearer-key-file <path> Owner-only Bearer key file (or IOTADB_S3_BEARER_KEY_FILE)
   --s3-publish             Publish sealed chunks and manifests to S3 via s3_loop
   --s3-endpoint <url>      S3 endpoint URL (or env IOTADB_S3_ENDPOINT)
@@ -399,6 +401,59 @@ fn build_term_directories(dir: &Path, shard_prefix: &str) -> ExitCode {
     }
 }
 
+/// `--build-postpack`: read the sealed lake, build one contiguous posting pack per shard ref, and
+/// seal the result back. Like `--build-termdir` it reads every segment once and writes only new
+/// chunks, one new manifest per shard and the refs file.
+fn build_posting_packs(dir: &Path, shard_prefix: &str, tmp_dir: &Path) -> ExitCode {
+    let mut lake = match iotadb::corpus_ingest::validate_lake_dir(dir) {
+        Ok(lake) => lake,
+        Err(e) => return fail(&format!("cannot load the lake in {}: {e}", dir.display())),
+    };
+    let shards: Vec<String> = lake
+        .list_refs()
+        .into_iter()
+        .filter(|r| r.starts_with(shard_prefix))
+        .collect();
+    if shards.is_empty() {
+        return fail(&format!("no shard ref starts with `{shard_prefix}`"));
+    }
+    for shard in &shards {
+        let t0 = Instant::now();
+        match iotadb::corpus_ingest::build_shard_posting_pack(&mut lake, shard, tmp_dir) {
+            Ok(built) => println!(
+                "{}",
+                serde_json::json!({
+                    "shard": shard,
+                    "segments": built.directory.segments.len(),
+                    "buckets": built.directory.bucket_count,
+                    "pack_chunks": built.directory.pack_chunks.len(),
+                    "n_docs": built.directory.n_docs,
+                    "distinct_terms": built.distinct_terms,
+                    "postings": built.postings,
+                    "pack_bytes": built.pack_bytes,
+                    "directory_bytes": built.directory_bytes,
+                    "ms": t0.elapsed().as_millis() as u64,
+                })
+            ),
+            Err(e) => return fail(&format!("posting pack for {shard} failed: {e}")),
+        }
+    }
+    match iotadb::seal_to_dir(&lake, dir) {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "sealed": true, "chunks_written": report.chunks_written,
+                    "chunks_skipped": report.chunks_skipped, "versions": report.versions,
+                    "refs": report.refs, "bytes_written": report.bytes_written,
+                })
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&format!("seal failed: {e}")),
+    }
+}
+
 fn run(args: Vec<String>) -> ExitCode {
     if args.is_empty() || has_flag(&args, "--help") || has_flag(&args, "-h") {
         eprintln!("{USAGE}");
@@ -417,6 +472,12 @@ fn run(args: Vec<String>) -> ExitCode {
         let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
         let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
         return build_term_directories(Path::new(&dir), &shard_prefix);
+    }
+    if has_flag(&args, "--build-postpack") {
+        let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
+        let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
+        let tmp = arg(&args, "--tmp-dir").unwrap_or_else(|| format!("{dir}/.postpack-tmp"));
+        return build_posting_packs(Path::new(&dir), &shard_prefix, Path::new(&tmp));
     }
     let input_paths = collect_inputs(&args);
     if input_paths.is_empty() {

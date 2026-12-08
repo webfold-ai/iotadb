@@ -284,6 +284,41 @@ impl<'a> LexBm25Segment<'a> {
         Some((ids64, tfs32))
     }
 
+    /// The `(doc_id, token count)` pairs of this segment, ascending by doc id — the shape a
+    /// caller needs to attach a document length to a posting. The dense fast path (ids exactly
+    /// `min..=max`) needs no posting decode; any other segment walks its postings once to learn
+    /// which id each length belongs to. [`Bm25Searcher::with_parity`] and the posting-pack build
+    /// both use this, so the two agree by construction.
+    #[must_use]
+    pub fn doc_len_pairs(&self) -> Vec<(u64, u32)> {
+        let lens = self.doc_lengths();
+        let zone = self.zone();
+        if !lens.is_empty()
+            && lens.len() == self.n_docs()
+            && zone.max.checked_sub(zone.min).and_then(|d| d.checked_add(1)) == Some(lens.len() as u64)
+        {
+            return lens.into_iter().enumerate().map(|(i, dl)| (zone.min + i as u64, dl)).collect();
+        }
+        let mut all_ids: Vec<u64> = Vec::with_capacity(lens.len());
+        let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for i in 0..self.terms() {
+            if let Some((ids, _)) = self.postings_at(i) {
+                for id in ids {
+                    if seen.insert(id) {
+                        all_ids.push(id);
+                    }
+                }
+            }
+        }
+        all_ids.sort_unstable();
+        debug_assert_eq!(
+            all_ids.len(),
+            lens.len(),
+            "doc-len block must have one entry per distinct doc id"
+        );
+        all_ids.into_iter().zip(lens).collect()
+    }
+
     /// The full doc-length block, decoded — `n_docs` entries, ascending by doc id. Used by the
     /// searcher to know each document's token count when it scores a hit.
     #[must_use]
@@ -698,46 +733,10 @@ impl<'a> Bm25Searcher<'a> {
         } else {
             total_tokens as f32 / n_total as f32
         };
-        let seg_doc_lens: Vec<Vec<(u64, u32)>> = segments
-            .iter()
-            .map(|s| {
-                let lens = s.doc_lengths();
-                // Dense fast path: `n_docs` distinct ascending ids inside `[min, max]` with
-                // `max - min + 1 == n_docs` are exactly `min..=max`, so the id of length `i` is
-                // `min + i` and no posting list has to be decoded. The corpus ingester assigns
-                // ids this way (`(shard << 32) | local_index`, one batch per segment). Any other
-                // segment takes the walk below, unchanged.
-                let zone = s.zone();
-                if !lens.is_empty()
-                    && lens.len() == s.n_docs()
-                    && zone.max.checked_sub(zone.min).and_then(|d| d.checked_add(1)) == Some(lens.len() as u64)
-                {
-                    return lens.into_iter().enumerate().map(|(i, dl)| (zone.min + i as u64, dl)).collect();
-                }
-                // The doc-lengths block is sorted by doc id ascending; to know which doc id each
-                // length belongs to, walk the segment's postings to collect the set of distinct
-                // doc ids in ascending order. O(terms·avg-posting-len) once per segment at
-                // searcher-construction time; the search loop then does a binary search per hit.
-                let mut all_ids: Vec<u64> = Vec::with_capacity(lens.len());
-                let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
-                for i in 0..s.terms() {
-                    if let Some((ids, _)) = s.postings_at(i) {
-                        for id in ids {
-                            if seen.insert(id) {
-                                all_ids.push(id);
-                            }
-                        }
-                    }
-                }
-                all_ids.sort_unstable();
-                debug_assert_eq!(
-                    all_ids.len(),
-                    lens.len(),
-                    "doc-len block must have one entry per distinct doc id"
-                );
-                all_ids.into_iter().zip(lens.into_iter()).collect()
-            })
-            .collect();
+        // The `(doc_id, |d|)` table of each segment, ascending by doc id — the same construction
+        // the posting-pack build uses, so a pack and the segment path cannot disagree about a
+        // document's length.
+        let seg_doc_lens: Vec<Vec<(u64, u32)>> = segments.iter().map(|s| s.doc_len_pairs()).collect();
         Bm25Searcher {
             segments,
             n_total,

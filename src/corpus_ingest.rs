@@ -1574,6 +1574,138 @@ pub fn term_dir_ref(shard_ref: &str) -> String {
     format!("lexdir:{shard_ref}")
 }
 
+/// The ref a shard's contiguous posting pack is committed under — `lexpost:` for the same reason
+/// [`term_dir_ref`] uses `lexdir:`: it must not appear in the shard walk.
+#[must_use]
+pub fn post_pack_ref(shard_ref: &str) -> String {
+    format!("lexpost:{shard_ref}")
+}
+
+/// Bucket count for one shard's pack: the term directory's own bucket count when the shard has a
+/// current one (it already sized the vocabulary), otherwise a fixed power of two.
+#[must_use]
+pub fn pack_bucket_count(distinct_terms_upper_bound: u64) -> u32 {
+    crate::term_dir::bucket_count_for(distinct_terms_upper_bound as usize)
+}
+
+/// Build (or rebuild) the contiguous posting pack for one shard ref and commit it to `lake`.
+///
+/// This pass reads every `LXS3` segment of the shard's history ONCE, spills the postings into
+/// `bucket_count` partition files under `tmp_dir`, then writes one contiguous run per term. It
+/// writes only new chunks and one new ref — no existing chunk or manifest is rewritten.
+pub fn build_shard_posting_pack(
+    lake: &mut Lorelake,
+    shard_ref: &str,
+    tmp_dir: &std::path::Path,
+) -> io::Result<crate::posting_pack::BuiltPack> {
+    let segments = read_shard_segments(lake, shard_ref, &|hash| {
+        let mut bytes = Vec::new();
+        if lake.read_chunk_into(hash, &mut bytes) {
+            return Ok(bytes);
+        }
+        Err(io::Error::other("missing or corrupt search chunk"))
+    })?;
+    commit_shard_posting_pack(lake, shard_ref, &segments, tmp_dir)
+}
+
+/// Build the pack over already-read segments and commit it under [`post_pack_ref`].
+pub fn commit_shard_posting_pack(
+    lake: &mut Lorelake,
+    shard_ref: &str,
+    segments: &ShardSegments,
+    tmp_dir: &std::path::Path,
+) -> io::Result<crate::posting_pack::BuiltPack> {
+    // The term directory, when it is bound to this head, already knows the shard's vocabulary
+    // size; sizing the buckets from it keeps a bucket read ~100 KB instead of guessing.
+    let upper_bound: u64 = lake
+        .resolve_ref(&term_dir_ref(shard_ref))
+        .and_then(|dir_head| lake.get_version(&dir_head).cloned())
+        .and_then(|version| version.toc.iter().find(|s| s.kind == IndexKind::TermDir).map(|s| s.hash.clone()))
+        .and_then(|top_hash| {
+            let mut bytes = Vec::new();
+            lake.read_chunk_into(&top_hash, &mut bytes).then_some(bytes)
+        })
+        .and_then(|bytes| crate::term_dir::TermDirectory::from_bytes(&bytes))
+        .filter(|d| d.head == segments.head)
+        .map(|d| d.segments.iter().map(|s| s.terms).sum::<u64>())
+        .unwrap_or_else(|| segments.segments.iter().map(|(_, b)| b.len() as u64 / 64).sum::<u64>().max(1));
+    let bucket_count = pack_bucket_count(upper_bound);
+    let built = crate::posting_pack::build(
+        &segments.head,
+        segments.segments.iter().map(|(hash, bytes)| (hash.clone(), bytes.as_slice())),
+        bucket_count,
+        tmp_dir,
+    )
+    .ok_or_else(|| io::Error::other("a segment could not be opened, a key collided, or a run overflowed; posting pack refused"))?;
+
+    let mut chunks: Vec<Vec<u8>> = Vec::with_capacity(1 + built.buckets.len() + built.pack_chunks.len());
+    chunks.push(built.top.clone());
+    chunks.extend(built.buckets.iter().cloned());
+    chunks.extend(built.pack_chunks.iter().cloned());
+    let inputs: Vec<crate::IndexInput<'_>> = chunks
+        .iter()
+        .map(|bytes| crate::IndexInput {
+            kind: IndexKind::PostPack,
+            bytes: bytes.as_slice(),
+            zone: crate::partition::PartitionStats { min: 0, max: 0, rows: 0 },
+        })
+        .collect();
+    let version_hash = lake.commit_indexed(&post_pack_ref(shard_ref), b"", &inputs);
+    let version = lake
+        .get_version(&version_hash)
+        .ok_or_else(|| io::Error::other("posting pack version missing after commit"))?;
+    let hashes: Vec<String> = version.toc.iter().filter(|s| s.kind == IndexKind::PostPack).map(|s| s.hash.clone()).collect();
+    let bucket_count = built.directory.bucket_count as usize;
+    if hashes.len() != 1 + bucket_count + built.pack_chunks.len() {
+        return Err(io::Error::other("posting pack commit did not file every chunk"));
+    }
+    let mut directory = built.directory.clone();
+    directory.buckets = hashes[1..1 + bucket_count].to_vec();
+    directory.pack_chunks = hashes[1 + bucket_count..].to_vec();
+    Ok(crate::posting_pack::BuiltPack {
+        top: built.top,
+        buckets: built.buckets,
+        pack_chunks: built.pack_chunks,
+        directory,
+        pack_bytes: built.pack_bytes,
+        directory_bytes: built.directory_bytes,
+        distinct_terms: built.distinct_terms,
+        postings: built.postings,
+    })
+}
+
+/// Health probe for `/lake/stats`: per shard ref, whether a posting pack exists and whether it is
+/// bound to the shard's CURRENT head. A shard that reports `bound_to_current_head: false` after an
+/// ingest is the operator's signal to re-run `iotadb-corpus-ingest --build-postpack`.
+pub struct ShardPackState {
+    pub shard: String,
+    pub pack_present: bool,
+    pub bound_to_current_head: bool,
+}
+
+#[must_use]
+pub fn posting_pack_health(lake: &Lorelake, shard_prefix: &str) -> Vec<ShardPackState> {
+    let mut out = Vec::new();
+    for shard in lake.list_refs().into_iter().filter(|r| r.starts_with(shard_prefix)) {
+        let Some(head) = lake.resolve_ref(&shard) else { continue };
+        let Some(pack_head) = lake.resolve_ref(&post_pack_ref(&shard)) else {
+            out.push(ShardPackState { shard, pack_present: false, bound_to_current_head: false });
+            continue;
+        };
+        let present_and_current = lake.get_version(&pack_head)
+            .and_then(|v| v.toc.iter().find(|s| s.kind == IndexKind::PostPack).map(|s| s.hash.clone()))
+            .map(|top_hash| {
+                let mut bytes = Vec::new();
+                lake.read_chunk_into(&top_hash, &mut bytes)
+                    && crate::posting_pack::PackDirectory::from_bytes(&bytes)
+                        .is_some_and(|d| d.head == head)
+            })
+            .unwrap_or(false);
+        out.push(ShardPackState { shard, pack_present: true, bound_to_current_head: present_and_current });
+    }
+    out
+}
+
 /// Build (or rebuild) the term-addressed directory for one shard ref and commit it to `lake`.
 ///
 /// This is the one pass that reads every `LXS3` segment of the shard's history; after it, a search
@@ -1838,6 +1970,183 @@ pub const FALLBACK_STALE_HEAD: &str = "stale-head";
 pub const FALLBACK_SEGMENT_TABLE_MISMATCH: &str = "segment-table-mismatch";
 pub const FALLBACK_DIRECTORY_DAMAGED: &str = "directory-damaged";
 
+/// The reasons a search fell back from the contiguous posting pack. A pack answers an UNFILTERED
+/// query; a metadata-filtered query still resolves through the term directory, so it never
+/// reports one of these.
+pub const FALLBACK_PACK_NO_PACK: &str = "no-pack";
+pub const FALLBACK_PACK_PARTIAL: &str = "partial-pack";
+pub const FALLBACK_PACK_STALE_HEAD: &str = "pack-stale-head";
+pub const FALLBACK_PACK_SEGMENT_TABLE_MISMATCH: &str = "pack-segment-table-mismatch";
+pub const FALLBACK_PACK_DAMAGED: &str = "pack-damaged";
+
+/// Answer an unfiltered query from the shards' contiguous posting packs.
+///
+/// `None` when there is no shard to search at all. `Err(reason)` when the pack cannot be used and
+/// the caller must fall back — a pack that named one segment too few, or one run too few, would
+/// make a search miss hits, which is worse than the walk it replaces.
+///
+/// What this reads: one top chunk per shard, one bucket chunk per query term per shard, and then
+/// exactly the byte range of each term's run. It never opens an `LXS3` segment.
+fn pack_search(
+    lake: &Lorelake,
+    s3_client: Option<&crate::s3_loop::Client>,
+    ref_spans: &[(String, String, usize, usize)],
+    segment_locations: &[(String, String)],
+    term_refs: &[&str],
+    limit: usize,
+    memory: &mut SearchMemoryStats,
+) -> Result<Option<Vec<(u64, f32)>>, &'static str> {
+    if ref_spans.is_empty() {
+        return Ok(None);
+    }
+    let mut present = 0usize;
+    for (ref_name, _, _, _) in ref_spans {
+        if lake.resolve_ref(&post_pack_ref(ref_name)).is_some() {
+            present += 1;
+        }
+    }
+    if present == 0 {
+        return Err(FALLBACK_PACK_NO_PACK);
+    }
+    if present < ref_spans.len() {
+        return Err(FALLBACK_PACK_PARTIAL);
+    }
+    let read_chunk = |hash: &str| -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if lake.read_chunk_into(hash, &mut bytes) {
+            return Ok(bytes);
+        }
+        if let Some(client) = s3_client {
+            return crate::s3_loop::fetch_chunk(client, hash);
+        }
+        Err(io::Error::other("missing or corrupt pack chunk"))
+    };
+    let read_range = |hash: &str, offset: u64, len: usize| -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if lake.read_chunk_range(hash, offset, len, &mut bytes) {
+            return Ok(bytes);
+        }
+        if let Some(client) = s3_client {
+            let whole = crate::s3_loop::fetch_chunk(client, hash)?;
+            let start = usize::try_from(offset).ok().filter(|s| *s <= whole.len());
+            let Some(start) = start else { return Err(io::Error::other("pack range out of bounds")) };
+            let end = start
+                .checked_add(len)
+                .filter(|e| *e <= whole.len())
+                .ok_or_else(|| io::Error::other("pack range out of bounds"))?;
+            return Ok(whole[start..end].to_vec());
+        }
+        Err(io::Error::other("missing or corrupt pack chunk"))
+    };
+
+    let mut n_docs = 0usize;
+    let mut total_tokens = 0u64;
+    let mut df: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut per_term: Vec<Vec<(u64, u32, u32)>> = vec![Vec::new(); term_refs.len()];
+    for (ref_name, head, start, len) in ref_spans {
+        let pack_head = lake.resolve_ref(&post_pack_ref(ref_name)).ok_or(FALLBACK_PACK_NO_PACK)?;
+        let Some(version) = lake.get_version(&pack_head) else {
+            return Err(FALLBACK_PACK_DAMAGED);
+        };
+        let toc: Vec<&crate::IndexSegment> = version.toc.iter().filter(|s| s.kind == IndexKind::PostPack).collect();
+        let Some(top) = toc.first() else {
+            return Err(FALLBACK_PACK_DAMAGED);
+        };
+        let Ok(top_bytes) = read_chunk(&top.hash) else {
+            return Err(FALLBACK_PACK_DAMAGED);
+        };
+        memory.pack_chunk_reads += 1;
+        memory.pack_bytes_read += top_bytes.len() as u64;
+        let Some(directory) = crate::posting_pack::PackDirectory::from_bytes(&top_bytes) else {
+                return Err(FALLBACK_PACK_DAMAGED);
+        };
+        if &directory.head != head {
+            return Err(FALLBACK_PACK_STALE_HEAD);
+        }
+        if directory.segments.len() != *len
+            || toc.len() != 1 + directory.bucket_count as usize + directory.pack_chunks.len()
+        {
+            return Err(FALLBACK_PACK_SEGMENT_TABLE_MISMATCH);
+        }
+        for (i, stat) in directory.segments.iter().enumerate() {
+            if stat.hash != segment_locations[start + i].0 {
+                return Err(FALLBACK_PACK_SEGMENT_TABLE_MISMATCH);
+            }
+        }
+        n_docs += directory.n_docs as usize;
+        total_tokens += directory.total_tokens;
+        let mut seen = std::collections::HashSet::new();
+        for (term_idx, term) in term_refs.iter().enumerate() {
+            let key = term.to_lowercase();
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let pack_key = crate::posting_pack::pack_key(term);
+            let bucket_ordinal = directory.bucket_of(&pack_key);
+            let Some(bucket) = toc.get(1 + bucket_ordinal) else {
+                return Err(FALLBACK_PACK_DAMAGED);
+            };
+            let Ok(bucket_bytes) = read_chunk(&bucket.hash) else {
+                return Err(FALLBACK_PACK_DAMAGED);
+            };
+            memory.pack_chunk_reads += 1;
+            memory.pack_bytes_read += bucket_bytes.len() as u64;
+            let Some(parsed) = crate::posting_pack::PackBucket::from_bytes(&bucket_bytes) else {
+                return Err(FALLBACK_PACK_DAMAGED);
+            };
+            let Some(entry) = parsed.lookup(&pack_key) else {
+                df.entry(key).or_insert(0usize);
+                continue;
+            };
+            // The pack chunk address comes from the version's TOC, in the order the commit filed
+            // them (top, buckets, packs) — the top chunk's own hash fields are filled by the lake
+            // only after it has named the chunks, exactly as the term directory's are.
+            let Some(pack_segment) = toc.get(1 + directory.bucket_count as usize + entry.chunk as usize) else {
+                return Err(FALLBACK_PACK_DAMAGED);
+            };
+            let chunk_hash = &pack_segment.hash;
+            let Ok(run) = read_range(chunk_hash, u64::from(entry.offset), entry.len as usize) else {
+                return Err(FALLBACK_PACK_DAMAGED);
+            };
+            memory.pack_range_reads += 1;
+            memory.pack_bytes_read += run.len() as u64;
+            if crate::posting_pack::run_crc(&run) != entry.crc {
+                return Err(FALLBACK_PACK_DAMAGED);
+            }
+            let Some(postings) = crate::posting_pack::decode_run(&run, entry.n) else {
+                return Err(FALLBACK_PACK_DAMAGED);
+            };
+            *df.entry(key).or_insert(0usize) += entry.n as usize;
+            per_term[term_idx].extend(postings);
+        }
+    }
+    // Shards hold disjoint doc-id ranges, so sorting by doc id is the whole union.
+    for list in per_term.iter_mut() {
+        list.sort_unstable_by_key(|(doc, _, _)| *doc);
+    }
+    // The scorer, identical to `Bm25Searcher::search_filtered`'s union fold: corpus idf, corpus
+    // avgdl, raw document length, contributions accumulated in query-term order.
+    let n = n_docs.max(1) as f32;
+    let avgdl = if n_docs == 0 { 1.0 } else { total_tokens as f32 / n_docs as f32 };
+    let mut scores: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
+    for (term_idx, term) in term_refs.iter().enumerate() {
+        let hits = &per_term[term_idx];
+        let term_df = df.get(&term.to_lowercase()).copied().unwrap_or(hits.len());
+        let idf = bm25::idf(term_df as f32, n).max(0.0);
+        if idf == 0.0 {
+            continue;
+        }
+        for (doc_id, tf, dl) in hits {
+            let s = crate::lex_bm25::bm25_term_score(*tf as f32, *dl as f32, avgdl, idf);
+            scores.entry(*doc_id).and_modify(|acc| *acc += s).or_insert(s);
+        }
+    }
+    let mut out: Vec<(u64, f32)> = scores.into_iter().collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out.truncate(limit);
+    Ok(Some(out))
+}
+
 /// Algorithmic working-set measurements, excluding the caller's resident lake.
 #[derive(Default, Debug)]
 pub struct SearchMemoryStats {
@@ -1861,6 +2170,22 @@ pub struct SearchMemoryStats {
     /// correct but slow, so it is never silent: the server logs it and the /lake/search
     /// response carries it.
     pub fallback_reason: Option<&'static str>,
+    /// Whether this search answered from the contiguous posting packs.
+    pub pack: bool,
+    /// Pack chunks opened (one top chunk per shard, one bucket chunk per query term per shard).
+    pub pack_chunk_reads: usize,
+    /// Pack byte RANGES read — one per query term per shard.
+    pub pack_range_reads: usize,
+    /// Bytes of pack chunk and pack range read.
+    pub pack_bytes_read: u64,
+    /// Why the search fell back from the posting pack. `None` when the pack answered, when the
+    /// query is metadata-filtered (the pack does not serve that path), or when there was no shard.
+    pub pack_fallback_reason: Option<&'static str>,
+    /// Wall time spent resolving and scoring the query (the posting side), in microseconds.
+    pub scoring_micros: u128,
+    /// Wall time spent reconstructing the hits' metadata rows, in microseconds. Every path pays
+    /// this; it is the cost that remains once the postings are addressed.
+    pub metadata_micros: u128,
 }
 
 pub fn search_sharded_lake_measured(
@@ -1954,6 +2279,27 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
         if let Some(client) = s3_client { return crate::s3_loop::fetch_chunk(client, hash); }
         Err(io::Error::other("missing or corrupt search chunk"))
     };
+    let scoring_started = std::time::Instant::now();
+    // The contiguous posting pack: an UNFILTERED query reads one byte range per term and never
+    // opens a segment. A metadata-filtered query keeps the directory path (the pack carries no
+    // metadata), so it never reports a pack fallback.
+    let pack_hits = if predicate.is_none() {
+        match pack_search(lake, s3_client, &ref_spans, &segment_locations, &term_refs, limit, memory) {
+            Ok(Some(hits)) => {
+                memory.pack = true;
+                Some(hits)
+            }
+            Err(reason) => {
+                memory.pack_fallback_reason = Some(reason);
+                None
+            }
+            Ok(None) => None,
+        }
+    } else {
+        None
+    };
+    let mut hits = Vec::new();
+    if pack_hits.is_none() {
     let mut corpus_stats = crate::lex_bm25::Bm25CorpusStats::default();
     // The addressed path: when every shard ref carries a term directory bound to the head this
     // walk resolved, the query terms name the segments to read and the corpus statistics come
@@ -1989,11 +2335,8 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
     if std::env::var("IOTADB_SEARCH_DEBUG").is_ok() {
         let (n, t) = corpus_stats.totals();
         let dfs = term_refs.iter().map(|t| format!("{}={}", t, corpus_stats.df_of(t))).collect::<Vec<_>>().join(",");
-        eprintln!("[search-debug] addressed={} n_docs={n} total_tokens={t} df={dfs}", addressed = memory.addressed);
+        eprintln!("[search-debug] addressed={} pack={} pack_fallback={:?} n_docs={n} total_tokens={t} df={dfs}", memory.addressed, memory.pack, memory.pack_fallback_reason);
     }
-    let mut hits = Vec::new();
-    // The metadata filter of the version the previous segment belonged to; segments of one
-    // version are adjacent in `segment_locations`, so a compacted version is scanned once.
     let mut allowed_for: Option<(String, Vec<u64>)> = None;
     for (seg_idx,(hash,version_hash)) in segment_locations.iter().enumerate() {
         if !has_term[seg_idx] { continue; }
@@ -2019,6 +2362,13 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
             hits.truncate(limit);
         }
     }
+
+    }
+    if let Some(pack_hits) = pack_hits {
+        hits = pack_hits;
+    }
+    memory.scoring_micros = scoring_started.elapsed().as_micros();
+    let metadata_started = std::time::Instant::now();
 
     if hits.is_empty() {
         return Ok(Vec::new());
@@ -2088,6 +2438,7 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
         });
     }
 
+    memory.metadata_micros = metadata_started.elapsed().as_micros();
     Ok(results)
 }
 
@@ -2409,6 +2760,118 @@ mod tests {
         assert!(none.is_empty());
         assert!(absent.addressed);
         assert_eq!(absent.segment_reads, 0);
+    }
+
+    /// The pack path must return what the scan returns — same hits, same scores, same order —
+    /// while reading NO segment at all. This is the property the change exists for.
+    #[test]
+    fn pack_search_matches_the_scan() {
+        let mut corpus = directory_fixture();
+        let tmp = tempfile::tempdir().unwrap();
+
+        let mut scan = SearchMemoryStats::default();
+        let queries = ["cyclone", "tropical cyclone", "quantum", "zzzznotaword"];
+        let expected: Vec<Vec<ShardedSearchResult>> = queries
+            .iter()
+            .map(|q| search_sharded_lake_measured(&corpus.lake, "crawl_shard", q, 10, None, &mut scan).unwrap())
+            .collect();
+        assert!(!expected[0].is_empty());
+        assert!(!scan.pack);
+
+        for shard in &corpus.shard_refs {
+            build_shard_posting_pack(&mut corpus.lake, shard, tmp.path()).expect("pack");
+        }
+
+        for (query, want) in queries.iter().zip(expected.iter()) {
+            let mut packed = SearchMemoryStats::default();
+            let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", query, 10, None, &mut packed).unwrap();
+            assert!(packed.pack, "query `{query}`: the pack must be used");
+            assert_eq!(packed.segment_reads, 0, "query `{query}`: the pack path must open no segment");
+            assert_eq!(&hits, want, "query `{query}`: the pack must answer exactly what the walk answers");
+        }
+
+        // An absent term costs one bucket read per shard and no range read at all.
+        let mut absent = SearchMemoryStats::default();
+        let none = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "zzzznotaword", 10, None, &mut absent).unwrap();
+        assert!(none.is_empty());
+        assert!(absent.pack);
+        assert_eq!(absent.pack_range_reads, 0);
+    }
+
+    /// The negative control: a pack built for an older head must NOT be used once the shard has
+    /// moved on, and the answer must still be the walk's answer.
+    #[test]
+    fn a_stale_pack_is_not_used() {
+        let mut corpus = directory_fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        for shard in &corpus.shard_refs {
+            build_shard_posting_pack(&mut corpus.lake, shard, tmp.path()).expect("pack");
+        }
+        let extra = RawRecord {
+            url: "https://bom.gov.au/climate/cyclone".to_string(),
+            warc_record_id: "urn:uuid:warc-bom-9".to_string(),
+            warc_date: "2026-11-28T04:00:00Z".to_string(),
+            html_or_text: "<html><head><title>Cyclone Bulletin</title></head><body><p>Another tropical cyclone update for the coast.</p></body></html>".to_string(),
+            is_html: true,
+            title: None,
+        };
+        let mut ingester = StreamingIngester::new(
+            IngestConfig {
+                tld: Some(".au".to_string()),
+                host_allowlist: None,
+                n_shards: 2,
+                shard_prefix: "crawl_shard".to_string(),
+            },
+            25_000,
+            None,
+            Some(corpus.lake.clone()),
+        );
+        ingester.process_record(extra);
+        let next = ingester.finish();
+        corpus.lake = next.lake;
+
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert!(!hits.is_empty());
+        assert!(!memory.pack, "a stale pack must fall back");
+        assert_eq!(memory.pack_fallback_reason, Some(crate::corpus_ingest::FALLBACK_PACK_STALE_HEAD));
+    }
+
+    /// A pack on ONE shard of two is never used: a partial answer would miss hits.
+    #[test]
+    fn a_partial_pack_is_not_used() {
+        let mut corpus = directory_fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        build_shard_posting_pack(&mut corpus.lake, &corpus.shard_refs[0], tmp.path()).expect("pack");
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        assert!(!hits.is_empty());
+        assert!(!memory.pack);
+        assert_eq!(memory.pack_fallback_reason, Some(crate::corpus_ingest::FALLBACK_PACK_PARTIAL));
+    }
+
+    /// A metadata-filtered query keeps the directory path: the pack carries no metadata.
+    #[test]
+    fn a_filtered_query_does_not_use_the_pack() {
+        let mut corpus = directory_fixture();
+        let tmp = tempfile::tempdir().unwrap();
+        for shard in &corpus.shard_refs {
+            build_shard_posting_pack(&mut corpus.lake, shard, tmp.path()).expect("pack");
+        }
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_filtered_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+            Some(&|_| true),
+        )
+        .unwrap();
+        assert!(!hits.is_empty());
+        assert!(!memory.pack);
+        assert_eq!(memory.pack_fallback_reason, None);
     }
 
     /// The negative control: a directory built for an older head must NOT be used once the shard

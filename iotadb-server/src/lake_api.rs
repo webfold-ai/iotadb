@@ -394,8 +394,16 @@ async fn handle_search(
             query.len()
         );
     }
+    if let Some(reason) = memory.pack_fallback_reason {
+        eprintln!(
+            "iotadb lake search: posting-pack fallback ({reason}) on collection {collection} (query {} chars)",
+            query.len()
+        );
+    }
     let search_path = if local_failed {
         "failed"
+    } else if memory.pack {
+        "posting-pack"
     } else if memory.addressed {
         "term-directory"
     } else {
@@ -409,6 +417,10 @@ async fn handle_search(
         },
         &serde_json::json!({"collection": collection, "query": query, "total": results.len(), "results": results,
             "search_path": search_path, "fallback_reason": memory.fallback_reason,
+            "pack_fallback_reason": memory.pack_fallback_reason,
+            "pack_chunk_reads": memory.pack_chunk_reads, "pack_range_reads": memory.pack_range_reads,
+            "pack_bytes_read": memory.pack_bytes_read,
+            "scoring_micros": memory.scoring_micros, "metadata_micros": memory.metadata_micros,
             "segment_reads": memory.segment_reads, "segment_bytes_read": memory.segment_bytes_read,
             "directory_chunk_reads": memory.directory_chunk_reads, "directory_bytes_read": memory.directory_bytes_read,
             "peers_queried": peers_queried, "peers_responded": peers_responded, "warnings": warnings}),
