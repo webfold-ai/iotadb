@@ -1,0 +1,16 @@
+iotadb-server: WARNING: authentication is DISABLED by IOTADB_ALLOW_UNAUTHENTICATED; HTTP, RESP2 and Postgres wire accept every connection
+iotadb-server (node role: All)
+  HTTP  :18180  (column/fold, vector, posting (durable) faces + /rel/* + /geo/*)
+  bind  :127.0.0.1  (loopback)
+  AUTH  ** DISABLED (IOTADB_ALLOW_UNAUTHENTICATED acknowledged): every face is open to anything that can reach the listeners **
+FIPS  : mode=off tls-provider=ring provider-fips-marker=false provider-identity-verified=true crypto-paths-reviewed=false transport=plaintext in-process-boundary-satisfied=false
+FIPS  : no AWS-LC-FIPS module candidate is present (the `fips` feature is off)
+FIPS  : credential plane provider=system (sha2 + /dev/urandom) module-backed=false
+FIPS  : cipher suites: TLS13_AES_256_GCM_SHA384, TLS13_AES_128_GCM_SHA256, TLS13_CHACHA20_POLY1305_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+FIPS  : key exchange: X25519, secp256r1, secp384r1
+FIPS  : in-process checks are not CMVP certification; platform/build/operations evidence remains external
+FIPS  : remote faces are served over plaintext
+  RESP2 :16380  (row face — real redis-cli/ioredis compatible)
+  PG    :15433  (SQL face — real psql-compatible wire protocol)
+  LAKE  /s3/* object store (every write sealed to /home/user-admin/factory/polyp/.box/lake500k before it is acknowledged) + POST/GET /lake/:collection/search multi-segment LXS3
+  PLAN  not mounted (set IOTADB_PLAN_TENANT and IOTADB_PLAN_EXECUTORS to enable /plan/v1/*)

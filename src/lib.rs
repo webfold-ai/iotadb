@@ -233,6 +233,11 @@ pub mod workflow;
 // for the format and the searcher.
 pub mod lex_bm25;
 
+/// The term-addressed directory over a shard's `LXS3` segments — the map from a query term to the
+/// chunk addresses that hold it, so a search reads the segments it was addressed to instead of
+/// walking every segment of every version.
+pub mod term_dir;
+
 /// Zero-Raw-HTML Sharded `LXS3` + `Lorelake` + `s3_loop` Corpus Ingest & Serving.
 pub mod corpus_ingest;
 
@@ -2621,6 +2626,9 @@ pub enum IndexKind {
     /// never that a whole span can be skipped. A `Time` segment carries a zone map, so a period
     /// query prunes before a byte is read ([`Lorelake::time_segments`]).
     Time,
+    /// The term-addressed directory ([`term_dir`]): term → the `Lex` segment chunks that hold it.
+    /// Not a searchable face of its own — it is the address book a `Lex` query resolves through.
+    TermDir,
 }
 
 impl IndexKind {
@@ -2632,6 +2640,7 @@ impl IndexKind {
             IndexKind::Lex => 'l',
             IndexKind::Vec => 'v',
             IndexKind::Time => 't',
+            IndexKind::TermDir => 'd',
         }
     }
 
@@ -2641,6 +2650,7 @@ impl IndexKind {
             'l' => Some(IndexKind::Lex),
             'v' => Some(IndexKind::Vec),
             't' => Some(IndexKind::Time),
+            'd' => Some(IndexKind::TermDir),
             _ => None,
         }
     }

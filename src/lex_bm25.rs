@@ -254,6 +254,13 @@ impl<'a> LexBm25Segment<'a> {
         std::str::from_utf8(self.term_bytes(i)?).ok()
     }
 
+    /// How many documents of this segment contain term `i` — the segment-local document
+    /// frequency, read from the directory column without decoding the posting list.
+    #[must_use]
+    pub fn doc_freq(&self, i: usize) -> Option<usize> {
+        self.n_ids.get(i).copied()
+    }
+
     /// Term `i`'s posting list (ascending doc ids) and matching term-frequency list, decoded.
     #[must_use]
     pub fn postings_at(&self, i: usize) -> Option<(Vec<u64>, Vec<u32>)> {
@@ -641,6 +648,25 @@ impl Bm25CorpusStats {
     }
     pub fn search_segment(&self, segment: LexBm25Segment<'_>, terms: &[&str], limit: usize) -> std::result::Result<SearchOutput, Bm25Error> {
         self.search_segment_filtered(segment,terms,limit,&|_|true)
+    }
+    /// The same statistics without opening a segment: the corpus totals and per-term document
+    /// frequencies a term-addressed directory carries. The values are the ones `observe` would
+    /// have accumulated over the same segments, so a search that resolves its segments through a
+    /// directory scores exactly what the full scan scores.
+    #[must_use]
+    pub fn from_parts(n_docs: usize, total_tokens: u64, df: std::collections::HashMap<String, usize>) -> Self {
+        Bm25CorpusStats { n_docs, total_tokens, df }
+    }
+    /// The corpus document count and token count accumulated so far.
+    #[must_use]
+    pub fn totals(&self) -> (usize, u64) {
+        (self.n_docs, self.total_tokens)
+    }
+    /// The corpus document frequency observed for `term` so far — the diagnostic face the
+    /// term-directory parity check reads. Same key semantics as `find`: lowercased.
+    #[must_use]
+    pub fn df_of(&self, term: &str) -> usize {
+        self.df.get(&term.to_lowercase()).copied().unwrap_or(0)
     }
     /// Apply metadata membership before top-k, preserving corpus-wide BM25 statistics.
     pub fn search_segment_filtered(&self, segment: LexBm25Segment<'_>, terms: &[&str], limit: usize, allowed: &impl Fn(u64)->bool) -> std::result::Result<SearchOutput,Bm25Error> {

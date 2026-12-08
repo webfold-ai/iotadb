@@ -287,7 +287,13 @@ async fn authenticated_cluster_reload_and_offline_peer() {
     assert_eq!(merged["total"], 2);
     assert_eq!(merged["peers_queried"], 2);
     assert_eq!(merged["peers_responded"], 1);
-    assert_eq!(merged["warnings"].as_array().unwrap().len(), 1);
+    // Two warnings: the offline peer's transport error, and the REACHABLE peer's scan fallback
+    // — a peer that answered by walking (no directory there) is surfaced in the merged
+    // response instead of being silently discarded.
+    let warnings = merged["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("transport error")));
+    assert!(warnings.iter().any(|w| w.as_str().unwrap().contains("scan fallback")));
     let local = search_json(&c, &coordinator, &key, true).await;
     assert_eq!(local["total"], 1);
     assert_eq!(local["peers_queried"], 0);

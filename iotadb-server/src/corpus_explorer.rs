@@ -119,6 +119,19 @@ pub fn address(url: &str) -> Option<(String, String, String, String)> {
     };
     Some((host, domain, tld, clipped(path, 4096)))
 }
+/// The caller form of a `tld` filter, normalized to the catalog's stored form (dot-prefixed,
+/// lowercase: `.gov.au`). Callers send both `gov.au` and `.gov.au`; the catalog always stores
+/// the dot-prefixed form (`address` builds it that way), so an exact compare returned zero rows
+/// for every dotless query — a tld the catalog demonstrably holds. Idempotent.
+#[must_use]
+pub fn normalize_tld(t: &str) -> String {
+    let core = t.trim().trim_start_matches('.').to_ascii_lowercase();
+    if core.is_empty() {
+        return String::new();
+    }
+    format!(".{core}")
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Slice {
     pub query: Option<String>,
@@ -160,7 +173,7 @@ impl Page {
             && s.host.as_ref().is_none_or(|h| h == &self.host)
             && s.tld
                 .as_ref()
-                .is_none_or(|t| address(&self.url).is_some_and(|a| &a.2 == t))
+                .is_none_or(|t| address(&self.url).is_some_and(|a| a.2 == normalize_tld(t)))
             && s.path_prefix
                 .as_ref()
                 .is_none_or(|p| self.path.starts_with(p))
@@ -678,7 +691,7 @@ impl Explorer {
             let slice = Slice {
                 domain: p.get("domain").cloned(),
                 host: p.get("host").cloned(),
-                tld: p.get("tld").cloned(),
+                tld: p.get("tld").map(|t| normalize_tld(t)),
                 path_prefix: p.get("path_prefix").cloned(),
                 query: p.get("q").cloned(),
                 limit: None,
@@ -767,9 +780,17 @@ impl Explorer {
                 t.1 += d.hosts.len() as u64;
                 t.2 += d.page_count;
             }
+            // Term-directory health: whether the addressed search path is live right now. A
+            // shard whose directory is missing or stale has every search on it walking every
+            // segment again — correct, but the latency the deployment exists to avoid.
+            let dir_health = iotadb::corpus_ingest::term_directory_health(&*self.lake.pin().await, collection);
+            let dirs_current = dir_health.iter().filter(|s| s.bound_to_current_head).count();
+            let dirs_present = dir_health.iter().filter(|s| s.directory_present).count();
+            let shards_total = dir_health.len();
             return json(
                 StatusCode::OK,
-                &serde_json::json!({"total_docs":c.total_docs,"unique_hosts":hosts,"unique_domains":c.domains.len(),"tld_breakdown":tlds.into_iter().map(|(tld,(domain_count,host_count,page_count))|serde_json::json!({"tld":tld,"domain_count":domain_count,"host_count":host_count,"page_count":page_count})).collect::<Vec<_>>(),"shards":c.shards,"manifest_lines":c.manifest_lines,"index_bytes":c.index_bytes,"peers_queried":queried,"peers_failed":failed,"catalog_built_at":c.catalog_built_at}),
+                &serde_json::json!({"total_docs":c.total_docs,"unique_hosts":hosts,"unique_domains":c.domains.len(),"tld_breakdown":tlds.into_iter().map(|(tld,(domain_count,host_count,page_count))|serde_json::json!({"tld":tld,"domain_count":domain_count,"host_count":host_count,"page_count":page_count})).collect::<Vec<_>>(),"shards":c.shards,"manifest_lines":c.manifest_lines,"index_bytes":c.index_bytes,"peers_queried":queried,"peers_failed":failed,"catalog_built_at":c.catalog_built_at,
+                    "term_directory":{"shards":shards_total,"with_directory":dirs_present,"bound_to_current_head":dirs_current,"shards_detail":dir_health.into_iter().map(|s|serde_json::json!({"shard":s.shard,"directory_present":s.directory_present,"current":s.bound_to_current_head})).collect::<Vec<_>>()}}),
             );
         }
         let limit = number(&p, "limit", 50);
@@ -781,7 +802,7 @@ impl Explorer {
             .domains
             .values()
             .filter(|d| {
-                p.get("tld").is_none_or(|t| &d.tld == t)
+                p.get("tld").is_none_or(|t| normalize_tld(t) == d.tld)
                     && p.get("q")
                         .is_none_or(|q| d.domain.contains(&q.to_lowercase()))
                     && p.get("prefix")

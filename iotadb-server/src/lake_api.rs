@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iotadb::corpus_ingest::{
-    search_sharded_lake, search_sharded_lake_filtered, ShardedSearchResult,
+    search_sharded_lake_measured, search_sharded_lake_filtered_measured, SearchMemoryStats,
+    ShardedSearchResult,
 };
 use iotadb::http_stack::{Client, Method, PathParams, Request, Response, Router, StatusCode};
 use iotadb::s3_loop::Client as S3Client;
@@ -212,13 +213,13 @@ async fn handle_search(
         .unwrap_or_else(|| "crawl_shard".to_string());
     let filters = if req.method() == Method::POST {
         serde_json::from_slice::<SearchRequestBody>(req.body())
-            .map(|b| (b.domain, b.tld, b.host, b.path_prefix))
+            .map(|b| (b.domain, b.tld.map(|t| crate::corpus_explorer::normalize_tld(&t)), b.host, b.path_prefix))
             .unwrap_or_default()
     } else {
         let p = crate::corpus_explorer::params(&req);
         (
             p.get("domain").cloned(),
-            p.get("tld").cloned(),
+            p.get("tld").map(|t| crate::corpus_explorer::normalize_tld(t)),
             p.get("host").cloned(),
             p.get("path_prefix").cloned(),
         )
@@ -303,8 +304,12 @@ async fn handle_search(
                     }
                     let value: serde_json::Value = serde_json::from_slice(&response.bytes().await)
                         .map_err(|_| "invalid JSON")?;
-                    serde_json::from_value::<Vec<ShardedSearchResult>>(value["results"].clone())
-                        .map_err(|_| "invalid results")
+                    let hits = serde_json::from_value::<Vec<ShardedSearchResult>>(value["results"].clone())
+                        .map_err(|_| "invalid results")?;
+                    // A peer that fell back to the walk says so; the merged response must carry
+                    // that, or a slow-but-correct peer is invisible behind this one's numbers.
+                    let fallback = value["fallback_reason"].as_str().map(str::to_string);
+                    Ok((hits, fallback))
                 };
                 (
                     index,
@@ -322,36 +327,43 @@ async fn handle_search(
         let query = query.clone();
         let filters = filters.clone();
         move || {
-            if filters.0.is_none()
+            let mut memory = SearchMemoryStats::default();
+            let searched = if filters.0.is_none()
                 && filters.1.is_none()
                 && filters.2.is_none()
                 && filters.3.is_none()
             {
-                search_sharded_lake(&snapshot, &collection, &query, limit, s3_client.as_deref())
+                search_sharded_lake_measured(&snapshot, &collection, &query, limit, s3_client.as_deref(), &mut memory)
             } else {
-                search_sharded_lake_filtered(
+                search_sharded_lake_filtered_measured(
                     &snapshot,
                     &collection,
                     &query,
                     limit,
                     s3_client.as_deref(),
-                    &|r| {
+                    &mut memory,
+                    Some(&|r| {
                         crate::corpus_explorer::address(&r.canonical_url).is_some_and(|a| {
                             filters.0.as_ref().is_none_or(|d| d == &a.1)
                                 && filters.1.as_ref().is_none_or(|t| t == &a.2)
                                 && filters.2.as_ref().is_none_or(|h| h == &a.0)
                                 && filters.3.as_ref().is_none_or(|p| a.3.starts_with(p))
                         })
-                    },
+                    }),
                 )
-            }
+            };
+            (searched, memory)
         }
     })
     .await;
     let mut warnings = Vec::new();
     let mut local_failed = false;
+    let (local, memory) = match local {
+        Ok((searched, memory)) => (searched, memory),
+        Err(_) => (Err(std::io::Error::other("search task failed")), SearchMemoryStats::default()),
+    };
     let mut hits = match local {
-        Ok(Ok(hits)) => hits,
+        Ok(hits) => hits,
         _ => {
             local_failed = true;
             warnings.push("local shard search failed".to_string());
@@ -361,8 +373,11 @@ async fn handle_search(
     let mut peers_responded = 0;
     while let Some(result) = tasks.join_next().await {
         match result {
-            Ok((_, Ok(peer_hits))) => {
+            Ok((index, Ok((peer_hits, peer_fallback)))) => {
                 peers_responded += 1;
+                if let Some(reason) = peer_fallback {
+                    warnings.push(format!("peer {index}: scan fallback ({reason})"));
+                }
                 hits.extend(peer_hits);
             }
             Ok((index, Err(reason))) => warnings.push(format!("peer {index}: {reason}")),
@@ -378,6 +393,21 @@ async fn handle_search(
         });
     }
     let results = merge_hits(hits, limit);
+    // A scan fallback is correct but slow; it is never silent. The decision the lib made is
+    // carried to the operator (log) and the caller (response) verbatim.
+    if let Some(reason) = memory.fallback_reason {
+        eprintln!(
+            "iotadb lake search: scan fallback ({reason}) on collection {collection} (query {} chars)",
+            query.len()
+        );
+    }
+    let search_path = if local_failed {
+        "failed"
+    } else if memory.addressed {
+        "term-directory"
+    } else {
+        "scan"
+    };
     json_response(
         if local_failed && peers_responded == 0 {
             StatusCode::INTERNAL_SERVER_ERROR
@@ -385,6 +415,9 @@ async fn handle_search(
             StatusCode::OK
         },
         &serde_json::json!({"collection": collection, "query": query, "total": results.len(), "results": results,
+            "search_path": search_path, "fallback_reason": memory.fallback_reason,
+            "segment_reads": memory.segment_reads, "segment_bytes_read": memory.segment_bytes_read,
+            "directory_chunk_reads": memory.directory_chunk_reads, "directory_bytes_read": memory.directory_bytes_read,
             "peers_queried": peers_queried, "peers_responded": peers_responded, "warnings": warnings}),
     )
 }
