@@ -1065,7 +1065,7 @@ pub fn trust_safety_ontology() -> Ontology {
                 "verification_state",
                 text(),
                 false,
-                "unverified | micro_deposit | 3ds_verified | penny_drop | issuer_confirmed.",
+                "unconfirmed | micro_deposit | 3ds_verified | penny_drop | issuer_confirmed.",
             ),
             prop(
                 "trust_safety.payment_instrument.subject_count",
@@ -1410,7 +1410,7 @@ pub fn trust_safety_ontology() -> Ontology {
         "ts.identity",
         "WHO SOMEONE SAYS THEY ARE — asserted, not established. The identity domain's facet of a \
          subject. Kept strictly separate from `verification_outcome`, which is what was actually \
-         proven: conflating the two is how unverified data ends up trusted.",
+         proven: conflating the two is how unconfirmed data ends up trusted.",
         vec![
             prop("trust_safety.identity_claim.id", "id", text(), true, "Canonical id: claim:<uuid>."),
             prop("trust_safety.identity_claim.subject_id", "subject_id", text(), true, ""),
@@ -1903,7 +1903,7 @@ pub fn trust_safety_ontology() -> Ontology {
             prop("trust_safety.data_subject_request.regime", "regime", regime(), false, "Which law the request is made under — deadlines, available rights and exemptions all differ, so this drives `due_at` rather than a global constant."),
             prop("trust_safety.data_subject_request.received_at", "received_at", datetime(), true, ""),
             prop("trust_safety.data_subject_request.channel", "channel", text(), false, "in_product | email | postal | regulator | authorised_agent."),
-            prop("trust_safety.data_subject_request.identity_verified", "identity_verified", boolean(), true, "Actioning an unverified erasure request IS the attack; actioning an unverified access request is a data breach."),
+            prop("trust_safety.data_subject_request.identity_verified", "identity_verified", boolean(), true, "Actioning an unconfirmed erasure request IS the attack; actioning an unconfirmed access request is a data breach."),
             prop("trust_safety.data_subject_request.verification_outcome_id", "verification_outcome_id", text(), false, ""),
             prop("trust_safety.data_subject_request.due_at", "due_at", datetime(), false, ""),
             prop("trust_safety.data_subject_request.extended_to", "extended_to", datetime(), false, "Where an extension was claimed and notified."),

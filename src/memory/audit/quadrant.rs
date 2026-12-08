@@ -21,7 +21,7 @@
 //! 5. **Outcome rate** — counts by `status` (success/error/denied/
 //!    approval_required/etc).
 //! 6. **Agent efficiency** — calls per `(tenant_id, agent_name)`;
-//!    retries per call. The Webfold substrate's fold-native
+//!    retries per call. The Webfold stack's fold-native
 //!    treatment gives O(1) read of the count.
 //! 7. **Capability risk** — destructive tools (`error_class =
 //!    destructive`) per `tenant_id`. Currently a count; the
@@ -197,7 +197,7 @@ mod tests {
             .trace_id("0af7651916cd43dd8448eb211c80319c")
             .span_id("b7ad6b7169203331")
             .tenant_id(tenant)
-            .mcp_server("webfold-webfold")
+            .mcp_server("webfold")
             .tool_name(tool)
             .agent_name("claude-code")
             .client_family("claude-code")

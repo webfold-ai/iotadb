@@ -1,12 +1,12 @@
 //! The `Domain` trait — everything RRSI needs from a benchmark
 //! environment, ported from `rrsi/domain.py:Domain`.
 //!
-//! Per the user's directive ('move out of the auto folder and into the
-//! webfold ecosystem'), this trait lives in `memoryfold::auto::rrsi` as
+//! Per the directive to move this out of the auto folder and into the
+//! Webfold ecosystem, this trait lives in `memoryfold::auto::rrsi` as
 //! part of the Webfold rebase of the auto repo. The first concrete
-//! adapter (`WebfoldCoding`) lives in `webfold-coding-agent` — it
-//! bridges the search loop into the Webfold-native pi-coding-agent
-//! runtime, which WebfoldCoding is specific to.
+//! adapter (the coding-agent one) lives in the coding-agent harness — it
+//! bridges the search loop into that harness's pi-coding-agent-based
+//! runtime, which the adapter is specific to.
 //!
 //! Two important non-features:
 //! - The Domain trait does NOT own git worktrees. The caller (the
@@ -161,8 +161,8 @@ pub trait Domain {
 }
 
 /// The domain layer's error type. Variants belong to whichever trait
-/// implementer raises them; the `WebfoldCoding` adapter (in
-/// webfold-coding-agent) is the first to raise `MissingHarness`.
+/// implementer raises them; the coding-agent adapter (in
+/// the coding-agent harness) is the first to raise `MissingHarness`.
 #[derive(Debug, thiserror::Error)]
 pub enum DomainError {
     #[error("domain harness path does not exist: {path}")]

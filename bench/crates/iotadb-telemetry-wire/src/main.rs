@@ -772,10 +772,10 @@ fn main() {
     let dir = std::env::var("IOTADB_WIRE_DIR")
         .unwrap_or_else(|_| panic!("IOTADB_WIRE_DIR must be set: the wire adapter persists through Lorelake (seal_to_dir/load_from_dir), not RAM"));
     let search = std::sync::Arc::new(Mutex::new(LogSearchStore::open(Some(
-        Persistence::open(PathBuf::from(&dir).join("logs"), "webfold-logs"),
+        Persistence::open(PathBuf::from(&dir).join("logs"), "iotadb-logs"),
     ))));
     let metrics = std::sync::Arc::new(Mutex::new(MetricsStore::open(Some(
-        Persistence::open(PathBuf::from(&dir).join("metrics"), "webfold-metrics"),
+        Persistence::open(PathBuf::from(&dir).join("metrics"), "iotadb-metrics"),
     ))));
     let rt = tokio::runtime::Runtime::new().unwrap();
     eprintln!("iotadb-telemetry-wire on http://{bind}");

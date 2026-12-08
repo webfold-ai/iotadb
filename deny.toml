@@ -1,6 +1,10 @@
 # cargo-deny configuration for iotadb.
 #
-# Run with: cargo deny check
+# Run from the workspace root:  cargo deny --workspace check licenses sources
+#
+# `--workspace` matters. The root manifest is a package, not a virtual workspace, so without
+# that flag only the engine crate's own graph is checked and the other members (iotadb-server,
+# iotadb-catalog, iotadb-sim, ...) are skipped.
 #
 # Mirrors the cargo-audit ignore list in .cargo/audit.toml — see comments
 # there for the rationale + upstream-bump tracking. The `supply-chain` job
@@ -11,8 +15,8 @@
 #   - cargo-audit: rustsec advisory database (the canonical CVE feed for
 #     the Rust ecosystem).
 #
-# Together: the supply-chain gate enforces Webfold's policy that no Webfold
-# substrate crate ships a known-vulnerable dep or an incompatible license
+# Together: the supply-chain gate enforces the repository's policy that no
+# crate in the Webfold stack ships a known-vulnerable dep or an incompatible license
 # without an explicit exception. Both checks fail the PR; caretaker's
 # release-pr job will not merge until they're green.
 
@@ -64,10 +68,10 @@ confidence-threshold = 0.93
 ignore = true
 
 [bans]
-# Banned crates — keep this list SHORT. The Webfold substrate (memoryfold,
-# hashtrinity, apeiron, kleis, iotadb, modelfold, verdict, guardfold,
-# telos, sangsec) is a path-dep stack, not a crates.io dep. Anything else
-# pulled from crates.io must have a justified reason.
+# Banned crates — keep this list SHORT. The Webfold stack (memoryfold,
+# apeiron, kleis, iotadb, modelfold, verdict, guardfold, telos, talon) is
+# a git-pinned stack, not a crates.io dep. Anything else pulled from
+# crates.io must have a justified reason.
 multiple-versions = "warn"
 wildcards = "allow" # git dependencies are pinned by `rev` and carry no version requirement
 
@@ -75,9 +79,24 @@ wildcards = "allow" # git dependencies are pinned by `rev` and carry no version 
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = []
+# The policy of this repository is crates.io plus the webfold-ai organisation. The two
+# third-party repositories below are the only exceptions; each is a public Apache-2.0 project
+# pinned by `rev` in the manifest that names it, and each carries its reason:
+#
+#   lakekeeper/iceberg-rust — the Iceberg types iotadb-catalog links (`TableMetadata`,
+#     `TableUpdate`, `TableRequirement`, `Schema`, `SortOrder`, ...), at the exact revision
+#     lakekeeper pins. It is lakekeeper's fork of apache/iceberg-rust 0.10.1 carrying
+#     lakekeeper's own patches (the fork's main is 281 commits past the pinned revision as of
+#     2026-12-07), so the crates.io release is not a substitute for the contract the catalog
+#     transcribes.
+#   lakekeeper/lakekeeper — lakekeeper's REST payload types (`iceberg-ext`, `lakekeeper-io`),
+#     reached only through iotadb-catalog's optional `pinned-contract` feature: the
+#     conformance test parses every fixture with lakekeeper's own structs.
+allow-git = [
+    "https://github.com/lakekeeper/iceberg-rust.git",
+    "https://github.com/lakekeeper/lakekeeper.git",
+]
 
-# The Webfold substrate and the webfold-ai repos are git dependencies pinned by `rev`.
+# The Webfold stack's repositories are git dependencies pinned by `rev`.
 [sources.allow-org]
-github = ["Webfold", "webfold-ai"]
-
+github = ["webfold-ai"]

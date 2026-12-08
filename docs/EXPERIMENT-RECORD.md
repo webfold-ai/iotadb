@@ -17,7 +17,7 @@ same way:
 | peregrine-agent `crates/intent/artifacts/` | a directory tree | per-trial `events.jsonl` with a tamper-evident `.chain` digest, `transcript.json`, `patch/`, `result.json`, `stats.db`, `stats-cost.json`; per-run `harness.json` / `eval.json` / `report.json` |
 | caretaker-evidence | a JSONL stream | ED25519-signed events, 15 kinds, plus the QA row shapes (`qa_run`, `qa_visual`, `qa_baseline`, `qa_finding`, `qa_publication`) |
 | agent-evals | one `MetricsReport` | `benchmark_id`, `runner`, `queries*`, phases, tokens, tools, system usage, per-query samples |
-| Webfold/webfold-experiments | a binary's stdout | a human report: `label: value` lines, and for the evolve bins `→ … [verdict]` candidate lines |
+| the experiment binaries | a binary's stdout | a human report: `label: value` lines, and for the evolve bins `→ … [verdict]` candidate lines |
 
 Nobody could ask "did we already run this?" across them, because the identity of a run lived in
 four different vocabularies and in four different directories.
@@ -177,7 +177,7 @@ adapter. Their mapping is a separate step and is not claimed here.
 adapter version); `dataset_digest` ← the sha256 of the dataset file when it is still on disk,
 otherwise `unknown`.
 
-### 4.4 Webfold/webfold-experiments — a binary's stdout
+### 4.4 The experiment binaries — a binary's stdout
 
 | old path | new path |
 |---|---|
@@ -192,7 +192,7 @@ otherwise `unknown`.
 
 **The sidecar is one contract, shared.** `<stdout>.meta.json` (or `meta.json` beside it) is read by
 the **agent-evals** adapter as well, and it is what makes the two agree: the same stdout absorbed
-through `agent-evals` and through `webfold-experiments` yields the **same fingerprint**, because
+through `agent-evals` and through `experiments-bin` yields the **same fingerprint**, because
 the suite, the target, the model, the config digest and the dataset digest are all read the same
 way. That is the cross-format case the query exists for: one measurement, two pipelines, one key.
 
@@ -239,7 +239,7 @@ experiment_record runs --data-dir D
 experiment_record window --data-dir D --from UNIX --to UNIX
 ```
 
-Formats: `peregrine-agent`, `caretaker-evidence`, `agent-evals`, `webfold-experiments`.
+Formats: `peregrine-agent`, `caretaker-evidence`, `agent-evals`, `experiments-bin`.
 
 ---
 
@@ -271,15 +271,15 @@ and are the absorption PR's to fix, not this one's.
 
 ```
 ingested 1 run(s) from peregrine-agent: 472 record(s), 0 duplicate(s)
-ingested 1 run(s) from webfold-experiments: 16 record(s), 0 duplicate(s)
+ingested 1 run(s) from experiments-bin: 16 record(s), 0 duplicate(s)
 ingested 1 run(s) from caretaker-evidence: 19 record(s), 0 duplicate(s)
 ingested 1 run(s) from agent-evals: 40 record(s), 0 duplicate(s)
-ingested 1 run(s) from webfold-experiments: 8 record(s), 0 duplicate(s)
+ingested 1 run(s) from experiments-bin: 8 record(s), 0 duplicate(s)
 ```
 
 | column | number | baseline |
 |---|---|---|
-| quality — the cross-format query answers | 2 prior runs for one fingerprint, one from `agent-evals` and one from `webfold-experiments` | the record held 0 runs before this change (four formats, four stores) |
+| quality — the cross-format query answers | 2 prior runs for one fingerprint, one from `agent-evals` and one from `experiments-bin` | the record held 0 runs before this change (four formats, four stores) |
 | quality — the time-window query answers by pruning | 1 run in `[1791098977, 1791099242]`, 0 in a window with no events | a scan of the records (no index) |
 | quality — re-ingesting the same source | 472 records, **472 duplicates, 0 written** | a second copy of every run |
 | speed — the whole five-source ingest (debug build) | 4.8 s for the 472-record campaign, ~0.1 s for the others | — |

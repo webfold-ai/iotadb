@@ -108,7 +108,7 @@ fn run<P: PostingSource>(
     relax: bool,
 ) -> Planned {
     let mut notes: Vec<String> = Vec::new();
-    let mut phrase_unverified = false;
+    let mut phrase_unconfirmed = false;
     let mut must: Vec<String> = Vec::new();
     let mut should: Vec<String> = Vec::new();
     let mut must_not: Vec<String> = Vec::new();
@@ -119,7 +119,7 @@ fn run<P: PostingSource>(
     };
     for c in &q.clauses {
         if c.phrase {
-            phrase_unverified = true;
+            phrase_unconfirmed = true;
         }
         for t in &c.terms {
             match c.occur {
@@ -134,7 +134,7 @@ fn run<P: PostingSource>(
     // A term that is both required and excluded excludes.
     must.retain(|t| !must_not.contains(t));
     should.retain(|t| !must_not.contains(t) && !must.contains(t));
-    if phrase_unverified {
+    if phrase_unconfirmed {
         notes.push(
             "phrase terms are all required; word order is not checked (no positions stored)".into(),
         );
@@ -144,7 +144,7 @@ fn run<P: PostingSource>(
     let mut report = Report {
         strategy: Strategy::Empty,
         relaxed: false,
-        phrase_unverified,
+        phrase_unconfirmed,
         terms: Vec::new(),
         postings_scored: 0,
         postings_total: 0,

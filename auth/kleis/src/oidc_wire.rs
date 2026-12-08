@@ -1,10 +1,9 @@
 //! **The OIDC provider wire** — discovery / jwks / authorize / token / userinfo, serving the login
-//! GUI **lifted from kanidm's templates** (`server/core/templates/login_*.html` — its `form-signin`
-//! Bootstrap layout). (feature `oidc`)
+//! GUI (our own plain-HTML pages). (feature `oidc`)
 //!
 //! This is the masquerade: the bridge *resolved* the OIDC routes to web/encoding/cut, and these
 //! handlers tie the token face (`oidc::Keystore`) + the account GET (`CredentialStore`) over the
-//! authorization-code flow. The GUI is the providers' own (lifted from the `.seed`), not invented.
+//! authorization-code flow. The GUI is this crate's own.
 //! `main.rs`'s `oidc serve` wraps `handle` in a TCP loop.
 
 use crate::oidc::{IdTokenClaims, Keystore};
@@ -12,9 +11,38 @@ use crate::wire::Request;
 use crate::{CredentialStore, OidcCode};
 use serde_json::json;
 
-/// The login page — lifted from kanidm's `login_base.html` + `login_password.html` (the `form-signin`
-/// layout, Bootstrap). Placeholders are filled per request; the OIDC params ride as hidden fields.
-const LOGIN_HTML: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head><body><h1>Sign in</h1></body></html>"#;
+/// The login page: our own plain-HTML form (no third-party template). Placeholders are filled per
+/// request; the OIDC params ride as hidden fields.
+const LOGIN_HTML: &str = r#"<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in — __ISSUER__</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#f5f5f5;margin:0}
+main{max-width:22rem;margin:5rem auto;padding:1rem 1.25rem;background:#fff;border:1px solid #ddd;border-radius:6px}
+h1{font-size:1.2rem;margin:0 0 1rem}
+label{display:block;margin:.7rem 0 .25rem;font-size:.9rem}
+input{width:100%;box-sizing:border-box;padding:.45rem;border:1px solid #bbb;border-radius:4px}
+button{margin-top:1.1rem;padding:.5rem 1.3rem;border:0;border-radius:4px;background:#0b57d0;color:#fff}
+.error{color:#b00020;margin:.6rem 0}
+</style></head><body>
+<main>
+<h1>Sign in to __ISSUER__</h1>
+__ERROR__
+<form id="login" action="__ACTION__" method="post">
+  <input type="hidden" name="client_id" value="__CLIENT__">
+  <input type="hidden" name="redirect_uri" value="__REDIRECT__">
+  <input type="hidden" name="state" value="__STATE__">
+  <input type="hidden" name="nonce" value="__NONCE__">
+  <input type="hidden" name="code_challenge" value="__CHALLENGE__">
+  <input type="hidden" name="code_challenge_method" value="__METHOD__">
+  <label for="username">Username</label>
+  <input id="username" name="username" autocomplete="username" autofocus required>
+  <label for="password">Password</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <button type="submit">Sign in</button>
+</form>
+</main></body></html>"#;
 
 /// An HTTP response (HTML / JSON / 302 redirect).
 pub struct OidcResponse {
@@ -138,7 +166,7 @@ fn render_login(issuer: &str, action: &str, p: &AuthParams, error: &str) -> Stri
     let err = if error.is_empty() {
         String::new()
     } else {
-        format!("<div class=\"alert alert-danger\" role=\"alert\">{error}</div>")
+        format!("<div class=\"error\" role=\"alert\">{error}</div>")
     };
     LOGIN_HTML
         .replace("__ISSUER__", issuer)
@@ -412,17 +440,53 @@ pub fn handle_admin(store: &mut CredentialStore, admin_token: &str, req: &Reques
     }
 }
 
-/// The admin console — lifted from kanidm's `admin/admin_persons_partial.html` (the Bootstrap
-/// `table-striped` "Person Management" panel + breadcrumb). `__ROWS__`/`__TOKEN__` filled per render.
-const CONSOLE_HTML: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Admin</title></head><body><h1>Admin</h1></body></html>"#;
+/// The admin console: our own plain-HTML page (no third-party template). `__ROWS__`/`__TOKEN__`
+/// are filled per render.
+const CONSOLE_HTML: &str = r#"<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin — Accounts</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;padding:1.5rem;max-width:60rem}
+table{border-collapse:collapse;width:100%;margin:1rem 0}
+th,td{text-align:left;padding:.4rem .6rem;border-bottom:1px solid #ddd}
+input{padding:.4rem;border:1px solid #bbb;border-radius:4px}
+button{padding:.45rem 1rem;border:0;border-radius:4px;background:#0b57d0;color:#fff}
+.create{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
+</style></head><body>
+<h1>Accounts</h1>
+<table id="accounts">
+  <thead><tr><th scope="col">Username</th><th scope="col">Email</th><th scope="col">Name</th><th></th></tr></thead>
+  <tbody>__ROWS__</tbody>
+</table>
+<h2>Create user</h2>
+<form id="console" method="post" class="create">
+  <input type="hidden" name="token" value="__TOKEN__">
+  <input name="username" placeholder="Username" required>
+  <input name="email" placeholder="Email">
+  <input name="name" placeholder="Name">
+  <input name="password" type="password" placeholder="Password" required>
+  <button type="submit">Create</button>
+</form></body></html>"#;
 
-const CONSOLE_PROMPT: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Admin</title></head><body><h1>Admin</h1></body></html>"#;
+const CONSOLE_PROMPT: &str = r#"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Admin</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;padding:1.5rem}
+main{max-width:22rem}
+input{width:100%;box-sizing:border-box;padding:.45rem;margin:.4rem 0;border:1px solid #bbb;border-radius:4px}
+button{padding:.5rem 1.3rem;border:0;border-radius:4px;background:#0b57d0;color:#fff}
+</style></head><body><main>
+<h1>Admin console</h1>
+<form id="console-prompt" method="get">
+<input name="token" type="password" placeholder="Admin token" autofocus>
+<button type="submit">Enter</button></form></main></body></html>"#;
 
 fn render_console(token: &str, rows: &str) -> String {
     CONSOLE_HTML.replace("__TOKEN__", token).replace("__ROWS__", rows)
 }
 
-/// The admin console GUI (lifted from kanidm) — list / create / delete users over the same store the
+/// The admin console GUI — list / create / delete users over the same store the
 /// management API uses. Browser-gated by the admin token (hidden field / `?token=`); a wrong token
 /// shows the prompt.
 fn admin_console(store: &mut CredentialStore, admin_token: &str, req: &Request, qs: &str) -> OidcResponse {
@@ -507,10 +571,10 @@ mod tests {
         let now = 2_000_000_000;
         let iss = "https://id.example";
 
-        // 1. /authorize serves the lifted login GUI with the params embedded
+        // 1. /authorize serves the login page with the params embedded
         let page = handle(&mut s, &ks, iss, T, &get("/authorize?response_type=code&client_id=app1&redirect_uri=https%3A%2F%2Fapp%2Fcb&state=xyz&nonce=n0"), now);
         assert_eq!(page.content_type, "text/html; charset=utf-8");
-        assert!(page.body.contains("form-signin")); // kanidm's GUI
+        assert!(page.body.contains("id=\"login\"")); // the login page
         assert!(page.body.contains("https://app/cb")); // redirect_uri decoded into the hidden field
 
         // 2. POST the login → 302 to redirect_uri?code=...
@@ -577,7 +641,7 @@ mod tests {
         assert_eq!(kd["jwks_uri"], "https://id.example/realms/myrealm/protocol/openid-connect/certs");
         // the keycloak authorize path serves the login GUI, posting back to the keycloak path
         let ka = handle(&mut s, &ks, iss, T, &get("/realms/myrealm/protocol/openid-connect/auth?response_type=code&client_id=a&redirect_uri=https%3A%2F%2Fa%2Fcb&state=s&nonce=n"), 0);
-        assert!(ka.body.contains("form-signin"));
+        assert!(ka.body.contains("id=\"login\""));
         assert!(ka.body.contains("action=\"/realms/myrealm/protocol/openid-connect/auth\""));
     }
 
@@ -675,10 +739,10 @@ mod tests {
         let mut s = store("ow_console", tk); // seeds alice within tk's tenant
         // no/wrong token → the prompt
         assert!(handle_admin(&mut s, tk, &get("/admin/console"), 0).unwrap().body.contains("Admin token"));
-        // GET with token → the lifted-from-kanidm panel, listing alice
+        // GET with token → the console page, listing alice
         let page = handle_admin(&mut s, tk, &get(&format!("/admin/console?token={tk}")), 0).unwrap();
-        assert!(page.body.contains("table-striped"));
-        assert!(page.body.contains("Person Management"));
+        assert!(page.body.contains("id=\"accounts\""));
+        assert!(page.body.contains("<h1>Accounts</h1>"));
         assert!(page.body.contains(">alice</td>"));
         // POST create dave → 302 back to the console, password takes
         assert_eq!(handle_admin(&mut s, tk, &post("/admin/console", &format!("token={tk}&username=dave&email=dave@x&name=Dave&password=pw")), 0).unwrap().status, 302);

@@ -1,4 +1,4 @@
-//! `memoryfold::codegraph_index` — Webfold code-graph retrieval backed
+//! `memoryfold::codegraph_index` — code-graph retrieval backed
 //! by memoryfold's fold-native BM25 retrieval.
 //!
 //! Implements a CodeIndex-shaped trait (mirrors `lexigraph_core::CodeIndex`
@@ -58,13 +58,13 @@ impl Default for SearchConfig {
     }
 }
 
-/// Webfold code-graph retrieval, memoryfold-backed.
-pub struct WebfoldCodeIndex {
-    repos: Mutex<HashMap<String, WebfoldRepo>>,
+/// Code-graph retrieval over the memory layer's BM25 ranker.
+pub struct MemoryCodeIndex {
+    repos: Mutex<HashMap<String, IndexedRepo>>,
     config: SearchConfig,
 }
 
-struct WebfoldRepo {
+struct IndexedRepo {
     name: String,
     path: PathBuf,
     store: crate::memory::MemoryStore,
@@ -74,7 +74,7 @@ struct WebfoldRepo {
     paths: Vec<PathBuf>,
 }
 
-impl WebfoldCodeIndex {
+impl MemoryCodeIndex {
     pub fn new(config: SearchConfig) -> Self {
         Self {
             repos: Mutex::new(HashMap::new()),
@@ -85,10 +85,10 @@ impl WebfoldCodeIndex {
     pub fn register(&self, repo: &RepoRef) -> Result<(), String> {
         let (records, paths) = scan_files(&repo.path, &self.config)?;
         let store = crate::memory::MemoryStore::from_records(records);
-        let mut map = self.repos.lock().expect("webfold codegraph index poisoned");
+        let mut map = self.repos.lock().expect("codegraph index poisoned");
         map.insert(
             repo.name.clone(),
-            WebfoldRepo {
+            IndexedRepo {
                 name: repo.name.clone(),
                 path: repo.path.clone(),
                 store,
@@ -104,7 +104,7 @@ impl WebfoldCodeIndex {
         query: &str,
         k: usize,
     ) -> Result<Vec<RetrievalHit>, String> {
-        let map = self.repos.lock().expect("webfold codegraph index poisoned");
+        let map = self.repos.lock().expect("codegraph index poisoned");
         let repo = map
             .get(repo_name)
             .ok_or_else(|| format!("repo {repo_name} not registered"))?;
@@ -170,7 +170,7 @@ impl WebfoldCodeIndex {
     }
 
     pub fn status(&self, repo_name: &str) -> IndexStatus {
-        let map = self.repos.lock().expect("webfold codegraph index poisoned");
+        let map = self.repos.lock().expect("codegraph index poisoned");
         if map.contains_key(repo_name) {
             IndexStatus::Ready
         } else {
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn empty_index_status_is_unknown() {
-        let idx = WebfoldCodeIndex::new(SearchConfig::default());
+        let idx = MemoryCodeIndex::new(SearchConfig::default());
         assert!(matches!(idx.status("nonexistent"), IndexStatus::Unknown));
     }
 
@@ -255,7 +255,7 @@ mod tests {
             "fn foo() -> i32 { 42 }\nfn bar() { foo() }",
         )
         .unwrap();
-        let idx = WebfoldCodeIndex::new(SearchConfig::default());
+        let idx = MemoryCodeIndex::new(SearchConfig::default());
         idx.register(&RepoRef {
             name: "t".into(),
             path: tmp.path().to_path_buf(),
@@ -273,7 +273,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let body = "fn alpha() {}\nfn beta() {}\nfn gamma() {}\n";
         std::fs::write(tmp.path().join("b.rs"), body).unwrap();
-        let idx = WebfoldCodeIndex::new(SearchConfig::default());
+        let idx = MemoryCodeIndex::new(SearchConfig::default());
         idx.register(&RepoRef {
             name: "t".into(),
             path: tmp.path().to_path_buf(),
@@ -322,7 +322,7 @@ mod tests {
             "fn alpha() -> i32 { 1 }\nfn beta() -> i32 { 2 }\n",
         )
         .unwrap();
-        let idx = WebfoldCodeIndex::new(SearchConfig::default());
+        let idx = MemoryCodeIndex::new(SearchConfig::default());
         idx.register(&RepoRef { name: "t".into(), path: tmp.path().to_path_buf() }).unwrap();
         let hits = idx.retrieve("t", "alpha", 5).unwrap();
         let h = hits.iter().find(|h| h.snippet.contains("alpha")).expect(
@@ -339,7 +339,7 @@ mod tests {
     fn unrelated_query_returns_no_snippet_carrying_it() {
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("a.rs"), "fn foo() -> i32 { 42 }").unwrap();
-        let idx = WebfoldCodeIndex::new(SearchConfig::default());
+        let idx = MemoryCodeIndex::new(SearchConfig::default());
         idx.register(&RepoRef { name: "t".into(), path: tmp.path().to_path_buf() }).unwrap();
         let hits = idx.retrieve("t", "zzzznotpresentzzzz", 5).unwrap();
         assert!(

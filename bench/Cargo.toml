@@ -8,7 +8,6 @@ members = [
     "crates/iotadb-bench-eval",
     "crates/iotadb-bench-analytical",
     "crates/iotadb-bench-bin",
-    "crates/iotadb-bench-s3chaos",
     "crates/iotadb-telemetry-wire",
 ]
 
@@ -28,7 +27,10 @@ publish = false
 iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "c9cb2e28ed68ea476ad886edab8a1fc9f1bc293d", package = "iotadb" }
 # hashtrinity = the underlying Table (the K::Coord fold carrier).
 # Pinned to the same rev the workspace uses; bumping needs the lockfile
-# resnapshot via scripts/lock-deps.sh.
+# resnapshot via scripts/lock-deps.sh. The URL names the dependency's real source: a private
+# in-house repository that still lives under the former organisation's GitHub org and was never
+# transferred (its Table is now part of apeiron). The bench workspace is a separate, historical
+# workspace that is not part of the published build; moving it onto apeiron is the follow-up.
 hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

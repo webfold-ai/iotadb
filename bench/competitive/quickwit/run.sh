@@ -48,7 +48,7 @@ print(chunk_i)
 PYGEN
 T0=$(date +%s.%N)
 for f in /tmp/qw-bulk-*.json; do
-  curl -s -X POST "http://127.0.0.1:7280/api/v1/webfold-logs/ingest" -H 'Content-Type: application/json' --data-binary @"$f" > /tmp/qw-ingest-part.json
+  curl -s -X POST "http://127.0.0.1:7280/api/v1/iotadb-logs/ingest" -H 'Content-Type: application/json' --data-binary @"$f" > /tmp/qw-ingest-part.json
   grep -q '"num_docs_for_processing"' /tmp/qw-ingest-part.json || { echo "INGEST FAILED at $f: $(head -c 200 /tmp/qw-ingest-part.json)"; exit 1; }
 done
 T1=$(date +%s.%N)
@@ -65,7 +65,7 @@ python3 -c "print('ingest wall_s:', round($T1-$T0, 3))"
 # VM visibility measurement; iotadb Log ACK = per-record, synchronous-visible).
 CT0=$(date +%s.%N)
 for i in $(seq 120); do
-  H=$(curl -s -X POST http://127.0.0.1:7280/api/v1/webfold-logs/search -H 'Content-Type: application/json' -d '{"query":"level:error","max_hits":0}' | python3 -c "import json,sys;print(json.load(sys.stdin).get('num_hits',0))" 2>/dev/null || echo 0)
+  H=$(curl -s -X POST http://127.0.0.1:7280/api/v1/iotadb-logs/search -H 'Content-Type: application/json' -d '{"query":"level:error","max_hits":0}' | python3 -c "import json,sys;print(json.load(sys.stdin).get('num_hits',0))" 2>/dev/null || echo 0)
   [ "$H" -gt 0 ] 2>/dev/null && break
   sleep 1
 done
@@ -81,7 +81,7 @@ echo '{"queries":[
 
 RESULTS="{}"
 for q in level:error "level:error AND service:billing" "service:webfold AND level:warn"; do
-  HITS=$(curl -s -X POST http://127.0.0.1:7280/api/v1/webfold-logs/search \
+  HITS=$(curl -s -X POST http://127.0.0.1:7280/api/v1/iotadb-logs/search \
     -H 'Content-Type: application/json' \
     -d "{\"query\":\"$q\",\"max_hits\":0}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('num_hits','ERR'))")
   RESULTS=$(python3 -c "import json;r=json.loads('$RESULTS');r['''$(echo $q)''']={'num_hits':'$HITS'};print(json.dumps(r))")
@@ -97,6 +97,6 @@ json.dump({
   "queries": json.loads(results),
   "_status": "MEASURED-PEER (iotadb side pending wire adapter — native face numbers go in sibling files)",
 }, open(out, "w"), indent=1)
-json.dump({"git_sha": sha, "peer_image": peer, "host": "dev-box 192.0.2.103-class", "rustc": "n/a-peer"}, open(out.replace(".json", ".provenance.json"), "w"), indent=1)
+json.dump({"git_sha": sha, "peer_image": peer, "host": "dev-box (build-box class)", "rustc": "n/a-peer"}, open(out.replace(".json", ".provenance.json"), "w"), indent=1)
 print("wrote", out)
 PY

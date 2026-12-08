@@ -1,15 +1,15 @@
-# Runbook: turning on face authentication (PR #79) on the CT 590 lorelake server
+# Runbook: turning on face authentication (PR #79) on the tier-1 lorelake server
 
-Status: written 2026-11-29 from source at the SHAs below plus read-only inspection of CT 590 (systemctl show/cat,
+Status: written 2026-11-29 from source at the SHAs below plus read-only inspection of the tier-1 host (systemctl show/cat,
 `ss`, the ingest script, `completed.log`, the journal tail; no secret file read, nothing changed, nothing restarted).
-No step of this runbook was executed. Labels: **READ** = read from source or on CT 590; **UNVERIFIED** = not checked, check it before relying on it.
+No step of this runbook was executed. Labels: **READ** = read from source or on the tier-1 host; **NOT CHECKED** = not verified; check it before relying on it.
 No key values appear anywhere in this file; keys are named by file path only.
 
 Source SHAs: iotadb `main` 97ec775f8500d28caa200c906bf88cec0a4cbb89 (checked 2026-11-29), which contains #79 (merged
 7ed5502). **#83 is NOT on main**: it was stacked on the #79 branch and was merged into that branch after #79 had
 merged, so its commit (2a5a4dc: SigV4 on `/s3`, `iotadb-mint-key`, loud lake load, non-zero ingest exit) never reached
 main. It is re-landed on main as iotadb PR #85 (commit 73ecbbd, a clean cherry-pick onto 97ec775). Everything below that
-says "#83" describes that commit; until #85 is merged the server for CT 590 must be built from the #85 branch
+says "#83" describes that commit; until #85 is merged the server for the tier-1 host must be built from the #85 branch
 (`yokoszn/face-auth-s3-sigv4-on-main`), not from main.
 
 ## 0. What changes, in one paragraph
@@ -19,7 +19,7 @@ With #79 the server refuses to start unless it has a kleis credential store and 
 Postgres wire (password), and binds `127.0.0.1` unless told otherwise (READ: `iotadb-server/src/face_auth.rs`,
 `SECURITY.md` at the #79 head).
 
-## 1. The Tier-1 .au ingest and CT 590 as it is today (READ on CT 590 on 2026-11-29, read-only, via `ssh root@192.0.2.103` + `pct exec 590`)
+## 1. The Tier-1 .au ingest and the tier-1 host as they were (READ on the tier-1 host on 2026-11-29, read-only, via `ssh root@<pve-host>` + `pct exec <ct>`)
 
 - Units: `lorelake.service` (`/usr/local/bin/iotadb-server 8080 6379 5432`, user `lorelake`, started 2026-11-28 22:17:55 UTC,
   `EnvironmentFiles=/etc/lorelake/r2.env`, unit environment names `IOTADB_BIND`, `IOTADB_DATA_DIR`, `IOTADB_LAKE_DIR`,
@@ -29,7 +29,7 @@ Postgres wire (password), and binds `127.0.0.1` unless told otherwise (READ: `io
   No established connections to those ports at the time of the check (one snapshot, not a trend).
 - The ingest does not connect to 8080/6379/5432 for its work: it runs, per WARC,
   `curl WARC | iotadb-corpus-ingest --input - --format warc --tld .au --shards 8 --batch-docs 25000 --resume --out-dir /var/lib/lorelake/lake`
-  (plus `--s3-publish` only if `r2.env` sets `IOTADB_S3_PUBLISH=1` with an endpoint and bucket: UNVERIFIED, I did not read
+  (plus `--s3-publish` only if `r2.env` sets `IOTADB_S3_PUBLISH=1` with an endpoint and bucket: NOT CHECKED — I did not read
   it). The target is almost certainly R2 (the file is named for it). READ in `src/s3_loop.rs` (`Client::from_endpoint`):
   the client keeps only host and port of its endpoint and signs `/bucket/key` at the root (the HTTP is done in the
   external `transport` crate), while the server mounts its object store under `/s3`. So `--s3-publish` cannot dial this
@@ -50,7 +50,7 @@ Postgres wire (password), and binds `127.0.0.1` unless told otherwise (READ: `io
   running with the server DOWN and nothing alerting. (c) Do not replace `/usr/local/bin/iotadb-server` in place before the
   unit environment is ready: the next WARC restart would pick up the new binary with the old environment. Install the
   new binary at a new path and switch `ExecStart` and the environment in one `daemon-reload` + restart (step 6).
-  **Make the failed start loud** (a change to `/usr/local/bin/webfold-tier1-au-ingest.sh` on CT 590, for the owner: this
+  **Make the failed start loud** (a change to `/usr/local/bin/webfold-tier1-au-ingest.sh` on the tier-1 host, for the owner: this
   work did not touch it). Replace the restart line with
 
   ```
@@ -142,7 +142,7 @@ credential store and an older server ignores; iotadb's own restart tests already
 
 Method and limits: shallow clones of the default branches, grepped for `iotadb`, `sangdb`, `TcpStream`, the `IOTADB_*`
 and `SANGDB_*` names and `AUTH`. GitHub org code search returned nothing useful, so repositories I did not clone (the
-other ~70) are NOT covered. On CT 590, one `ss` snapshot showed no established connections to 8080/6379/5432; run it
+other ~70) are NOT covered. On the tier-1 host, one `ss` snapshot showed no established connections to 8080/6379/5432; run it
 again (read-only) right before the restart and compare with this table:
 `ss -tn state established '( sport = :8080 or sport = :6379 or sport = :5432 )'`.
 
@@ -178,10 +178,10 @@ reachable host (it is refused together with a non-loopback bind).
 0. Before anything: the client builds from step 4 are deployed to every consumer with `IOTADB_KEY_FILE` unset, and the
    loud-restart change to the ingest script (step 1) is in. Then, in the maintenance window, steps 1-5 below, then set
    `IOTADB_KEY_FILE=/etc/iotadb/keys/<service>.key` in each consumer's unit and restart it; verify with step 7.
-1. `df -m /` on the box and on CT 590. Build the server on the box with `box-run` from main once iotadb#85 is merged (until
+1. `df -m /` on the box and on the tier-1 host. Build the server on the box with `box-run` from main once iotadb#85 is merged (until
    then from the #85 branch; main alone has #79 but no `iotadb-mint-key`): `-p iotadb-server` builds BOTH
    `iotadb-server` and `iotadb-mint-key`; no `--locked` unless re-checked. Record the source SHA and each binary's
-   sha256, copy them to CT 590 next to the old one (keep the old binary for rollback). #79 is merged; #85 targets main
+   sha256, copy them to the tier-1 host next to the old one (keep the old binary for rollback). #79 is merged; #85 targets main
    directly (it is not stacked), so merge it as it is.
 2. Leave `tier1-au-ingest.service` alone (it is a separate unit and is crash-looping on item 45). Do the swap
    between WARCs if possible: `journalctl -u tier1-au-ingest -n 3` shows the stream state; remember the script restarts
@@ -197,7 +197,7 @@ reachable host (it is refused together with a non-loopback bind).
    SQL; only the RESP rows and the posting log are durable at this revision, AGENTS.md).
 5. Rollback: stop, restore the old binary and the old environment (the old binary ignores the new variables).
 
-## 7. Verify from ANOTHER host (not CT 590)
+## 7. Verify from ANOTHER host (not the tier-1 host)
 
 Replace `<ip>` and the key-file paths; no key is ever typed or printed. Requires the non-loopback opt-in in step 5; with
 loopback only, every probe below is expected to be "connection refused", which is itself the correct closed state.

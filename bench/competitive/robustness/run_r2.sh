@@ -22,11 +22,11 @@ NOT VALID JSON AT ALL
 {"ts":"2024-09-29T00:00:03.000Z","level":"info","service":"api","msg":"$MARKER"}
 BATCH
 
-H0=$(curl -s -X POST "$WIRE/qw/api/v1/webfold-logs/search" -H 'Content-Type: application/json' \
+H0=$(curl -s -X POST "$WIRE/qw/api/v1/iotadb-logs/search" -H 'Content-Type: application/json' \
    -d "{\"query\":\"$MARKER\",\"max_hits\":0}" \
    | python3 -c "import json,sys;print(json.load(sys.stdin)['num_hits'])")
 RESP=$(curl -s -o /tmp/r2-resp.json -w "%{http_code}" \
-   -X POST --data-binary @/tmp/r2-batch.ndjson "$WIRE/qw/api/v1/webfold-logs/ingest")
+   -X POST --data-binary @/tmp/r2-batch.ndjson "$WIRE/qw/api/v1/iotadb-logs/ingest")
 
 [ "$RESP" = "400" ] && ok "batch with malformed middle line returns 400 (HTTP $RESP)" \
                    || fail "expected 400, got $RESP"
@@ -36,7 +36,7 @@ echo "$ERR" | grep -q "bad ndjson line" \
    && ok "error body cites parse failure (\"$ERR\")" \
    || fail "error body unexpected: $ERR"
 
-H1=$(curl -s -X POST "$WIRE/qw/api/v1/webfold-logs/search" -H 'Content-Type: application/json' \
+H1=$(curl -s -X POST "$WIRE/qw/api/v1/iotadb-logs/search" -H 'Content-Type: application/json' \
    -d "{\"query\":\"$MARKER\",\"max_hits\":0}" \
    | python3 -c "import json,sys;print(json.load(sys.stdin)['num_hits'])")
 ADDED=$((H1 - H0))

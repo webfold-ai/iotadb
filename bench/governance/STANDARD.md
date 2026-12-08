@@ -1,13 +1,13 @@
-# The Webfold Governance Standard (repo-agnostic)
+# The Governance Standard (repo-agnostic)
 
-Source of truth: `Webfold/webfold` PR #3, branch `feat/dod-acceptance-criteria-governance`
+Source of truth: the webfold repository's PR #3, branch `feat/dod-acceptance-criteria-governance`
 (commit `1b07d84`, **open, not merged** as of 2026-09-29). This document extracts the
-normative standard from that PR's `AGENTS.md` and generalizes it so any Webfold repo can
+normative standard from that PR's `AGENTS.md` and generalizes it so any repository in the stack can
 adopt and be checked against it. Every rule below cites the exact PR section it was pulled
 from. Nothing here is invented — where the PR text itself has a defect (see §7), that
 defect is called out rather than silently "fixed" in the extraction.
 
-This document is descriptive of the standard; `bin/webfold-governance-check` is the
+This document is descriptive of the standard; `bin/governance-check` is the
 enforcement. A rule that the checker cannot mechanically verify is marked **(manual)**.
 
 ---
@@ -136,12 +136,12 @@ the claims-discipline grep (§1, Pillar 5b) plus the mechanical checks feeding i
 
 ---
 
-## 5 · What "conformant" means for a Webfold repo
+## 5 · What "conformant" means for a repository in the stack
 
-A repo is **conformant** when `webfold-governance-check` exits 0 with all seven checks at
+A repo is **conformant** when `governance-check` exits 0 with all seven checks at
 `PASS`, `N/A` (structurally inapplicable — e.g. no `src/` tree to audit), or `SKIP`
 (explicitly disabled by flag). `WARN` (claims discipline, Arc Block by default) does not
-block exit 0 but is never suppressed from output — an unverified claim or a missing Arc
+block exit 0 but is never suppressed from output — a claim without a receipt or a missing Arc
 Block is surfaced every run, not silently dropped.
 
 | # | Check | Pillar | Default mode |
@@ -161,7 +161,7 @@ Block is surfaced every run, not silently dropped.
 Checks a–e gate on artifacts whose absence means the standard was never adopted at all
 (no DoD doc, no proof scaffold, no gate script, no control script, no perimeter budget).
 Checks f–g gate on *ongoing discipline* within an already-adopted standard — a repo can
-correctly adopt the standard on day one and still accumulate an unverified claim or an
+correctly adopt the standard on day one and still accumulate a claim without a receipt or an
 under-documented commit without the adoption itself being false. Making f–g blocking by
 default would conflate "never adopted this standard" with "slipped once while following
 it," which is a different failure and needs a different remediation (fix the claim / amend
@@ -178,7 +178,7 @@ named, not papered over):
 1. **Duplicate pillar numbering.** PR #3 `AGENTS.md` §4 labels both "Clean System Pass &
    Bounded Trusted Perimeter" and "Measured Efficiency / Performance Acceptance" as
    **"Pillar 5."** This extraction calls the second one "Pillar 5b" (§1) to keep them
-   distinct without renumbering the source. `webfold-governance-check`'s AGENTS.md check
+   distinct without renumbering the source. `governance-check`'s AGENTS.md check
    (a) therefore matches on the five *conceptual* categories, not on literal "Pillar N"
    ordinal text, so it does not penalize a target repo for reproducing this same
    duplicate-5 numbering.

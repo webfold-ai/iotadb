@@ -255,13 +255,13 @@ pub fn infra_ontology() -> Ontology {
         "infra.evpn_controller",
         "EVPN controller",
         "A Proxmox SDN EVPN controller — the BGP-speaking control plane for one or more zones. \
-         E.g. `edge-ctrl-1`, ASN 64512, peer `192.0.2.103` (RFC 0023 lines 227-248). Distinct \
+         E.g. `edge-ctrl-1`, ASN 64512, peer `192.0.2.29` (RFC 0023 lines 227-248). Distinct \
          from `opsfold::netops::BgpSession`: a controller is a Proxmox SDN object that may be \
          backed by one or more underlying BGP sessions, not a 1:1 wrapper around one.",
         vec![
             prop("infra.evpn_controller.id", "id", text(), true, "Controller name, e.g. \"edge-ctrl-1\"."),
             prop("infra.evpn_controller.asn", "asn", number(), true, "Local ASN, e.g. 64512."),
-            prop("infra.evpn_controller.peer_address", "peer_address", text(), false, "BGP peer address, e.g. \"192.0.2.103\"."),
+            prop("infra.evpn_controller.peer_address", "peer_address", text(), false, "BGP peer address, e.g. \"192.0.2.29\"."),
             prop("infra.evpn_controller.bgp_session_ref", "bgp_session_ref", text(), false, "Soft cross-reference to the opsfold `BgpSession.id` for this peering, where one exists. Not a validated foreign key — see module doc."),
         ],
         &["infra.lt.zone_controller"],

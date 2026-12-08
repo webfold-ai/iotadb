@@ -11,7 +11,7 @@
 //! and a per-decision cost in milliseconds.
 //!
 //! The `modelfold::auto` substrate lives outside `iotadb` (it is in
-//! `webfold-coding-agent/headroom/crates/modelfold/src/auto`, not in the iotadb
+//! coding-agent harness's `headroom/crates/modelfold/src/auto`, not in the iotadb
 //! tree), so this module does NOT depend on it directly. The pattern is what we
 //! are adopting: typed questions, calibrated probabilities, a held-out ECE report.
 //! The classifier here is a small logistic-regression-on-features stand-in that
@@ -46,7 +46,7 @@
 //! Three reasons, in order of weight:
 //!
 //! 1. `modelfold::auto` is not a dep of `iotadb` (it lives in the
-//!    `webfold-coding-agent` tree, not in `iotadb`), and adding it would
+//!    harness tree, not in `iotadb`), and adding it would
 //!    pull in `boostfold`, `guardfold`, the cast-cli-macro, and a non-trivial
 //!    transitive set. The wiring is the deliverable, not the classifier
 //!    itself, so a calibrated logistic regression is the right stand-in for

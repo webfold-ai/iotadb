@@ -94,7 +94,7 @@ source-match flag to `true`.
 
 The in-process result is true only when those independent module, source, runtime, provider,
 credential, TLS and complete crypto-path inventory conditions hold. A preinstalled rustls provider is reported as identity
-unverified; `required` refuses it rather than trusting `CryptoProvider::fips()` alone. The server
+not verified; `required` refuses it rather than trusting `CryptoProvider::fips()` alone. The server
 installs its provider before constructing HTTP, RESP2 or Postgres-wire TLS configs. The
 `crypto-paths-reviewed` field is also hard-false: `src/s3_loop.rs` constructs a ring TLS client
 directly, and the full security-relevant crypto path inventory has not been reconciled. Therefore

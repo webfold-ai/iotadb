@@ -37,7 +37,7 @@ proves `max` over any `LinearOrder` is CRDT).
 
 ## Sibling repos
 
-- **`webfold/hashtrinity-bench`** — the hashtrinity-substrate side. Owns the
+- **the hashtrinity bench** (a separate, private repository) — the hashtrinity-substrate side. Owns the
   Rust incumbent-comparison benches (vs BTreeMap, phf, IndexMap,
   micromap, DashMap, Flurry, Papaya, Flashmap, entropy-map, hashbrown)
   + hashtrinity face probes. The analytical examples in THIS repo

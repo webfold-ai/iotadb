@@ -32,7 +32,7 @@ reproduced here. This fixture shows the mechanism and improvement, not a claimed
 
 ## Controlled before/after
 
-Build box: `192.0.2.63`, release profile, `CARGO_PROFILE_DEV_DEBUG=0`,
+Build box: `<build-box>`, release profile, `CARGO_PROFILE_DEV_DEBUG=0`,
 `CARGO_INCREMENTAL=0`, lane `iotadb-300k-clean`. Source base was fetched and matched
 GitHub main: `1972c980ea719ec0b5720f6ff42a581d7646d661` (descends from `85cd7e2`).
 Implementation/binary source: `3a33a82beb01e3cd1937740db2cb37e0dbd8e926`.

@@ -46,7 +46,7 @@
 //!
 //! - **Phrases are not verified.** The `LXS3` segment has no positions. A phrase's terms are
 //!   all required (a superset of the true phrase matches) and the report says
-//!   `phrase_unverified`, so a caller is never told a phrase matched when only its words did.
+//!   `phrase_unconfirmed`, so a caller is never told a phrase matched when only its words did.
 //! - Counting is exact for the strategies that enumerate candidates; `Topk` alone does not count.
 //! - No stemming, stopwords, typo tolerance or field filters; those are gaps listed in the
 //!   iotadb/SeekStorm comparison.
@@ -104,7 +104,7 @@ pub struct Report {
     /// The implicit all-terms query was short and was rerun as any-term.
     pub relaxed: bool,
     /// A phrase clause was answered as "all its terms", because positions are not stored.
-    pub phrase_unverified: bool,
+    pub phrase_unconfirmed: bool,
     /// Each distinct positive term and its document frequency, in the order scored.
     pub terms: Vec<(String, usize)>,
     /// Posting entries the scorer was asked to score.

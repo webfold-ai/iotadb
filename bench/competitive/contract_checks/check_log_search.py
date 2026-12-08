@@ -31,7 +31,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--peer-url", default="http://127.0.0.1:7280")
     p.add_argument("--wire-url", default="http://127.0.0.1:8096/qw")
-    p.add_argument("--index", default="webfold-logs")
+    p.add_argument("--index", default="iotadb-logs")
     a = p.parse_args()
 
     fails = []

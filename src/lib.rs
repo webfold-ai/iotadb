@@ -2361,7 +2361,7 @@ mod column_fold_tests {
 // - **Dedup** is `Song/Table.lean`'s `set` merge (`fun new _ => new`, "last write wins") read at
 //   its own fixed point: putting identical bytes under their own content hash is a no-op, since
 //   the key IS the content — there is no "overwrite" case to reach.
-// - **Diffing** is `Song/WebTrainer` (UNVERIFIED: no such module on any `song` branch)'s `webtrainer_delta_free`
+// - **Diffing** is `Song/WebTrainer` (claim not checked: no such module on any `song` branch)'s `webtrainer_delta_free`
 //   (`sub(hsum(l++r), hsum(l)) = hsum(r)`) specialized to a SET difference over chunk hashes:
 //   content-addressing makes two identical chunks always hash identically, so "what changed
 //   between versions" is exact set arithmetic, never a heuristic byte/text diff.
@@ -2787,7 +2787,7 @@ impl Version {
     }
 }
 
-/// The exact delta between two versions (`WebTrainer.lean`'s `webtrainer_delta_free`, specialized   CITATION-EXEMPT: `Song/WebTrainer` is on no `song` branch — claim unverified
+/// The exact delta between two versions (`WebTrainer.lean`'s `webtrainer_delta_free`, specialized   CITATION-EXEMPT: `Song/WebTrainer` is on no `song` branch — claim not checked
 /// to a chunk-hash set difference) — never a heuristic diff.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Diff {

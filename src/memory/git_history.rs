@@ -732,7 +732,7 @@ pub fn install_post_commit_hook(path: &Path, executable: &Path) -> Result<PathBu
 /// Roll the worktree back to a previously captured checkpoint state.
 ///
 /// Cline calls this "restore to any step" and it is the feature that made an
-/// autonomous agent trustworthy in the IDE. webfold could snapshot and search
+/// autonomous agent trustworthy in the IDE. The earlier agent could snapshot and search
 /// but could not roll back — that asymmetry is what this closes.
 ///
 /// Behaviour, deliberately conservative:

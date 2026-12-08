@@ -203,7 +203,7 @@ pub struct Hit {
 }
 
 /// Rank a worktree through the **engine's own** repo chunker and BM25 ranker —
-/// [`iotadb::memory::codegraph_index::WebfoldCodeIndex`].
+/// [`iotadb::memory::codegraph_index::MemoryCodeIndex`].
 ///
 /// This crate does not re-rank: `memory::codegraph_index` is the one repository→chunks→BM25
 /// pipeline in the engine, and [`CodeIndex`] adds only the two faces it does not have — a durable
@@ -217,8 +217,8 @@ pub fn memory_search(
     query: &str,
     k: usize,
 ) -> Result<Vec<iotadb::memory::codegraph_index::RetrievalHit>, String> {
-    use iotadb::memory::codegraph_index::{WebfoldCodeIndex, RepoRef, SearchConfig};
-    let index = WebfoldCodeIndex::new(SearchConfig::default());
+    use iotadb::memory::codegraph_index::{MemoryCodeIndex, RepoRef, SearchConfig};
+    let index = MemoryCodeIndex::new(SearchConfig::default());
     index.register(&RepoRef { name: "repo".to_string(), path: root.to_path_buf() })?;
     index.retrieve("repo", query, k)
 }

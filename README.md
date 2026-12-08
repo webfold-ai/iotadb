@@ -6,12 +6,12 @@ A data store written in Rust. One engine keeps rows, columns, documents with ful
 
 ## Status
 
-Research preview, version 0.1.0 (not published on crates.io; it is a git dependency). The repository is private.
+Research preview, version 0.1.0 (not published on crates.io; it is a git dependency). Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
 
 - In the server build, the Redis-protocol row store, the document/BM25 search store, the event log and the relationship (`/rel/*`) store are durable. The column/fold, vector, stream (queue), Meilisearch-style and SQL faces are held in memory there. `/s3` is durable when `IOTADB_LAKE_DIR` is set (every write is sealed before it is acknowledged; SIGKILL restart test green on the build box, 2026-11-30) and RAM-only otherwise. The code for them exists and is tested in-process. The plan to move every face onto the one chunk store is `docs/design/faces-on-chunks.md`.
-- The server does not authenticate its HTTP, Redis or Postgres ports. Run it on a trusted network, or set `IOTADB_BIND=127.0.0.1`.
+- Every face (HTTP, RESP2, Postgres wire) requires a kleis API key with the scope `iotadb:access`, and the listeners bind
+  `127.0.0.1` by default. There is no TLS, so a non-loopback bind needs a trusted network or a tunnel (`SECURITY.md`).
 - A gate run recorded in `docs/NIX.md` (2026-10-23) lists `fmt`, `clippy`, `doc`, `deny` and `audit` failing, and the default `cargo test` failing on one stale example import. Check that file before trusting a green build.
-- This change did not build or run anything (not verified).
 
 ## What it does
 
@@ -25,15 +25,25 @@ iotadb stores data in several shapes in one process. The engine calls each shape
 
 Underneath, data is split into content-addressed chunks and organised into versions, so you can branch, merge and read an old version. An append-only event log with one global revision number is also included. Other workspace members are `iotadb-log` (a CRC-checked, fsync'd append-only log), `iotadb-server` (the daemon), `auth/kleis` (API keys and secrets), `bm25`, `crates/iotadb-catalog` and `codeindex`. Episodic memory for agents is a module inside the engine crate (`crate::memory`).
 
-The older, longer description of the engine, with its internal wording, is kept in [`docs/DESIGN-NOTES.md`](docs/DESIGN-NOTES.md). Some multiplier figures quoted there come from a crate header and were not re-measured. Treat them as unverified.
+The older, longer description of the engine, with its internal wording, is kept in [`docs/DESIGN-NOTES.md`](docs/DESIGN-NOTES.md). Some multiplier figures quoted there come from a crate header and were not re-measured. Treat them as indicative, not as measured results.
 
 ## Quick start
 
-From `iotadb-server/src/main.rs` and `SECURITY.md`. Not verified.
+A local trial: no authentication, loopback only. The opt-out value is exact; any other value is a startup error.
 
 ```sh
 cargo build --release -p iotadb-server
-IOTADB_DATA_DIR=./data IOTADB_BIND=127.0.0.1 ./target/release/iotadb-server 8080 6379 5432
+IOTADB_DATA_DIR=./data IOTADB_BIND=127.0.0.1 IOTADB_ALLOW_UNAUTHENTICATED=i-understand-every-face-is-open \
+  ./target/release/iotadb-server 8080 6379 5432
+curl -s http://127.0.0.1:8080/readyz     # -> ready
+```
+
+With a key (the server must be stopped when a key is minted; the command prints the key id, never the key):
+
+```sh
+./target/release/iotadb-mint-key ./kleis demo local ./key
+IOTADB_DATA_DIR=./data IOTADB_KLEIS_DIR=./kleis IOTADB_AUTH_TENANT=demo ./target/release/iotadb-server 8080 6379 5432 &
+curl -s -H "Authorization: Bearer $(cat ./key)" http://127.0.0.1:8080/readyz     # -> ready
 ```
 
 | Argument | Default | Wire | Face | Backing code |
@@ -58,9 +68,14 @@ rel-graph, `iotadb::rel_store::DurableRel`).
 
 ---
 
-## 6 · The credential plane (`auth/kleis/`)
+## The credential plane (`auth/kleis/`)
 
-To use the engine as a library:
+API keys and secrets as one engine over the `.kvlog` append-only file: a keyed-record face, a relation (policy) face
+and a rate-limit/lease fold. `iotadb-server` uses it to authenticate every face; `SECURITY.md` has the listener
+defaults, the two opt-outs and the minting command.
+
+## Use as a library
+
 
 ```toml
 [dependencies]
@@ -70,13 +85,14 @@ iotadb = { git = "https://github.com/webfold-ai/iotadb" }
 ## Scope and non-goals
 
 - It is not a drop-in replacement for Postgres, Redis, Meilisearch or Qdrant. It speaks parts of their protocols.
-- It does not provide authentication on its network ports.
+- It does not provide TLS on its network ports.
 - It does not provide clustering in the server.
 - It makes no performance claim in this README. Benchmarks live in `bench/`, a separate Cargo workspace; each result needs its own receipt.
 
 ## Licence
 
-Apache-2.0. See [`LICENSE`](LICENSE).
+Apache-2.0. See [`LICENSE`](LICENSE), [`NOTICE`](NOTICE), [`ATTRIBUTION.md`](ATTRIBUTION.md) and
+[`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md) (generated from `Cargo.lock` by `scripts/third-party-licenses.py`).
 
 ## Attribution
 

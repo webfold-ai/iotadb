@@ -12,7 +12,7 @@
 //!    protocol.
 //! 3. Run the leakage screen (`Critic::review`) over each candidate's
 //!    diff. The critic reuses Webfold's `regex_scope_check`; the
-//!    WebfoldCoding adapter's pattern catches hard-coded task ids.
+//!    the coding-agent adapter's pattern catches hard-coded task ids.
 //! 4. Score each candidate through the domain's `evaluate_candidate`
 //!    + the noise floor + the cost rule + the shaped within-band
 //!    rule + the argmax (`select_round`).
@@ -45,7 +45,7 @@ use modelfold::auto::Witness;
 /// scores are pre-baked so the integration test can assert exact
 /// outcomes (real measured gain advances; within-band noise does
 /// not). Implements `Domain` directly so memoryfold's integration
-/// tests do not need to depend on webfold-coding-agent (the WebfoldCoding
+/// tests do not need to depend on the coding-agent harness (the coding-agent
 /// adapter lives there; its own tests cover the adapter's surface).
 struct StubDomain {
     /// Per-candidate score to return. `None` for unmeasured.
@@ -76,9 +76,9 @@ impl StubDomain {
     }
 }
 
-/// Leakage-denylist pattern the stub domain registers: a Webfold task name such as
-/// `webfold-cli-help`.
-const STUB_TASK_ID_PATTERN: &str = r"webfold-[a-z0-9-]+";
+/// Leakage-denylist pattern the stub domain registers: a hard-coded task id such as
+/// `sample-task-cli-help`.
+const STUB_TASK_ID_PATTERN: &str = r"sample-task-[a-z0-9-]+";
 
 impl Domain for StubDomain {
     fn name(&self) -> &str {
@@ -132,8 +132,8 @@ impl Domain for StubDomain {
 
     fn critic_patterns(&self) -> Vec<(String, String)> {
         // The generic precheck only knows credentials; task ids are the domain's denylist
-        // (WebfoldCoding's real patterns live in webfold-coding-agent). The stub denies the
-        // Webfold task-name shape so the "hard-coded task id" leakage tests are exercised.
+        // (the coding-agent adapter's real patterns live in the coding-agent harness). The stub
+        // denies the task-id shape so the "hard-coded task id" leakage tests are exercised.
         vec![(STUB_TASK_ID_PATTERN.to_owned(), "task id hard-coded".to_owned())]
     }
 }
@@ -249,10 +249,10 @@ fn full_pipeline_incumbent_advances_only_on_real_measured_gain() {
         "B must pass the leakage screen: {critic_b:?}"
     );
 
-    // Step 3.5: Sanity — a third candidate that hard-codes a Webfold
+    // Step 3.5: Sanity — a third candidate that hard-codes a task
     // task id MUST be rejected by the critic, so it never even gets
     // evaluated.
-    let bad_diff = "+TASK_NAME = 'webfold-cli-help'\n";
+    let bad_diff = "+TASK_NAME = 'sample-task-cli-help'\n";
     let bad_critic = critic.review(bad_diff, &witnesses, 0, ".*");
     assert!(
         matches!(bad_critic, CriticOutcome::Reject { .. }),
@@ -442,7 +442,7 @@ fn critic_rejects_task_id_even_when_evaluation_would_pass() {
     // leakage; the critic is.
     let witnesses = make_witnesses();
     let critic: Critic = Critic::new().with_domain_pattern(STUB_TASK_ID_PATTERN, "task id hard-coded");
-    let diff = "+TASK_NAME = 'webfold-cli-help'\n";
+    let diff = "+TASK_NAME = 'sample-task-cli-help'\n";
     let outcome = critic.review(diff, &witnesses, 0, ".*");
     match outcome {
         CriticOutcome::Reject { reasons } => {
@@ -527,7 +527,7 @@ fn within_band_with_novelty_passes() {
 fn driver_runs_one_full_round_through_to_fast_forward() {
     // The Driver is the production surface. This test exercises one
     // round end-to-end: SearchLoop::round emits evaluation
-    // requests; the test drives them through WebfoldCoding's
+    // requests; the test drives them through the coding-agent adapter's
     // evaluate_candidate; SearchLoop::finalize_round_with_requests
     // runs the selection side and fast-forwards. The full
     // integration test (above) exercises the same gates through

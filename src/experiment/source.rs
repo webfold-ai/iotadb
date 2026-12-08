@@ -20,8 +20,8 @@ pub enum SourceFormat {
     CaretakerEvidence,
     /// agent-evals — one `MetricsReport` per benchmark run.
     AgentEvals,
-    /// Webfold/webfold-experiments — the stdout of one of the 246 experiment binaries.
-    WebfoldExperiments,
+    /// The experiment binaries — the captured stdout of one of them.
+    ExperimentsBin,
 }
 
 impl SourceFormat {
@@ -32,7 +32,7 @@ impl SourceFormat {
             SourceFormat::PeregrineAgent => "peregrine-agent",
             SourceFormat::CaretakerEvidence => "caretaker-evidence",
             SourceFormat::AgentEvals => "agent-evals",
-            SourceFormat::WebfoldExperiments => "webfold-experiments",
+            SourceFormat::ExperimentsBin => "experiments-bin",
         }
     }
 
@@ -43,7 +43,7 @@ impl SourceFormat {
             SourceFormat::PeregrineAgent,
             SourceFormat::CaretakerEvidence,
             SourceFormat::AgentEvals,
-            SourceFormat::WebfoldExperiments,
+            SourceFormat::ExperimentsBin,
         ]
     }
 
@@ -180,7 +180,7 @@ pub fn adapter_for(format: SourceFormat) -> Box<dyn SourceAdapter> {
         SourceFormat::PeregrineAgent => Box::new(crate::experiment::adapters::peregrine::PeregrineAdapter),
         SourceFormat::CaretakerEvidence => Box::new(crate::experiment::adapters::caretaker::CaretakerAdapter),
         SourceFormat::AgentEvals => Box::new(crate::experiment::adapters::agent_evals::AgentEvalsAdapter),
-        SourceFormat::WebfoldExperiments => Box::new(crate::experiment::adapters::experiments_bin::ExperimentsBinAdapter),
+        SourceFormat::ExperimentsBin => Box::new(crate::experiment::adapters::experiments_bin::ExperimentsBinAdapter),
     }
 }
 
@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn the_four_formats_have_stable_names() {
         let names: Vec<&str> = SourceFormat::all().iter().map(|f| f.as_str()).collect();
-        assert_eq!(names, vec!["peregrine-agent", "caretaker-evidence", "agent-evals", "webfold-experiments"]);
+        assert_eq!(names, vec!["peregrine-agent", "caretaker-evidence", "agent-evals", "experiments-bin"]);
         assert_eq!(SourceFormat::parse("agent-evals"), Some(SourceFormat::AgentEvals));
         assert_eq!(SourceFormat::parse("nope"), None);
     }

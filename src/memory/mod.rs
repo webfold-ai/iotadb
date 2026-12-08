@@ -41,7 +41,7 @@ pub mod usage_rollup;
 // Webfold agent-observability substrate (Phase 6.1 + 6.4):
 // webfold.agent_usage.v1 audit store + the eight quadrant metrics.
 // memoryfold is the canonical sink for agent-usage rows emitted by
-// conduit / webfold-mcp-sdk / aim-broker; the quadrant metrics are
+// conduit / the MCP SDK / aim-broker; the quadrant metrics are
 // derived from the audit store's count coordinates.
 //
 // GATED behind the non-default `observability` feature as of 2026-10-05: the
@@ -515,7 +515,7 @@ pub struct MemoryStore {
 /// consistency with the rest of the Webfold stack (cheapest first, `Ord` follows cost).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
-    /// The cheapest tier (Webfold small model or closed-form distillation).
+    /// The cheapest tier (a small Webfold model or closed-form distillation).
     #[default]
     Small,
     /// The mid tier (medium LLM or larger supervised head).
@@ -587,7 +587,7 @@ pub enum Methodology {
     /// chosen tier). Above threshold → return `RetrieveResult::Heterogeneous` with `tier =
     /// Deopt`, signalling "I cannot serve this; escalate to a larger model / a router / a
     /// different substrate." This is the mem0 + Zep + Jev-as-Judge + Agent-Loop + Switchyard
-    /// composition: every algorithm Webfold already has, picked by the right selection gate.
+    /// composition: every algorithm the Webfold stack already has, picked by the right selection gate.
     ///
     /// Note: the heterogeneous variant's selection logic lives in
     /// `MemoryStore::retrieve_heterogeneous` (separate from `retrieve`, since composing all

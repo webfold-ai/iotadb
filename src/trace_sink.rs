@@ -43,7 +43,7 @@
 //! ## What this module does NOT do
 //!
 //! - It does **not** depend on `memoryfold`: [`TraceNodeRecord`] is the wire shape, field for
-//!   field, so iotadb stays free of a path dep on a sibling Webfold repo.
+//!   field, so iotadb stays free of a path dep on a sibling repository.
 //! - It does **not** reject causal-link cycles; that lives in
 //!   `crate::memory::trace_ontology::TraceStore::insert`. This sink trusts the producer.
 //! - It does **not** index pre-1970 timestamps: the zone map is [`crate::PartitionStats`]
@@ -56,8 +56,8 @@
 //! - Operately tasks: t19-wiring-connection-BeS2j2qp5YQY1aicjMtzZa (module),
 //!   g13-iotadb-trace-sink-not-GJKl3WppAWOfDkxyVxzOFj (port to the current `IndexInput` /
 //!   `RowKey` shapes and ungate).
-//! - Companion: `Webfold/memoryfold yokoszn/t19-trace-ontology`.
-//! - Companion: `Webfold/intent yokoszn/t19-trace-emit`.
+//! - Companion: the trace-ontology work in the memory layer.
+//! - Companion: the trace-emit work in the intent tooling.
 
 use wirefold::codec::syntax::{parse_surface, render_surface, Surface};
 use wirefold::Term;

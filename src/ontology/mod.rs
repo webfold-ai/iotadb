@@ -558,7 +558,7 @@ pub struct Extraction {
 //
 // ```text
 // episode:intake-chat  source_of      fact:penicillin-allergy
-// episode:intake-chat  tagged         tag:unverified
+// episode:intake-chat  tagged         tag:unconfirmed
 // fact:penicillin-allergy  superseded_by  fact:no-penicillin-allergy
 // ```
 //
@@ -611,14 +611,14 @@ pub const CONTRADICTS: &str = "contradicts";
 /// A rule an agent applies before acting on a fact.
 ///
 /// Three faces, and each is a rule from real practice: require every source to be consented,
-/// require at least one to be clinical, refuse if any is unverified.
+/// require at least one to be clinical, refuse if any is unconfirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Policy {
     /// Every supporting episode carries the tag. The consent rule.
     EveryEpisode(String),
     /// At least one does. "A verified source exists."
     AnyEpisode(String),
-    /// None does. The safety rule: block if even one source is unverified.
+    /// None does. The safety rule: block if even one source is unconfirmed.
     NoEpisode(String),
 }
 
@@ -1484,7 +1484,7 @@ mod provenance_tests {
         tag(&mut rel, "ep:ehr", "clinical");
         tag(&mut rel, "ep:lab-pdf", "verified");
         tag(&mut rel, "ep:lab-pdf", "clinical");
-        tag(&mut rel, "ep:intake-chat", "unverified");
+        tag(&mut rel, "ep:intake-chat", "unconfirmed");
         rel
     }
 
@@ -1503,7 +1503,7 @@ mod provenance_tests {
         let tags = tags_of(&rel, "fact:penicillin-allergy");
         assert!(tags.contains("clinical"));
         assert!(
-            tags.contains("unverified"),
+            tags.contains("unconfirmed"),
             "the chat's tag reaches the fact"
         );
         // Nothing was written against the fact itself — projection, not a copy.
@@ -1513,16 +1513,16 @@ mod provenance_tests {
     }
 
     #[test]
-    fn the_safety_policy_blocks_on_one_unverified_source() {
+    fn the_safety_policy_blocks_on_one_unconfirmed_source() {
         let mut rel = allergy_case();
-        let unverified = Policy::NoEpisode("unverified".into());
+        let unconfirmed = Policy::NoEpisode("unconfirmed".into());
         assert!(
-            !satisfies(&rel, "fact:penicillin-allergy", &unverified),
+            !satisfies(&rel, "fact:penicillin-allergy", &unconfirmed),
             "two clinical sources do not excuse the third"
         );
         // Drop the chat and it clears.
         forget_episode(&mut rel, "ep:intake-chat");
-        assert!(satisfies(&rel, "fact:penicillin-allergy", &unverified));
+        assert!(satisfies(&rel, "fact:penicillin-allergy", &unconfirmed));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # iotadb-server
 
 A standalone, Dockerized IotaDB daemon. Ported from the monolith's own `src/bin/iotadb_server.rs`
-onto the `iotadb` engine crate in this workspace (formerly the separate [`iotadb-core`](https://github.com/webfold-ai/iotadb-core) repo), which carries the
+onto the `iotadb` engine crate in this workspace (which absorbed the former `iotadb-core` repository), which carries the
 [`servelet`](https://github.com/webfold-ai/servelet) HTTP stack and the
 [`transport`](https://github.com/webfold-ai/transport) crate, instead of depending on the whole
 monolith.

@@ -847,7 +847,7 @@ async fn spawn_pg(h: &support::Harness) -> std::net::SocketAddr {
     drop(probe);
     let db = h.state.store().sql().clone();
     tokio::spawn(async move {
-        let _ = iotadb::resp::pg_serve(addr, db).await;
+        let _ = iotadb::resp::pg_serve(addr, db, iotadb::resp::Access::Open).await;
     });
     for _ in 0..100 {
         if tokio::net::TcpStream::connect(addr).await.is_ok() {

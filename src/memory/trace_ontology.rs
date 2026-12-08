@@ -14,7 +14,7 @@
 //!
 //! ## Why this module exists
 //!
-//! A pi/webfold-coding-agent session is a JSONL of `id/parentId/ThinkingContent/ToolCall/...`
+//! A pi-based coding-agent session is a JSONL of `id/parentId/ThinkingContent/ToolCall/...`
 //! entries. The user-facing question on resume is *what is the active frontier* — the smallest
 //! subgraph that lets the agent continue without re-reading the whole transcript. Today the
 //! answer is "scroll the JSONL" or "replay all 30k tokens". This module makes the trace an
@@ -23,10 +23,10 @@
 //!
 //! ## Provenance
 //!
-//! - Webfold subspace: `prime-agent-features-in` project, scope-3 hypothesis (`scope-3-hypothesis-agent-BEqpnqp84xpoi6aTVFUwzb`).
+//! - Webfold subspace: the `prime-agent-features-in` project, scope-3.
 //! - Operately tasks: T16 (audit, Done), T17 (Antithesis research, Canceled), T18 (this spec),
 //!   T19 (wiring, Pending).
-//! - Branch: `yokoszn/t19-trace-ontology` on `Webfold/memoryfold`.
+//! - Origin: the `t19-trace-ontology` work in the memory layer.
 //! - Issue date: 2026-10-08.
 
 use std::fmt::Write as _;
@@ -38,7 +38,7 @@ use crate::memory::doctree::DocTree;
 
 // ── taxonomy ──────────────────────────────────────────────────────────────────────────────────
 
-/// The shape of a single trace entry. Mirrors the JSONL entries that pi/webfold-coding-agent
+/// The shape of a single trace entry. Mirrors the JSONL entries a pi-based coding agent
 /// writes today (id, parentId, role, content, tool_name, tool_args, tool_result, branch,
 /// thinking_blocks). The kinds that the schema needs to be navigable as an open ontology.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -9,7 +9,7 @@ provides and iotadb does not yet implement.
 
 Pattern, contract, and governance are copied from `webfold-bench/bench/competitive/`
 (same authors, same rules). The DoD standard lives at `governance/STANDARD.md`;
-`governance/bin/webfold-governance-check` enforces it.
+`governance/bin/governance-check` enforces it.
 
 ## Why these four peers
 

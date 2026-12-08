@@ -1,7 +1,7 @@
 //! `iotadb::experiment` — the **experiment record**: the one place a run of anything is recorded.
 //!
 //! Four historical formats (peregrine-agent's intent artifacts, caretaker-evidence's signed
-//! event stream, agent-evals' `MetricsReport`, and the webfold-experiments binaries' stdout) are
+//! event stream, agent-evals' `MetricsReport`, and the experiment binaries' stdout) are
 //! absorbed into **one schema** with five record kinds — run, attempt, shard, artifact, metric —
 //! and written through **one writer** into iotadb's own faces. There is no second store: the
 //! event log is the write-ahead log (fsync before the acknowledgement, idempotent by event id)

@@ -11,9 +11,9 @@
 //!
 //! ## Why `AgentUsageEvent` (from `aim-core`)
 //!
-//! Webfold substrate: the wire shape is the canonical
+//! Webfold stack: the wire shape is the canonical
 //! `webfold.agent_usage.v1` row. Every emitter in the ecosystem
-//! (`conduit`, `webfold-mcp-sdk`, `aim-broker`) constructs the row
+//! (`conduit`, the MCP SDK, `aim-broker`) constructs the row
 //! via `aim_core::AgentUsageEvent::builder()` and emits to a sink
 //! that accepts the typed record. memoryfold IS one such sink.
 
@@ -23,10 +23,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// The audit-row sink trait. Mirrors the trait in `aim-broker::audit`
-/// and `webfold-mcp-sdk::audit` so a single `dyn`-compatible trait
+/// and the MCP SDK's `audit` module so a single `dyn`-compatible trait
 /// could in principle unify them — for now, three distinct traits
 /// is fine because the consumers live in different repos and the
-/// Webfold standard-library directive prefers narrow crates over
+/// The Webfold standard-library directive prefers narrow crates over
 /// shared deps.
 pub trait AgentUsageSink: Send + Sync {
     /// Record one event.
@@ -309,7 +309,7 @@ mod tests {
             .trace_id("0af7651916cd43dd8448eb211c80319c")
             .span_id("b7ad6b7169203331")
             .tenant_id("customer_123")
-            .mcp_server("webfold-webfold")
+            .mcp_server("webfold")
             .tool_name("create_incident")
             .agent_name("claude-code")
             .protocol("mcp")
@@ -329,7 +329,7 @@ mod tests {
             .trace_id("0af7651916cd43dd8448eb211c80319c")
             .span_id("b7ad6b7169203331")
             .tenant_id("customer_123")
-            .mcp_server("webfold-webfold")
+            .mcp_server("webfold")
             .tool_name("create_incident")
             .agent_name("claude-code")
             .protocol("mcp")
@@ -355,7 +355,7 @@ mod tests {
             .trace_id("0af7651916cd43dd8448eb211c80319c")
             .span_id("b7ad6b7169203331")
             .tenant_id("customer_123")
-            .mcp_server("webfold-webfold")
+            .mcp_server("webfold")
             .tool_name("create_incident")
             .agent_name("claude-code")
             .protocol("mcp")

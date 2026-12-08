@@ -35,8 +35,9 @@
 //! `JsonlJournal` is the read-only compatibility importer used by the
 //! `memoryfold_mcp import-orphans` subcommand to read the legacy JSONL store
 //! (`~/.local/share/memoryfold/store.jsonl`) before it is folded into the canonical
-//! store. The orphan `.webfold/memory.kvlog` stores are read by
-//! [`LegacyKvlogJournal`] (hex-msgpack records). The importers never write.
+//! store. Orphan kvlog stores in the hex-msgpack record format (written by earlier agents) are
+//! read by [`LegacyKvlogJournal`] when their paths are passed to `import-orphans`. The importers
+//! never write.
 //!
 //! # Multi-process safety
 //!
@@ -543,7 +544,7 @@ pub fn ingest_events(
 }
 
 // ───────────────────────────────────────────────────────────────────────────────
-// LegacyKvlogJournal — the webfold-coding-agent `.webfold/memory.kvlog` importer
+// LegacyKvlogJournal — the importer for kvlog memory stores in the hex-msgpack record format
 // ───────────────────────────────────────────────────────────────────────────────
 
 /// What a legacy `.kvlog` file holds. `Records` = `S\t<key>\t<hex msgpack>` memory
@@ -557,8 +558,8 @@ pub enum LegacyKind {
     Unknown,
 }
 
-/// Read-only importer for the orphan `.webfold/memory.kvlog` stores (webfold-coding-agent
-/// and the Pi writer under `~/projects/.webfold/`). Each line is
+/// Read-only importer for the orphan kvlog memory stores that earlier agents wrote (their
+/// paths are passed to `import-orphans`). Each line is
 /// `S\t<key>\t<hex-encoded msgpack map>`; the map carries at least `text` and usually
 /// `session`, `source_id`, `gold`, `turn` (the field set varies by writer vintage —
 /// `~/.memoryfold/memory.kvlog` lacks `id`/`gold`). Decoded with the hashtrinity msgpack
@@ -662,7 +663,7 @@ impl LegacyKvlogJournal {
                 _ => None,
             };
             // `gold` arrives as either a real msgpack bool or the STRING "true"/"false"
-            // (the webfold-coding-agent and Pi writers encode it as a fixstr).
+            // (the earlier writers encode it as a fixstr).
             let gold = match get("gold") {
                 Some(SyntaxTerm::B(Atom::Bool(true))) => true,
                 Some(SyntaxTerm::B(Atom::Str(s))) => s == "true",
@@ -1440,11 +1441,11 @@ mod tests {
 
     // ── LegacyKvlogJournal controls (the real orphan import) ────────────────────
 
-    /// Pinned REAL record from `~/projects/.webfold/memory.kvlog` (the Pi writer):
+    /// Pinned REAL record from a legacy agent store (the Pi-era writer):
     /// `{gold: "false", id: 0, session: 319984477, source_id: nil, text: "undefined: {}",
     /// turn: 0}` — note `gold` is the STRING "false" (fixstr), `session` an int32.
     const LEGACY_PI_RECORD: &str = "86a4676f6c64a566616c7365a2696400a773657373696f6ed21312935da9736f757263655f6964c0a474657874ad756e646566696e65643a207b7da47475726e00";
-    /// Pinned REAL record from the webfold-coding-agent `--repo` store: `{gold: "false",
+    /// Pinned REAL record from a legacy coding-agent `--repo` store: `{gold: "false",
     /// id: 68, session: 8, source_id: "session-8", text: "more", turn: 68}` — here
     /// `source_id` is a string.
     const LEGACY_CODING_AGENT_RECORD: &str = "86a4676f6c64a566616c7365a2696444a773657373696f6e08a9736f757263655f6964a973657373696f6e2d38a474657874a46d6f7265a47475726e44";

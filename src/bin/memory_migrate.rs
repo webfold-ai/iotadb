@@ -663,7 +663,7 @@ mod tests {
             assert!(check_url(ok).is_ok(), "{ok}");
         }
         for bad in [
-            "http://192.0.2.103:18081",
+            "http://192.0.2.18:18081",
             "http://example.com",
             "ftp://127.0.0.1",
             "127.0.0.1:1",

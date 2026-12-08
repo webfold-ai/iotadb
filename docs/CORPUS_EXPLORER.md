@@ -55,7 +55,7 @@ Ontology limits: 100 ontologies, 64 object types, 128 link types, 16 rules per r
 
 Operately task: `item-11-corpus-explorer-YfL4QpAdDynxYpZVxLHNG`.
 Base fetched and matched to GitHub: `c3cfe643fa4927cc3fdd7fd2d126bce6139f1180`.
-All Cargo commands ran through `box-run` on `192.0.2.63`, with debug symbols and incremental builds disabled, using `sh .box_ci.sh`:
+All Cargo commands ran through `box-run` on the build box, with debug symbols and incremental builds disabled, using `sh .box_ci.sh`:
 
 - Engine corpus-ingest unit tests: **27 passed**, including membership-before-top-one regression.
 - Native BM25 unit tests: **15 passed**.
@@ -82,6 +82,6 @@ Owner review identified two deployment defects in the initial revision: the fixe
 
 The first verification attempt could not reach build-box SSH within the helper's eight-second timeout, which misleadingly surfaced as `free=0`; no local build or disk-threshold override was used. Following coordinator guidance, a 25-second/three-attempt SSH probe succeeded and measured 9,443 MiB available; the normal `box-run` path then succeeded. This was a connectivity/probe-reporting issue, not evidence of a full disk.
 
-Final follow-up acceptance used the unchanged `sh .box_ci.sh` on `192.0.2.63`, with `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: **83 tests passed** (27 corpus-ingest, 15 BM25, 36 server library, five live-process integration), including all original 80 tests. Both clippy invocations exited zero, with no errors; repository warnings remain. The new live-process capacity regression covers both environment variables separately and confirms search/pages/ontology/health/metrics/version/reload remain available at a configured cap of two.
+Final follow-up acceptance used the unchanged `sh .box_ci.sh` on the build box, with `CARGO_BUILD_JOBS=4`, `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: **83 tests passed** (27 corpus-ingest, 15 BM25, 36 server library, five live-process integration), including all original 80 tests. Both clippy invocations exited zero, with no errors; repository warnings remain. The new live-process capacity regression covers both environment variables separately and confirms search/pages/ontology/health/metrics/version/reload remain available at a configured cap of two.
 
 Tested server SHA-256: `96f0657dae3efa577408f83e34174e658239fa828e0b4e9902ff51cff0950105`. The owned target reached **1,880 MiB** and was deleted after acceptance. Final `df -m /`: 722,051 MiB total, 679,270 MiB used, **12,360 MiB available** (99% used). No local Rust builds, live CT changes, deployment or PR merge occurred.

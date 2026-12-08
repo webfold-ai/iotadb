@@ -18,9 +18,9 @@
     }
   },
   "binaries": {
-    "/home/user-admin/factory/.target/iotadb-300k-clean/baseline/release/iotadb-corpus-ingest": "0bfaa209ec667e35a23e6a5b76a03109fc742921e7fc68fa834926df2b2f89ee",
-    "/home/user-admin/factory/.target/iotadb-300k-clean/release/iotadb-corpus-ingest": "b4bc3dfc08a534ca8be14c41a1eca6bcac2b84ab4894d200ac8bc776f0eea39d",
-    "/home/user-admin/factory/.target/iotadb-300k-clean/release/iotadb-server": "bfce0add3f7bdc9a3efd748285b57beb3633d9407b9c9b3cef57eab12e8b832e"
+    "<box-target>/iotadb-300k-clean/baseline/release/iotadb-corpus-ingest": "0bfaa209ec667e35a23e6a5b76a03109fc742921e7fc68fa834926df2b2f89ee",
+    "<box-target>/iotadb-300k-clean/release/iotadb-corpus-ingest": "b4bc3dfc08a534ca8be14c41a1eca6bcac2b84ab4894d200ac8bc776f0eea39d",
+    "<box-target>/iotadb-300k-clean/release/iotadb-server": "bfce0add3f7bdc9a3efd748285b57beb3633d9407b9c9b3cef57eab12e8b832e"
   },
   "runs": [
     {

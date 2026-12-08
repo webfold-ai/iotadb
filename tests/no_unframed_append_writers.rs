@@ -1,7 +1,10 @@
-//! Tripwire for the G13 writers audit: the only file-backed append/replay writer in `src/` is the
-//! `DurableStore` (already on `iotadb-log`). A new `OpenOptions` / `.append(true)` anywhere else
-//! under `src/` fails this test until it is converted to `iotadb-log` or added to [`ALLOWED`]
-//! with the reason it must stay.
+//! Tripwire for the G13 writers audit: the file-backed append/replay *logs* in `src/` are the
+//! `DurableStore` and the event/posting/blob journals (all on `iotadb-log`) plus the memory
+//! layer's `.kvlog` files, whose line format is shared with the credential plane. A new
+//! `OpenOptions` / `.append(true)` anywhere else under `src/` fails this test until it is converted
+//! to `iotadb-log` or added to [`ALLOWED`] with the reason it must stay (lock files, git hooks,
+//! test handles and comment text that quote a writer are listed too, because the patterns match
+//! the whole line).
 //!
 //! The checker [`scan`] is pure over `(path, text)` pairs, so it runs on the real tree (must be
 //! `Ok`) and on mutants of it — a copy of the tree with a hand-rolled append writer injected —
@@ -10,12 +13,50 @@
 use std::path::{Path, PathBuf};
 
 /// `(path suffix, why a raw `OpenOptions` may stay there)`.
-const ALLOWED: &[(&str, &str)] = &[(
-    "src/workflow/store.rs",
-    "DurableStore: the iotadb-log-backed store. Its OpenOptions are the export_kvlog_lines output \
-     file (a plain-text dump for `reference-cli db kv`, not a log) and tests that forge a torn tail / a \
-     legacy file on purpose.",
-)];
+const ALLOWED: &[(&str, &str)] = &[
+    (
+        "src/workflow/store.rs",
+        "DurableStore: the iotadb-log-backed store. Its OpenOptions are the export_kvlog_lines output \
+         file (a plain-text dump for `reference-cli db kv`, not a log) and tests that forge a torn tail / a \
+         legacy file on purpose.",
+    ),
+    (
+        "src/memory/journal.rs",
+        "KvlogJournal: the memory layer's canonical `.kvlog` append-only file (flock, write, \
+         sync_data). The kvlog line format is shared with the credential plane (kleis reads the same \
+         collections), so it cannot move to iotadb-log's framed format without changing every reader; the \
+         remaining OpenOptions in the file are tests and comment text that quote the old writer.",
+    ),
+    (
+        "src/memory/git_history.rs",
+        "One OpenOptions appends the `# memoryfold-history:begin` block to a repository's git hook \
+         script (idempotent install); the other is a test appending to a temp source file.",
+    ),
+    (
+        "src/memory/auto/rrsi/history.rs",
+        "The RRSI edit history (`L_t`): one JSONL record per edit, read back by `records()`. The \
+         second OpenOptions is its compaction rewrite (`write(true).truncate(true)`), not an append.",
+    ),
+    (
+        "src/bin/memfold.rs",
+        "`append_line`: the `memfold` ingestion CLI's O(1) write path into the memory layer's \
+         `<coll>.kvlog`, byte-identical to `Kvlog::set` output; same format constraint as the \
+         journal.",
+    ),
+    (
+        "src/blob.rs",
+        "A lock file (`refs.lock`), created and held for the single-writer lock; never appended to.",
+    ),
+    (
+        "src/event_log.rs",
+        "The event log is on iotadb-log; the OpenOptions here are its lock path and a test handle.",
+    ),
+    (
+        "src/posting_durable.rs",
+        "A write-only test handle that forges a damaged posting log; the posting log itself is \
+         written through iotadb-log.",
+    ),
+];
 
 /// Spelled with `concat!` so this file never matches its own patterns if the scan root widens.
 const PATTERNS: [&str; 2] = [concat!("Open", "Options"), concat!(".append", "(true)")];

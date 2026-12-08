@@ -161,7 +161,7 @@ Measured feature evidence:
   nested endpoint prefixes, root R2, owner-only credentials and header injection.
 - Peer timeout and HTTP-error controls pass without failing a healthy local search.
 
-The owned `/home/user-admin/factory/.target/bocaccio` target (2233 MiB) was
+The owned `<box-target>/bocaccio` target (2233 MiB) was
 removed after tests using `find -mindepth 1 -delete` and `rmdir`. Clippy then
 recreated a 368 MiB owned target, which was also removed; final `df -m /` reported
 **28281 MiB available**. No foreign target/mirror was removed.

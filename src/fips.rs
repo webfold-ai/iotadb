@@ -1095,13 +1095,13 @@ pub fn install_default(mode: Mode) -> Result<Status, FipsError> {
     if let Some(installed) = rustls::crypto::CryptoProvider::get_default() {
         if mode == Mode::Required {
             return Err(FipsError::ProviderMismatch {
-                installed: "preinstalled rustls provider (identity unverified)",
+                installed: "preinstalled rustls provider (identity not verified)",
                 expected: "the provider selected and installed by iotaDB before TLS setup",
             });
         }
         return status_for_provider(
             mode,
-            "preinstalled rustls provider (identity unverified)",
+            "preinstalled rustls provider (identity not verified)",
             installed,
             false,
         );
@@ -1115,13 +1115,13 @@ pub fn install_default(mode: Mode) -> Result<Status, FipsError> {
             })?;
         if mode == Mode::Required {
             return Err(FipsError::ProviderMismatch {
-                installed: "racing preinstalled rustls provider (identity unverified)",
+                installed: "racing preinstalled rustls provider (identity not verified)",
                 expected: "the provider selected and installed by iotaDB before TLS setup",
             });
         }
         return status_for_provider(
             mode,
-            "preinstalled rustls provider (identity unverified)",
+            "preinstalled rustls provider (identity not verified)",
             installed,
             false,
         );
@@ -1439,8 +1439,16 @@ mod tests {
         let banner = s.banner().join("\n");
         assert!(banner.contains("mode=off"));
         assert!(banner.contains("tls-provider="));
-        assert!(banner.contains("module-version-matches-cmvp="));
-        assert!(banner.contains("approved-mode="));
+        // Without the `fips` feature there is no module candidate, and the banner says so in one
+        // line instead of printing module facts as `key=value` — the same alternative the server's
+        // `fips_gate` test accepts (`iotadb-server/tests/fips_gate.rs`).
+        assert!(
+            banner.contains("module-version-matches-cmvp=")
+                || banner.contains("no AWS-LC-FIPS module candidate")
+        );
+        assert!(
+            banner.contains("approved-mode=") || banner.contains("no AWS-LC-FIPS module candidate")
+        );
         assert!(banner.contains("transport=plaintext"));
         assert!(banner.contains("in-process-boundary-satisfied=false"));
         assert!(banner.contains("crypto-paths-reviewed=false"));

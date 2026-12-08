@@ -41,8 +41,8 @@
 //!
 //! ## What this module does NOT do
 //!
-//! - LLM calls. The consumer (e.g. a `webfold-coding-agent` walk,
-//!   or `webfold/memorybench::TreeIndexAdapter`) proposes
+//! - LLM calls. The consumer (e.g. a coding-agent walk,
+//!   or `memorybench::TreeIndexAdapter`) proposes
 //!   subsections; this module evaluates whether to accept.
 //! - Storage. The tree itself lives in `memoryfold::pyramid` (or
 //!   the consumer's own tree); this module only computes the

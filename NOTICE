@@ -1,0 +1,17 @@
+iotadb
+Copyright 2026 Webfold contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Preview build: research code, not published to crates.io, no stability, compatibility or
+support guarantee, results not peer reviewed.
+
+Attributions retained under Apache-2.0:
+
+  google-research/rrsi (Apache-2.0), https://github.com/google-research/rrsi
+  The `Domain` trait in src/memory/auto/rrsi/domain.rs — the benchmark-environment interface
+  of the RRSI harness search loop — follows `rrsi/domain.py`, the reference implementation of
+  "Regularized Recursive Self-Improvement of Agent Harnesses" (Xia et al., arXiv:2609.24972).
+  Upstream has no NOTICE file of its own.
+
+Dependencies and their licences are listed in THIRD-PARTY-LICENSES.md; provenance is in ATTRIBUTION.md.
