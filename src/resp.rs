@@ -1069,8 +1069,31 @@ where
 /// required: a keyed face refuses every command until `AUTH` succeeds.
 pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>, access: Access) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
+    serve_on(listener, state, access).await;
+    Ok(())
+}
+
+/// The RESP2 accept loop over an already-bound listener (or any [`Acceptor`] — the seam a test
+/// injects accept errors through).
+///
+/// An accept error (EMFILE, ENFILE, ECONNABORTED) belongs to this listener, not to the process: it
+/// is logged through the rate-limited [`AcceptGuard`], the loop backs off, and the listener stays
+/// registered so every other face keeps serving. Nothing here returns an error, so a caller can
+/// never end the server by way of `accept()`.
+pub async fn serve_on<A: crate::accept::Acceptor>(mut listener: A, state: Arc<RespState>, access: Access) {
+    let mut guard = crate::accept::AcceptGuard::new("RESP");
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = match crate::accept::Acceptor::accept(&mut listener).await {
+            Ok(accepted) => {
+                guard.on_success(Instant::now(), &mut crate::accept::stderr_sink());
+                accepted
+            }
+            Err(e) => {
+                let wait = guard.on_error(Instant::now(), &e, &mut crate::accept::stderr_sink());
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+        };
         let state = state.clone();
         tokio::spawn(handle_connection(stream, state, access.clone()));
     }
@@ -1090,8 +1113,31 @@ pub async fn serve_tls(
     acceptor: tokio_rustls::TlsAcceptor,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
+    serve_tls_on(listener, state, access, acceptor).await;
+    Ok(())
+}
+
+/// The TLS RESP2 accept loop over an already-bound listener; see [`serve_on`] for the accept-error
+/// contract, which is the same here.
+pub async fn serve_tls_on<A: crate::accept::Acceptor>(
+    mut listener: A,
+    state: Arc<RespState>,
+    access: Access,
+    acceptor: tokio_rustls::TlsAcceptor,
+) {
+    let mut guard = crate::accept::AcceptGuard::new("RESP");
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = match crate::accept::Acceptor::accept(&mut listener).await {
+            Ok(accepted) => {
+                guard.on_success(Instant::now(), &mut crate::accept::stderr_sink());
+                accepted
+            }
+            Err(e) => {
+                let wait = guard.on_error(Instant::now(), &e, &mut crate::accept::stderr_sink());
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+        };
         let acceptor = acceptor.clone();
         let access = access.clone();
         let state = state.clone();
@@ -1348,8 +1394,28 @@ where
 /// ([`crate::new_sql_db`]).
 pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb, access: Access) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
+    pg_serve_on(listener, db, access).await;
+    Ok(())
+}
+
+/// The PG accept loop over an already-bound listener (or any [`Acceptor`] — the seam a test injects
+/// accept errors through). An accept error is this listener's trouble: logged through the
+/// rate-limited [`AcceptGuard`], backed off, listener still registered, every other face still
+/// serving. It never returns an error.
+pub async fn pg_serve_on<A: crate::accept::Acceptor>(mut listener: A, db: crate::SharedSqlDb, access: Access) {
+    let mut guard = crate::accept::AcceptGuard::new("PG-wire");
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = match crate::accept::Acceptor::accept(&mut listener).await {
+            Ok(accepted) => {
+                guard.on_success(Instant::now(), &mut crate::accept::stderr_sink());
+                accepted
+            }
+            Err(e) => {
+                let wait = guard.on_error(Instant::now(), &e, &mut crate::accept::stderr_sink());
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+        };
         let db = db.clone();
         tokio::spawn(pg_connection(stream, db, access.clone()));
     }
@@ -1364,8 +1430,31 @@ pub async fn pg_serve_tls(
     acceptor: tokio_rustls::TlsAcceptor,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
+    pg_serve_tls_on(listener, db, access, acceptor).await;
+    Ok(())
+}
+
+/// The TLS PG accept loop over an already-bound listener; see [`pg_serve_on`] for the accept-error
+/// contract, which is the same here.
+pub async fn pg_serve_tls_on<A: crate::accept::Acceptor>(
+    mut listener: A,
+    db: crate::SharedSqlDb,
+    access: Access,
+    acceptor: tokio_rustls::TlsAcceptor,
+) {
+    let mut guard = crate::accept::AcceptGuard::new("PG-wire");
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, _) = match crate::accept::Acceptor::accept(&mut listener).await {
+            Ok(accepted) => {
+                guard.on_success(Instant::now(), &mut crate::accept::stderr_sink());
+                accepted
+            }
+            Err(e) => {
+                let wait = guard.on_error(Instant::now(), &e, &mut crate::accept::stderr_sink());
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+        };
         let acceptor = acceptor.clone();
         let access = access.clone();
         let db = db.clone();
@@ -1659,6 +1748,51 @@ mod tests {
         let addr = spawn_server().await;
         let mut c = ClientStream::connect(addr).await.unwrap();
         assert_eq!(send(&mut c, &["PING"]).await, b"+PONG\r\n");
+    }
+
+    /// 239: an accept error on one listener must not end the server.
+    ///
+    /// The RESP face runs over a [`crate::accept::FaultyAcceptor`] whose budget makes the next five
+    /// `accept()` calls fail with an injected EMFILE. The loop must survive them (the task is still
+    /// running), the PG face must keep answering while they happen, and the RESP listener must still
+    /// be registered — once the failures stop it accepts and answers on the same socket.
+    #[tokio::test]
+    async fn an_accept_error_does_not_end_the_listener() {
+        use crate::accept::FaultyAcceptor;
+        use std::sync::atomic::Ordering;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let resp_addr = listener.local_addr().unwrap();
+        let faulty = FaultyAcceptor::new(listener);
+        let budget = faulty.budget_handle();
+        budget.store(5, Ordering::SeqCst);
+        let resp = tokio::spawn(serve_on(faulty, std::sync::Arc::new(new_ephemeral_state()), Access::Open));
+
+        // Another face, on its own real listener, serving throughout.
+        let other = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let pg_addr = other.local_addr().unwrap();
+        let pg = tokio::spawn(pg_serve_on(other, crate::new_sql_db(), Access::Open));
+
+        // Long enough for the five injected failures (100 + 200 + 400 + 800 ms of back-off) to be seen.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(!resp.is_finished(), "the RESP accept loop ended on an accept error");
+        assert!(!pg.is_finished(), "the PG accept loop ended");
+
+        let mut other_client = ClientStream::connect(pg_addr).await.unwrap();
+        handshake(&mut other_client).await;
+
+        // The listener was never re-bound: with the failures spent, it accepts on the same address.
+        budget.store(0, Ordering::SeqCst);
+        let answered = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut c = ClientStream::connect(resp_addr).await.unwrap();
+            send(&mut c, &["PING"]).await
+        })
+        .await
+        .expect("the RESP listener stopped accepting");
+        assert_eq!(answered, b"+PONG\r\n", "the RESP listener is still registered");
+        assert!(!resp.is_finished(), "the RESP accept loop ended after recovering");
+        resp.abort();
+        pg.abort();
     }
 
     #[tokio::test]

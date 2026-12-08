@@ -171,6 +171,10 @@ pub mod partition;
 /// referenced by `mod` at all — the file existed while the compiled binary had no write path.
 pub mod sqlexec;
 pub mod resp;
+/// Accept-loop resilience shared by every listener face (`iotadb-server`'s HTTP and blob listeners
+/// included): an `accept()` error is the listener's trouble, never the process's, and the line it
+/// writes is rate-limited.
+pub mod accept;
 pub mod raw_sync;
 
 // The wire/server modules below came from iotadb-core (one repo, one copy of each file): `http_stack` is the single
