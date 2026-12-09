@@ -26,7 +26,7 @@ is an open item, not a claim.
 | Row face (RESP2), durable | `src/resp.rs`, `src/resp_durable.rs` | `cargo test -p iotadb --lib` (91 `fn`s in `resp.rs`, 44 in `resp_durable.rs`); `iotadb-server/tests/event_log_restart.rs` (real process, SIGKILL) | written |
 | Column / fold face | `src/http.rs` (`group_sum`), `src/sqlexec.rs` | `cargo test -p iotadb --lib` | written |
 | Posting face (BM25), durable | `src/posting_durable.rs`, `bm25/` | `cargo test -p iotadb --lib`; `cargo test -p iotadb-bm25 --lib`; `iotadb-server/tests/posting_restart.rs` | written |
-| Vector face (LSH) | `src/vector.rs`, `src/lsh.rs`, `src/matryoshka.rs` | `cargo test -p iotadb --lib` | written |
+| Vector face (LSH) | `src/vector.rs`, `src/lsh.rs`, `src/mrl.rs` | `cargo test -p iotadb --lib` | written |
 | Edge face (rel-graph), durable | `src/rel_store.rs` | `cargo test -p iotadb --lib`; `iotadb-server/tests/rel_restart.rs` | written |
 | Event log face | `src/event_log.rs` | `cargo test -p iotadb --lib`; `iotadb-server/tests/event_log_restart.rs` | written |
 | SQL face (Postgres wire) | `src/resp.rs` (`pg_serve`), `src/sqlexec.rs` | `cargo test -p iotadb --lib` | written |
