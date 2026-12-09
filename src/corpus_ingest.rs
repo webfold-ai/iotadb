@@ -3685,6 +3685,71 @@ mod tests {
         assert_eq!(memory.doc_index_fallback_reason, Some(FALLBACK_DOC_DAMAGED));
     }
 
+    /// A malformed bucket header (a count of u64::MAX) is refused by the parser, so the search
+    /// falls back with a visible reason instead of aborting the request on an allocation.
+    #[test]
+    fn a_malformed_doc_index_count_falls_back_instead_of_panicking() {
+        let mut corpus = directory_fixture();
+        let baseline = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut SearchMemoryStats::default(),
+        )
+        .unwrap();
+        for shard in &corpus.shard_refs {
+            build_shard_doc_index(&mut corpus.lake, shard).expect("doc index");
+        }
+        let shard = corpus.shard_refs[0].clone();
+        let index_ref = doc_index_ref(&shard);
+        let head = corpus.lake.resolve_ref(&index_ref).expect("index ref");
+        let version = corpus.lake.get_version(&head).expect("version").clone();
+        let mut buffers: Vec<Vec<u8>> = Vec::new();
+        for seg in version.toc.iter().filter(|s| s.kind == IndexKind::DocIndex) {
+            let mut bytes = Vec::new();
+            assert!(corpus.lake.read_chunk_into(&seg.hash, &mut bytes));
+            buffers.push(bytes);
+        }
+        // A bucket whose header says u64::MAX rows: valid magic and version, impossible count.
+        let mut malformed = Vec::new();
+        malformed.extend_from_slice(crate::doc_index::DOC_INDEX_BUCKET_MAGIC);
+        malformed.extend_from_slice(&crate::doc_index::DOC_INDEX_VERSION.to_le_bytes());
+        malformed.extend_from_slice(&u64::MAX.to_le_bytes());
+        let malformed_hash: String = wirefold::crypto::blake3(&malformed).iter().map(|b| format!("{b:02x}")).collect();
+        let mut parsed = crate::doc_index::DocIndexTop::from_bytes(&buffers[0]).expect("top");
+        parsed.buckets[0] = malformed_hash;
+        buffers[0] = parsed.to_bytes();
+        buffers[1] = malformed;
+        let inputs: Vec<crate::IndexInput<'_>> = buffers
+            .iter()
+            .map(|bytes| crate::IndexInput {
+                kind: IndexKind::DocIndex,
+                bytes: bytes.as_slice(),
+                zone: crate::partition::PartitionStats {
+                    min: 0,
+                    max: 0,
+                    rows: 0,
+                },
+            })
+            .collect();
+        corpus.lake.commit_indexed(&index_ref, b"", &inputs);
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(hits, baseline);
+        assert!(!memory.doc_index);
+        assert_eq!(memory.doc_index_fallback_reason, Some(FALLBACK_DOC_DAMAGED));
+    }
+
     /// A pre-index reader drops the unknown `m` TOC entries, so its recomputed version hash no
     /// longer equals the hash in `refs`/`manifests` and it REFUSES the whole lake. Rollback is
     /// therefore the pack's procedure, not a binary swap: stop the server, restore the
@@ -4962,14 +5027,27 @@ int main(int c, char **v) { if (c < 2) return 2; sync(); return nftw(v[1], cb, 1
             println!("{}", serde_json::json!({"label":"warm scan quokka","hits":hits.len(),"metadata_micros":memory.metadata_micros,"metadata_chunk_reads":memory.metadata_chunk_reads}));
         }
         let mut lake = crate::load_search_from_dir(&dir).unwrap().expect("lake");
+        let status_kb = |key: &str| -> Option<u64> {
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| s.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()))
+        };
+        let rss_before = status_kb("VmRSS:");
         let build_started = Instant::now();
         for shard in &shard_refs {
             build_shard_doc_index(&mut lake, shard).expect("doc index");
         }
-        let hwm = std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmHWM:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()));
-        println!("{}", serde_json::json!({"label":"doc index build 500k","shards":shard_refs.len(),"ms":build_started.elapsed().as_millis() as u64,"vm_hwm_kb":hwm}));
+        let rss_after = status_kb("VmRSS:");
+        // VmHWM is the process high-water mark, already reached before the build (the loaded
+        // lake and the ingest that produced it): it is NOT the build's memory. Report the RSS
+        // delta, which is what the build actually adds.
+        println!("{}", serde_json::json!({
+            "label":"doc index build 500k", "shards":shard_refs.len(),
+            "ms":build_started.elapsed().as_millis() as u64,
+            "rss_before_kb":rss_before, "rss_after_kb":rss_after,
+            "rss_delta_kb":rss_after.zip(rss_before).map(|(a,b)| a.saturating_sub(b)),
+            "vm_hwm_kb":status_kb("VmHWM:"),
+        }));
         crate::seal_to_dir(&lake, &dir).unwrap();
         drop(lake);
         for query in ["quokka", "cyclone", "zzzznotaword"] {

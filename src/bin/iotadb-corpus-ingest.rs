@@ -455,13 +455,23 @@ fn build_posting_packs(dir: &Path, shard_prefix: &str, tmp_dir: &Path) -> ExitCo
     }
 }
 
-/// Peak resident set of this process in KiB (Linux `VmHWM`), for the build's memory budget.
+/// Peak resident set of this process in KiB (Linux `VmHWM`). This is a process high-water
+/// mark, not a build cost: it may already have been reached by loading the lake.
 fn peak_rss_kb() -> Option<u64> {
+    status_kb("VmHWM:")
+}
+
+/// Current resident set in KiB (Linux `VmRSS`), for the per-shard build delta.
+fn rss_kb() -> Option<u64> {
+    status_kb("VmRSS:")
+}
+
+fn status_kb(key: &str) -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
             s.lines()
-                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .find_map(|l| l.strip_prefix(key))
                 .and_then(|v| v.split_whitespace().next()?.parse().ok())
         })
 }
@@ -485,6 +495,7 @@ fn build_doc_indexes(dir: &Path, shard_prefix: &str) -> ExitCode {
     }
     for shard in &shards {
         let t0 = Instant::now();
+        let rss_before = rss_kb();
         let before = lake.resolve_ref(&iotadb::corpus_ingest::doc_index_ref(shard));
         match iotadb::corpus_ingest::build_shard_doc_index(&mut lake, shard) {
             Ok(index) => println!(
@@ -495,6 +506,7 @@ fn build_doc_indexes(dir: &Path, shard_prefix: &str) -> ExitCode {
                     "entries": index.entries,
                     "buckets": index.bucket_count,
                     "unchanged": before.as_ref() == lake.resolve_ref(&iotadb::corpus_ingest::doc_index_ref(shard)).as_ref(),
+                    "rss_delta_kb": rss_kb().zip(rss_before).map(|(a, b)| a.saturating_sub(b)),
                     "vm_hwm_kb": peak_rss_kb(),
                     "ms": t0.elapsed().as_millis() as u64,
                 })

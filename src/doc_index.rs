@@ -133,7 +133,13 @@ impl DocIndexTop {
             return None;
         }
         let head = r.string()?;
-        let n_chunks = r.u64()? as usize;
+        let n_chunks = usize::try_from(r.u64()?).ok()?;
+        // Validate the count against the bytes that are actually left BEFORE allocating: a
+        // declared count is untrusted input, and `with_capacity` on u64::MAX aborts the request
+        // instead of returning None to the caller's fallback.
+        if n_chunks.checked_mul(32)? > r.remaining() {
+            return None;
+        }
         let mut chunks = Vec::with_capacity(n_chunks);
         for _ in 0..n_chunks {
             chunks.push(r.hash()?);
@@ -143,8 +149,12 @@ impl DocIndexTop {
         if bucket_count == 0 || !bucket_count.is_power_of_two() {
             return None;
         }
-        let mut buckets = Vec::with_capacity(bucket_count as usize);
-        for _ in 0..bucket_count {
+        let bucket_count_usize = bucket_count as usize;
+        if bucket_count_usize.checked_mul(32)? > r.remaining() {
+            return None;
+        }
+        let mut buckets = Vec::with_capacity(bucket_count_usize);
+        for _ in 0..bucket_count_usize {
             buckets.push(r.hash()?);
         }
         Some(Self {
@@ -195,7 +205,12 @@ impl DocBucket {
         if r.u32()? != DOC_INDEX_VERSION {
             return None;
         }
-        let n = r.u64()? as usize;
+        let n = usize::try_from(r.u64()?).ok()?;
+        // The smallest entry is id (8) + n_parts (1) + one part (12); validate against the
+        // remaining bytes before allocating so a hostile count cannot abort the process.
+        if n.checked_mul(21)? > r.remaining() {
+            return None;
+        }
         let mut entries = Vec::with_capacity(n);
         for _ in 0..n {
             let id = r.u64()?;
@@ -321,6 +336,10 @@ impl<'a> Reader<'a> {
         self.at += n;
         Some(out)
     }
+    /// Bytes not consumed yet; the bound every declared count is checked against.
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.at)
+    }
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
@@ -377,6 +396,45 @@ mod tests {
             }
             assert_eq!(bucket.lookup(u64::MAX), None);
         }
+    }
+
+    /// A declared count is untrusted: it must be bounded by the bytes actually present before
+    /// any allocation, or a malformed index aborts the request instead of falling back.
+    #[test]
+    fn absurd_declared_counts_are_refused_before_allocating() {
+        let top = |n_chunks: u64, payload: &[u8]| {
+            let mut out = Vec::new();
+            out.extend_from_slice(DOC_INDEX_MAGIC);
+            out.extend_from_slice(&DOC_INDEX_VERSION.to_le_bytes());
+            push_str(&mut out, "head");
+            out.extend_from_slice(&n_chunks.to_le_bytes());
+            out.extend_from_slice(payload);
+            out
+        };
+        assert!(DocIndexTop::from_bytes(&top(u64::MAX, &[])).is_none(), "u64::MAX chunks");
+        assert!(DocIndexTop::from_bytes(&top(1_000_000, &[])).is_none(), "too large for the payload");
+        assert!(DocIndexTop::from_bytes(&top(1, &[])).is_none(), "one past the buffer");
+        assert!(DocIndexTop::from_bytes(&top((usize::MAX as u64 / 32) + 1, &[])).is_none(), "count * 32 overflows usize");
+
+        let bucket = |n: u64, payload: &[u8]| {
+            let mut out = Vec::new();
+            out.extend_from_slice(DOC_INDEX_BUCKET_MAGIC);
+            out.extend_from_slice(&DOC_INDEX_VERSION.to_le_bytes());
+            out.extend_from_slice(&n.to_le_bytes());
+            out.extend_from_slice(payload);
+            out
+        };
+        assert!(DocBucket::from_bytes(&bucket(u64::MAX, &[])).is_none(), "u64::MAX rows");
+        assert!(DocBucket::from_bytes(&bucket(1_000_000, &[])).is_none(), "too large for the payload");
+        assert!(DocBucket::from_bytes(&bucket(1, &[])).is_none(), "one past the buffer");
+        assert!(DocBucket::from_bytes(&bucket((usize::MAX as u64 / 21) + 1, &[])).is_none(), "count * 21 overflows usize");
+        // The bound is exact, not merely conservative: one minimal entry parses.
+        let mut one = 7u64.to_le_bytes().to_vec();
+        one.push(1);
+        one.extend_from_slice(&0u32.to_le_bytes());
+        one.extend_from_slice(&0u32.to_le_bytes());
+        one.extend_from_slice(&4u32.to_le_bytes());
+        assert_eq!(DocBucket::from_bytes(&bucket(1, &one)).unwrap().entries.len(), 1);
     }
 
     #[test]
