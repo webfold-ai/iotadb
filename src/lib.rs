@@ -9933,3 +9933,13 @@ pub mod catalogue {
         }
     }
 }
+
+#[cfg(test)]
+mod proof_gate_red {
+    /// Deliberately failing test for the PR-gate red proof (Orca item 60). Removed with the
+    /// throwaway branch.
+    #[test]
+    fn deliberately_fails() {
+        assert_eq!(1, 2, "deliberate PR-gate failure proof");
+    }
+}
