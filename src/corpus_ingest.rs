@@ -3139,6 +3139,7 @@ mod tests {
 
     /// The negative control: a directory built for an older head must NOT be used once the shard
     /// has moved on, and the answer must still be the scan's answer.
+    #[test]
     fn a_stale_directory_is_not_used() {
         let mut corpus = directory_fixture();
         for shard in &corpus.shard_refs {
