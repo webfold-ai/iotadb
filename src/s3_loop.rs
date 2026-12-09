@@ -454,6 +454,7 @@ fn decode_toc_field(field: &str) -> Vec<IndexSegment> {
             Some('t') => IndexKind::Time,
             Some('d') => IndexKind::TermDir,
             Some('p') => IndexKind::PostPack,
+            Some('m') => IndexKind::DocIndex,
             _ => continue,
         };
         let (Ok(offset), Ok(len), Ok(min), Ok(max), Ok(rows)) = (

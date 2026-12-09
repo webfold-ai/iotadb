@@ -407,6 +407,12 @@ async fn handle_search(
             query.len()
         );
     }
+    if let Some(reason) = memory.doc_index_fallback_reason {
+        eprintln!(
+            "iotadb lake search: doc-index fallback ({reason}) on collection {collection} (query {} chars)",
+            query.len()
+        );
+    }
     let search_path = if local_failed {
         "failed"
     } else if memory.pack {
@@ -427,6 +433,9 @@ async fn handle_search(
             "pack_fallback_reason": memory.pack_fallback_reason,
             "pack_chunk_reads": memory.pack_chunk_reads, "pack_range_reads": memory.pack_range_reads,
             "pack_bytes_read": memory.pack_bytes_read,
+            "doc_index": memory.doc_index, "doc_index_chunk_reads": memory.doc_index_chunk_reads,
+            "doc_index_range_reads": memory.doc_index_range_reads, "doc_index_bytes_read": memory.doc_index_bytes_read,
+            "doc_index_fallback_reason": memory.doc_index_fallback_reason,
             "scoring_micros": memory.scoring_micros, "metadata_micros": memory.metadata_micros,
             "segment_reads": memory.segment_reads, "segment_bytes_read": memory.segment_bytes_read,
             "directory_chunk_reads": memory.directory_chunk_reads, "directory_bytes_read": memory.directory_bytes_read,
