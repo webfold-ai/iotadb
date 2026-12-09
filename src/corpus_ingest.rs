@@ -1923,20 +1923,28 @@ fn read_doc_index(lake: &Lorelake, shard_ref: &str) -> Option<crate::doc_index::
 }
 
 /// Accumulates one metadata row across chunk boundaries while the doc index is built.
+///
+/// A row is contiguous in the shard's metadata stream, so it is enough to remember where it
+/// started and how long it is: the entry continues into the following chunk ordinals until
+/// `len` bytes have been read. Counting parts in a fixed array instead capped a row at two
+/// chunks, which silently left out every longer row (38% of the deployed 6M lake's rows).
 #[derive(Default)]
 struct RowAccumulator {
-    parts: [(u32, u32, u32); crate::doc_index::MAX_PARTS],
-    n_parts: usize,
+    /// First `(chunk ordinal, offset)` of the row.
+    start: Option<(u32, u32)>,
+    /// Total bytes of the row so far.
+    len: u64,
     overflow: bool,
     line: Vec<u8>,
 }
 
 impl RowAccumulator {
     fn push(&mut self, chunk: u32, offset: u32, len: u32) {
-        if self.n_parts < crate::doc_index::MAX_PARTS {
-            self.parts[self.n_parts] = (chunk, offset, len);
-            self.n_parts += 1;
-        } else {
+        if self.start.is_none() {
+            self.start = Some((chunk, offset));
+        }
+        self.len += u64::from(len);
+        if self.len > u64::from(u32::MAX) {
             self.overflow = true;
         }
     }
@@ -1948,6 +1956,15 @@ impl RowAccumulator {
 /// This pass reads every metadata chunk of the shard's history ONCE and writes only new
 /// chunks and one new ref — no existing chunk or manifest is rewritten. A shard whose index
 /// is already bound to its current head is left untouched, so a repeated run is a no-op.
+///
+/// **Memory, measured at 6M (deployed Tier-1 lake, 2026-12-09).** Process RSS during the build
+/// was ~4.0 GB, and that is the loaded manifest (5400 versions, 522 MB of TSV on disk expanded
+/// into `Version` values), not this pass; the per-shard delta was 30-43 MB, dominated by the
+/// top chunk (one 32-byte metadata-chunk hash per chunk in the shard's history: ~30 MB per
+/// shard here). The 500k-lake figure quoted when this landed (448 KiB delta across four
+/// shards) is a small lake: do not extrapolate it to 6M. Report `rss_delta_kb` beside
+/// `vm_hwm_kb`, and read `vm_hwm_kb` as a process high-water mark that the manifest load may
+/// already have reached.
 pub fn build_shard_doc_index(
     lake: &mut Lorelake,
     shard_ref: &str,
@@ -2017,7 +2034,7 @@ pub fn build_shard_doc_index(
             }
         }
         // The scan reads a trailing unterminated row after the chunk loop; index it the same.
-        if acc.n_parts > 0 || !acc.line.is_empty() {
+        if acc.start.is_some() || !acc.line.is_empty() {
             index_row(&mut rows, acc, &zones);
         }
         curr = version.parents.first().cloned();
@@ -2089,21 +2106,17 @@ fn index_row(
     }
     let decoded = decode_metadata_tsv(&acc.line);
     let addressable = !acc.overflow
-        && acc.line.len() <= 8 * 1024 * 1024
-        && acc.n_parts > 0
+        && acc.len <= crate::doc_index::MAX_ROW_BYTES as u64
+        && acc.line.len() <= crate::doc_index::MAX_ROW_BYTES
+        && acc.start.is_some()
         && decoded.len() == 1
         && decoded[0].doc_id == id;
     if !addressable {
         rows.insert(id, None);
         return;
     }
-    let entry = if acc.n_parts == 1 {
-        let (c, o, l) = acc.parts[0];
-        crate::doc_index::DocEntry::one(c, o, l)
-    } else {
-        crate::doc_index::DocEntry::two(acc.parts[0], acc.parts[1])
-    };
-    rows.insert(id, Some(entry));
+    let (chunk, offset) = acc.start.unwrap_or((0, 0));
+    rows.insert(id, Some(crate::doc_index::DocEntry::span(chunk, offset, acc.len as u32)));
 }
 
 /// Resolve the segments a query must read through the shards' term directories.
@@ -2387,16 +2400,38 @@ fn doc_index_lookup(
             crate::doc_index::DocBucket::from_bytes(&bucket_bytes).ok_or(FALLBACK_DOC_DAMAGED)?;
         let entry = bucket.lookup(*doc_id).ok_or(FALLBACK_DOC_NO_ENTRY)?;
         let mut row = Vec::with_capacity(entry.len() as usize);
-        for (chunk, offset, len) in &entry.parts[..entry.n_parts as usize] {
+        let mut remaining = entry.len as usize;
+        let mut ordinal = entry.chunk as usize;
+        let mut offset = u64::from(entry.offset);
+        while remaining > 0 {
             let hash = index
                 .chunks
-                .get(*chunk as usize)
+                .get(ordinal)
                 .ok_or(FALLBACK_DOC_DAMAGED)?;
-            let part = read_range(hash, u64::from(*offset), *len as usize)
-                .map_err(|_| FALLBACK_DOC_DAMAGED)?;
-            memory.doc_index_range_reads += 1;
-            memory.doc_index_bytes_read += part.len() as u64;
-            row.extend_from_slice(&part);
+            match read_range(hash, offset, remaining) {
+                Ok(part) => {
+                    memory.doc_index_range_reads += 1;
+                    memory.doc_index_bytes_read += part.len() as u64;
+                    row.extend_from_slice(&part);
+                    remaining = 0;
+                }
+                // The row crosses this chunk's end: read the chunk whole, take the rest of
+                // it, and continue at offset 0 of the next ordinal in the table.
+                Err(_) => {
+                    let whole = read_chunk(hash).map_err(|_| FALLBACK_DOC_DAMAGED)?;
+                    let begin = usize::try_from(offset).map_err(|_| FALLBACK_DOC_DAMAGED)?;
+                    if begin >= whole.len() {
+                        return Err(FALLBACK_DOC_DAMAGED);
+                    }
+                    let take = (whole.len() - begin).min(remaining);
+                    memory.doc_index_chunk_reads += 1;
+                    memory.doc_index_bytes_read += take as u64;
+                    row.extend_from_slice(&whole[begin..begin + take]);
+                    remaining -= take;
+                    ordinal += 1;
+                    offset = 0;
+                }
+            }
         }
         let mut decoded = decode_metadata_tsv(&row);
         if decoded.len() != 1 || decoded[0].doc_id != *doc_id {
@@ -3218,7 +3253,7 @@ mod tests {
         assert_eq!(q_hits[0].canonical_url, "https://unsw.edu.au/quantum/computing");
     }
 
-    fn directory_fixture() -> ShardedCorpus {
+    fn fixture_docs() -> Vec<RawRecord> {
         let docs = vec![
             RawRecord {
                 url: "https://bom.gov.au/climate/warning".to_string(),
@@ -3245,13 +3280,17 @@ mod tests {
                 title: None,
             },
         ];
+        docs
+    }
+
+    fn directory_fixture() -> ShardedCorpus {
         let config = IngestConfig {
             tld: Some(".au".to_string()),
             host_allowlist: None,
             n_shards: 2,
             shard_prefix: "crawl_shard".to_string(),
         };
-        ingest_records(docs, &config)
+        ingest_records(fixture_docs(), &config)
     }
 
     /// The addressed path must return what the scan returns — same hits, same scores — while
@@ -3548,6 +3587,46 @@ mod tests {
             "the indexed path opens no metadata chunk at all"
         );
         assert!(scan_metadata_reads > 0);
+    }
+
+    /// The deployed lake's older chunks were written with a small CDC target, so one metadata
+    /// row can span many chunks. A fixed two-part address silently dropped those rows, and one
+    /// dropped hit made the whole request fall back to the scan. This is that shape in
+    /// miniature: with 16/32/64-byte chunks every row spans more than two, and the index must
+    /// still answer.
+    #[test]
+    fn a_row_spanning_more_than_two_chunks_is_still_indexed() {
+        let config = IngestConfig {
+            tld: Some(".au".to_string()),
+            host_allowlist: None,
+            n_shards: 2,
+            shard_prefix: "crawl_shard".to_string(),
+        };
+        let mut ingester = StreamingIngester::new(config, 25_000, None, None);
+        // Small enough that a ~1 KiB metadata row crosses several chunk boundaries.
+        ingester.lake.chunk_size = (16, 32, 64);
+        for rec in fixture_docs() {
+            assert!(ingester.process_record(rec));
+        }
+        let mut corpus = ingester.finish();
+
+        let mut scan = SearchMemoryStats::default();
+        let baseline = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut scan)
+            .unwrap();
+        assert!(!baseline.is_empty());
+
+        let mut entries = 0u64;
+        for shard in &corpus.shard_refs {
+            entries += build_shard_doc_index(&mut corpus.lake, shard).expect("doc index").entries;
+        }
+        assert_eq!(entries, 3, "every metadata row must be addressable");
+
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory)
+            .unwrap();
+        assert_eq!(hits, baseline, "the index must not change the answer");
+        assert!(memory.doc_index, "fallback: {:?}", memory.doc_index_fallback_reason);
+        assert_eq!(memory.doc_index_fallback_reason, None);
     }
 
     /// A shard whose index has gone stale after a new commit is refused, and the search still

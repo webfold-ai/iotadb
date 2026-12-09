@@ -10,70 +10,68 @@
 //!
 //! * one **top chunk** per shard ref: the shard head it was built for, the metadata chunk
 //!   table in walk order, the entry count, and the bucket chunk hash of every bucket;
-//! * one **bucket chunk** per bucket: entries sorted by doc id, each carrying the chunk
-//!   ordinal plus the byte range of its row (a row that straddles a chunk boundary carries a
-//!   second part rather than being dropped).
+//! * one **bucket chunk** per bucket: entries sorted by doc id, each carrying the start of its
+//!   row as `(chunk ordinal, offset, length)`. A row is contiguous in the shard's metadata
+//!   stream, so a row that straddles a chunk boundary continues into the NEXT chunk ordinal(s)
+//!   in the top chunk's table: the length, not a fixed part list, says how far to read.
 //!
 //! A lookup is therefore: pick the bucket from the doc id, read ONE chunk, binary-search it,
-//! then `pread` exactly that row's bytes. It is an acceleration exactly like the term
-//! directory and the posting pack: the manifest (and the metadata chunks it names) remains
-//! the source of truth. A missing, partial, stale or malformed index is refused by the
-//! caller and the search falls back to the scan with a visible reason; the index never
-//! narrows or alters a result.
+//! then `pread` exactly that row's bytes (walking to the next chunk only when the row crosses
+//! a boundary). It is an acceleration exactly like the term directory and the posting pack: the
+//! manifest (and the metadata chunks it names) remains the source of truth. A missing, partial,
+//! stale or malformed index is refused by the caller and the search falls back to the scan with
+//! a visible reason; the index never narrows or alters a result.
+//!
+//! **Format revision 2 requires a rebuild.** Revision 1 named at most two parts per row, which
+//! silently left out every row spanning three or more metadata chunks (38% of the rows on the
+//! deployed 6M lake, whose older chunks were written with the small, 256-byte-average CDC
+//! target). The version check refuses a revision-1 index, so `/lake/stats` reports the shard as
+//! not current and `iotadb-corpus-ingest --build-docindex` rebuilds it; until then a search
+//! falls back to the scan exactly as before.
 
 /// Magic of the top (per-shard) doc-index chunk.
 pub const DOC_INDEX_MAGIC: &[u8; 4] = b"LXD1";
 /// Magic of a bucket chunk.
 pub const DOC_INDEX_BUCKET_MAGIC: &[u8; 4] = b"LXDB";
-/// Format revision of both chunk kinds.
-pub const DOC_INDEX_VERSION: u32 = 1;
-/// The maximum number of chunk parts one metadata row may be indexed as. A row is at most
-/// a few KiB and a chunk is at least 16 KiB, so two parts cover every real case; a row that
-/// needs more is simply not indexed and the search falls back for it.
-pub const MAX_PARTS: usize = 2;
+/// Format revision of both chunk kinds. Revision 2 addresses a row as one span (see
+/// [`DocEntry`]); a revision-1 index is refused and must be rebuilt.
+pub const DOC_INDEX_VERSION: u32 = 2;
 
-/// One metadata row's address: the chunk ordinal in the shard's table and the byte range
-/// inside it, split into at most [`MAX_PARTS`] parts when it straddles a chunk boundary.
+/// The longest metadata row a build will index; a longer row is left to the scan. The same
+/// bound the metadata walk applies to one row, and the reason an entry's `len` is validated
+/// before it sizes a buffer.
+pub const MAX_ROW_BYTES: usize = 8 * 1024 * 1024;
+
+/// One metadata row's address: the first chunk ordinal in the shard's table, the byte offset
+/// inside it, and the row's total length. The row is contiguous in the metadata stream, so it
+/// continues into the following chunk ordinals until `len` bytes have been read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocEntry {
-    /// `(chunk ordinal, offset, length)` per part, in stream order.
-    pub parts: [(u32, u32, u32); MAX_PARTS],
-    /// How many of `parts` are valid.
-    pub n_parts: u8,
+    /// Ordinal of the first metadata chunk (into [`DocIndexTop::chunks`]).
+    pub chunk: u32,
+    /// Byte offset of the row inside `chunk`.
+    pub offset: u32,
+    /// Total bytes of the row, across as many chunks as it spans.
+    pub len: u32,
 }
 
 impl DocEntry {
-    /// A row contained in one chunk.
+    /// A row starting at `(chunk, offset)` and spanning `len` bytes.
     #[must_use]
-    pub fn one(chunk: u32, offset: u32, len: u32) -> Self {
-        Self {
-            parts: [(chunk, offset, len), (0, 0, 0)],
-            n_parts: 1,
-        }
-    }
-
-    /// A row split over exactly two chunks.
-    #[must_use]
-    pub fn two(first: (u32, u32, u32), second: (u32, u32, u32)) -> Self {
-        Self {
-            parts: [first, second],
-            n_parts: 2,
-        }
+    pub fn span(chunk: u32, offset: u32, len: u32) -> Self {
+        Self { chunk, offset, len }
     }
 
     /// Total bytes of the row.
     #[must_use]
     pub fn len(&self) -> u64 {
-        self.parts[..self.n_parts as usize]
-            .iter()
-            .map(|p| u64::from(p.2))
-            .sum()
+        u64::from(self.len)
     }
 
     /// Whether the entry addresses no bytes at all (never a valid row).
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.len == 0
     }
 }
 
@@ -184,12 +182,9 @@ impl DocBucket {
         out.extend_from_slice(&(self.entries.len() as u64).to_le_bytes());
         for (id, e) in &self.entries {
             out.extend_from_slice(&id.to_le_bytes());
-            out.push(e.n_parts);
-            for (chunk, offset, len) in &e.parts[..e.n_parts as usize] {
-                out.extend_from_slice(&chunk.to_le_bytes());
-                out.extend_from_slice(&offset.to_le_bytes());
-                out.extend_from_slice(&len.to_le_bytes());
-            }
+            out.extend_from_slice(&e.chunk.to_le_bytes());
+            out.extend_from_slice(&e.offset.to_le_bytes());
+            out.extend_from_slice(&e.len.to_le_bytes());
         }
         out
     }
@@ -206,23 +201,21 @@ impl DocBucket {
             return None;
         }
         let n = usize::try_from(r.u64()?).ok()?;
-        // The smallest entry is id (8) + n_parts (1) + one part (12); validate against the
+        // One entry is id (8) + chunk (4) + offset (4) + length (4); validate against the
         // remaining bytes before allocating so a hostile count cannot abort the process.
-        if n.checked_mul(21)? > r.remaining() {
+        if n.checked_mul(20)? > r.remaining() {
             return None;
         }
         let mut entries = Vec::with_capacity(n);
         for _ in 0..n {
             let id = r.u64()?;
-            let n_parts = r.take(1)?[0];
-            if n_parts == 0 || n_parts as usize > MAX_PARTS {
+            let chunk = r.u32()?;
+            let offset = r.u32()?;
+            let len = r.u32()?;
+            if len == 0 || len as usize > MAX_ROW_BYTES {
                 return None;
             }
-            let mut parts = [(0u32, 0u32, 0u32); MAX_PARTS];
-            for part in parts.iter_mut().take(n_parts as usize) {
-                *part = (r.u32()?, r.u32()?, r.u32()?);
-            }
-            entries.push((id, DocEntry { parts, n_parts }));
+            entries.push((id, DocEntry { chunk, offset, len }));
         }
         if !entries.windows(2).all(|w| w[0].0 < w[1].0) {
             return None;
@@ -381,9 +374,9 @@ mod tests {
     #[test]
     fn a_doc_id_resolves_to_its_row_and_an_absent_one_to_nothing() {
         let entries = vec![
-            (1u64, DocEntry::one(0, 0, 10)),
-            (2, DocEntry::one(0, 10, 10)),
-            (99, DocEntry::two((0, 20, 5), (1, 0, 7))),
+            (1u64, DocEntry::span(0, 0, 10)),
+            (2, DocEntry::span(0, 10, 10)),
+            (99, DocEntry::span(0, 20, 12)),
         ];
         let built = build("head", vec!["aa".repeat(32), "bb".repeat(32)], entries);
         assert_eq!(built.index.entries, 3);
@@ -424,27 +417,49 @@ mod tests {
             out.extend_from_slice(payload);
             out
         };
-        assert!(DocBucket::from_bytes(&bucket(u64::MAX, &[])).is_none(), "u64::MAX rows");
-        assert!(DocBucket::from_bytes(&bucket(1_000_000, &[])).is_none(), "too large for the payload");
-        assert!(DocBucket::from_bytes(&bucket(1, &[])).is_none(), "one past the buffer");
-        assert!(DocBucket::from_bytes(&bucket((usize::MAX as u64 / 21) + 1, &[])).is_none(), "count * 21 overflows usize");
+        assert!(
+            DocBucket::from_bytes(&bucket(u64::MAX, &[])).is_none(),
+            "u64::MAX rows"
+        );
+        assert!(
+            DocBucket::from_bytes(&bucket(1_000_000, &[])).is_none(),
+            "too large for the payload"
+        );
+        assert!(
+            DocBucket::from_bytes(&bucket(1, &[])).is_none(),
+            "one past the buffer"
+        );
+        assert!(
+            DocBucket::from_bytes(&bucket((usize::MAX as u64 / 20) + 1, &[])).is_none(),
+            "count * 20 overflows usize"
+        );
         // The bound is exact, not merely conservative: one minimal entry parses.
         let mut one = 7u64.to_le_bytes().to_vec();
-        one.push(1);
         one.extend_from_slice(&0u32.to_le_bytes());
         one.extend_from_slice(&0u32.to_le_bytes());
         one.extend_from_slice(&4u32.to_le_bytes());
-        assert_eq!(DocBucket::from_bytes(&bucket(1, &one)).unwrap().entries.len(), 1);
+        assert_eq!(
+            DocBucket::from_bytes(&bucket(1, &one))
+                .unwrap()
+                .entries
+                .len(),
+            1
+        );
+        // A zero-length address is never a valid row.
+        let mut zero = one.clone();
+        let n = zero.len();
+        zero[n - 4..].copy_from_slice(&0u32.to_le_bytes());
+        assert!(DocBucket::from_bytes(&bucket(1, &zero)).is_none());
     }
 
     #[test]
     fn a_bucket_round_trips_and_refuses_damage() {
-        let built = build("h", vec![], vec![(7, DocEntry::two((3, 4, 5), (3, 9, 1)))]);
+        let built = build("h", vec![], vec![(7, DocEntry::span(3, 4, 5 * 64))]);
         let parsed = DocIndexTop::from_bytes(&built.top).expect("top");
         assert_eq!(parsed.head, "h");
         assert_eq!(parsed.bucket_count, 16);
         let bucket = DocBucket::from_bytes(&built.buckets[parsed.bucket_of(7)]).expect("bucket");
-        assert_eq!(bucket.lookup(7), Some(DocEntry::two((3, 4, 5), (3, 9, 1))));
+        assert_eq!(bucket.lookup(7), Some(DocEntry::span(3, 4, 5 * 64)));
         assert!(DocIndexTop::from_bytes(b"nope").is_none());
         assert!(DocBucket::from_bytes(b"nope").is_none());
         let mut truncated = built.top.clone();
@@ -452,7 +467,7 @@ mod tests {
         assert!(DocIndexTop::from_bytes(&truncated).is_none());
         // An unsorted bucket is damage, never an absence.
         let mut unsorted = DocBucket {
-            entries: vec![(2, DocEntry::one(0, 0, 1)), (1, DocEntry::one(0, 0, 1))],
+            entries: vec![(2, DocEntry::span(0, 0, 1)), (1, DocEntry::span(0, 0, 1))],
         }
         .to_bytes();
         // Fix the header count is already 2; just parse it.
