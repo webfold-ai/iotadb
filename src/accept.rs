@@ -124,29 +124,30 @@ impl AcceptGuard {
         wait
     }
 
-    /// Record a successful accept: the back-off resets. If the listener had been failing, a line
-    /// says so carrying the count of failures suppressed since the last line -- but the line is
-    /// charged to the same interval as a failure line, so a listener flapping every 100 ms writes
-    /// at most one line per interval, not one per recovery. The suppressed count is kept when the
-    /// line is not due, so the next written line still reports it.
+    /// Record a successful accept: the back-off resets and the failure episode ends. If the
+    /// listener had been failing, a line says so carrying the count of failures suppressed since
+    /// the last line -- but the line is charged to the same interval as a failure line, so a
+    /// listener flapping every 100 ms writes at most one line per interval, not one per recovery.
+    /// The suppressed count is reset either way, so a later, unrelated failure never reads
+    /// "still failing: N" for failures from before the recovery.
     pub fn on_success(&mut self, now: Instant, sink: &mut dyn FnMut(&str)) {
         self.backoff = BACKOFF_MIN;
         if !self.failing {
             return;
         }
         self.failing = false;
+        let suppressed = std::mem::take(&mut self.suppressed);
         let due = match self.last_line {
             None => true,
             Some(at) => now.duration_since(at) >= self.interval,
         };
         if due {
             let line = format!(
-                "iotadb-server: {} accept recovered after {} suppressed failure(s)",
-                self.label, self.suppressed
+                "iotadb-server: {} accept recovered after {suppressed} suppressed failure(s)",
+                self.label
             );
             sink(&line);
             self.last_line = Some(now);
-            self.suppressed = 0;
         }
     }
 
@@ -254,7 +255,7 @@ mod tests {
 
     /// 241: the flood. A listener that fails at 100 Hz for a second writes one line at once and
     /// counts the rest. The recovery is charged to the same interval (N1), so it is not written
-    /// yet; the next line, after the interval, still carries the suppressed count.
+    /// yet, and it resets the count: a later failure is a new episode, never "still failing: 99".
     #[test]
     fn one_hundred_failures_per_second_writes_one_line_and_the_recovery_waits() {
         let (lines, mut sink) = collector();
@@ -288,8 +289,34 @@ mod tests {
             "after the interval one line is due: {written:?}"
         );
         assert!(
-            written[1].contains("99 more failure"),
-            "the written line carries the suppressed count: {}",
+            written[1].contains("accept failed"),
+            "the recovery reset the count, so this is a first failure, not a carried one: {}",
+            written[1]
+        );
+        assert!(
+            !written[1].contains("still failing"),
+            "a failure after a recovery must not read as the same episode: {}",
+            written[1]
+        );
+    }
+
+    /// The recovery line still reports the count when it is due: a burst, then a success after the
+    /// interval, says how many failures it never wrote.
+    #[test]
+    fn a_recovery_after_the_interval_reports_its_count() {
+        let (lines, mut sink) = collector();
+        let mut guard = AcceptGuard::new("RESP");
+        let mut now = Instant::now();
+        for _ in 0..100 {
+            guard.on_error(now, &injected_error(), &mut sink);
+            now += Duration::from_millis(10);
+        }
+        guard.on_success(now + LOG_INTERVAL, &mut sink);
+        let written = lines.borrow();
+        assert_eq!(written.len(), 2, "{written:?}");
+        assert!(
+            written[1].contains("recovered after 99 suppressed"),
+            "the recovery line carries the count: {}",
             written[1]
         );
     }

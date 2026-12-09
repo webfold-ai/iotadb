@@ -124,11 +124,29 @@ impl Node {
     /// # Errors
     /// When the listener cannot be bound.
     pub async fn run(self: Arc<Self>) -> std::io::Result<()> {
-        let mut listener = TcpListener::bind(self.listen).await?;
+        let listener = TcpListener::bind(self.listen).await?;
         let acceptor = match &self.tls {
             Some(files) => Some(build_tls(files)?),
             None => None,
         };
+        self.run_with(listener, acceptor, iotadb::accept::stderr_sink())
+            .await
+    }
+
+    /// The node's loop over an already-bound listener: the accept task and the tick loop.
+    /// [`Node::run`] is this with a fresh bind and the stderr sink; the unit test hands it an
+    /// acceptor that injects errors and a sink it can read, so the row covers the wiring `run`
+    /// actually uses rather than calling the helper directly.
+    async fn run_with<A, S>(
+        self: Arc<Self>,
+        mut listener: A,
+        acceptor: Option<Arc<rustls::ServerConfig>>,
+        mut sink: S,
+    ) -> std::io::Result<()>
+    where
+        A: iotadb::accept::Acceptor + Send + 'static,
+        S: FnMut(&str) + Send + 'static,
+    {
         let accept_node = Arc::clone(&self);
         tokio::spawn(async move {
             // The same guard as every server face: an accept error (EMFILE, ENFILE,
@@ -136,12 +154,7 @@ impl Node {
             // once per interval with a back-off instead of a hot spin.
             let mut guard = iotadb::accept::AcceptGuard::new("cluster");
             loop {
-                let (stream, _peer) = accept_resilient(
-                    &mut listener,
-                    &mut guard,
-                    &mut iotadb::accept::stderr_sink(),
-                )
-                .await;
+                let (stream, _peer) = accept_resilient(&mut listener, &mut guard, &mut sink).await;
                 let node = Arc::clone(&accept_node);
                 let acceptor = acceptor.clone();
                 tokio::spawn(async move {
@@ -505,40 +518,63 @@ mod tests {
         }
     }
 
-    /// N3: the cluster accept loop goes through `AcceptGuard`, so injected accept errors are
-    /// logged once, backed off (three errors = 100 + 200 + 400 ms), and the loop accepts again.
+    /// N3: the row covers the wiring `Node::run` uses (`run_with`), not just the helper. An
+    /// injected accept error goes through `AcceptGuard`: it is logged once, backed off (three
+    /// errors = 100 + 200 + 400 ms), and the node accepts again. Reverting the error arm to
+    /// `Err(_) => continue` leaves `lines` empty, so this row turns red.
     #[tokio::test]
-    async fn an_accept_error_backs_off_and_recovers() {
+    async fn the_run_accept_loop_backs_off_and_recovers() {
+        let dir = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let node = Arc::new(
+            Node::open(NodeConfig {
+                id: 1,
+                dir: dir.path().to_path_buf(),
+                listen: addr,
+                peers: BTreeMap::new(),
+                token: "test-token".to_string(),
+                tick_ms: 50,
+                election_timeout: (5, 10),
+                heartbeat_interval: 2,
+                seed: 7,
+                tls: None,
+            })
+            .await
+            .unwrap(),
+        );
         let left = Arc::new(AtomicUsize::new(3));
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut flaky = Flaky {
+        let flaky = Flaky {
             inner: listener,
             left: Arc::clone(&left),
             calls: Arc::clone(&calls),
         };
-        let mut guard = iotadb::accept::AcceptGuard::new("cluster");
-        let mut lines: Vec<String> = Vec::new();
-        let mut sink = |line: &str| lines.push(line.to_string());
+        let lines: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_lines = Arc::clone(&lines);
+        let sink = move |line: &str| sink_lines.lock().unwrap().push(line.to_string());
+        let running = tokio::spawn(async move { node.run_with(flaky, None, sink).await });
         let client = tokio::spawn(async move { TcpStream::connect(addr).await.unwrap() });
-        let _accepted = accept_resilient(&mut flaky, &mut guard, &mut sink).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while calls.load(Ordering::SeqCst) < 4 {
+            assert!(
+                Instant::now() < deadline,
+                "the accept loop never reached the fourth call"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         client.await.unwrap();
+        let written = lines.lock().unwrap();
         assert_eq!(
-            calls.load(Ordering::SeqCst),
-            4,
-            "three failures then one accept, not a hot spin"
-        );
-        assert_eq!(
-            lines.len(),
+            written.len(),
             1,
-            "only the first failure is written inside the interval: {lines:?}"
+            "only the first failure is written inside the interval: {written:?}"
         );
-        assert!(lines[0].contains("cluster accept failed"), "{}", lines[0]);
-        assert_eq!(
-            guard.backoff(),
-            iotadb::accept::BACKOFF_MIN,
-            "the successful accept resets the back-off"
+        assert!(
+            written[0].contains("cluster accept failed"),
+            "{}",
+            written[0]
         );
+        running.abort();
     }
 }

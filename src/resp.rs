@@ -1095,9 +1095,7 @@ pub(crate) async fn serve_on<A: crate::accept::Acceptor>(mut listener: A, state:
                     // this loop and `main` panicked on it. Reproduce that observable (the
                     // process ends) so the regression row can be shown to fail for the right
                     // reason. Debug `mutants` builds only.
-                    eprintln!(
-                        "iotadb-server: RESP accept failed (mutant resp-accept-fatal): {e}"
-                    );
+                    eprintln!("iotadb-server: RESP accept failed (mutant resp-accept-fatal): {e}");
                     std::process::exit(101);
                 }
                 let wait = guard.on_error(Instant::now(), &e, &mut crate::accept::stderr_sink());
