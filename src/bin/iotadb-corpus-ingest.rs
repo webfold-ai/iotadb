@@ -69,6 +69,7 @@ Options:
   --compact               Offline manifest compaction (flattens all live batches); no --input needed
   --build-termdir         Offline term-directory build (one addressed directory per shard ref); no --input needed
   --build-postpack        Offline contiguous posting-pack build (one byte range per term per shard ref); no --input needed
+  --build-docindex        Offline doc-id metadata index (one seek per hit instead of a manifest walk); no --input needed
   --tmp-dir <path>        Scratch directory for --build-postpack spill files (default: <out-dir>/.postpack-tmp)
   --s3-bearer-key-file <path> Owner-only Bearer key file (or IOTADB_S3_BEARER_KEY_FILE)
   --s3-publish             Publish sealed chunks and manifests to S3 via s3_loop
@@ -454,6 +455,69 @@ fn build_posting_packs(dir: &Path, shard_prefix: &str, tmp_dir: &Path) -> ExitCo
     }
 }
 
+/// Peak resident set of this process in KiB (Linux `VmHWM`), for the build's memory budget.
+fn peak_rss_kb() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmHWM:"))
+                .and_then(|v| v.split_whitespace().next()?.parse().ok())
+        })
+}
+
+/// `--build-docindex`: read the sealed lake, build one doc-id metadata index per shard ref, and
+/// seal the result back. It writes only new chunks, one new manifest per shard and the refs
+/// file — no existing chunk or manifest is rewritten. A shard already bound to its current head
+/// is skipped, so a repeated run is a no-op.
+fn build_doc_indexes(dir: &Path, shard_prefix: &str) -> ExitCode {
+    let mut lake = match iotadb::corpus_ingest::validate_lake_dir(dir) {
+        Ok(lake) => lake,
+        Err(e) => return fail(&format!("cannot load the lake in {}: {e}", dir.display())),
+    };
+    let shards: Vec<String> = lake
+        .list_refs()
+        .into_iter()
+        .filter(|r| r.starts_with(shard_prefix))
+        .collect();
+    if shards.is_empty() {
+        return fail(&format!("no shard ref starts with `{shard_prefix}`"));
+    }
+    for shard in &shards {
+        let t0 = Instant::now();
+        let before = lake.resolve_ref(&iotadb::corpus_ingest::doc_index_ref(shard));
+        match iotadb::corpus_ingest::build_shard_doc_index(&mut lake, shard) {
+            Ok(index) => println!(
+                "{}",
+                serde_json::json!({
+                    "shard": shard,
+                    "chunks": index.chunks.len(),
+                    "entries": index.entries,
+                    "buckets": index.bucket_count,
+                    "unchanged": before.as_ref() == lake.resolve_ref(&iotadb::corpus_ingest::doc_index_ref(shard)).as_ref(),
+                    "vm_hwm_kb": peak_rss_kb(),
+                    "ms": t0.elapsed().as_millis() as u64,
+                })
+            ),
+            Err(e) => return fail(&format!("doc index for {shard} failed: {e}")),
+        }
+    }
+    match iotadb::seal_to_dir(&lake, dir) {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "sealed": true, "chunks_written": report.chunks_written,
+                    "chunks_skipped": report.chunks_skipped, "versions": report.versions,
+                    "refs": report.refs, "bytes_written": report.bytes_written,
+                })
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&format!("seal failed: {e}")),
+    }
+}
+
 fn run(args: Vec<String>) -> ExitCode {
     if args.is_empty() || has_flag(&args, "--help") || has_flag(&args, "-h") {
         eprintln!("{USAGE}");
@@ -478,6 +542,11 @@ fn run(args: Vec<String>) -> ExitCode {
         let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
         let tmp = arg(&args, "--tmp-dir").unwrap_or_else(|| format!("{dir}/.postpack-tmp"));
         return build_posting_packs(Path::new(&dir), &shard_prefix, Path::new(&tmp));
+    }
+    if has_flag(&args, "--build-docindex") {
+        let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
+        let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
+        return build_doc_indexes(Path::new(&dir), &shard_prefix);
     }
     let input_paths = collect_inputs(&args);
     if input_paths.is_empty() {

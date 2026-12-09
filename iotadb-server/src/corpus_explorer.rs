@@ -793,11 +793,17 @@ impl Explorer {
             let pack_health = iotadb::corpus_ingest::posting_pack_health(&*self.lake.pin().await, collection);
             let packs_current = pack_health.iter().filter(|s| s.bound_to_current_head).count();
             let packs_present = pack_health.iter().filter(|s| s.pack_present).count();
+            // Doc-id metadata index health: without it every hit's metadata is reconstructed by
+            // walking the shard's metadata chunks again.
+            let doc_health = iotadb::corpus_ingest::doc_index_health(&*self.lake.pin().await, collection);
+            let docs_current = doc_health.iter().filter(|s| s.bound_to_current_head).count();
+            let docs_present = doc_health.iter().filter(|s| s.index_present).count();
             return json(
                 StatusCode::OK,
                 &serde_json::json!({"total_docs":c.total_docs,"unique_hosts":hosts,"unique_domains":c.domains.len(),"tld_breakdown":tlds.into_iter().map(|(tld,(domain_count,host_count,page_count))|serde_json::json!({"tld":tld,"domain_count":domain_count,"host_count":host_count,"page_count":page_count})).collect::<Vec<_>>(),"shards":c.shards,"manifest_lines":c.manifest_lines,"index_bytes":c.index_bytes,"peers_queried":queried,"peers_failed":failed,"catalog_built_at":c.catalog_built_at,
                     "term_directory":{"shards":shards_total,"with_directory":dirs_present,"bound_to_current_head":dirs_current,"shards_detail":dir_health.into_iter().map(|s|serde_json::json!({"shard":s.shard,"directory_present":s.directory_present,"current":s.bound_to_current_head})).collect::<Vec<_>>()},
-                    "posting_pack":{"shards":pack_health.len(),"with_pack":packs_present,"bound_to_current_head":packs_current,"shards_detail":pack_health.into_iter().map(|s|serde_json::json!({"shard":s.shard,"pack_present":s.pack_present,"current":s.bound_to_current_head})).collect::<Vec<_>>()}}),
+                    "posting_pack":{"shards":pack_health.len(),"with_pack":packs_present,"bound_to_current_head":packs_current,"shards_detail":pack_health.into_iter().map(|s|serde_json::json!({"shard":s.shard,"pack_present":s.pack_present,"current":s.bound_to_current_head})).collect::<Vec<_>>()},
+                    "doc_index":{"shards":doc_health.len(),"with_index":docs_present,"bound_to_current_head":docs_current,"shards_detail":doc_health.into_iter().map(|s|serde_json::json!({"shard":s.shard,"index_present":s.index_present,"current":s.bound_to_current_head})).collect::<Vec<_>>()}}),
             );
         }
         let limit = number(&p, "limit", 50);

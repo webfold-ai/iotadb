@@ -1850,6 +1850,262 @@ pub fn term_directory_health(lake: &Lorelake, shard_prefix: &str) -> Vec<ShardDi
     out
 }
 
+/// The ref a shard's doc-id metadata index is committed under. The `lexdoc:` prefix keeps it
+/// out of the `crawl_shard` collection the catalog and the shard walk enumerate, exactly as
+/// `lexdir:` and `lexpost:` do.
+#[must_use]
+pub fn doc_index_ref(shard_ref: &str) -> String {
+    format!("lexdoc:{shard_ref}")
+}
+
+/// Health probe for `/lake/stats`: per shard ref, whether a doc-id index exists and whether it
+/// is bound to the shard's CURRENT head. A shard that reports `bound_to_current_head: false`
+/// after an ingest is the operator's signal to re-run `iotadb-corpus-ingest --build-docindex`.
+pub struct ShardDocIndexState {
+    pub shard: String,
+    pub index_present: bool,
+    pub bound_to_current_head: bool,
+}
+
+#[must_use]
+pub fn doc_index_health(lake: &Lorelake, shard_prefix: &str) -> Vec<ShardDocIndexState> {
+    let mut out = Vec::new();
+    for shard in lake
+        .list_refs()
+        .into_iter()
+        .filter(|r| r.starts_with(shard_prefix))
+    {
+        let Some(head) = lake.resolve_ref(&shard) else {
+            continue;
+        };
+        let Some(index_head) = lake.resolve_ref(&doc_index_ref(&shard)) else {
+            out.push(ShardDocIndexState {
+                shard,
+                index_present: false,
+                bound_to_current_head: false,
+            });
+            continue;
+        };
+        let present_and_current = lake
+            .get_version(&index_head)
+            .and_then(|v| {
+                v.toc
+                    .iter()
+                    .find(|s| s.kind == IndexKind::DocIndex)
+                    .map(|s| s.hash.clone())
+            })
+            .map(|top_hash| {
+                let mut bytes = Vec::new();
+                lake.read_chunk_into(&top_hash, &mut bytes)
+                    && crate::doc_index::DocIndexTop::from_bytes(&bytes)
+                        .is_some_and(|t| t.head == head)
+            })
+            .unwrap_or(false);
+        out.push(ShardDocIndexState {
+            shard,
+            index_present: true,
+            bound_to_current_head: present_and_current,
+        });
+    }
+    out
+}
+
+/// Read a shard's committed doc-index top chunk, if it exists and parses.
+fn read_doc_index(lake: &Lorelake, shard_ref: &str) -> Option<crate::doc_index::DocIndexTop> {
+    let index_head = lake.resolve_ref(&doc_index_ref(shard_ref))?;
+    let version = lake.get_version(&index_head)?;
+    let top = version.toc.iter().find(|s| s.kind == IndexKind::DocIndex)?;
+    let mut bytes = Vec::new();
+    if !lake.read_chunk_into(&top.hash, &mut bytes) {
+        return None;
+    }
+    crate::doc_index::DocIndexTop::from_bytes(&bytes)
+}
+
+/// Accumulates one metadata row across chunk boundaries while the doc index is built.
+#[derive(Default)]
+struct RowAccumulator {
+    parts: [(u32, u32, u32); crate::doc_index::MAX_PARTS],
+    n_parts: usize,
+    overflow: bool,
+    line: Vec<u8>,
+}
+
+impl RowAccumulator {
+    fn push(&mut self, chunk: u32, offset: u32, len: u32) {
+        if self.n_parts < crate::doc_index::MAX_PARTS {
+            self.parts[self.n_parts] = (chunk, offset, len);
+            self.n_parts += 1;
+        } else {
+            self.overflow = true;
+        }
+    }
+}
+
+/// Build (or rebuild) the doc-id metadata index for one shard ref and commit it under
+/// [`doc_index_ref`].
+///
+/// This pass reads every metadata chunk of the shard's history ONCE and writes only new
+/// chunks and one new ref — no existing chunk or manifest is rewritten. A shard whose index
+/// is already bound to its current head is left untouched, so a repeated run is a no-op.
+pub fn build_shard_doc_index(
+    lake: &mut Lorelake,
+    shard_ref: &str,
+) -> io::Result<crate::doc_index::DocIndexTop> {
+    let head = lake
+        .resolve_ref(shard_ref)
+        .ok_or_else(|| io::Error::other("missing shard ref"))?;
+    if let Some(existing) = read_doc_index(lake, shard_ref) {
+        if existing.head == head {
+            return Ok(existing);
+        }
+    }
+    let mut chunks: Vec<String> = Vec::new();
+    // doc id -> Some(address) when indexable, None when the id must fall back to the scan
+    // (a row that straddles more chunks than the entry can name, an undecodable row, or a
+    // duplicate id whose last-wins value the scan's early exit makes order-dependent).
+    let mut rows: std::collections::HashMap<u64, Option<crate::doc_index::DocEntry>> =
+        std::collections::HashMap::new();
+    let mut curr = Some(head.clone());
+    let mut visited = std::collections::HashSet::new();
+    while let Some(version_hash) = curr {
+        if !visited.insert(version_hash.clone()) {
+            break;
+        }
+        let Some(version) = lake.get_version(&version_hash) else {
+            break;
+        };
+        // The same zone gate the metadata scan applies: only a version whose Lex segment's
+        // doc-id zone covers an id can ever yield that id's row. Indexing a row the scan
+        // would skip would make the index find metadata the scan reports as absent.
+        let zones: Vec<(u64, u64)> = version
+            .toc
+            .iter()
+            .filter(|s| s.kind == IndexKind::Lex && s.zone.rows > 0)
+            .map(|s| (s.zone.min, s.zone.max))
+            .collect();
+        let mut acc = RowAccumulator::default();
+        for hash in &version.chunk_hashes {
+            let ordinal = u32::try_from(chunks.len())
+                .map_err(|_| io::Error::other("doc index chunk table exceeds u32"))?;
+            let mut bytes = Vec::new();
+            if !lake.read_chunk_into(hash, &mut bytes) {
+                return Err(io::Error::other("missing or corrupt metadata chunk"));
+            }
+            chunks.push(hash.clone());
+            let mut at = 0usize;
+            while at < bytes.len() {
+                let end = bytes[at..]
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .map_or(bytes.len(), |p| at + p + 1);
+                let len = end - at;
+                let offset = u32::try_from(at)
+                    .map_err(|_| io::Error::other("metadata chunk exceeds u32 offsets"))?;
+                let len32 = u32::try_from(len)
+                    .map_err(|_| io::Error::other("metadata row exceeds u32 length"))?;
+                acc.push(ordinal, offset, len32);
+                // Keep at most 8 MiB + 1 of the row: more than that is unindexable anyway,
+                // and the cap keeps a damaged stream from growing without bound.
+                if acc.line.len() <= 8 * 1024 * 1024 {
+                    acc.line.extend_from_slice(&bytes[at..end]);
+                }
+                at = end;
+                if bytes[end - 1] == b'\n' {
+                    index_row(&mut rows, std::mem::take(&mut acc), &zones);
+                }
+            }
+        }
+        // The scan reads a trailing unterminated row after the chunk loop; index it the same.
+        if acc.n_parts > 0 || !acc.line.is_empty() {
+            index_row(&mut rows, acc, &zones);
+        }
+        curr = version.parents.first().cloned();
+    }
+    let entries: Vec<(u64, crate::doc_index::DocEntry)> = rows
+        .into_iter()
+        .filter_map(|(id, entry)| entry.map(|e| (id, e)))
+        .collect();
+    let built = crate::doc_index::build(&head, chunks, entries);
+    let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(1 + built.buckets.len());
+    buffers.push(built.top);
+    buffers.extend(built.buckets);
+    let inputs: Vec<crate::IndexInput<'_>> = buffers
+        .iter()
+        .map(|bytes| crate::IndexInput {
+            kind: IndexKind::DocIndex,
+            bytes: bytes.as_slice(),
+            zone: crate::partition::PartitionStats {
+                min: 0,
+                max: 0,
+                rows: 0,
+            },
+        })
+        .collect();
+    let version_hash = lake.commit_indexed(&doc_index_ref(shard_ref), b"", &inputs);
+    let version = lake
+        .get_version(&version_hash)
+        .ok_or_else(|| io::Error::other("doc index version missing after commit"))?;
+    let toc_chunks: Vec<String> = version
+        .toc
+        .iter()
+        .filter(|s| s.kind == IndexKind::DocIndex)
+        .map(|s| s.hash.clone())
+        .collect();
+    if toc_chunks.is_empty() {
+        return Err(io::Error::other("doc index commit filed no chunks"));
+    }
+    let toc_buckets: Vec<String> = toc_chunks.iter().skip(1).cloned().collect();
+    if toc_buckets != built.index.buckets {
+        return Err(io::Error::other(
+            "committed bucket hashes disagree with the doc index's declared hashes",
+        ));
+    }
+    Ok(built.index)
+}
+
+/// Classify one accumulated metadata row into the doc-index map.
+fn index_row(
+    rows: &mut std::collections::HashMap<u64, Option<crate::doc_index::DocEntry>>,
+    acc: RowAccumulator,
+    zones: &[(u64, u64)],
+) {
+    let Some(tab) = acc.line.iter().position(|b| *b == b'\t') else {
+        return;
+    };
+    let Some(id) = std::str::from_utf8(&acc.line[..tab])
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    else {
+        return;
+    };
+    if !zones.iter().any(|(lo, hi)| *lo <= id && id <= *hi) {
+        return;
+    }
+    // A second row for the same id makes the answer depend on the scan's early exit, so the
+    // id is marked unindexable rather than guessed.
+    if rows.insert(id, None).is_some() {
+        return;
+    }
+    let decoded = decode_metadata_tsv(&acc.line);
+    let addressable = !acc.overflow
+        && acc.line.len() <= 8 * 1024 * 1024
+        && acc.n_parts > 0
+        && decoded.len() == 1
+        && decoded[0].doc_id == id;
+    if !addressable {
+        rows.insert(id, None);
+        return;
+    }
+    let entry = if acc.n_parts == 1 {
+        let (c, o, l) = acc.parts[0];
+        crate::doc_index::DocEntry::one(c, o, l)
+    } else {
+        crate::doc_index::DocEntry::two(acc.parts[0], acc.parts[1])
+    };
+    rows.insert(id, Some(entry));
+}
+
 /// Resolve the segments a query must read through the shards' term directories.
 ///
 /// `None` — meaning "walk every segment" — unless EVERY ref in `ref_spans` carries a directory
@@ -1984,6 +2240,229 @@ fn addressed_plan(
     Ok(Some((crate::lex_bm25::Bm25CorpusStats::from_parts(n_docs, total_tokens, df), candidates)))
 }
 
+/// Reconstruct every hit's metadata through the shards' doc-id indexes.
+///
+/// `Err(reason)` means the index cannot answer this whole request and the caller must scan:
+/// a missing, partial, stale, mismatched or damaged index, or one hit with no addressable row.
+/// It never returns a partial map, so a caller can never mix addressed and scanned rows and
+/// believe the result is complete.
+fn doc_index_lookup(
+    lake: &Lorelake,
+    s3_client: Option<&crate::s3_loop::Client>,
+    ref_spans: &[(String, String, usize, usize)],
+    shard_versions: &[(String, String)],
+    hits: &[(u64, f32)],
+    memory: &mut SearchMemoryStats,
+) -> Result<std::collections::HashMap<u64, (DocMetadataRecord, String)>, &'static str> {
+    if ref_spans.is_empty() {
+        return Err(FALLBACK_DOC_NO_INDEX);
+    }
+    let read_chunk = |hash: &str| -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if lake.read_chunk_into(hash, &mut bytes) {
+            return Ok(bytes);
+        }
+        if let Some(client) = s3_client {
+            return crate::s3_loop::fetch_chunk(client, hash);
+        }
+        Err(io::Error::other("missing or corrupt doc-index chunk"))
+    };
+    let read_range = |hash: &str, offset: u64, len: usize| -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if lake.read_chunk_range(hash, offset, len, &mut bytes) {
+            return Ok(bytes);
+        }
+        if let Some(client) = s3_client {
+            let whole = crate::s3_loop::fetch_chunk(client, hash)?;
+            let start = usize::try_from(offset).ok().filter(|s| *s <= whole.len());
+            let Some(start) = start else {
+                return Err(io::Error::other("doc-index range out of bounds"));
+            };
+            let end = start
+                .checked_add(len)
+                .filter(|e| *e <= whole.len())
+                .ok_or_else(|| io::Error::other("doc-index range out of bounds"))?;
+            return Ok(whole[start..end].to_vec());
+        }
+        Err(io::Error::other("missing or corrupt doc-index chunk"))
+    };
+
+    let mut present = 0usize;
+    for (ref_name, _, _, _) in ref_spans {
+        if lake.resolve_ref(&doc_index_ref(ref_name)).is_some() {
+            present += 1;
+        }
+    }
+    if present == 0 {
+        return Err(FALLBACK_DOC_NO_INDEX);
+    }
+    if present < ref_spans.len() {
+        return Err(FALLBACK_DOC_PARTIAL);
+    }
+
+    // The metadata chunk table the walk just resolved, per ref, in walk order. The index is
+    // used only when its table is exactly this list: an index that named one chunk too few
+    // would make a hit's row unfindable while claiming success.
+    let mut expected: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for (ref_name, version_hash) in shard_versions {
+        let version = lake.get_version(version_hash).ok_or(FALLBACK_DOC_DAMAGED)?;
+        expected
+            .entry(ref_name.as_str())
+            .or_default()
+            .extend(version.chunk_hashes.iter().map(String::as_str));
+    }
+    let mut ref_by_shard: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
+    for (ref_name, _, _, _) in ref_spans {
+        let Some(shard_idx) = ref_name
+            .rsplit_once('_')
+            .and_then(|(_, n)| n.parse::<usize>().ok())
+        else {
+            return Err(FALLBACK_DOC_NO_INDEX);
+        };
+        if ref_by_shard.insert(shard_idx, ref_name.as_str()).is_some() {
+            return Err(FALLBACK_DOC_NO_INDEX);
+        }
+    }
+
+    // (bucket chunk hashes in TOC order, parsed top chunk) per ref.
+    let mut tops: std::collections::HashMap<&str, (Vec<String>, crate::doc_index::DocIndexTop)> =
+        std::collections::HashMap::new();
+    for (ref_name, head, _, _) in ref_spans {
+        let index_head = lake
+            .resolve_ref(&doc_index_ref(ref_name))
+            .ok_or(FALLBACK_DOC_NO_INDEX)?;
+        let Some(version) = lake.get_version(&index_head) else {
+            return Err(FALLBACK_DOC_DAMAGED);
+        };
+        let toc: Vec<&crate::IndexSegment> = version
+            .toc
+            .iter()
+            .filter(|s| s.kind == IndexKind::DocIndex)
+            .collect();
+        let Some(top) = toc.first() else {
+            return Err(FALLBACK_DOC_DAMAGED);
+        };
+        let Ok(top_bytes) = read_chunk(&top.hash) else {
+            return Err(FALLBACK_DOC_DAMAGED);
+        };
+        memory.doc_index_chunk_reads += 1;
+        memory.doc_index_bytes_read += top_bytes.len() as u64;
+        let Some(index) = crate::doc_index::DocIndexTop::from_bytes(&top_bytes) else {
+            return Err(FALLBACK_DOC_DAMAGED);
+        };
+        if &index.head != head {
+            return Err(FALLBACK_DOC_STALE_HEAD);
+        }
+        let table_matches = expected.get(ref_name.as_str()).is_some_and(|expected| {
+            expected.len() == index.chunks.len()
+                && expected.iter().zip(&index.chunks).all(|(a, b)| *a == b.as_str())
+        });
+        if !table_matches {
+            return Err(FALLBACK_DOC_TABLE_MISMATCH);
+        }
+        if toc.len() != 1 + index.bucket_count as usize {
+            return Err(FALLBACK_DOC_TABLE_MISMATCH);
+        }
+        let buckets: Vec<String> = toc.iter().skip(1).map(|s| s.hash.clone()).collect();
+        for (i, declared) in index.buckets.iter().enumerate() {
+            if !declared.is_empty() && buckets.get(i) != Some(declared) {
+                return Err(FALLBACK_DOC_DAMAGED);
+            }
+        }
+        tops.insert(ref_name.as_str(), (buckets, index));
+    }
+
+    let mut out = std::collections::HashMap::with_capacity(hits.len());
+    for (doc_id, _) in hits {
+        let shard_idx = (*doc_id >> 32) as usize;
+        let ref_name = *ref_by_shard.get(&shard_idx).ok_or(FALLBACK_DOC_NO_ENTRY)?;
+        let (buckets, index) = tops.get(ref_name).ok_or(FALLBACK_DOC_NO_INDEX)?;
+        let bucket_hash = buckets
+            .get(index.bucket_of(*doc_id))
+            .ok_or(FALLBACK_DOC_DAMAGED)?;
+        let bucket_bytes = read_chunk(bucket_hash).map_err(|_| FALLBACK_DOC_DAMAGED)?;
+        memory.doc_index_chunk_reads += 1;
+        memory.doc_index_bytes_read += bucket_bytes.len() as u64;
+        let bucket =
+            crate::doc_index::DocBucket::from_bytes(&bucket_bytes).ok_or(FALLBACK_DOC_DAMAGED)?;
+        let entry = bucket.lookup(*doc_id).ok_or(FALLBACK_DOC_NO_ENTRY)?;
+        let mut row = Vec::with_capacity(entry.len() as usize);
+        for (chunk, offset, len) in &entry.parts[..entry.n_parts as usize] {
+            let hash = index
+                .chunks
+                .get(*chunk as usize)
+                .ok_or(FALLBACK_DOC_DAMAGED)?;
+            let part = read_range(hash, u64::from(*offset), *len as usize)
+                .map_err(|_| FALLBACK_DOC_DAMAGED)?;
+            memory.doc_index_range_reads += 1;
+            memory.doc_index_bytes_read += part.len() as u64;
+            row.extend_from_slice(&part);
+        }
+        let mut decoded = decode_metadata_tsv(&row);
+        if decoded.len() != 1 || decoded[0].doc_id != *doc_id {
+            return Err(FALLBACK_DOC_DAMAGED);
+        }
+        out.insert(*doc_id, (decoded.remove(0), ref_name.to_string()));
+    }
+    Ok(out)
+}
+
+/// The metadata walk: every version of every shard whose Lex zones cover a wanted id, every
+/// metadata chunk of it, every row split out. This is the path the doc-id index replaces, kept
+/// verbatim as the fallback so the index can never change an answer.
+fn scan_hit_metadata(
+    lake: &Lorelake,
+    read_chunk: &dyn Fn(&str) -> io::Result<Vec<u8>>,
+    shard_versions: &[(String, String)],
+    version_zones: &[Vec<(u64, u64)>],
+    hits: &[(u64, f32)],
+    memory: &mut SearchMemoryStats,
+) -> io::Result<std::collections::HashMap<u64, (DocMetadataRecord, String)>> {
+    let mut doc_metadata: std::collections::HashMap<u64, (DocMetadataRecord, String)> =
+        std::collections::HashMap::new();
+    let wanted: std::collections::HashSet<u64> = hits.iter().map(|(id, _)| *id).collect();
+    'versions: for ((ref_name, version_hash), zones) in shard_versions.iter().zip(version_zones) {
+        // Only a version holding a Lex segment whose doc-id zone covers a wanted id can hold its row.
+        if !wanted
+            .iter()
+            .any(|id| zones.iter().any(|(lo, hi)| lo <= id && id <= hi))
+        {
+            continue;
+        }
+        let version = lake
+            .get_version(version_hash)
+            .ok_or_else(|| io::Error::other("missing metadata version"))?;
+        let mut line = Vec::new();
+        for hash in &version.chunk_hashes {
+            let bytes = read_chunk(hash)?;
+            memory.metadata_chunk_reads += 1;
+            memory.peak_metadata_chunk_bytes = memory.peak_metadata_chunk_bytes.max(bytes.len());
+            for part in bytes.split_inclusive(|b| *b == b'\n') {
+                if line.len().saturating_add(part.len()) > 8 * 1024 * 1024 {
+                    return Err(io::Error::other("metadata row exceeds 8 MiB"));
+                }
+                line.extend_from_slice(part);
+                if part.last() == Some(&b'\n') {
+                    if let Some(record) = wanted_metadata(&line, &wanted) {
+                        doc_metadata.insert(record.doc_id, (record, ref_name.clone()));
+                    }
+                    line.clear();
+                }
+            }
+            if doc_metadata.len() == wanted.len() {
+                memory.metadata_records_retained =
+                    memory.metadata_records_retained.max(doc_metadata.len());
+                break 'versions;
+            }
+        }
+        if let Some(record) = wanted_metadata(&line, &wanted) {
+            doc_metadata.insert(record.doc_id, (record, ref_name.clone()));
+        }
+        memory.metadata_records_retained = memory.metadata_records_retained.max(doc_metadata.len());
+    }
+    Ok(doc_metadata)
+}
+
 /// Execute a multi-segment `LXS3` BM25 search across sharded segments in Lorelake.
 ///
 /// Can query local resident/backed chunks or lazy cold-started S3 chunks via `s3_client`.
@@ -2014,6 +2493,16 @@ pub const FALLBACK_PACK_PARTIAL: &str = "partial-pack";
 pub const FALLBACK_PACK_STALE_HEAD: &str = "pack-stale-head";
 pub const FALLBACK_PACK_SEGMENT_TABLE_MISMATCH: &str = "pack-segment-table-mismatch";
 pub const FALLBACK_PACK_DAMAGED: &str = "pack-damaged";
+
+/// The reasons a search fell back from the doc-id metadata index. The index only accelerates
+/// hit reconstruction; every one of these falls back to the metadata scan, never to a
+/// narrower answer.
+pub const FALLBACK_DOC_NO_INDEX: &str = "no-doc-index";
+pub const FALLBACK_DOC_PARTIAL: &str = "partial-doc-index";
+pub const FALLBACK_DOC_STALE_HEAD: &str = "doc-index-stale-head";
+pub const FALLBACK_DOC_TABLE_MISMATCH: &str = "doc-index-table-mismatch";
+pub const FALLBACK_DOC_DAMAGED: &str = "doc-index-damaged";
+pub const FALLBACK_DOC_NO_ENTRY: &str = "doc-index-no-entry";
 
 /// Answer an unfiltered query from the shards' contiguous posting packs.
 ///
@@ -2229,6 +2718,17 @@ pub struct SearchMemoryStats {
     /// Wall time spent reconstructing the hits' metadata rows, in microseconds. Every path pays
     /// this; it is the cost that remains once the postings are addressed.
     pub metadata_micros: u128,
+    /// Whether this search reconstructed the hits' metadata through the doc-id indexes.
+    pub doc_index: bool,
+    /// Doc-index chunks opened (one top chunk per shard, one bucket per hit).
+    pub doc_index_chunk_reads: usize,
+    /// Doc-index byte RANGES read (one per part of a hit's row).
+    pub doc_index_range_reads: usize,
+    /// Bytes of doc-index chunk and doc-index range read.
+    pub doc_index_bytes_read: u64,
+    /// Why the search scanned metadata instead of using the doc-id index. `None` when the
+    /// index answered, or when there were no hits to reconstruct.
+    pub doc_index_fallback_reason: Option<&'static str>,
 }
 
 pub fn search_sharded_lake_measured(
@@ -2417,40 +2917,20 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
         return Ok(Vec::new());
     }
 
-    // Reconstruct metadata for hits
+    // Reconstruct metadata for hits: addressed by doc id when every shard's index can answer,
+    // otherwise the full metadata walk (correct but slow, and never silent).
     let mut results = Vec::with_capacity(hits.len());
-
-    // Map doc_id -> (DocMetadataRecord, shard_ref) across all versions/batches
     let mut doc_metadata: std::collections::HashMap<u64, (DocMetadataRecord, String)> =
-        std::collections::HashMap::new();
-
-    let wanted: std::collections::HashSet<u64> = hits.iter().map(|(id,_)| *id).collect();
-    'versions: for ((ref_name, version_hash), zones) in shard_versions.iter().zip(&version_zones) {
-        // Only a version holding a Lex segment whose doc-id zone covers a wanted id can hold its row.
-        if !wanted.iter().any(|id| zones.iter().any(|(lo, hi)| lo <= id && id <= hi)) { continue; }
-        let version = lake.get_version(version_hash).ok_or_else(|| io::Error::other("missing metadata version"))?;
-        let mut line = Vec::new();
-        for hash in &version.chunk_hashes {
-            let bytes = read_chunk(hash)?;
-            memory.metadata_chunk_reads += 1;
-            memory.peak_metadata_chunk_bytes = memory.peak_metadata_chunk_bytes.max(bytes.len());
-            for part in bytes.split_inclusive(|b| *b == b'\n') {
-                if line.len().saturating_add(part.len()) > 8 * 1024 * 1024 { return Err(io::Error::other("metadata row exceeds 8 MiB")); }
-                line.extend_from_slice(part);
-                if part.last() == Some(&b'\n') {
-                    if let Some(record) = wanted_metadata(&line, &wanted) {
-                        doc_metadata.insert(record.doc_id, (record, ref_name.clone()));
-                    }
-                    line.clear();
-                }
+        match doc_index_lookup(lake, s3_client, &ref_spans, &shard_versions, &hits, memory) {
+            Ok(map) => {
+                memory.doc_index = true;
+                map
             }
-            if doc_metadata.len() == wanted.len() { memory.metadata_records_retained = memory.metadata_records_retained.max(doc_metadata.len()); break 'versions; }
-        }
-        if let Some(record) = wanted_metadata(&line, &wanted) {
-            doc_metadata.insert(record.doc_id, (record, ref_name.clone()));
-        }
-        memory.metadata_records_retained = memory.metadata_records_retained.max(doc_metadata.len());
-    }
+            Err(reason) => {
+                memory.doc_index_fallback_reason = Some(reason);
+                scan_hit_metadata(lake, &read_chunk, &shard_versions, &version_zones, &hits, memory)?
+            }
+        };
 
     for (doc_id, score) in hits {
         let shard_idx = (doc_id >> 32) as usize;
@@ -2998,6 +3478,249 @@ mod tests {
                 "a pre-pack reader must disagree: that mismatch is the 'manifest hash mismatch' it refuses on"
             );
         }
+    }
+
+    /// The doc-id index must return exactly the scan's answer for every metadata field, at
+    /// every limit, for a common, a rare and an absent term, while opening only the hit rows.
+    #[test]
+    fn doc_index_search_matches_the_scan() {
+        let mut corpus = directory_fixture();
+        let queries = [
+            "cyclone",
+            "quantum",
+            "tropical cyclone",
+            "cyclone cyclone",
+            "zzzznotaword",
+        ];
+        let limits = [1usize, 3, 10, 50];
+        let mut expected = Vec::new();
+        let mut scan_metadata_reads = 0usize;
+        for query in queries {
+            for limit in limits {
+                let mut memory = SearchMemoryStats::default();
+                let hits = search_sharded_lake_measured(
+                    &corpus.lake,
+                    "crawl_shard",
+                    query,
+                    limit,
+                    None,
+                    &mut memory,
+                )
+                .unwrap();
+                scan_metadata_reads += memory.metadata_chunk_reads;
+                expected.push((query, limit, hits));
+            }
+        }
+        assert!(expected.iter().any(|(_, _, hits)| !hits.is_empty()));
+        for shard in &corpus.shard_refs {
+            build_shard_doc_index(&mut corpus.lake, shard).expect("doc index");
+        }
+        let mut indexed_metadata_reads = 0usize;
+        for (query, limit, want) in expected {
+            let mut memory = SearchMemoryStats::default();
+            let hits = search_sharded_lake_measured(
+                &corpus.lake,
+                "crawl_shard",
+                query,
+                limit,
+                None,
+                &mut memory,
+            )
+            .unwrap();
+            indexed_metadata_reads += memory.metadata_chunk_reads;
+            assert_eq!(
+                hits, want,
+                "query `{query}`, limit {limit}: every field must match the scan"
+            );
+            if want.is_empty() {
+                continue;
+            }
+            assert!(memory.doc_index, "query `{query}`: the index must answer");
+            assert_eq!(memory.doc_index_fallback_reason, None);
+            assert!(memory.doc_index_chunk_reads >= 1);
+            assert!(
+                memory.doc_index_range_reads >= want.len(),
+                "one bounded read per hit row"
+            );
+        }
+        assert_eq!(
+            indexed_metadata_reads, 0,
+            "the indexed path opens no metadata chunk at all"
+        );
+        assert!(scan_metadata_reads > 0);
+    }
+
+    /// A shard whose index has gone stale after a new commit is refused, and the search still
+    /// answers exactly what the scan answers.
+    #[test]
+    fn a_stale_doc_index_falls_back_to_the_scan() {
+        let mut corpus = directory_fixture();
+        let baseline = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut SearchMemoryStats::default(),
+        )
+        .unwrap();
+        for shard in &corpus.shard_refs {
+            build_shard_doc_index(&mut corpus.lake, shard).expect("doc index");
+        }
+        corpus
+            .lake
+            .commit(&corpus.shard_refs[0], b"a later empty version");
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(hits, baseline);
+        assert!(!memory.doc_index);
+        assert_eq!(
+            memory.doc_index_fallback_reason,
+            Some(FALLBACK_DOC_STALE_HEAD)
+        );
+    }
+
+    /// One shard with an index and one without is a PARTIAL index, and partial is never used.
+    #[test]
+    fn a_partial_doc_index_falls_back_to_the_scan() {
+        let mut corpus = directory_fixture();
+        let baseline = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut SearchMemoryStats::default(),
+        )
+        .unwrap();
+        build_shard_doc_index(&mut corpus.lake, &corpus.shard_refs[0]).expect("doc index");
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(hits, baseline);
+        assert!(!memory.doc_index);
+        assert_eq!(memory.doc_index_fallback_reason, Some(FALLBACK_DOC_PARTIAL));
+    }
+
+    /// A hash-consistent but wrongly-declared bucket is damage, not an answer: the reader must
+    /// refuse it and scan, never report a narrower result as an indexed success.
+    #[test]
+    fn a_damaged_doc_index_falls_back_instead_of_narrowing() {
+        let mut corpus = directory_fixture();
+        let baseline = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut SearchMemoryStats::default(),
+        )
+        .unwrap();
+        for shard in &corpus.shard_refs {
+            build_shard_doc_index(&mut corpus.lake, shard).expect("doc index");
+        }
+        let shard = corpus.shard_refs[0].clone();
+        let index_ref = doc_index_ref(&shard);
+        let head = corpus.lake.resolve_ref(&index_ref).expect("index ref");
+        let version = corpus.lake.get_version(&head).expect("version").clone();
+        let top = version
+            .toc
+            .iter()
+            .find(|s| s.kind == IndexKind::DocIndex)
+            .expect("top")
+            .hash
+            .clone();
+        let mut bytes = Vec::new();
+        assert!(corpus.lake.read_chunk_into(&top, &mut bytes));
+        let mut parsed = crate::doc_index::DocIndexTop::from_bytes(&bytes).expect("top");
+        // Claim a bucket hash that is not the TOC's: internally valid bytes, wrong address.
+        parsed.buckets[0] = "00".repeat(32);
+        let tampered = parsed.to_bytes();
+        let mut buffers: Vec<Vec<u8>> = vec![tampered];
+        for seg in version.toc.iter().filter(|s| s.kind == IndexKind::DocIndex).skip(1) {
+            let mut bytes = Vec::new();
+            assert!(corpus.lake.read_chunk_into(&seg.hash, &mut bytes));
+            buffers.push(bytes);
+        }
+        let inputs: Vec<crate::IndexInput<'_>> = buffers
+            .iter()
+            .map(|bytes| crate::IndexInput {
+                kind: IndexKind::DocIndex,
+                bytes: bytes.as_slice(),
+                zone: crate::partition::PartitionStats {
+                    min: 0,
+                    max: 0,
+                    rows: 0,
+                },
+            })
+            .collect();
+        corpus.lake.commit_indexed(&index_ref, b"", &inputs);
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(hits, baseline);
+        assert!(!memory.doc_index);
+        assert_eq!(memory.doc_index_fallback_reason, Some(FALLBACK_DOC_DAMAGED));
+    }
+
+    /// A pre-index reader drops the unknown `m` TOC entries, so its recomputed version hash no
+    /// longer equals the hash in `refs`/`manifests` and it REFUSES the whole lake. Rollback is
+    /// therefore the pack's procedure, not a binary swap: stop the server, restore the
+    /// snapshotted `refs`/`manifests`, then downgrade the binary.
+    #[test]
+    fn a_doc_index_version_is_not_readable_by_a_pre_index_reader() {
+        let mut corpus = directory_fixture();
+        for shard in &corpus.shard_refs {
+            build_shard_doc_index(&mut corpus.lake, shard).expect("doc index");
+        }
+        for shard in &corpus.shard_refs {
+            let head = corpus
+                .lake
+                .resolve_ref(&doc_index_ref(shard))
+                .expect("doc index ref");
+            let version = corpus.lake.get_version(&head).expect("version").clone();
+            assert_eq!(version.content_hash(), head);
+            let mut old_reader = version.clone();
+            old_reader.toc.retain(|s| s.kind != IndexKind::DocIndex);
+            assert_ne!(old_reader.content_hash(), head);
+        }
+    }
+
+    /// Re-running the build on a current shard is a no-op: the same ref, the same index.
+    #[test]
+    fn the_doc_index_build_is_idempotent() {
+        let mut corpus = directory_fixture();
+        let shard = corpus.shard_refs[0].clone();
+        let first = build_shard_doc_index(&mut corpus.lake, &shard).expect("doc index");
+        let head = corpus
+            .lake
+            .resolve_ref(&doc_index_ref(&shard))
+            .expect("ref");
+        let second = build_shard_doc_index(&mut corpus.lake, &shard).expect("doc index again");
+        assert_eq!(first, second);
+        assert_eq!(corpus.lake.resolve_ref(&doc_index_ref(&shard)), Some(head));
     }
 
     /// A metadata-filtered query keeps the directory path: the pack carries no metadata.
@@ -4142,5 +4865,116 @@ mod tests {
         ] {
             let _ = canonicalize_url(u);
         }
+    }
+
+    /// The 500k measurement: build a synthetic 500k-document lake, seal it, reload it as the
+    /// server does (chunks disk-backed), then compare metadata reconstruction cold, scan vs
+    /// doc-id index. Cold means the corpus chunk files were evicted from the page cache with
+    /// POSIX_FADV_DONTNEED (`cold corpus data, warm binary/libc`); /proc/self/io read volumes are
+    /// printed beside warm and cold so the eviction is visible, not assumed.
+    ///
+    /// Run explicitly: `cargo test -p iotadb --lib measure_doc_index_500k -- --ignored --nocapture`.
+    /// The lake is synthetic, so the ratio is what transfers to the deployed lake; the absolute
+    /// deployed number is measured there.
+    #[test]
+    #[ignore = "500k measurement; run explicitly with --ignored --nocapture"]
+    fn measure_doc_index_500k() {
+        use std::io::Write as _;
+        let docs: Vec<RawRecord> = (0..500_000u64)
+            .map(|i| {
+                let host = format!("h{}.example.au", i % 10_000);
+                let mut text = String::new();
+                for j in 0..50u64 {
+                    text.push_str(&format!("w{} ", (i.wrapping_mul(31).wrapping_add(j)) % 5_000));
+                }
+                if i % 100 == 0 { text.push_str("cyclone "); }
+                if i % 50_000 == 0 { text.push_str("quokka "); }
+                RawRecord {
+                    url: format!("https://{host}/p/{i}"),
+                    warc_record_id: format!("urn:uuid:{i:016x}"),
+                    warc_date: "2026-12-09T00:00:00Z".to_string(),
+                    html_or_text: format!("<html><head><title>Doc {i}</title></head><body><p>{text}</p></body></html>"),
+                    is_html: true,
+                    title: None,
+                }
+            })
+            .collect();
+        let config = IngestConfig { tld: Some(".au".to_string()), host_allowlist: None, n_shards: 4, shard_prefix: "crawl_shard".to_string() };
+        let corpus = ingest_records(docs, &config);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("lake");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::seal_to_dir(&corpus.lake, &dir).unwrap();
+        let shard_refs = corpus.shard_refs.clone();
+        drop(corpus);
+
+        // A tiny fadvise helper; the repo has no libc dependency and this is measurement-only.
+        let helper = tmp.path().join("evict");
+        let source = tmp.path().join("evict.c");
+        std::fs::write(&source, r#"
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <ftw.h>
+#include <unistd.h>
+static int cb(const char *p, const struct stat *s, int t, struct FTW *f) {
+    (void)s; (void)f;
+    if (t == FTW_F) { int fd = open(p, O_RDONLY); if (fd >= 0) { posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED); close(fd); } }
+    return 0;
+}
+int main(int c, char **v) { if (c < 2) return 2; sync(); return nftw(v[1], cb, 16, FTW_PHYS); }
+"#).unwrap();
+        let cc = std::process::Command::new("cc").arg("-O2").arg("-o").arg(&helper).arg(&source).status().unwrap();
+        assert!(cc.success(), "the measurement needs a C compiler for the fadvise helper");
+        let evict = |dir: &std::path::Path| {
+            assert!(std::process::Command::new(&helper).arg(dir).status().unwrap().success());
+        };
+        let io = || -> (u64, u64) {
+            let s = std::fs::read_to_string("/proc/self/io").unwrap_or_default();
+            let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.split_whitespace().next()?.parse().ok()).unwrap_or(0);
+            (get("rchar:"), get("read_bytes:"))
+        };
+
+        let run = |query: &str, limit: usize, evict: &dyn Fn(&std::path::Path), io: &dyn Fn() -> (u64, u64)| {
+            let lake = crate::load_search_from_dir(&dir).unwrap().expect("lake");
+            evict(&dir);
+            let before = io();
+            let mut memory = SearchMemoryStats::default();
+            let hits = search_sharded_lake_measured(&lake, "crawl_shard", query, limit, None, &mut memory).unwrap();
+            let after = io();
+            (hits.len(), memory.metadata_micros, memory.metadata_chunk_reads, memory.doc_index, memory.doc_index_chunk_reads, memory.doc_index_range_reads, memory.doc_index_bytes_read, memory.doc_index_fallback_reason, after.0 - before.0, after.1 - before.1)
+        };
+        let report = |label: &str, r: &(usize, u128, usize, bool, usize, usize, u64, Option<&'static str>, u64, u64)| {
+            println!("{}", serde_json::json!({
+                "label": label, "hits": r.0, "metadata_micros": r.1, "metadata_chunk_reads": r.2,
+                "doc_index": r.3, "doc_index_chunk_reads": r.4, "doc_index_range_reads": r.5,
+                "doc_index_bytes_read": r.6, "doc_index_fallback_reason": r.7,
+                "rchar": r.8, "read_bytes": r.9,
+            }));
+        };
+        for query in ["quokka", "cyclone", "zzzznotaword"] {
+            report(&format!("cold scan {query}"), &run(query, 10, &evict, &io));
+        }
+        // Warm control: the same scan with the corpus already in the page cache.
+        {
+            let lake = crate::load_search_from_dir(&dir).unwrap().expect("lake");
+            let mut memory = SearchMemoryStats::default();
+            let hits = search_sharded_lake_measured(&lake, "crawl_shard", "quokka", 10, None, &mut memory).unwrap();
+            println!("{}", serde_json::json!({"label":"warm scan quokka","hits":hits.len(),"metadata_micros":memory.metadata_micros,"metadata_chunk_reads":memory.metadata_chunk_reads}));
+        }
+        let mut lake = crate::load_search_from_dir(&dir).unwrap().expect("lake");
+        let build_started = Instant::now();
+        for shard in &shard_refs {
+            build_shard_doc_index(&mut lake, shard).expect("doc index");
+        }
+        let hwm = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmHWM:")).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()));
+        println!("{}", serde_json::json!({"label":"doc index build 500k","shards":shard_refs.len(),"ms":build_started.elapsed().as_millis() as u64,"vm_hwm_kb":hwm}));
+        crate::seal_to_dir(&lake, &dir).unwrap();
+        drop(lake);
+        for query in ["quokka", "cyclone", "zzzznotaword"] {
+            report(&format!("cold indexed {query}"), &run(query, 10, &evict, &io));
+        }
+        let _ = std::io::stdout().flush();
     }
 }

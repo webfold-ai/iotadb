@@ -243,6 +243,11 @@ pub mod term_dir;
 /// instead of every segment the term appears in.
 pub mod posting_pack;
 
+/// The doc-id addressed index over a shard's metadata rows: `doc_id -> (chunk, offset, len)`, so
+/// reconstructing a hit's metadata is one seek and one bounded read instead of a walk of every
+/// metadata chunk in the shard's history.
+pub mod doc_index;
+
 /// Zero-Raw-HTML Sharded `LXS3` + `Lorelake` + `s3_loop` Corpus Ingest & Serving.
 pub mod corpus_ingest;
 
@@ -2673,6 +2678,10 @@ pub enum IndexKind {
     /// every posting the shard has for it. Not a searchable face of its own — it is the address a
     /// `Lex` query reads its postings from.
     PostPack,
+    /// The doc-id addressed metadata index ([`doc_index`]): doc id → the chunk and byte range of
+    /// its metadata row. Not a searchable face of its own — it is the address a hit's metadata is
+    /// reconstructed from.
+    DocIndex,
 }
 
 impl IndexKind {
@@ -2686,6 +2695,7 @@ impl IndexKind {
             IndexKind::Time => 't',
             IndexKind::TermDir => 'd',
             IndexKind::PostPack => 'p',
+            IndexKind::DocIndex => 'm',
         }
     }
 
@@ -2697,6 +2707,7 @@ impl IndexKind {
             't' => Some(IndexKind::Time),
             'd' => Some(IndexKind::TermDir),
             'p' => Some(IndexKind::PostPack),
+            'm' => Some(IndexKind::DocIndex),
             _ => None,
         }
     }
