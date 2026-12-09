@@ -2073,7 +2073,7 @@ pub fn build_shard_doc_index(
         return Err(io::Error::other("doc index commit filed no chunks"));
     }
     let toc_buckets: Vec<String> = toc_chunks.iter().skip(1).cloned().collect();
-    if toc_buckets != built.index.buckets {
+    if toc_buckets != built.index.buckets.iter_hex().collect::<Vec<String>>() {
         return Err(io::Error::other(
             "committed bucket hashes disagree with the doc index's declared hashes",
         ));
@@ -2313,17 +2313,31 @@ fn doc_index_lookup(
         return Err(FALLBACK_DOC_PARTIAL);
     }
 
-    // The metadata chunk table the walk just resolved, per ref, in walk order. The index is
-    // used only when its table is exactly this list: an index that named one chunk too few
-    // would make a hit's row unfindable while claiming success.
-    let mut expected: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    // The metadata chunk table the walk resolved, per ref, as (first ordinal, version) runs.
+    // A hit's ordinal is checked against the run that covers it WHEN IT IS READ: an index whose
+    // table disagrees with the head can never serve a wrong row, and the check costs
+    // O(versions), not O(chunks). (One top carries ~a million chunk hashes on the deployed lake.)
+    let mut histories: std::collections::HashMap<&str, Vec<(usize, &crate::Version)>> =
+        std::collections::HashMap::new();
     for (ref_name, version_hash) in shard_versions {
         let version = lake.get_version(version_hash).ok_or(FALLBACK_DOC_DAMAGED)?;
-        expected
+        let base = histories
+            .get(ref_name.as_str())
+            .and_then(|runs| runs.last())
+            .map_or(0, |(base, v)| base + v.chunk_hashes.len());
+        histories
             .entry(ref_name.as_str())
             .or_default()
-            .extend(version.chunk_hashes.iter().map(String::as_str));
+            .push((base, version));
     }
+    let history_hash = |ref_name: &str, ordinal: usize| -> Option<&str> {
+        let runs = histories.get(ref_name)?;
+        let at = runs
+            .partition_point(|(base, _)| *base <= ordinal)
+            .checked_sub(1)?;
+        let (base, version) = runs[at];
+        version.chunk_hashes.get(ordinal - base).map(String::as_str)
+    };
     let mut ref_by_shard: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
     for (ref_name, _, _, _) in ref_spans {
         let Some(shard_idx) = ref_name
@@ -2337,9 +2351,24 @@ fn doc_index_lookup(
         }
     }
 
-    // (bucket chunk hashes in TOC order, parsed top chunk) per ref.
-    let mut tops: std::collections::HashMap<&str, (Vec<String>, crate::doc_index::DocIndexTop)> =
-        std::collections::HashMap::new();
+    // A top's table is ~30 MB on the deployed lake; a search needs one metadata chunk hash per
+    // row part and one bucket hash per hit. Read those by byte range, never the whole chunk.
+    let top_range = |hash: &str, offset: u64, len: usize| -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if lake.read_chunk_range(hash, offset, len, &mut bytes) {
+            return Some(bytes);
+        }
+        let whole = read_chunk(hash).ok()?;
+        let start = usize::try_from(offset).ok()?;
+        let end = start.checked_add(len)?;
+        whole.get(start..end).map(<[u8]>::to_vec)
+    };
+
+    // (bucket chunk hashes in TOC order, top header, top chunk hash) per ref.
+    let mut tops: std::collections::HashMap<
+        &str,
+        (Vec<String>, crate::doc_index::TopHeader, String),
+    > = std::collections::HashMap::new();
     for (ref_name, head, _, _) in ref_spans {
         let index_head = lake
             .resolve_ref(&doc_index_ref(ref_name))
@@ -2355,45 +2384,45 @@ fn doc_index_lookup(
         let Some(top) = toc.first() else {
             return Err(FALLBACK_DOC_DAMAGED);
         };
-        let Ok(top_bytes) = read_chunk(&top.hash) else {
+        let mut header_bytes = 0usize;
+        let Some(header) = crate::doc_index::TopHeader::read(&mut |offset, len| {
+            let bytes = top_range(&top.hash, offset, len)?;
+            header_bytes += bytes.len();
+            Some(bytes)
+        }) else {
             return Err(FALLBACK_DOC_DAMAGED);
         };
-        memory.doc_index_chunk_reads += 1;
-        memory.doc_index_bytes_read += top_bytes.len() as u64;
-        let Some(index) = crate::doc_index::DocIndexTop::from_bytes(&top_bytes) else {
-            return Err(FALLBACK_DOC_DAMAGED);
-        };
-        if &index.head != head {
+        memory.doc_index_bytes_read += header_bytes as u64;
+        if header.head != *head {
             return Err(FALLBACK_DOC_STALE_HEAD);
         }
-        let table_matches = expected.get(ref_name.as_str()).is_some_and(|expected| {
-            expected.len() == index.chunks.len()
-                && expected.iter().zip(&index.chunks).all(|(a, b)| *a == b.as_str())
-        });
-        if !table_matches {
-            return Err(FALLBACK_DOC_TABLE_MISMATCH);
-        }
-        if toc.len() != 1 + index.bucket_count as usize {
+        if toc.len() != 1 + header.bucket_count as usize {
             return Err(FALLBACK_DOC_TABLE_MISMATCH);
         }
         let buckets: Vec<String> = toc.iter().skip(1).map(|s| s.hash.clone()).collect();
-        for (i, declared) in index.buckets.iter().enumerate() {
-            if !declared.is_empty() && buckets.get(i) != Some(declared) {
-                return Err(FALLBACK_DOC_DAMAGED);
-            }
-        }
-        tops.insert(ref_name.as_str(), (buckets, index));
+        tops.insert(ref_name.as_str(), (buckets, header, top.hash.clone()));
     }
 
     let mut out = std::collections::HashMap::with_capacity(hits.len());
     for (doc_id, _) in hits {
         let shard_idx = (*doc_id >> 32) as usize;
         let ref_name = *ref_by_shard.get(&shard_idx).ok_or(FALLBACK_DOC_NO_ENTRY)?;
-        let (buckets, index) = tops.get(ref_name).ok_or(FALLBACK_DOC_NO_INDEX)?;
-        let bucket_hash = buckets
-            .get(index.bucket_of(*doc_id))
-            .ok_or(FALLBACK_DOC_DAMAGED)?;
-        let bucket_bytes = read_chunk(bucket_hash).map_err(|_| FALLBACK_DOC_DAMAGED)?;
+        let (buckets, header, top_hash) = tops.get(ref_name).ok_or(FALLBACK_DOC_NO_INDEX)?;
+        let bucket_ordinal = crate::doc_index::bucket_of(*doc_id, header.bucket_count);
+        let bucket_hash = {
+            let at = header
+                .bucket_at(bucket_ordinal)
+                .ok_or(FALLBACK_DOC_DAMAGED)?;
+            let raw = top_range(top_hash, at, 32).ok_or(FALLBACK_DOC_DAMAGED)?;
+            memory.doc_index_range_reads += 1;
+            memory.doc_index_bytes_read += raw.len() as u64;
+            crate::doc_index::hex32(&raw)
+        };
+        // The bucket table is verified for the bucket actually used, against the TOC.
+        if buckets.get(bucket_ordinal) != Some(&bucket_hash) {
+            return Err(FALLBACK_DOC_DAMAGED);
+        }
+        let bucket_bytes = read_chunk(&bucket_hash).map_err(|_| FALLBACK_DOC_DAMAGED)?;
         memory.doc_index_chunk_reads += 1;
         memory.doc_index_bytes_read += bucket_bytes.len() as u64;
         let bucket =
@@ -2404,11 +2433,17 @@ fn doc_index_lookup(
         let mut ordinal = entry.chunk as usize;
         let mut offset = u64::from(entry.offset);
         while remaining > 0 {
-            let hash = index
-                .chunks
-                .get(ordinal)
-                .ok_or(FALLBACK_DOC_DAMAGED)?;
-            match read_range(hash, offset, remaining) {
+            let at = header.chunk_at(ordinal).ok_or(FALLBACK_DOC_DAMAGED)?;
+            let raw = top_range(top_hash, at, 32).ok_or(FALLBACK_DOC_DAMAGED)?;
+            memory.doc_index_range_reads += 1;
+            memory.doc_index_bytes_read += raw.len() as u64;
+            let hash = crate::doc_index::hex32(&raw);
+            // The ordinal is checked against the head's own history when it is read: the
+            // table is never trusted wholesale, and never materialised wholesale either.
+            if history_hash(ref_name, ordinal) != Some(hash.as_str()) {
+                return Err(FALLBACK_DOC_TABLE_MISMATCH);
+            }
+            match read_range(&hash, offset, remaining) {
                 Ok(part) => {
                     memory.doc_index_range_reads += 1;
                     memory.doc_index_bytes_read += part.len() as u64;
@@ -2418,7 +2453,7 @@ fn doc_index_lookup(
                 // The row crosses this chunk's end: read the chunk whole, take the rest of
                 // it, and continue at offset 0 of the next ordinal in the table.
                 Err(_) => {
-                    let whole = read_chunk(hash).map_err(|_| FALLBACK_DOC_DAMAGED)?;
+                    let whole = read_chunk(&hash).map_err(|_| FALLBACK_DOC_DAMAGED)?;
                     let begin = usize::try_from(offset).map_err(|_| FALLBACK_DOC_DAMAGED)?;
                     if begin >= whole.len() {
                         return Err(FALLBACK_DOC_DAMAGED);
@@ -3629,6 +3664,67 @@ mod tests {
         assert_eq!(memory.doc_index_fallback_reason, None);
     }
 
+    /// A search must read only the doc-index bytes it addresses. The top chunk carries one
+    /// metadata-chunk hash per chunk in the shard's history (about a million per shard, ~30 MB,
+    /// on the deployed lake); reading or parsing all of it per query is a fixed multi-second
+    /// cost that does not depend on the term. This fixture has small chunks, so its top is much
+    /// larger than the handful of hashes one query needs: on de21b17d the whole top was read and
+    /// the bound below is red.
+    #[test]
+    fn a_query_reads_only_the_doc_index_bytes_it_addresses() {
+        let config = IngestConfig {
+            tld: Some(".au".to_string()),
+            host_allowlist: None,
+            n_shards: 2,
+            shard_prefix: "crawl_shard".to_string(),
+        };
+        let mut ingester = StreamingIngester::new(config, 25_000, None, None);
+        ingester.lake.chunk_size = (16, 32, 64);
+        let base = fixture_docs();
+        for i in 0..800 {
+            let mut rec = base[i % base.len()].clone();
+            rec.url = format!("https://example{}.au/page/{i}", i % 5);
+            rec.warc_record_id = format!("urn:uuid:warc-{i}");
+            rec.html_or_text = format!(
+                "{}\n<p>unique filler {i} {}</p>",
+                rec.html_or_text,
+                "lorem ipsum dolor sit amet ".repeat(i % 7)
+            );
+            assert!(ingester.process_record(rec));
+        }
+        let mut corpus = ingester.finish();
+        let mut top_bytes = 0usize;
+        for shard in &corpus.shard_refs {
+            let built = build_shard_doc_index(&mut corpus.lake, shard).expect("doc index");
+            top_bytes += built.to_bytes().len();
+        }
+        assert!(
+            top_bytes > 64 * 1024,
+            "the fixture must have a top worth avoiding: {top_bytes} bytes"
+        );
+        let mut memory = SearchMemoryStats::default();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert!(!hits.is_empty());
+        assert!(
+            memory.doc_index,
+            "fallback: {:?}",
+            memory.doc_index_fallback_reason
+        );
+        assert!(
+            memory.doc_index_bytes_read < top_bytes as u64,
+            "a query read {} doc-index bytes for a {top_bytes}-byte top table",
+            memory.doc_index_bytes_read
+        );
+    }
+
     /// A shard whose index has gone stale after a new commit is refused, and the search still
     /// answers exactly what the scan answers.
     #[test]
@@ -3728,7 +3824,9 @@ mod tests {
         assert!(corpus.lake.read_chunk_into(&top, &mut bytes));
         let mut parsed = crate::doc_index::DocIndexTop::from_bytes(&bytes).expect("top");
         // Claim a bucket hash that is not the TOC's: internally valid bytes, wrong address.
-        parsed.buckets[0] = "00".repeat(32);
+        // The bucket is the one a hit actually resolves to (the check is per touched bucket).
+        let used = parsed.bucket_of(baseline[0].doc_id);
+        parsed.buckets.set_hex(used, &"00".repeat(32));
         let tampered = parsed.to_bytes();
         let mut buffers: Vec<Vec<u8>> = vec![tampered];
         for seg in version.toc.iter().filter(|s| s.kind == IndexKind::DocIndex).skip(1) {
@@ -3798,9 +3896,10 @@ mod tests {
         malformed.extend_from_slice(&u64::MAX.to_le_bytes());
         let malformed_hash: String = wirefold::crypto::blake3(&malformed).iter().map(|b| format!("{b:02x}")).collect();
         let mut parsed = crate::doc_index::DocIndexTop::from_bytes(&buffers[0]).expect("top");
-        parsed.buckets[0] = malformed_hash;
+        let used = parsed.bucket_of(baseline[0].doc_id);
+        parsed.buckets.set_hex(used, &malformed_hash);
         buffers[0] = parsed.to_bytes();
-        buffers[1] = malformed;
+        buffers[1 + used] = malformed;
         let inputs: Vec<crate::IndexInput<'_>> = buffers
             .iter()
             .map(|bytes| crate::IndexInput {

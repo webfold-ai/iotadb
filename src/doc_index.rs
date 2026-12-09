@@ -75,6 +75,189 @@ impl DocEntry {
     }
 }
 
+/// A list of chunk hashes kept as their 32 raw bytes, not 64 hex characters.
+///
+/// The top chunk carries one metadata-chunk hash per chunk in the shard's history (about a
+/// million per shard on the deployed lake). Materialising those as `String`s cost a `format!`
+/// per BYTE and a heap allocation per hash on EVERY query; the search touches a handful of
+/// ordinals, so the bytes are kept packed and only the ordinal it reads is spelled as hex.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HashVec {
+    raw: Vec<u8>,
+}
+
+impl HashVec {
+    /// Number of hashes.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.raw.len() / 32
+    }
+
+    /// Whether the list is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.raw.is_empty()
+    }
+
+    /// The hash at `ordinal` spelled as hex, allocating only this one.
+    #[must_use]
+    pub fn get_hex(&self, ordinal: usize) -> Option<String> {
+        self.raw
+            .get(ordinal.checked_mul(32)?..ordinal.checked_mul(32)?.checked_add(32)?)
+            .map(hex32)
+    }
+
+    /// Whether the hash at `ordinal` is `hex` (64 lowercase hex characters).
+    #[must_use]
+    pub fn matches_hex(&self, ordinal: usize, hex: &str) -> bool {
+        let Some(raw) = self
+            .raw
+            .get(ordinal.saturating_mul(32)..ordinal.saturating_mul(32).saturating_add(32))
+        else {
+            return false;
+        };
+        hex_to_32(hex).is_some_and(|want| want == raw)
+    }
+
+    /// Build from hex spellings, in order.
+    #[must_use]
+    pub fn from_hex<I: IntoIterator<Item = String>>(hashes: I) -> Self {
+        let mut raw = Vec::new();
+        for hash in hashes {
+            match hex_to_32(&hash) {
+                Some(bytes) => raw.extend_from_slice(&bytes),
+                // A malformed hash is damage; keeping zeroes preserves ordinals so a later
+                // comparison against the manifest refuses it instead of shifting the table.
+                None => raw.extend_from_slice(&[0u8; 32]),
+            }
+        }
+        Self { raw }
+    }
+
+    /// Every hash as hex, in order.
+    pub fn iter_hex(&self) -> impl Iterator<Item = String> + '_ {
+        self.raw.chunks_exact(32).map(hex32)
+    }
+
+    fn push_raw(&mut self, raw: &[u8]) {
+        self.raw.extend_from_slice(raw);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_hex(&mut self, ordinal: usize, hex: &str) {
+        if let (Some(want), Some(slot)) = (
+            hex_to_32(hex),
+            self.raw.get_mut(ordinal * 32..ordinal * 32 + 32),
+        ) {
+            slot.copy_from_slice(&want);
+        }
+    }
+}
+
+/// One hash as 64 lowercase hex characters, with no per-byte `format!` allocation.
+#[must_use]
+pub fn hex32(raw: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(raw.len() * 2);
+    for byte in raw {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0xf) as usize] as char);
+    }
+    out
+}
+
+fn hex_to_32(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let nibble = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = (nibble(bytes[i * 2])? << 4) | nibble(bytes[i * 2 + 1])?;
+    }
+    Some(out)
+}
+
+/// The fixed part of a top chunk, resolved with small byte-range reads instead of reading the
+/// whole thing. On the deployed lake one top is ~30 MB, and a search needs three things from
+/// it: the head it was built for, the ordinal -> metadata-chunk table, and the bucket table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopHeader {
+    /// The shard head version this index was built for.
+    pub head: String,
+    /// Number of metadata chunk hashes in the table.
+    pub n_chunks: u64,
+    /// Byte offset of the first metadata chunk hash (32 bytes each).
+    pub chunks_at: u64,
+    /// Byte offset of the entry count (u64), followed by the bucket count (u32).
+    pub entries_at: u64,
+    /// Number of buckets; always a power of two.
+    pub bucket_count: u32,
+    /// Byte offset of the first bucket hash (32 bytes each).
+    pub buckets_at: u64,
+}
+
+impl TopHeader {
+    /// Parse the header from `read(offset, len)` range reads. `None` on malformed input.
+    pub fn read(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>) -> Option<Self> {
+        let fixed = read(0, 12)?;
+        if fixed.get(0..4)? != DOC_INDEX_MAGIC {
+            return None;
+        }
+        if u32::from_le_bytes(fixed.get(4..8)?.try_into().ok()?) != DOC_INDEX_VERSION {
+            return None;
+        }
+        let head_len = u32::from_le_bytes(fixed.get(8..12)?.try_into().ok()?) as usize;
+        let head = String::from_utf8(read(12, head_len)?).ok()?;
+        let count_at = 12u64.checked_add(head_len as u64)?;
+        let n_chunks = u64::from_le_bytes(read(count_at, 8)?.try_into().ok()?);
+        let chunks_at = count_at.checked_add(8)?;
+        let entries_at = chunks_at.checked_add(n_chunks.checked_mul(32)?)?;
+        let tail = read(entries_at, 12)?;
+        let bucket_count = u32::from_le_bytes(tail.get(8..12)?.try_into().ok()?);
+        if bucket_count == 0 || !bucket_count.is_power_of_two() {
+            return None;
+        }
+        let buckets_at = entries_at.checked_add(12)?;
+        Some(Self {
+            head,
+            n_chunks,
+            chunks_at,
+            entries_at,
+            bucket_count,
+            buckets_at,
+        })
+    }
+
+    /// Byte offset of metadata chunk hash `ordinal`.
+    #[must_use]
+    pub fn chunk_at(&self, ordinal: usize) -> Option<u64> {
+        if (ordinal as u64) >= self.n_chunks {
+            return None;
+        }
+        self.chunks_at
+            .checked_add((ordinal as u64).checked_mul(32)?)
+    }
+
+    /// Byte offset of bucket hash `bucket`.
+    #[must_use]
+    pub fn bucket_at(&self, bucket: usize) -> Option<u64> {
+        if bucket >= self.bucket_count as usize {
+            return None;
+        }
+        self.buckets_at
+            .checked_add((bucket as u64).checked_mul(32)?)
+    }
+}
+
 /// The top chunk: what a search needs to resolve a doc id to its metadata row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocIndexTop {
@@ -82,23 +265,29 @@ pub struct DocIndexTop {
     /// the head it is walking is this hash.
     pub head: String,
     /// The metadata chunk hashes in walk order; entries address them by ordinal.
-    pub chunks: Vec<String>,
+    pub chunks: HashVec,
     /// Number of indexed rows.
     pub entries: u64,
     /// Number of buckets; `buckets.len() == bucket_count`.
     pub bucket_count: u32,
     /// Bucket chunk hash per bucket; empty string for a bucket with no entries.
-    pub buckets: Vec<String>,
+    pub buckets: HashVec,
+}
+
+/// The bucket a doc id belongs to, for a given bucket count. Doc ids inside one shard differ
+/// only in their low 32 bits; the mix keeps the buckets even while staying a pure function of
+/// the id, so a rebuild is identical.
+#[must_use]
+pub fn bucket_of(doc_id: u64, bucket_count: u32) -> usize {
+    let mixed = doc_id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (mixed as usize) % bucket_count.max(1) as usize
 }
 
 impl DocIndexTop {
     /// The bucket a doc id belongs to.
     #[must_use]
     pub fn bucket_of(&self, doc_id: u64) -> usize {
-        // Doc ids inside one shard differ only in their low 32 bits; the mix keeps the
-        // buckets even while staying a pure function of the id, so a rebuild is identical.
-        let mixed = doc_id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        (mixed as usize) % self.bucket_count.max(1) as usize
+        bucket_of(doc_id, self.bucket_count)
     }
 
     /// Serialize the top chunk.
@@ -109,14 +298,10 @@ impl DocIndexTop {
         out.extend_from_slice(&DOC_INDEX_VERSION.to_le_bytes());
         push_str(&mut out, &self.head);
         out.extend_from_slice(&(self.chunks.len() as u64).to_le_bytes());
-        for h in &self.chunks {
-            push_hash(&mut out, h);
-        }
+        out.extend_from_slice(&self.chunks.raw);
         out.extend_from_slice(&self.entries.to_le_bytes());
         out.extend_from_slice(&self.bucket_count.to_le_bytes());
-        for b in &self.buckets {
-            push_hash(&mut out, b);
-        }
+        out.extend_from_slice(&self.buckets.raw);
         out
     }
 
@@ -138,9 +323,9 @@ impl DocIndexTop {
         if n_chunks.checked_mul(32)? > r.remaining() {
             return None;
         }
-        let mut chunks = Vec::with_capacity(n_chunks);
+        let mut chunks = HashVec::default();
         for _ in 0..n_chunks {
-            chunks.push(r.hash()?);
+            chunks.push_raw(r.take(32)?);
         }
         let entries = r.u64()?;
         let bucket_count = r.u32()?;
@@ -151,9 +336,9 @@ impl DocIndexTop {
         if bucket_count_usize.checked_mul(32)? > r.remaining() {
             return None;
         }
-        let mut buckets = Vec::with_capacity(bucket_count_usize);
+        let mut buckets = HashVec::default();
         for _ in 0..bucket_count_usize {
-            buckets.push(r.hash()?);
+            buckets.push_raw(r.take(32)?);
         }
         Some(Self {
             head,
@@ -276,18 +461,15 @@ pub fn build(head: &str, chunks: Vec<String>, entries: Vec<(u64, DocEntry)>) -> 
             .to_bytes(),
         );
     }
-    let bucket_hashes: Vec<String> = bucket_bytes
-        .iter()
-        .map(|b| {
-            wirefold::crypto::blake3(b)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect()
-        })
-        .collect();
+    let bucket_hashes = HashVec::from_hex(bucket_bytes.iter().map(|b| {
+        wirefold::crypto::blake3(b)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    }));
     let index = DocIndexTop {
         head: head.to_string(),
-        chunks,
+        chunks: HashVec::from_hex(chunks),
         entries: total_entries,
         bucket_count,
         buckets: bucket_hashes,
@@ -302,17 +484,6 @@ pub fn build(head: &str, chunks: Vec<String>, entries: Vec<(u64, DocEntry)>) -> 
 fn push_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u32).to_le_bytes());
     out.extend_from_slice(s.as_bytes());
-}
-
-/// A chunk hash is stored as its 32 raw bytes, not 64 hex characters: it is the same name and
-/// half the bytes, which matters because the top chunk is read on every query.
-fn push_hash(out: &mut Vec<u8>, hex: &str) {
-    debug_assert!(hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
-    let mut raw = [0u8; 32];
-    for (i, byte) in raw.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(hex.get(i * 2..i * 2 + 2).unwrap_or("00"), 16).unwrap_or(0);
-    }
-    out.extend_from_slice(&raw);
 }
 
 struct Reader<'a> {
@@ -344,13 +515,6 @@ impl<'a> Reader<'a> {
         std::str::from_utf8(self.take(len)?)
             .ok()
             .map(str::to_string)
-    }
-    fn hash(&mut self) -> Option<String> {
-        let mut out = String::with_capacity(64);
-        for byte in self.take(32)? {
-            out.push_str(&format!("{byte:02x}"));
-        }
-        Some(out)
     }
 }
 
@@ -450,6 +614,41 @@ mod tests {
         let n = zero.len();
         zero[n - 4..].copy_from_slice(&0u32.to_le_bytes());
         assert!(DocBucket::from_bytes(&bucket(1, &zero)).is_none());
+    }
+
+    /// The fixed header is read with small range reads in the search path; its offsets must
+    /// agree with the full parse, or the search would read a different field than it thinks.
+    #[test]
+    fn the_header_offsets_agree_with_the_full_parse() {
+        let chunks: Vec<String> = (0..1000u64).map(|i| format!("{i:064x}")).collect();
+        let buckets: Vec<String> = (0..16u64).map(|i| format!("{:064x}", i + 7)).collect();
+        let top = DocIndexTop {
+            head: "the-head".to_string(),
+            chunks: HashVec::from_hex(chunks.clone()),
+            entries: 5,
+            bucket_count: 16,
+            buckets: HashVec::from_hex(buckets.clone()),
+        };
+        let bytes = top.to_bytes();
+        let header = TopHeader::read(&mut |offset, len| {
+            let start = usize::try_from(offset).ok()?;
+            bytes
+                .get(start..start.checked_add(len)?)
+                .map(<[u8]>::to_vec)
+        })
+        .expect("header");
+        assert_eq!(header.head, "the-head");
+        assert_eq!(header.n_chunks, 1000);
+        assert_eq!(header.bucket_count, 16);
+        assert_eq!(header.entries_at, header.chunks_at + 1000 * 32);
+        let read_hash = |at: u64| {
+            let start = at as usize;
+            hex32(&bytes[start..start + 32])
+        };
+        assert_eq!(read_hash(header.chunk_at(42).unwrap()), chunks[42]);
+        assert_eq!(read_hash(header.bucket_at(3).unwrap()), buckets[3]);
+        assert!(header.chunk_at(1000).is_none());
+        assert!(header.bucket_at(16).is_none());
     }
 
     #[test]
