@@ -113,6 +113,9 @@ iotadb-log = { version = "0.1.0", path = "iotadb-log" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# The TLS wire tests generate their own certificate at run time, like iotadb-server's do: no
+# key material is committed to the repository.
+rcgen = "0.13"
 # The review layer's seal/load round-trip test writes a lake to a temporary directory.
 tempfile = "3"
 # The s3.rs gateway tests drive a real S3 client against the gateway (from iotadb-core).

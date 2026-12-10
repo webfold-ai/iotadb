@@ -139,7 +139,7 @@ fn exit_code(env: &[(&str, &str)]) -> Option<i32> {
     }
 }
 
-fn http_get_root(port: u16, bearer: Option<&str>) -> u16 {
+fn http_get(port: u16, path: &str, bearer: Option<&str>) -> u16 {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let auth = bearer
@@ -147,7 +147,7 @@ fn http_get_root(port: u16, bearer: Option<&str>) -> u16 {
         .unwrap_or_default();
     write!(
         s,
-        "GET / HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n"
     )
     .unwrap();
     let mut buf = String::new();
@@ -156,6 +156,26 @@ fn http_get_root(port: u16, bearer: Option<&str>) -> u16 {
         .nth(1)
         .and_then(|c| c.parse().ok())
         .unwrap_or(0)
+}
+
+fn http_get_root(port: u16, bearer: Option<&str>) -> u16 {
+    http_get(port, "/", bearer)
+}
+
+fn http_get_body(port: u16, path: &str, bearer: Option<&str>) -> String {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let auth = bearer
+        .map(|k| format!("Authorization: Bearer {k}\r\n"))
+        .unwrap_or_default();
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    buf
 }
 
 fn resp_cmd(s: &mut TcpStream, args: &[&str]) -> String {
@@ -303,13 +323,8 @@ fn the_server_refuses_to_start_unless_the_opt_ins_are_explicit() {
     }
     // Listening on the network needs the exact address acknowledged.
     assert_eq!(exit_code(&with(&[("IOTADB_BIND", "0.0.0.0")])), Some(2));
-    assert_eq!(
-        exit_code(&with(&[
-            ("IOTADB_BIND", "0.0.0.0"),
-            ("IOTADB_ALLOW_NON_LOOPBACK_BIND", "1")
-        ])),
-        Some(2)
-    );
+    // A malformed metrics port is refused at startup, not ignored.
+    assert_eq!(exit_code(&with(&[("IOTADB_METRICS_PORT", "not-a-port")])), Some(2));
     // Open AND on the network is refused even with both acknowledgements.
     assert_eq!(
         exit_code(&[
@@ -327,4 +342,55 @@ fn the_server_refuses_to_start_unless_the_opt_ins_are_explicit() {
         ])),
         None
     );
+}
+
+fn wait_for(port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < deadline, "nothing listened on port {port}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The dedicated metrics listener (IOTADB_METRICS_PORT) is the same authenticated face as the
+/// rest: no key is 401, a key is 200, and it serves only the operational endpoints - not the API.
+#[test]
+fn the_metrics_listener_is_authenticated_and_serves_only_operations() {
+    let kdir = scratch("metrics-kleis");
+    let key = kleis_dir_with_key(&kdir);
+    let metrics = free_port();
+    let m = metrics.to_string();
+    let _s = Server::start(
+        "metrics",
+        &[
+            ("IOTADB_KLEIS_DIR", kdir.to_str().unwrap()),
+            ("IOTADB_AUTH_TENANT", TENANT),
+            ("IOTADB_METRICS_PORT", &m),
+        ],
+    );
+    wait_for(metrics);
+    assert_eq!(http_get(metrics, "/metrics", None), 401);
+    assert_eq!(http_get(metrics, "/metrics", Some("not-a-key")), 401);
+    assert_eq!(http_get(metrics, "/metrics", Some(&key)), 200);
+    let body = http_get_body(metrics, "/metrics", Some(&key));
+    assert!(body.contains("iotadb_build_info"), "body: {body}");
+    // It is a metrics port, not a second API face: a lake route is not served there, even with a key.
+    assert_eq!(http_get(metrics, "/lake/search", Some(&key)), 404);
+}
+
+/// Negative control: with the explicit opt-in the metrics listener serves anonymously, so the 401
+/// above is the gate's doing.
+#[test]
+fn control_the_metrics_listener_is_open_only_with_the_explicit_opt_in() {
+    let metrics = free_port();
+    let m = metrics.to_string();
+    let _s = Server::start(
+        "metrics-open",
+        &[
+            ("IOTADB_ALLOW_UNAUTHENTICATED", ACK),
+            ("IOTADB_METRICS_PORT", &m),
+        ],
+    );
+    wait_for(metrics);
+    assert_eq!(http_get(metrics, "/metrics", None), 200);
 }

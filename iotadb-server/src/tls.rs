@@ -15,8 +15,13 @@
 //! |---|---|
 //! | `IOTADB_TLS_CERT` | the PEM certificate chain (a file path) |
 //! | `IOTADB_TLS_KEY` | the PEM private key (a file path) |
+//! | `IOTADB_PG_REQUIRE_TLS` | `1` refuses a plaintext Postgres session (needs both above) |
 //!
 //! Both or neither: half a configuration is an error, not a fallback to plaintext.
+//!
+//! The HTTP and RESP2 faces are TLS from the first byte when a certificate is configured. The
+//! Postgres face negotiates: a client's `SSLRequest` is answered `S` and the handshake follows,
+//! `N` when no certificate is configured (see `iotadb::resp::PgTransport`).
 //!
 //! # The provider
 //!

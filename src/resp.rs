@@ -1314,32 +1314,164 @@ async fn pg_reply(db: &crate::SharedSqlDb, sql: &str) -> Vec<u8> {
     out
 }
 
-/// The startup handshake + query loop for one PG connection — `Sang.lean::pgServe`/`pgLoop`.
-async fn pg_connection<S>(mut stream: S, db: crate::SharedSqlDb, access: Access)
+/// The PostgreSQL SSLRequest code (`SSLRequest` is length 8, then this int32).
+const PG_SSL_REQUEST: i32 = 80877103;
+/// The largest startup packet accepted (Postgres itself allows 10000 bytes; the protocol
+/// length field is untrusted, so it is bounded before it sizes a buffer).
+const PG_MAX_STARTUP: i32 = 10000;
+
+/// The environment variable that makes the PG face require TLS.
+pub const PG_REQUIRE_TLS_ENV: &str = "IOTADB_PG_REQUIRE_TLS";
+
+/// The PG wire's transport policy: an optional TLS acceptor and whether plaintext is refused.
+///
+/// `IOTADB_PG_REQUIRE_TLS=1` turns a plaintext session into a FATAL `28000` instead of a
+/// cleartext password prompt. It needs a certificate ([`PgTransport::from_lookup`]); without
+/// one the server refuses to start rather than silently keeping the password in the clear.
+#[derive(Clone, Default)]
+pub struct PgTransport {
+    /// TLS to offer when a client sends SSLRequest.
+    pub acceptor: Option<tokio_rustls::TlsAcceptor>,
+    /// Refuse a session that did not negotiate TLS.
+    pub require_tls: bool,
+}
+
+impl PgTransport {
+    /// Read the policy from `get` (the raw value, if set) and the configured acceptor.
+    ///
+    /// The opt-in is the exact value `1`: any other non-empty value is an error, never a silent
+    /// "off" (`0`, `true`, `yes` do not count).
+    ///
+    /// # Errors
+    /// A message for an unrecognised value, or `require_tls` without an acceptor.
+    pub fn from_lookup(
+        get: impl Fn(&str) -> Option<String>,
+        acceptor: Option<tokio_rustls::TlsAcceptor>,
+    ) -> Result<Self, String> {
+        let require_tls = match get(PG_REQUIRE_TLS_ENV).filter(|v| !v.is_empty()) {
+            None => false,
+            Some(v) if v == "1" => true,
+            Some(v) => {
+                return Err(format!(
+                    "{PG_REQUIRE_TLS_ENV} is set to {v:?}; it must be exactly \"1\" (or unset), refusing to start"
+                ))
+            }
+        };
+        if require_tls && acceptor.is_none() {
+            return Err(format!(
+                "{PG_REQUIRE_TLS_ENV}=1 needs IOTADB_TLS_CERT and IOTADB_TLS_KEY: without TLS the Postgres face cannot serve a client that refuses plaintext"
+            ));
+        }
+        Ok(Self {
+            acceptor,
+            require_tls,
+        })
+    }
+}
+
+/// Read one startup packet's length, then discard its body. `head` carries the first eight
+/// bytes when they were already read (the plaintext path); the TLS paths start from nothing.
+/// Returns the stream unchanged, or `None` when the peer sent a malformed or truncated packet.
+async fn pg_discard_startup<S>(mut stream: S, head: Option<[u8; 8]>) -> Option<S>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut buf = vec![0u8; 65536];
-    let n = match stream.read(&mut buf).await {
-        Ok(0) | Err(_) => return,
-        Ok(n) => n,
+    let (len, already) = match head {
+        Some(h) => (i32::from_be_bytes([h[0], h[1], h[2], h[3]]), 8usize),
+        None => {
+            let mut b = [0u8; 4];
+            if stream.read_exact(&mut b).await.is_err() {
+                return None;
+            }
+            (i32::from_be_bytes(b), 4usize)
+        }
     };
-    buf.truncate(n);
-    // SSLRequest: 8-byte body, code 80877103 at offset 4 — decline with 'N', then read the real
-    // StartupMessage that follows (a real libpq client retries in plaintext after a decline).
-    if buf.len() == 8 && i32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]) == 80877103 {
-        if stream.write_all(&[b'N']).await.is_err() {
-            return;
-        }
-        buf.clear();
-        buf.resize(65536, 0);
-        match stream.read(&mut buf).await {
-            Ok(0) | Err(_) => return,
-            Ok(n) => buf.truncate(n),
-        }
+    if !(8..=PG_MAX_STARTUP).contains(&len) {
+        return None;
     }
-    // The StartupMessage itself carries params (user/database/…) we don't need to honor to
-    // complete a real handshake — matching `Sang.lean::pgServe`, which reads it and moves on.
+    let rest = len as usize - already;
+    let mut body = vec![0u8; rest];
+    if rest == 0 || stream.read_exact(&mut body).await.is_ok() {
+        Some(stream)
+    } else {
+        None
+    }
+}
+
+/// The startup handshake + query loop for one PG connection - `Sang.lean::pgServe`/`pgLoop`.
+///
+/// SSLRequest is answered from the transport policy: `S` and a TLS handshake when a certificate
+/// is configured, `N` when not (a real libpq client retries in plaintext after a decline). A
+/// client that skips SSLRequest is served over plaintext unless `require_tls` is set, which is
+/// the one behaviour change an operator opts into.
+async fn pg_connection<S>(
+    mut stream: S,
+    db: crate::SharedSqlDb,
+    access: Access,
+    transport: PgTransport,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut head = [0u8; 8];
+    if stream.read_exact(&mut head).await.is_err() {
+        return;
+    }
+    let len = i32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+    let code = i32::from_be_bytes([head[4], head[5], head[6], head[7]]);
+    if len == 8 && code == PG_SSL_REQUEST {
+        match transport.acceptor.clone() {
+            Some(acceptor) => {
+                if stream.write_all(b"S").await.is_err() {
+                    return;
+                }
+                let Ok(tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let Some(tls) = pg_discard_startup(tls, None).await else {
+                    return;
+                };
+                pg_session(tls, db, access, transport.require_tls, true).await;
+            }
+            None => {
+                if stream.write_all(b"N").await.is_err() {
+                    return;
+                }
+                let Some(stream) = pg_discard_startup(stream, None).await else {
+                    return;
+                };
+                pg_session(stream, db, access, transport.require_tls, false).await;
+            }
+        }
+    } else {
+        // A StartupMessage began in `head`; the rest of it is discarded (its params are not
+        // honoured to complete a handshake - `Sang.lean::pgServe` reads it and moves on).
+        let Some(stream) = pg_discard_startup(stream, Some(head)).await else {
+            return;
+        };
+        pg_session(stream, db, access, transport.require_tls, false).await;
+    }
+}
+
+/// After the startup packet: require TLS if configured, then the credential prompt and the
+/// query loop.
+async fn pg_session<S>(
+    mut stream: S,
+    db: crate::SharedSqlDb,
+    access: Access,
+    require_tls: bool,
+    tls: bool,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if require_tls && !tls {
+        let _ = stream
+            .write_all(&fatal_response(
+                "28000",
+                "TLS is required on this server: connect with sslmode=require (or verify-full)",
+            ))
+            .await;
+        return;
+    }
     // A keyed face asks for a cleartext password (the credential), and nothing is served until it checks out.
     // Any wrong secret, or any message other than a password message, ends the connection with a FATAL 28P01.
     if let Access::Keyed(auth) = &access {
@@ -1398,58 +1530,43 @@ where
     }
 }
 
-/// Bind and serve the PG wire — one accept loop, one spawned task per connection, the same shape
+/// Bind and serve the PG wire - one accept loop, one spawned task per connection, the same shape
 /// as [`serve`] above. `db` is the named table registry `Query` messages resolve against
-/// ([`crate::new_sql_db`]).
+/// ([`crate::new_sql_db`]). Plaintext only; [`pg_serve_with`] takes the transport policy.
 pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb, access: Access) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     pg_serve_on(listener, db, access).await;
     Ok(())
 }
 
-/// The PG accept loop over an already-bound listener (or any [`Acceptor`] — the seam a test injects
+/// The PG accept loop over an already-bound listener (or any [`Acceptor`] - the seam a test injects
 /// accept errors through). An accept error is this listener's trouble: logged through the
 /// rate-limited [`AcceptGuard`], backed off, listener still registered, every other face still
 /// serving. It never returns an error.
-pub(crate) async fn pg_serve_on<A: crate::accept::Acceptor>(mut listener: A, db: crate::SharedSqlDb, access: Access) {
-    let mut guard = crate::accept::AcceptGuard::new("PG-wire");
-    loop {
-        let (stream, _) = match crate::accept::Acceptor::accept(&mut listener).await {
-            Ok(accepted) => {
-                guard.on_success(Instant::now(), &mut crate::accept::stderr_sink());
-                accepted
-            }
-            Err(e) => {
-                let wait = guard.on_error(Instant::now(), &e, &mut crate::accept::stderr_sink());
-                tokio::time::sleep(wait).await;
-                continue;
-            }
-        };
-        let db = db.clone();
-        tokio::spawn(pg_connection(stream, db, access.clone()));
-    }
+pub(crate) async fn pg_serve_on<A: crate::accept::Acceptor>(listener: A, db: crate::SharedSqlDb, access: Access) {
+    pg_serve_with_on(listener, db, access, PgTransport::default()).await
 }
 
-/// Bind and serve the PG wire **over TLS** — the same shape as [`pg_serve`], with the handshake
-/// in front of the protocol loop.
-pub async fn pg_serve_tls(
+/// Bind and serve the PG wire with an explicit transport policy: offer TLS on SSLRequest when an
+/// acceptor is configured, and refuse plaintext when `require_tls` is set.
+pub async fn pg_serve_with(
     addr: impl ToSocketAddrs,
     db: crate::SharedSqlDb,
     access: Access,
-    acceptor: tokio_rustls::TlsAcceptor,
+    transport: PgTransport,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
-    pg_serve_tls_on(listener, db, access, acceptor).await;
+    pg_serve_with_on(listener, db, access, transport).await;
     Ok(())
 }
 
-/// The TLS PG accept loop over an already-bound listener; see [`pg_serve_on`] for the accept-error
-/// contract, which is the same here.
-pub(crate) async fn pg_serve_tls_on<A: crate::accept::Acceptor>(
+/// The policy-carrying PG accept loop over an already-bound listener; see [`pg_serve_on`] for the
+/// accept-error contract, which is the same here.
+pub(crate) async fn pg_serve_with_on<A: crate::accept::Acceptor>(
     mut listener: A,
     db: crate::SharedSqlDb,
     access: Access,
-    acceptor: tokio_rustls::TlsAcceptor,
+    transport: PgTransport,
 ) {
     let mut guard = crate::accept::AcceptGuard::new("PG-wire");
     loop {
@@ -1464,16 +1581,51 @@ pub(crate) async fn pg_serve_tls_on<A: crate::accept::Acceptor>(
                 continue;
             }
         };
-        let acceptor = acceptor.clone();
-        let access = access.clone();
         let db = db.clone();
         let access = access.clone();
-        tokio::spawn(async move {
-            if let Ok(tls) = acceptor.accept(stream).await {
-                pg_connection(tls, db, access).await;
-            }
-        });
+        let transport = transport.clone();
+        tokio::spawn(pg_connection(stream, db, access, transport));
     }
+}
+
+/// Bind and serve the PG wire with TLS available (the compatibility wrapper; the transport policy
+/// with `require_tls` is [`pg_serve_with`]).
+pub async fn pg_serve_tls(
+    addr: impl ToSocketAddrs,
+    db: crate::SharedSqlDb,
+    access: Access,
+    acceptor: tokio_rustls::TlsAcceptor,
+) -> io::Result<()> {
+    pg_serve_with(
+        addr,
+        db,
+        access,
+        PgTransport {
+            acceptor: Some(acceptor),
+            require_tls: false,
+        },
+    )
+    .await
+}
+
+/// The TLS PG accept loop over an already-bound listener; see [`pg_serve_on`] for the accept-error
+/// contract, which is the same here.
+pub(crate) async fn pg_serve_tls_on<A: crate::accept::Acceptor>(
+    listener: A,
+    db: crate::SharedSqlDb,
+    access: Access,
+    acceptor: tokio_rustls::TlsAcceptor,
+) {
+    pg_serve_with_on(
+        listener,
+        db,
+        access,
+        PgTransport {
+            acceptor: Some(acceptor),
+            require_tls: false,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1943,6 +2095,19 @@ mod tests {
     async fn spawn_pg_server_with(access: Access) -> std::net::SocketAddr {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let db = seeded_sql_db().await;
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let db = db.clone();
+                tokio::spawn(pg_connection(stream, db, access.clone(), PgTransport::default()));
+            }
+        });
+        addr
+    }
+
+    /// The `orders` table the query tests read, in a fresh SQL database.
+    async fn seeded_sql_db() -> crate::SharedSqlDb {
         let db = crate::new_sql_db();
         {
             let mut t = crate::SqlTable::new(vec!["city".into(), "amount".into()]);
@@ -1956,14 +2121,7 @@ mod tests {
             ]);
             db.lock().await.insert_with("orders".to_string(), t, |_old, new| new);
         }
-        tokio::spawn(async move {
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let db = db.clone();
-                tokio::spawn(pg_connection(stream, db, access.clone()));
-            }
-        });
-        addr
+        db
     }
 
     /// A minimal real StartupMessage: protocol version 3.0, `user`/`database`, then the
@@ -2194,5 +2352,171 @@ mod tests {
         let addr = spawn_pg_server_with(Access::Open).await;
         let mut c = ClientStream::connect(addr).await.unwrap();
         handshake(&mut c).await;
+    }
+
+    // ── TLS negotiation and the require-TLS policy ─────────────────────────────────────────────
+
+    /// A matching server acceptor and client connector for one freshly generated self-signed
+    /// certificate (`localhost`); the client trusts exactly that certificate.
+    fn tls_pair() -> (tokio_rustls::TlsAcceptor, tokio_rustls::TlsConnector) {
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert = rustls::pki_types::CertificateDer::from(certified.cert.der().to_vec());
+        let key = rustls::pki_types::PrivateKeyDer::try_from(certified.key_pair.serialize_der())
+            .unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key)
+            .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (
+            tokio_rustls::TlsAcceptor::from(Arc::new(server)),
+            tokio_rustls::TlsConnector::from(Arc::new(client)),
+        )
+    }
+
+    async fn spawn_pg_server_transport(transport: PgTransport) -> std::net::SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = seeded_sql_db().await;
+        tokio::spawn(async move {
+            pg_serve_with_on(listener, db, Access::Open, transport).await;
+        });
+        addr
+    }
+
+    fn ssl_request() -> Vec<u8> {
+        let mut m = enc32(8).to_vec();
+        m.extend(enc32(PG_SSL_REQUEST));
+        m
+    }
+
+    /// Read one typed backend message (type byte, int32 length, body).
+    async fn read_message<S: AsyncRead + Unpin>(c: &mut S) -> Vec<u8> {
+        let mut head = [0u8; 5];
+        c.read_exact(&mut head).await.unwrap();
+        let len = i32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize - 4;
+        let mut body = vec![0u8; len];
+        c.read_exact(&mut body).await.unwrap();
+        let mut m = head.to_vec();
+        m.extend(body);
+        m
+    }
+
+    async fn query_generic<S: AsyncRead + AsyncWrite + Unpin>(c: &mut S, sql: &str) -> Vec<u8> {
+        let mut msg = vec![b'Q'];
+        let body = strz(sql);
+        msg.extend(enc32(body.len() as i32 + 4));
+        msg.extend(body);
+        c.write_all(&msg).await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = c.read(&mut buf).await.unwrap();
+        buf.truncate(n);
+        buf
+    }
+
+    #[tokio::test]
+    async fn pg_tls_is_negotiated_on_sslrequest_and_the_session_then_runs_over_tls() {
+        let (acceptor, connector) = tls_pair();
+        let addr = spawn_pg_server_transport(PgTransport {
+            acceptor: Some(acceptor),
+            require_tls: true,
+        })
+        .await;
+        let mut tcp = ClientStream::connect(addr).await.unwrap();
+        tcp.write_all(&ssl_request()).await.unwrap();
+        let mut answer = [0u8; 1];
+        tcp.read_exact(&mut answer).await.unwrap();
+        assert_eq!(answer[0], b'S', "a TLS server must accept SSLRequest, not decline it");
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let mut c = connector.connect(name, tcp).await.unwrap();
+        c.write_all(&startup_message()).await.unwrap();
+        let hello = read_message(&mut c).await;
+        assert_eq!(hello[0], b'R');
+        assert_eq!(&hello[5..9], &0i32.to_be_bytes(), "AuthenticationOk");
+        // The rest of the handshake, then a real query, all inside TLS.
+        assert_eq!(read_message(&mut c).await[0], b'S'); // ParameterStatus server_version
+        assert_eq!(read_message(&mut c).await[0], b'S'); // ParameterStatus client_encoding
+        assert_eq!(read_message(&mut c).await[0], b'Z'); // ReadyForQuery
+        let reply = query_generic(&mut c, "SELECT COUNT(*) FROM orders").await;
+        assert_eq!(reply[0], b'T', "RowDescription over TLS");
+    }
+
+    #[tokio::test]
+    async fn pg_require_tls_refuses_a_plaintext_startup_with_28000() {
+        let (acceptor, _connector) = tls_pair();
+        let addr = spawn_pg_server_transport(PgTransport {
+            acceptor: Some(acceptor),
+            require_tls: true,
+        })
+        .await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        // A client that skips SSLRequest (sslmode=disable) is refused before any password prompt.
+        c.write_all(&startup_message()).await.unwrap();
+        let reply = read_message(&mut c).await;
+        assert_eq!(reply[0], b'E');
+        assert!(reply.windows(5).any(|w| w == b"28000"), "the refusal names require-TLS");
+        assert!(!reply.windows(5).any(|w| w == b"28P01"), "not a password failure");
+        let mut b = [0u8; 8];
+        assert_eq!(c.read(&mut b).await.unwrap(), 0, "closed after the refusal");
+    }
+
+    #[tokio::test]
+    async fn pg_require_tls_refuses_after_a_declined_sslrequest() {
+        let addr = spawn_pg_server_transport(PgTransport {
+            acceptor: None,
+            require_tls: true,
+        })
+        .await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        c.write_all(&ssl_request()).await.unwrap();
+        let mut decline = [0u8; 1];
+        c.read_exact(&mut decline).await.unwrap();
+        assert_eq!(decline[0], b'N');
+        c.write_all(&startup_message()).await.unwrap();
+        let reply = read_message(&mut c).await;
+        assert_eq!(reply[0], b'E');
+        assert!(reply.windows(5).any(|w| w == b"28000"));
+    }
+
+    /// Control for the two refusals above: with the flag off (the default) the plaintext session
+    /// is unchanged - handshake, then a query.
+    #[tokio::test]
+    async fn pg_without_require_tls_keeps_the_plaintext_session_working() {
+        let addr = spawn_pg_server_transport(PgTransport::default()).await;
+        let mut c = ClientStream::connect(addr).await.unwrap();
+        handshake(&mut c).await;
+        let reply = query_generic(&mut c, "SELECT COUNT(*) FROM orders").await;
+        assert_eq!(reply[0], b'T');
+    }
+
+    #[test]
+    fn pg_require_tls_policy_needs_an_exact_value_and_a_certificate() {
+        let acceptor = || {
+            let (a, _) = tls_pair();
+            Some(a)
+        };
+        for v in ["0", "true", "yes", " 1"] {
+            assert!(
+                PgTransport::from_lookup(|_| Some(v.to_string()), acceptor()).is_err(),
+                "{v:?} is not the opt-in"
+            );
+        }
+        assert!(
+            PgTransport::from_lookup(|_| Some("1".to_string()), None).is_err(),
+            "requiring TLS without a certificate cannot be served"
+        );
+        assert!(PgTransport::from_lookup(|_| Some("1".to_string()), acceptor())
+            .unwrap()
+            .require_tls);
+        assert!(!PgTransport::from_lookup(|_| None, None).unwrap().require_tls);
     }
 }
