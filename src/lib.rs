@@ -142,6 +142,9 @@ pub mod ontology_manifest;
 // (below) references FieldType/ObjectType/foundry/etc bare (crate::X), not crate::ontology::X.
 pub use ontology::*;
 pub mod experiment;
+// Data validation: expectations as data, checked natively over the store's own faces, and
+// recorded as experiment records under the same fingerprint (Orca item 375).
+pub mod validation;
 // The review layer: PRISMA 2020 as a regenerable artifact. Extends the experiment-tracking
 // schema (run, attempt, shard, artifact, metric) with review records — same store, same
 // faces, no second store (rust-implementation-spec MIG-1/MIG-4).

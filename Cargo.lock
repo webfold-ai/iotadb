@@ -2122,6 +2122,7 @@ dependencies = [
  "servelet-router",
  "servelet-tls",
  "sha2 0.10.9",
+ "statfold",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4168,6 +4169,11 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "statfold"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/statfold?rev=f7fda2a6ee278a297e3d0df81110968825fbc303#f7fda2a6ee278a297e3d0df81110968825fbc303"
 
 [[package]]
 name = "static_assertions"

@@ -439,6 +439,11 @@ pub struct MetricRecord {
     /// When the value was logged (unix milliseconds), when the source carries a timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp_ms: Option<u64>,
+    /// A structured payload for a metric whose value is a headline number: a table profile's
+    /// column summaries as canonical JSON, for example. Omitted when there is none, so an
+    /// ordinary metric's canonical bytes are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<String>,
 }
 
 impl MetricRecord {
@@ -456,6 +461,7 @@ impl MetricRecord {
             owner_kind: owner_kind.as_str().to_string(),
             step: None,
             timestamp_ms: None,
+            payload: None,
         }
     }
 
@@ -464,6 +470,13 @@ impl MetricRecord {
     pub fn with_step(mut self, step: i64, timestamp_ms: Option<u64>) -> Self {
         self.step = Some(step);
         self.timestamp_ms = timestamp_ms;
+        self
+    }
+
+    /// Attach a structured payload (canonical JSON).
+    #[must_use]
+    pub fn with_payload(mut self, payload: impl Into<String>) -> Self {
+        self.payload = Some(payload.into());
         self
     }
 }

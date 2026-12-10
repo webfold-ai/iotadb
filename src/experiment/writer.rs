@@ -112,6 +112,12 @@ impl ExperimentRecordWriter {
         Ok(writer)
     }
 
+    /// The lake the record projects into. Read-only: the writer is the only way to write it.
+    #[must_use]
+    pub fn lake(&self) -> &crate::Lorelake {
+        &self.lake
+    }
+
     /// The data directory the record lives in.
     #[must_use]
     pub fn data_dir(&self) -> &Path {
