@@ -2,6 +2,7 @@
 //! planner API. `main.rs` wires them to the listeners.
 
 pub mod face_auth;
+pub mod key_admin;
 pub mod operations;
 pub mod drain;
 pub mod blob_http;

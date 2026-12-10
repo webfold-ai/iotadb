@@ -694,6 +694,25 @@ impl CredentialStore {
         out
     }
 
+    /// The metadata for key `id`, whichever tenant owns it, revoked keys included.
+    ///
+    /// This is the offline-administration read behind the `iotadb-revoke-key` tool: the id index is
+    /// tenant-prefixed on purpose (revoking needs both tenant and id), so a tool that must tell an
+    /// unknown id from another tenant's key from an already-revoked one needs one unscoped lookup.
+    /// No online route calls it; the HTTP face keeps treating another tenant's id as not found.
+    #[must_use]
+    pub fn key_by_id(&self, id: &str) -> Option<KeyMeta> {
+        let idkey: &str = self
+            .keys
+            .keys()
+            .filter(|k| k.starts_with("id:"))
+            .find(|k| k.rsplit_once(':').is_some_and(|(_, found)| found == id))?;
+        let hash = self.keys.get(idkey)?;
+        let mut meta = KeyMeta::decode(self.keys.get(&format!("h:{hash}"))?)?;
+        meta.epoch = self.st.epoch;
+        Some(meta)
+    }
+
     /// Keys in `tenant` that exist and are not revoked but are quarantined by an acknowledged
     /// rollback (they do not verify until re-issued or [`Self::reattest_key`]ed).
     #[must_use]
@@ -1821,6 +1840,21 @@ mod tests {
         assert!(s.verify(&nk.key, 0).is_some(), "still valid");
         assert!(s.revoke("tenant_a", &nk.id).unwrap());
         assert!(s.verify(&nk.key, 0).is_none());
+    }
+
+    #[test]
+    fn key_by_id_finds_a_key_across_tenants_and_after_revoke() {
+        let dir = scratch("key_by_id");
+        let mut s = CredentialStore::open(&dir).unwrap();
+        let a = s.create("tenant_a", "acme", "a", None, 0).unwrap();
+        let b = s.create("tenant_b", "acme", "b", None, 0).unwrap();
+        assert_eq!(s.key_by_id(&a.id).unwrap().tenant, "tenant_a");
+        assert!(s.revoke("tenant_a", &a.id).unwrap());
+        let after = s.key_by_id(&a.id).expect("a revoked key stays findable for the admin tool");
+        assert_eq!(after.tenant, "tenant_a");
+        assert!(after.revoked);
+        assert_eq!(s.key_by_id(&b.id).unwrap().tenant, "tenant_b");
+        assert!(s.key_by_id("0123456789abcdef01234567").is_none());
     }
 
     #[test]

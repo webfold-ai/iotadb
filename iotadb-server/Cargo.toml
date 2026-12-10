@@ -21,6 +21,14 @@ name = "iotadb-mint-key"
 path = "src/mint_key_main.rs"
 
 [[bin]]
+name = "iotadb-list-keys"
+path = "src/list_keys_main.rs"
+
+[[bin]]
+name = "iotadb-revoke-key"
+path = "src/revoke_key_main.rs"
+
+[[bin]]
 name = "iotadb-blob-gc"
 path = "src/blob_gc_main.rs"
 
