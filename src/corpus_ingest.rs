@@ -3035,6 +3035,151 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
     Ok(results)
 }
 
+// ─── The deterministic synthetic corpus ───────────────────────────────────────────
+
+/// The deterministic synthetic corpus the lake benchmark harness generates (Orca item
+/// 306's harness, `examples/lake_search_bench.rs`), as one implementation both the harness
+/// and the validation fixture re-derive from.
+///
+/// Every document is a pure function of its ordinal and [`CorpusParams`]: a per-document
+/// LCG stream, a Zipf-ish word sampler over a fixed vocabulary, marker terms at controlled
+/// document frequencies, and a padded HTML body. No RNG dependency, no clock, no I/O.
+pub mod synthetic {
+    use super::RawRecord;
+    use serde::{Deserialize, Serialize};
+
+    /// The vocabulary size (distinct synthetic words).
+    pub const VOCABULARY: usize = 24_000;
+    /// The body padding target in bytes (the deployment's index-bytes-per-document shape).
+    pub const PAD_BYTES: usize = 2_400;
+    /// One unique host per this many documents (the deployment's domain spread).
+    pub const HOST_DIVISOR: u64 = 17;
+    /// `cyclone` is injected every this many documents.
+    pub const CYCLONE_EVERY: u64 = 66;
+    /// `climate` is injected every this many documents.
+    pub const CLIMATE_EVERY: u64 = 12;
+    /// `koala` is injected every this many documents ...
+    pub const KOALA_EVERY: u64 = 1_999;
+    /// ... but only below this document ordinal, so its document frequency is fixed.
+    pub const KOALA_BELOW: u64 = 40_000;
+    /// The fixed WARC date every synthetic document carries.
+    pub const DATE: &str = "2026-12-07T00:00:00Z";
+
+    /// The parameters that identify one synthetic corpus. The defaults are the harness's.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CorpusParams {
+        /// How many documents.
+        pub docs: u64,
+        /// The per-document seed is `seed_mix ^ (doc * seed_mul)`.
+        pub seed_mix: u64,
+        /// See [`CorpusParams::seed_mix`].
+        pub seed_mul: u64,
+        /// LCG multiplier.
+        pub lcg_mul: u64,
+        /// LCG increment.
+        pub lcg_add: u64,
+        /// LCG output shift.
+        pub lcg_shift: u32,
+    }
+
+    impl Default for CorpusParams {
+        fn default() -> Self {
+            CorpusParams {
+                docs: 250_000,
+                seed_mix: 0x9E37_79B9_7F4A_7C15,
+                seed_mul: 0xFF51_AFD7,
+                lcg_mul: 6_364_136_223_846_793_005,
+                lcg_add: 1_442_695_040_888_963_407,
+                lcg_shift: 11,
+            }
+        }
+    }
+
+    /// Deterministic per-document state: a plain LCG, so a corpus is byte-identical across
+    /// runs and boxes without pulling an rng dependency.
+    #[derive(Clone, Debug)]
+    pub struct Rng(u64);
+
+    impl Rng {
+        /// The stream for document `doc` under `params`.
+        #[must_use]
+        pub fn for_doc(doc: u64, params: &CorpusParams) -> Self {
+            Rng(params.seed_mix ^ doc.wrapping_mul(params.seed_mul))
+        }
+        /// The next output word.
+        pub fn next(&mut self, params: &CorpusParams) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(params.lcg_mul)
+                .wrapping_add(params.lcg_add);
+            self.0 >> params.lcg_shift
+        }
+        /// A value below `n`.
+        pub fn below(&mut self, n: usize, params: &CorpusParams) -> usize {
+            (self.next(params) % n as u64) as usize
+        }
+    }
+
+    /// Vocabulary word `i`: the rank is scrambled so Zipf sampling spreads over the list.
+    #[must_use]
+    pub fn word(i: usize) -> String {
+        format!("w{}", (i.wrapping_mul(2_654_435_761)) % VOCABULARY)
+    }
+
+    /// Zipf-ish: a word slot from a heavy head and a long tail, so document frequencies span
+    /// several orders of magnitude the way a crawled corpus's do.
+    pub fn zipf_word(rng: &mut Rng, params: &CorpusParams) -> String {
+        let slot = if rng.next(params) % 100 < 40 {
+            rng.below(200, params)
+        } else if rng.next(params) % 100 < 60 {
+            200 + rng.below(2_000, params)
+        } else {
+            2_200 + rng.below(21_800, params)
+        };
+        word(slot)
+    }
+
+    /// One synthetic document: an HTML shell, a Zipf-ish body, and the marker terms at their
+    /// target rates. `doc` keys both the URL and the RNG stream, so the corpus is a pure
+    /// function of the parameters.
+    #[must_use]
+    pub fn document(doc: u64, params: &CorpusParams) -> RawRecord {
+        let mut rng = Rng::for_doc(doc, params);
+        let mut body = String::with_capacity(PAD_BYTES + 200);
+        let sentences = 12 + rng.below(10, params);
+        for _ in 0..sentences {
+            for _ in 0..(18 + rng.below(14, params)) {
+                body.push_str(&zipf_word(&mut rng, params));
+                body.push(' ');
+            }
+        }
+        if doc.is_multiple_of(CYCLONE_EVERY) {
+            body.push_str("cyclone cyclone warning ");
+        }
+        if doc.is_multiple_of(CLIMATE_EVERY) {
+            body.push_str("climate climate policy ");
+        }
+        if doc.is_multiple_of(KOALA_EVERY) && doc < KOALA_BELOW {
+            body.push_str("koala habitat survey ");
+        }
+        while body.len() < PAD_BYTES {
+            body.push_str(&zipf_word(&mut rng, params));
+            body.push(' ');
+        }
+        let host = doc / HOST_DIVISOR;
+        RawRecord {
+            url: format!("https://host{host}.example.au/docs/page-{doc}.html"),
+            warc_record_id: format!("urn:uuid:bench-{doc}"),
+            warc_date: DATE.to_string(),
+            html_or_text: format!(
+                "<html><head><title>bench page {doc}</title></head><body><p>{body}</p></body></html>"
+            ),
+            is_html: true,
+            title: None,
+        }
+    }
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]

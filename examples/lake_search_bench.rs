@@ -34,82 +34,7 @@ use iotadb::corpus_ingest::{
     build_shard_posting_pack, build_shard_term_directory, search_sharded_lake_measured, term_dir_ref,
     validate_lake_dir, IngestConfig, RawRecord, SearchMemoryStats, StreamingIngester,
 };
-
-/// Deterministic per-run state: a plain LCG, so a corpus is byte-identical across runs and
-/// boxes without pulling a rng dependency.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        self.0 >> 11
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-}
-
-/// ~24k synthetic words; index i's "rank" is scrambled so zipf sampling spreads over the list.
-fn word(i: usize) -> String {
-    format!("w{}", (i.wrapping_mul(2654435761)) % 24000)
-}
-
-/// Zipf-ish: a word slot drawn from a heavy head and a long tail, so document frequencies span
-/// several orders of magnitude the way a crawled corpus's do.
-fn zipf_word(rng: &mut Rng) -> String {
-    let slot = if rng.next() % 100 < 40 {
-        rng.below(200)
-    } else if rng.next() % 100 < 60 {
-        200 + rng.below(2_000)
-    } else {
-        2_200 + rng.below(21_800)
-    };
-    word(slot)
-}
-
-/// One synthetic document: HTML shell (the ingested corpus's shape), `words` body words, and the
-/// marker terms injected at their target rates. `doc` keys both the URL and the RNG stream, so
-/// the corpus is a pure function of `--docs`.
-fn make_doc(doc: usize, rng: &mut Rng) -> RawRecord {
-    let mut body = String::with_capacity(2_600);
-    let sentences = 12 + rng.below(10);
-    for _ in 0..sentences {
-        for _ in 0..(18 + rng.below(14)) {
-            body.push_str(&zipf_word(rng));
-            body.push(' ');
-        }
-    }
-    // Marker terms at controlled document frequencies, on top of the base vocabulary.
-    if doc % 66 == 0 {
-        body.push_str("cyclone cyclone warning ");
-    }
-    if doc % 12 == 0 {
-        body.push_str("climate climate policy ");
-    }
-    // Rare with a FIXED document count: koala lives only in the first 40k docs, so its df and
-    // its segment count stay constant as the corpus grows — the curve branch that shows whether
-    // the addressed read volume is flat or grows with the corpus.
-    if doc % 1999 == 0 && doc < 40_000 {
-        body.push_str("koala habitat survey ");
-    }
-    // ~2.4 KB of text per document mirrors the deployment's index-bytes-per-document ratio
-    // (14.67 GB of Lex segments over 6,077,343 documents). Pad deterministically if short.
-    while body.len() < 2_400 {
-        body.push_str(&zipf_word(rng));
-        body.push(' ');
-    }
-    let host = doc / 17; // ~1 unique host per 17 documents, like the deployment's domain spread
-    RawRecord {
-        url: format!("https://host{host}.example.au/docs/page-{doc}.html"),
-        warc_record_id: format!("urn:uuid:bench-{doc}"),
-        warc_date: "2026-12-07T00:00:00Z".to_string(),
-        html_or_text: format!(
-            "<html><head><title>bench page {doc}</title></head><body><p>{body}</p></body></html>"
-        ),
-        is_html: true,
-        title: None,
-    }
-}
+use iotadb::corpus_ingest::synthetic::{document, CorpusParams};
 
 fn now_ns() -> u128 {
     std::time::SystemTime::now()
@@ -373,9 +298,9 @@ fn main() {
             shard_prefix: "crawl_shard".to_string(),
         };
         let mut ingester = StreamingIngester::new(config, batch, None, None);
+        let params = CorpusParams { docs: docs as u64, ..CorpusParams::default() };
         for doc in 0..docs {
-            let mut rng = Rng(0x9E3779B97F4A7C15 ^ (doc as u64).wrapping_mul(0xFF51AFD7));
-            if !ingester.process_record(make_doc(doc, &mut rng)) {
+            if !ingester.process_record(document(doc as u64, &params)) {
                 break;
             }
         }

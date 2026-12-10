@@ -93,6 +93,24 @@ profile/manifest digest. Every outcome is two `metric` records owned by that run
 and validation results are queryable beside every other experiment record (the MLflow adapter,
 the agent-evals records) under the same `Fingerprint`.
 
+## The lake-profile fixture
+
+`src/validation/fixtures/lake_profile_1m.json` is the committed projection of two
+`TableProfile`s of the deterministic synthetic corpus the lake benchmark harness generates
+(`corpus_ingest::synthetic`, the generator `examples/lake_search_bench.rs` runs). It is not WET
+data: the corpus is a pure function of the parameters recorded in the fixture (`docs`,
+`seed_mix`/`seed_mul`, the LCG, and the algorithm constants), so the test **re-derives** it and
+never downloads anything. The same fixture records the `profile_diff` report between the base
+corpus and a second version whose tail is deterministically transformed (a null `warc_date`, a
+changed marker set, a scaled numeric column, changed free text, and a column that appears), so
+the drift is exercised, not only the identity.
+
+The projection keeps low-cardinality columns as one exact row each and free-text columns as
+**segment-level rows** in place of their exact value sets (which are millions of long strings,
+never a fixture). Floating-point summaries are rounded to nine decimals in the projection; the
+counts, distinct counts, lengths and value sets are exact. The 6M profile is a **run receipt**
+(`measure_the_6m_lake_profile`) whose numbers belong in the PR body, never in the repository.
+
 ## Memory and the search index
 
 * `source::memory_rows(dir, collection)` replays a memory journal's `.kvlog` AOF into documents

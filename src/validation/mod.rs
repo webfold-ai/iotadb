@@ -47,6 +47,8 @@ pub mod profile;
 pub mod source;
 
 #[cfg(test)]
+mod fixture;
+#[cfg(test)]
 mod tests;
 
 pub use drift::{profile_diff, DriftReport, DriftVerdict, DRIFT_THRESHOLD};
