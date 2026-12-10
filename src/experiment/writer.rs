@@ -130,14 +130,78 @@ impl ExperimentRecordWriter {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         let mut report = AbsorbReport { format: format.as_str().to_string(), ..AbsorbReport::default() };
         for run in runs {
-            let written = self.write_run(run)?;
+            let written = self.record(run)?;
             report.runs += 1;
             report.records += written.records;
             report.duplicates += written.duplicates;
-            report.run_ids.push(written.run_id);
-            report.fingerprints.push(written.fingerprint);
+            report.run_ids.extend(written.run_ids);
+            report.fingerprints.extend(written.fingerprints);
         }
         Ok(report)
+    }
+
+    /// Write one normalised run and report what it did. The same durable path [`Self::absorb`] uses.
+    ///
+    /// # Errors
+    /// Returns an error when the record cannot be written durably.
+    pub fn record(&mut self, run: NormalizedRun) -> io::Result<AbsorbReport> {
+        let format = run.run.source_format.clone();
+        let written = self.write_run(run)?;
+        Ok(AbsorbReport {
+            format,
+            runs: 1,
+            records: written.records,
+            duplicates: written.duplicates,
+            run_ids: vec![written.run_id],
+            fingerprints: vec![written.fingerprint],
+        })
+    }
+
+    /// Append records to an existing stream without writing a run: a metric logged on a live run, a tag, a
+    /// parameter, a run-info update, an artifact whose bytes are already in the lake.
+    ///
+    /// The order is the same contract as [`Self::write_run`]: the lake is sealed first, then the event log appends
+    /// (fsync before reply, idempotent by event id), then the projection. Returns how many events were new.
+    ///
+    /// # Errors
+    /// Returns an error when the lake or the log cannot be written.
+    pub fn append_records(&mut self, stream: &str, records: &[Record]) -> io::Result<usize> {
+        if records.is_empty() {
+            return Ok(0);
+        }
+        self.seal()?;
+        let mut written = 0usize;
+        for chunk in records.chunks(MAX_BATCH) {
+            let events: Vec<NewEvent> = chunk
+                .iter()
+                .map(|record| NewEvent { stream: stream.to_string(), id: event_id(record), data: record.to_json() })
+                .collect();
+            let (appended, _head) = self.events.append(TABLE, events)?;
+            for Appended { duplicate, .. } in appended {
+                if !duplicate {
+                    written += 1;
+                }
+            }
+        }
+        if written > 0 {
+            self.apply_to_projection(records, "", &[])?;
+        }
+        Ok(written)
+    }
+
+    /// Put artifact bytes into the lake's content-addressed chunk store and return their address. The bytes are
+    /// durable after the next [`Self::seal`] (which [`Self::append_records`] performs before it acknowledges).
+    pub fn put_artifact_bytes(&mut self, bytes: &[u8]) -> String {
+        self.lake.chunks.put_chunk(bytes)
+    }
+
+    /// Every record the log holds, in rev order, with the rev it was written at.
+    ///
+    /// # Errors
+    /// Returns an error when the log cannot be read.
+    pub fn records_with_rev(&self) -> io::Result<Vec<(u64, Record)>> {
+        let (events, _head) = self.events.read(TABLE, 0, None, 1_000_000)?;
+        Ok(events.into_iter().filter_map(|e| Record::from_json(&e.data).map(|r| (e.rev, r))).collect())
     }
 
     /// Write one normalised run: bytes first (sealed), then the record (the acknowledgement),
@@ -264,6 +328,11 @@ impl ExperimentRecordWriter {
                     self.lake
                         .edges
                         .put((m.owner_id.clone(), m.metric_id.clone()), relationship(&m.owner_id, &m.metric_id, "has_metric"));
+                }
+                Record::Annotation(a) => {
+                    self.lake
+                        .edges
+                        .put((a.owner_id.clone(), a.annotation_id.clone()), relationship(&a.owner_id, &a.annotation_id, "has_annotation"));
                 }
                 Record::Run(r) => {
                     self.lake.posting.put(format!("fingerprint:{}", r.fingerprint), r.run_id.clone());
