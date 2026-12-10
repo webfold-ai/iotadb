@@ -1,11 +1,15 @@
 //! `iotadb::experiment` — the **experiment record**: the one place a run of anything is recorded.
 //!
-//! Four historical formats (peregrine-agent's intent artifacts, caretaker-evidence's signed
-//! event stream, agent-evals' `MetricsReport`, and the experiment binaries' stdout) are
-//! absorbed into **one schema** with five record kinds — run, attempt, shard, artifact, metric —
-//! and written through **one writer** into iotadb's own faces. There is no second store: the
+//! Five historical formats (peregrine-agent's intent artifacts, caretaker-evidence's signed
+//! event stream, agent-evals' `MetricsReport`, the experiment binaries' stdout, and MLflow's file
+//! store) are
+//! absorbed into **one schema** with five measurement kinds — run, attempt, shard, artifact,
+//! metric — plus the annotation kind a tracking client's params, tags and run-info updates use, and
+//! written through **one writer** into iotadb's own faces. There is no second store: the
 //! event log is the write-ahead log (fsync before the acknowledgement, idempotent by event id)
 //! and the lake is the content-addressed, time-indexed projection of it.
+//!
+//! [`mlflow`] also serves MLflow's tracking API over the same records.
 //!
 //! ## The key
 //!
@@ -35,6 +39,7 @@
 //! the control ids this is bound to.
 
 pub mod adapters;
+pub mod mlflow;
 pub mod schema;
 pub mod source;
 pub mod writer;
@@ -48,8 +53,8 @@ pub mod store;
 pub use store::ArtifactRef;
 
 pub use schema::{
-    ArtifactRecord, AttemptRecord, Fingerprint, Identity, MetricRecord, Record, RecordKind, RunRecord, ShardRecord,
-    SCHEMA_VERSION, UNKNOWN,
+    AnnotationRecord, ArtifactRecord, AttemptRecord, Fingerprint, Identity, MetricRecord, Record, RecordKind,
+    RunRecord, ShardRecord, SCHEMA_VERSION, UNKNOWN,
 };
 pub use source::{AdapterError, NormalizedRun, SourceAdapter, SourceArtifact, SourceFormat, adapter_for};
 pub use writer::{AbsorbReport, ExperimentRecordWriter, PriorRun, LAKE_DIR, TABLE, TIMELINE_REF};

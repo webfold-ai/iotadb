@@ -1,0 +1,427 @@
+{
+  "cases": [
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/experiments/create",
+      "request": {
+        "name": "tiny"
+      },
+      "response": {
+        "body": {
+          "experiment_id": "x8950abfda7b7"
+        },
+        "status": 200,
+        "volatile": []
+      },
+      "route": "experiments.create"
+    },
+    {
+      "method": "GET",
+      "path": "/api/2.0/mlflow/experiments/get-by-name?experiment_name=tiny",
+      "response": {
+        "body": {
+          "experiment": {
+            "artifact_location": "mlflow-artifacts:/x8950abfda7b7",
+            "creation_time": 1796909067208,
+            "experiment_id": "x8950abfda7b7",
+            "last_update_time": 1796909067208,
+            "lifecycle_stage": "active",
+            "name": "tiny",
+            "tags": []
+          }
+        },
+        "status": 200,
+        "volatile": [
+          "/experiment/creation_time",
+          "/experiment/last_update_time"
+        ]
+      },
+      "route": "experiments.get-by-name"
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/create",
+      "request": {
+        "experiment_id": "{experiment_id}",
+        "run_name": "run-1",
+        "start_time": 1700000000000,
+        "tags": [
+          {
+            "key": "model",
+            "value": "ridge"
+          },
+          {
+            "key": "dataset",
+            "value": "sha256:deadbeef"
+          },
+          {
+            "key": "mlflow.source.name",
+            "value": "train.py"
+          }
+        ]
+      },
+      "response": {
+        "body": {
+          "run": {
+            "data": {
+              "metrics": [],
+              "params": [],
+              "tags": [
+                {
+                  "key": "dataset",
+                  "value": "sha256:deadbeef"
+                },
+                {
+                  "key": "mlflow.runName",
+                  "value": "run-1"
+                },
+                {
+                  "key": "mlflow.source.name",
+                  "value": "train.py"
+                },
+                {
+                  "key": "model",
+                  "value": "ridge"
+                }
+              ]
+            },
+            "info": {
+              "artifact_uri": "mlflow-artifacts:/a5fc3e6af5c7439a48482f580386cf2d/artifacts",
+              "end_time": 0,
+              "experiment_id": "x8950abfda7b7",
+              "lifecycle_stage": "active",
+              "run_id": "a5fc3e6af5c7439a48482f580386cf2d",
+              "run_name": "run-1",
+              "run_uuid": "a5fc3e6af5c7439a48482f580386cf2d",
+              "start_time": 1700000000000,
+              "status": "RUNNING",
+              "user_id": ""
+            }
+          }
+        },
+        "status": 200,
+        "volatile": []
+      },
+      "route": "runs.create"
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/log-parameter",
+      "request": {
+        "key": "lr",
+        "run_id": "{run_id}",
+        "value": "0.1"
+      },
+      "response": {
+        "body": {},
+        "status": 200,
+        "volatile": []
+      },
+      "route": "runs.log-parameter"
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/log-metric",
+      "request": {
+        "key": "loss",
+        "run_id": "{run_id}",
+        "step": 0,
+        "timestamp": 1700000001000,
+        "value": 0.9
+      },
+      "response": {
+        "body": {},
+        "status": 200,
+        "volatile": []
+      },
+      "route": "runs.log-metric"
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/log-batch",
+      "request": {
+        "metrics": [
+          {
+            "key": "loss",
+            "step": 1,
+            "timestamp": 1700000002000,
+            "value": 0.5
+          }
+        ],
+        "params": [
+          {
+            "key": "epochs",
+            "value": "3"
+          }
+        ],
+        "run_id": "{run_id}",
+        "tags": [
+          {
+            "key": "mlflow.note",
+            "value": "batched"
+          }
+        ]
+      },
+      "response": {
+        "body": {},
+        "status": 200,
+        "volatile": []
+      },
+      "route": "runs.log-batch"
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/set-tag",
+      "request": {
+        "key": "stage",
+        "run_id": "{run_id}",
+        "value": "dev"
+      },
+      "response": {
+        "body": {},
+        "status": 200,
+        "volatile": []
+      },
+      "route": "runs.set-tag"
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/update-info",
+      "request": {
+        "end_time": 1700000003000,
+        "run_id": "{run_id}",
+        "status": "FINISHED"
+      },
+      "response": {
+        "body": {
+          "run_info": {
+            "artifact_uri": "mlflow-artifacts:/a5fc3e6af5c7439a48482f580386cf2d/artifacts",
+            "end_time": 1700000003000,
+            "experiment_id": "x8950abfda7b7",
+            "lifecycle_stage": "active",
+            "run_id": "a5fc3e6af5c7439a48482f580386cf2d",
+            "run_name": "run-1",
+            "run_uuid": "a5fc3e6af5c7439a48482f580386cf2d",
+            "start_time": 1700000000000,
+            "status": "FINISHED",
+            "user_id": ""
+          }
+        },
+        "status": 200,
+        "volatile": []
+      },
+      "route": "runs.update-info"
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/log-artifact",
+      "request_multipart": {
+        "content": "weights",
+        "fields": {
+          "artifact_path": "model",
+          "run_id": "{run_id}"
+        },
+        "filename": "weights.bin"
+      },
+      "response": {
+        "body": {
+          "error_code": "RESOURCE_DOES_NOT_EXIST",
+          "message": "run `{run_id}` does not exist"
+        },
+        "status": 404,
+        "volatile": []
+      },
+      "route": "runs.log-artifact"
+    },
+    {
+      "method": "GET",
+      "path": "/api/2.0/mlflow/runs/get?run_id={run_id}",
+      "response": {
+        "body": {
+          "run": {
+            "data": {
+              "metrics": [
+                {
+                  "key": "loss",
+                  "step": 1,
+                  "timestamp": 1700000002000,
+                  "value": 0.5
+                }
+              ],
+              "params": [
+                {
+                  "key": "epochs",
+                  "value": "3"
+                },
+                {
+                  "key": "lr",
+                  "value": "0.1"
+                }
+              ],
+              "tags": [
+                {
+                  "key": "dataset",
+                  "value": "sha256:deadbeef"
+                },
+                {
+                  "key": "mlflow.note",
+                  "value": "batched"
+                },
+                {
+                  "key": "mlflow.runName",
+                  "value": "run-1"
+                },
+                {
+                  "key": "mlflow.source.name",
+                  "value": "train.py"
+                },
+                {
+                  "key": "model",
+                  "value": "ridge"
+                },
+                {
+                  "key": "stage",
+                  "value": "dev"
+                }
+              ]
+            },
+            "info": {
+              "artifact_uri": "mlflow-artifacts:/a5fc3e6af5c7439a48482f580386cf2d/artifacts",
+              "end_time": 1700000003000,
+              "experiment_id": "x8950abfda7b7",
+              "lifecycle_stage": "active",
+              "run_id": "a5fc3e6af5c7439a48482f580386cf2d",
+              "run_name": "run-1",
+              "run_uuid": "a5fc3e6af5c7439a48482f580386cf2d",
+              "start_time": 1700000000000,
+              "status": "FINISHED",
+              "user_id": ""
+            }
+          }
+        },
+        "status": 200,
+        "volatile": []
+      },
+      "route": "runs.get"
+    },
+    {
+      "method": "POST",
+      "path": "/api/2.0/mlflow/runs/search",
+      "request": {
+        "experiment_ids": [
+          "{experiment_id}"
+        ],
+        "max_results": 10
+      },
+      "response": {
+        "body": {
+          "runs": [
+            {
+              "data": {
+                "metrics": [
+                  {
+                    "key": "loss",
+                    "step": 1,
+                    "timestamp": 1700000002000,
+                    "value": 0.5
+                  }
+                ],
+                "params": [
+                  {
+                    "key": "epochs",
+                    "value": "3"
+                  },
+                  {
+                    "key": "lr",
+                    "value": "0.1"
+                  }
+                ],
+                "tags": [
+                  {
+                    "key": "dataset",
+                    "value": "sha256:deadbeef"
+                  },
+                  {
+                    "key": "mlflow.note",
+                    "value": "batched"
+                  },
+                  {
+                    "key": "mlflow.runName",
+                    "value": "run-1"
+                  },
+                  {
+                    "key": "mlflow.source.name",
+                    "value": "train.py"
+                  },
+                  {
+                    "key": "model",
+                    "value": "ridge"
+                  },
+                  {
+                    "key": "stage",
+                    "value": "dev"
+                  }
+                ]
+              },
+              "info": {
+                "artifact_uri": "mlflow-artifacts:/a5fc3e6af5c7439a48482f580386cf2d/artifacts",
+                "end_time": 1700000003000,
+                "experiment_id": "x8950abfda7b7",
+                "lifecycle_stage": "active",
+                "run_id": "a5fc3e6af5c7439a48482f580386cf2d",
+                "run_name": "run-1",
+                "run_uuid": "a5fc3e6af5c7439a48482f580386cf2d",
+                "start_time": 1700000000000,
+                "status": "FINISHED",
+                "user_id": ""
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "volatile": []
+      },
+      "route": "runs.search"
+    },
+    {
+      "method": "GET",
+      "path": "/api/2.0/mlflow/metrics/get-history?run_id={run_id}&metric_key=loss",
+      "response": {
+        "body": {
+          "metrics": [
+            {
+              "key": "loss",
+              "step": 0,
+              "timestamp": 1700000001000,
+              "value": 0.9
+            },
+            {
+              "key": "loss",
+              "step": 1,
+              "timestamp": 1700000002000,
+              "value": 0.5
+            }
+          ]
+        },
+        "status": 200,
+        "volatile": []
+      },
+      "route": "metrics.get-history"
+    },
+    {
+      "method": "GET",
+      "path": "/api/2.0/mlflow/artifacts/list?run_id={run_id}",
+      "response": {
+        "body": {
+          "files": [],
+          "root_uri": "mlflow-artifacts:/a5fc3e6af5c7439a48482f580386cf2d/artifacts"
+        },
+        "status": 200,
+        "volatile": []
+      },
+      "route": "artifacts.list"
+    }
+  ],
+  "mlflow_client": "mlflow==2.17.2",
+  "note": "One request/response pair per MLflow tracking route, in replay order. The request bodies are the exact documents mlflow's Python client sends (MlflowClient().create_experiment / create_run / log_metric / log_param / set_tag / log_artifact, then get_run / search_runs / get_metric_history). Regenerate the responses with UPDATE_FIXTURES=1; they are the server's real answers, not hand-written. {run_id} and {experiment_id} in a request are substituted from the preceding responses."
+}

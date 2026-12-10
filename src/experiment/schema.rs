@@ -52,6 +52,8 @@ pub enum RecordKind {
     Artifact,
     /// One measured number.
     Metric,
+    /// One key/value annotation on a run or attempt: a parameter, a tag, or a run-info update.
+    Annotation,
 }
 
 impl RecordKind {
@@ -64,6 +66,7 @@ impl RecordKind {
             RecordKind::Shard => "shard",
             RecordKind::Artifact => "artifact",
             RecordKind::Metric => "metric",
+            RecordKind::Annotation => "annotation",
         }
     }
 
@@ -77,13 +80,21 @@ impl RecordKind {
             RecordKind::Shard => "experiment.shard",
             RecordKind::Artifact => "experiment.artifact",
             RecordKind::Metric => "experiment.metric",
+            RecordKind::Annotation => "experiment.annotation",
         }
     }
 
     /// Every kind, in write order (parents before children).
     #[must_use]
-    pub fn all() -> [RecordKind; 5] {
-        [RecordKind::Run, RecordKind::Attempt, RecordKind::Shard, RecordKind::Artifact, RecordKind::Metric]
+    pub fn all() -> [RecordKind; 6] {
+        [
+            RecordKind::Run,
+            RecordKind::Attempt,
+            RecordKind::Shard,
+            RecordKind::Artifact,
+            RecordKind::Metric,
+            RecordKind::Annotation,
+        ]
     }
 }
 
@@ -422,6 +433,12 @@ pub struct MetricRecord {
     pub higher_is_better: Option<bool>,
     /// Which record kind the metric was measured on ("run" or "attempt").
     pub owner_kind: String,
+    /// The step the value was logged at (MLflow's `step`; `None` for a source with no steps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<i64>,
+    /// When the value was logged (unix milliseconds), when the source carries a timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp_ms: Option<u64>,
 }
 
 impl MetricRecord {
@@ -437,6 +454,55 @@ impl MetricRecord {
             unit: None,
             higher_is_better: None,
             owner_kind: owner_kind.as_str().to_string(),
+            step: None,
+            timestamp_ms: None,
+        }
+    }
+
+    /// Attach the step and timestamp the value was logged at.
+    #[must_use]
+    pub fn with_step(mut self, step: i64, timestamp_ms: Option<u64>) -> Self {
+        self.step = Some(step);
+        self.timestamp_ms = timestamp_ms;
+        self
+    }
+}
+
+/// One key/value annotation on a run or attempt.
+///
+/// The fifth kind (metric) is a measurement; this is everything a tracking client attaches to a run that is not a
+/// measurement and not a file: a **parameter** (part of the configuration), a **tag** (a label), or a **run-info
+/// update** (status, end time, run name). Keeping them as records rather than mutating the run record is what makes
+/// the log the write-ahead log for them too: an update is an event with its own id, so the latest one wins by rev and
+/// nothing is rewritten in place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationRecord {
+    /// The schema version.
+    pub schema: String,
+    /// `<owner id>|<kind>|<key>|<value digest>`: a re-set to the same value is a no-op, a new value is a new event.
+    pub annotation_id: String,
+    /// The run or attempt the annotation belongs to.
+    pub owner_id: String,
+    /// What the annotation is: `param`, `tag`, or `info`.
+    pub annotation: String,
+    /// The key (`lr`, `mlflow.source.name`, `status`, ...).
+    pub key: String,
+    /// The value, as the client sent it.
+    pub value: String,
+}
+
+impl AnnotationRecord {
+    /// An annotation with the schema stamped in and an id derived from (owner, kind, key, value).
+    #[must_use]
+    pub fn new(owner_id: &str, annotation: &str, key: &str, value: &str) -> Self {
+        let digest = sha256_hex(value.as_bytes());
+        AnnotationRecord {
+            schema: SCHEMA_VERSION.to_string(),
+            annotation_id: format!("{owner_id}|{annotation}|{key}|{}", &digest[..16]),
+            owner_id: owner_id.to_string(),
+            annotation: annotation.to_string(),
+            key: key.to_string(),
+            value: value.to_string(),
         }
     }
 }
@@ -455,6 +521,8 @@ pub enum Record {
     Artifact(ArtifactRecord),
     /// A metric.
     Metric(MetricRecord),
+    /// An annotation (parameter, tag, run-info update).
+    Annotation(AnnotationRecord),
 }
 
 impl Record {
@@ -467,6 +535,7 @@ impl Record {
             Record::Shard(_) => RecordKind::Shard,
             Record::Artifact(_) => RecordKind::Artifact,
             Record::Metric(_) => RecordKind::Metric,
+            Record::Annotation(_) => RecordKind::Annotation,
         }
     }
 
@@ -479,6 +548,7 @@ impl Record {
             Record::Shard(r) => &r.shard_id,
             Record::Artifact(r) => &r.artifact_id,
             Record::Metric(r) => &r.metric_id,
+            Record::Annotation(r) => &r.annotation_id,
         }
     }
 
@@ -536,6 +606,16 @@ mod tests {
     #[test]
     fn every_kind_has_a_namespaced_row_name() {
         let names: Vec<&str> = RecordKind::all().iter().map(|k| k.row_kind()).collect();
-        assert_eq!(names, vec!["experiment.run", "experiment.attempt", "experiment.shard", "experiment.artifact", "experiment.metric"]);
+        assert_eq!(
+            names,
+            vec![
+                "experiment.run",
+                "experiment.attempt",
+                "experiment.shard",
+                "experiment.artifact",
+                "experiment.metric",
+                "experiment.annotation"
+            ]
+        );
     }
 }

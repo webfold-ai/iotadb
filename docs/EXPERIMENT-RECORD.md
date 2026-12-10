@@ -28,7 +28,7 @@ The record answers that with **one key** and **one writer**.
 
 ## 2. The schema
 
-Five kinds. Every record carries `schema = "iotadb.experiment/1"` and an id derived from the
+Five measurement kinds, plus the annotation kind that carries what a tracking client attaches to a run without measuring it. Every record carries `schema = "iotadb.experiment/1"` and an id derived from the
 source's own identity, so re-absorbing a source is a no-op rather than a second copy.
 
 | kind | one record is | id | key columns |
@@ -37,7 +37,8 @@ source's own identity, so re-absorbing a source is a no-op rather than a second 
 | **attempt** | one repetition or trial inside a run | `<run_id>#<index>` | `run_id`, `shard_id`, `index`, `task`, `terminal`, `reward`, `wall_ms`, `graded`, `grading_status`, `model`, `binary_sha256`, `instrument_sha256`, `source_sha256`, `patch_sha256`, `chain_head`, `chain_verified`, `chain_count`, `events`, `started_at`, `finished_at` |
 | **shard** | one separately-reportable slice of a run's work | `<run_id>@<index>` | `run_id`, `index`, `kind`, `host`, `replica`, `status`, `items`, `started_at`, `finished_at` |
 | **artifact** | one file or blob the run produced or consumed | `<owner>/<role>#<n>` | `owner_id`, `role`, `media_type`, `bytes`, `digest` (sha256), **`integrity`**, `chunk_hash`, `source_path` |
-| **metric** | one measured number | `<owner>\|<name>` | `owner_id`, `owner_kind`, `name`, `value`, `unit`, `higher_is_better` |
+| **metric** | one measured number | `<owner>\|<name>` | `owner_id`, `owner_kind`, `name`, `value`, `unit`, `higher_is_better`, `step`, `timestamp_ms` |
+| **annotation** | one key/value a tracking client attaches to a run: a parameter, a tag, or a run-info update | `<owner>\|<annotation>\|<key>\|<value digest>` | `owner_id`, `annotation` (`param`/`tag`/`info`), `key`, `value` |
 
 `integrity` is the **artifact integrity column**: the tamper-evident value the *source* published
 for that artifact — the peregrine digest-chain head, the caretaker ED25519 signature. It is a
@@ -48,7 +49,7 @@ column on the artifact row, not a second store.
 | face | what the record puts there |
 |---|---|
 | **row** | one row per record: `(experiment.<kind>, <id>)` → the chunk hash of the record's canonical JSON. The record *is* a chunk: content-addressed, deduplicated for free. |
-| **edge** | run → attempt, run → shard, owner → artifact, owner → metric. |
+| **edge** | run → attempt, run → shard, owner → artifact, owner → metric, owner → annotation. |
 | **posting** | `fingerprint:<key>` → the run that last carried it; `run:<id>` → itself. |
 | **count** | the column face's fold accumulator: `(metric:<name>, <suite>)` → `CountStat { sum, sum_sq, n }` — the metric history per suite, folded. |
 | **time index** | the run's timeline, committed with an `IndexInput::time` zone map, so "which runs happened in this window" is a **prune** (`time_segments`), not a scan. |
@@ -200,6 +201,24 @@ way. That is the cross-format case the query exists for: one measurement, two pi
 sidecar, `config_digest` and `dataset_digest` are `unknown`, and "did we already run this?" means
 "did we run this binary, in this variant, before" — the numbers behind it live in the metrics.
 With the sidecar the answer is exact.
+
+### 4.5 MLflow — the file store (`mlruns/`)
+
+| old path | new path |
+|---|---|
+| `mlruns/<exp_id>/meta.yaml` (`name`) | the fingerprint's `suite` |
+| `<run_id>/meta.yaml` | the run: `run_id`, `status`, `start_time`, `end_time`, `run_name`, `source_name` |
+| `<run_id>/params/<key>` | the run's configuration (and `config_digest`) |
+| `<run_id>/tags/<key>` and the `tags:` list in `meta.yaml` | the identity: `model`, `dataset`, `mlflow.parentRunId`, `mlflow.source.name`, `mlflow.source.git.commit` |
+| `<run_id>/metrics/<key>` lines `timestamp value step` | one **metric** per line, carrying MLflow's own `step` and `timestamp_ms` |
+| `<run_id>/artifacts/**` | one **artifact** per file, bytes sealed into the lake |
+| `<run_id>/inputs/<id>/dataset.json` (`digest`) | the fingerprint's `dataset_digest` |
+| a run whose `mlflow.parentRunId` names another | an **attempt** on that parent run |
+
+**Grain:** one run directory is one run; the nested runs under it are its attempts.
+The same mapping serves the tracking HTTP face (`iotadb::experiment::mlflow`), so a run logged
+over MLflow's API and a run absorbed from `mlruns/` share a fingerprint. See
+`docs/experiment/mlflow.md` for the endpoint table and what is lossy.
 
 ---
 

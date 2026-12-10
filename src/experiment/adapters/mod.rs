@@ -1,12 +1,14 @@
-//! The four source adapters.
+//! The five source adapters.
 //!
-//! One adapter per historical format; each turns its format into [`NormalizedRun`]s and knows
-//! nothing about the store. The helpers here are the bits two adapters share: the `key=value`
+//! One adapter per historical format (peregrine-agent, caretaker-evidence, agent-evals, the
+//! experiment binaries, and MLflow's file store); each turns its format into [`NormalizedRun`]s and
+//! knows nothing about the store. The helpers here are the bits two adapters share: the `key=value`
 //! and `label: value` line parsers the two stdout formats use, and the file digest.
 
 pub mod agent_evals;
 pub mod caretaker;
 pub mod experiments_bin;
+pub mod mlflow;
 pub mod peregrine;
 
 use std::path::Path;
