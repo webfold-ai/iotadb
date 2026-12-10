@@ -1608,26 +1608,6 @@ pub async fn pg_serve_tls(
     .await
 }
 
-/// The TLS PG accept loop over an already-bound listener; see [`pg_serve_on`] for the accept-error
-/// contract, which is the same here.
-pub(crate) async fn pg_serve_tls_on<A: crate::accept::Acceptor>(
-    listener: A,
-    db: crate::SharedSqlDb,
-    access: Access,
-    acceptor: tokio_rustls::TlsAcceptor,
-) {
-    pg_serve_with_on(
-        listener,
-        db,
-        access,
-        PgTransport {
-            acceptor: Some(acceptor),
-            require_tls: false,
-        },
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
