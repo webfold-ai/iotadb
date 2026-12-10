@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use crate::experiment::mlflow::fingerprint;
 use crate::experiment::schema::{
-    AttemptRecord, Fingerprint, Identity, MetricRecord, RecordKind, RunRecord, sha256_hex,
+    sha256_hex, AttemptRecord, Fingerprint, Identity, MetricRecord, RecordKind, RunRecord,
 };
 use crate::experiment::source::{
     AdapterError, NormalizedRun, SourceAdapter, SourceArtifact, SourceFormat,
@@ -47,7 +47,10 @@ impl SourceAdapter for MlflowAdapter {
         let mut found = Vec::new();
         walk(path, None, &mut found)?;
         if found.is_empty() {
-            return Err(AdapterError::Shape(format!("{} holds no MLflow run directories", path.display())));
+            return Err(AdapterError::Shape(format!(
+                "{} holds no MLflow run directories",
+                path.display()
+            )));
         }
         Ok(assemble(found))
     }
@@ -71,13 +74,23 @@ struct ParsedRun {
 }
 
 /// Walk `dir`, tracking the experiment name of the nearest experiment-level `meta.yaml`.
-fn walk(dir: &Path, experiment: Option<String>, out: &mut Vec<ParsedRun>) -> Result<(), AdapterError> {
+fn walk(
+    dir: &Path,
+    experiment: Option<String>,
+    out: &mut Vec<ParsedRun>,
+) -> Result<(), AdapterError> {
     let meta = dir.join("meta.yaml");
     let mut experiment = experiment;
     if meta.is_file() {
         let (scalars, tags) = parse_meta(&std::fs::read_to_string(&meta)?);
         if let Some(run_id) = scalars.get("run_id").filter(|s| !s.is_empty()).cloned() {
-            out.push(read_run(dir, run_id, experiment.unwrap_or_else(|| "mlflow".to_string()), scalars, tags)?);
+            out.push(read_run(
+                dir,
+                run_id,
+                experiment.unwrap_or_else(|| "mlflow".to_string()),
+                scalars,
+                tags,
+            )?);
             return Ok(());
         }
         if let Some(name) = scalars.get("name").filter(|s| !s.is_empty()) {
@@ -90,8 +103,14 @@ fn walk(dir: &Path, experiment: Option<String>, out: &mut Vec<ParsedRun>) -> Res
             continue;
         }
         // The run's own payload directories are not run directories.
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if matches!(name.as_str(), "artifacts" | "metrics" | "params" | "tags" | "inputs") {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if matches!(
+            name.as_str(),
+            "artifacts" | "metrics" | "params" | "tags" | "inputs"
+        ) {
             continue;
         }
         walk(&path, experiment.clone(), out)?;
@@ -114,9 +133,9 @@ fn read_run(
     let params = read_flat(&dir.join("params"))?;
     let metrics = read_metrics(&dir.join("metrics"), &mlflow_run_id)?;
     let artifacts = read_artifacts(&dir.join("artifacts"), &mlflow_run_id)?;
-    let dataset = read_dataset(&dir.join("inputs")).or_else(|| {
-        tags.get("dataset").or_else(|| tags.get("mlflow.dataset.digest")).cloned()
-    });
+    // The inputs digest only: the tag fallback lives in the canonical identity, so both faces
+    // apply it the same way.
+    let dataset = read_dataset(&dir.join("inputs"));
     let run_name = scalars
         .get("run_name")
         .filter(|s| !s.is_empty())
@@ -130,7 +149,10 @@ fn read_run(
         experiment,
         status: status_name(scalars.get("status").map(String::as_str)),
         start_ms: scalars.get("start_time").and_then(|s| s.parse().ok()),
-        end_ms: scalars.get("end_time").and_then(|s| s.parse().ok()).filter(|n| *n > 0),
+        end_ms: scalars
+            .get("end_time")
+            .and_then(|s| s.parse().ok())
+            .filter(|n| *n > 0),
         tags,
         params,
         metrics,
@@ -147,7 +169,10 @@ fn assemble(mut parsed: Vec<ParsedRun>) -> Vec<NormalizedRun> {
     let mut children: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
     for run in &parsed {
         if let Some(parent) = &run.parent {
-            children.entry(parent.clone()).or_default().push((run.start_ms.unwrap_or(0), run.mlflow_run_id.clone()));
+            children
+                .entry(parent.clone())
+                .or_default()
+                .push((run.start_ms.unwrap_or(0), run.mlflow_run_id.clone()));
         }
     }
     for list in children.values_mut() {
@@ -157,24 +182,24 @@ fn assemble(mut parsed: Vec<ParsedRun>) -> Vec<NormalizedRun> {
     let mut out = Vec::with_capacity(parsed.len());
     for run in &parsed {
         let run_id = format!("mlflow:{}", run.mlflow_run_id);
-        let model_tag = run
+        let fingerprint: Fingerprint = fingerprint::Identity {
+            experiment: &run.experiment,
+            tags: &run.tags,
+            params: &run.params,
+            dataset_input: run.dataset.as_deref(),
+        }
+        .fingerprint();
+        let source_ref = run
             .tags
-            .get("model")
+            .get("mlflow.source.name")
             .cloned()
-            .or_else(|| run.params.get("model").cloned())
-            .unwrap_or_default();
-        let fingerprint: Fingerprint = fingerprint::derive(
-            &run.experiment,
-            &fingerprint::target(
-                run.tags.get("mlflow.project.entryPoint").map(String::as_str),
-                run.tags.get("mlflow.source.name").map(String::as_str),
-            ),
-            &model_tag,
-            &run.params,
-            run.dataset.as_deref(),
+            .unwrap_or_else(|| run.dir.display().to_string());
+        let mut record = RunRecord::new(
+            run_id.clone(),
+            &fingerprint,
+            SourceFormat::Mlflow.as_str(),
+            &source_ref,
         );
-        let source_ref = run.tags.get("mlflow.source.name").cloned().unwrap_or_else(|| run.dir.display().to_string());
-        let mut record = RunRecord::new(run_id.clone(), &fingerprint, SourceFormat::Mlflow.as_str(), &source_ref);
         record.started_at = run.start_ms.map(|ms| (ms.max(0) as u64) / 1000);
         record.finished_at = run.end_ms.map(|ms| (ms.max(0) as u64) / 1000);
         record.status = run.status.clone();
@@ -187,10 +212,13 @@ fn assemble(mut parsed: Vec<ParsedRun>) -> Vec<NormalizedRun> {
         let mut attempts = Vec::new();
         if let Some(list) = children.get(&run.mlflow_run_id) {
             for (index, (_, child_id)) in list.iter().enumerate() {
-                let Some(child) = parsed.iter().find(|c| &c.mlflow_run_id == child_id) else { continue };
+                let Some(child) = parsed.iter().find(|c| &c.mlflow_run_id == child_id) else {
+                    continue;
+                };
                 let mut attempt = AttemptRecord::new(&run_id, index as u32, &child.run_name);
                 attempt.terminal = child.status.clone();
-                attempt.reward = last_metric(&child.metrics, "score").or_else(|| last_metric(&child.metrics, "accuracy"));
+                attempt.reward = last_metric(&child.metrics, "score")
+                    .or_else(|| last_metric(&child.metrics, "accuracy"));
                 attempt.started_at = child.start_ms.map(|ms| (ms.max(0) as u64) / 1000);
                 attempt.finished_at = child.end_ms.map(|ms| (ms.max(0) as u64) / 1000);
                 attempt.graded = attempt.reward.is_some();
@@ -253,18 +281,37 @@ fn read_metrics(dir: &Path, run_id: &str) -> Result<Vec<MetricRecord>, AdapterEr
     if !dir.is_dir() {
         return Ok(out);
     }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(std::result::Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(std::result::Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
     files.sort();
     for file in files {
-        let Some(key) = file.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
+        let Some(key) = file.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
         let text = std::fs::read_to_string(&file)?;
         for line in text.lines() {
             let mut parts = line.split_whitespace();
-            let (Some(timestamp), Some(value)) = (parts.next(), parts.next()) else { continue };
-            let step = parts.next().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
-            let (Ok(timestamp), Ok(value)) = (timestamp.parse::<u64>(), value.parse::<f64>()) else { continue };
-            let mut metric = MetricRecord::new(&format!("mlflow:{run_id}"), RecordKind::Run, &key, value).with_step(step, Some(timestamp));
-            metric.metric_id = format!("mlflow:{run_id}|{key}|{step}|{timestamp}|{}", &sha256_hex(value.to_string().as_bytes())[..8]);
+            let (Some(timestamp), Some(value)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let step = parts
+                .next()
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(0);
+            let (Ok(timestamp), Ok(value)) = (timestamp.parse::<u64>(), value.parse::<f64>())
+            else {
+                continue;
+            };
+            let mut metric =
+                MetricRecord::new(&format!("mlflow:{run_id}"), RecordKind::Run, &key, value)
+                    .with_step(step, Some(timestamp));
+            metric.metric_id = format!(
+                "mlflow:{run_id}|{key}|{step}|{timestamp}|{}",
+                &sha256_hex(value.to_string().as_bytes())[..8]
+            );
             out.push(metric);
         }
     }
@@ -277,10 +324,16 @@ fn read_flat(dir: &Path) -> Result<BTreeMap<String, String>, AdapterError> {
     if !dir.is_dir() {
         return Ok(out);
     }
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(std::result::Result::ok).map(|e| e.path()).filter(|p| p.is_file()).collect();
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(std::result::Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
     entries.sort();
     for file in entries {
-        let Some(key) = file.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
+        let Some(key) = file.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
         let mut value = std::fs::read_to_string(&file)?;
         if value.ends_with('\n') {
             value.pop();
@@ -298,14 +351,21 @@ fn read_artifacts(dir: &Path, run_id: &str) -> Result<Vec<SourceArtifact>, Adapt
     }
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&current)?.filter_map(std::result::Result::ok).map(|e| e.path()).collect();
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&current)?
+            .filter_map(std::result::Result::ok)
+            .map(|e| e.path())
+            .collect();
         entries.sort();
         for path in entries {
             if path.is_dir() {
                 stack.push(path);
                 continue;
             }
-            let relative = path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let relative = path
+                .strip_prefix(dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
             let bytes = std::fs::read(&path)?;
             let artifact = SourceArtifact::new(&relative, media_type(&relative), bytes)
                 .with_owner(format!("mlflow:{run_id}"))
@@ -325,7 +385,11 @@ fn read_dataset(dir: &Path) -> Option<String> {
             continue;
         }
         let value: serde_json::Value = crate::experiment::source::read_json(&file).ok()?;
-        if let Some(digest) = value.get("digest").and_then(|d| d.as_str()).filter(|d| !d.is_empty()) {
+        if let Some(digest) = value
+            .get("digest")
+            .and_then(|d| d.as_str())
+            .filter(|d| !d.is_empty())
+        {
             return Some(digest.to_string());
         }
     }
@@ -387,7 +451,10 @@ fn parse_meta(text: &str) -> (BTreeMap<String, String>, Vec<(String, String)>) {
 /// Strip YAML's surrounding quotes, and the empty scalar.
 fn unquote(value: &str) -> String {
     let value = value.trim();
-    let unquoted = if value.len() >= 2 && ((value.starts_with('\'') && value.ends_with('\'')) || (value.starts_with('"') && value.ends_with('"'))) {
+    let unquoted = if value.len() >= 2
+        && ((value.starts_with('\'') && value.ends_with('\''))
+            || (value.starts_with('"') && value.ends_with('"')))
+    {
         &value[1..value.len() - 1]
     } else {
         value
@@ -400,7 +467,9 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("mlflow-adapter-{tag}-{}", std::process::id()));
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("mlflow-adapter-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
@@ -423,7 +492,11 @@ mod tests {
         .unwrap();
         std::fs::write(run.join("params/lr"), "0.1\n").unwrap();
         std::fs::write(run.join("params/epochs"), "3").unwrap();
-        std::fs::write(run.join("metrics/loss"), "1700000001000 0.9 0\n1700000002000 0.5 1\n").unwrap();
+        std::fs::write(
+            run.join("metrics/loss"),
+            "1700000001000 0.9 0\n1700000002000 0.5 1\n",
+        )
+        .unwrap();
         std::fs::write(run.join("tags/dataset"), "sha256:deadbeefdeadbeef").unwrap();
         std::fs::write(run.join("artifacts/model/weights.bin"), b"\x00\x01").unwrap();
         std::fs::write(run.join("artifacts/summary.json"), b"{\"ok\":true}").unwrap();
@@ -439,7 +512,12 @@ mod tests {
     }
 
     fn parent_params() -> BTreeMap<String, String> {
-        [("epochs".to_string(), "3".to_string()), ("lr".to_string(), "0.1".to_string())].into_iter().collect()
+        [
+            ("epochs".to_string(), "3".to_string()),
+            ("lr".to_string(), "0.1".to_string()),
+        ]
+        .into_iter()
+        .collect()
     }
 
     #[test]
@@ -449,19 +527,40 @@ mod tests {
         let runs = MlflowAdapter.absorb(&root).unwrap();
         // The experiment directory holds the parent and the nested child: two normalized runs.
         assert_eq!(runs.len(), 2);
-        let parent = runs.iter().find(|r| r.run.run_id.starts_with("mlflow:0123")).unwrap();
+        let parent = runs
+            .iter()
+            .find(|r| r.run.run_id.starts_with("mlflow:0123"))
+            .unwrap();
         assert_eq!(parent.run.suite, "tiny");
         assert_eq!(parent.run.source_format, "mlflow");
         assert_eq!(parent.run.status, "finished");
         assert_eq!(parent.run.started_at, Some(1_700_000_000));
         assert_eq!(parent.run.finished_at, Some(1_700_000_005));
-        assert_eq!(parent.metrics.iter().filter(|m| m.name == "loss").count(), 2);
-        assert_eq!(parent.metrics.iter().find(|m| m.name == "loss" && m.step == Some(1)).unwrap().value, 0.5);
+        assert_eq!(
+            parent.metrics.iter().filter(|m| m.name == "loss").count(),
+            2
+        );
+        assert_eq!(
+            parent
+                .metrics
+                .iter()
+                .find(|m| m.name == "loss" && m.step == Some(1))
+                .unwrap()
+                .value,
+            0.5
+        );
         assert_eq!(parent.artifacts.len(), 2);
-        assert_eq!(parent.attempts.len(), 1, "the nested run is an attempt of the parent");
+        assert_eq!(
+            parent.attempts.len(),
+            1,
+            "the nested run is an attempt of the parent"
+        );
         assert_eq!(parent.attempts[0].reward, Some(0.75));
         // The parent's fingerprint is the shared derivation, so already_ran can match it.
-        assert_eq!(parent.run.config_digest, fingerprint::config_digest(&parent_params()));
+        assert_eq!(
+            parent.run.config_digest,
+            fingerprint::config_digest(&parent_params())
+        );
     }
 
     #[test]
@@ -476,7 +575,16 @@ mod tests {
         let text = "run_id: abc\nstatus: 3\ntags:\n- key: a\n  value: '1'\n- key: b\n  value: two\nsource_name: /x/y.py\n";
         let (scalars, tags) = parse_meta(text);
         assert_eq!(scalars.get("run_id").map(String::as_str), Some("abc"));
-        assert_eq!(scalars.get("source_name").map(String::as_str), Some("/x/y.py"));
-        assert_eq!(tags, vec![("a".to_string(), "1".to_string()), ("b".to_string(), "two".to_string())]);
+        assert_eq!(
+            scalars.get("source_name").map(String::as_str),
+            Some("/x/y.py")
+        );
+        assert_eq!(
+            tags,
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "two".to_string())
+            ]
+        );
     }
 }

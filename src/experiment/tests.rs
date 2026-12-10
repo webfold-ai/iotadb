@@ -32,7 +32,9 @@ const SINK_ENV: &str = "IOTADB_EXPERIMENT_SINK";
 const CHILD_TEST: &str = "experiment::tests::sigkill_child";
 
 fn scratch(tag: &str) -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("exp-{tag}-{}", std::process::id()));
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".test-data")
+        .join(format!("exp-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -163,9 +165,14 @@ fn chain_sidecar(events: &str) -> String {
 /// It runs as an ordinary test when the environment is not set, in which case it returns at once.
 #[test]
 fn sigkill_child() {
-    let Ok(dir) = std::env::var(DIR_ENV) else { return };
+    let Ok(dir) = std::env::var(DIR_ENV) else {
+        return;
+    };
     let sink = std::env::var(SINK_ENV).unwrap_or_else(|_| "store".to_string());
-    let fixture = Path::new(&dir).join("fixtures").join("m1-demo").join("20260101T000000Z");
+    let fixture = Path::new(&dir)
+        .join("fixtures")
+        .join("m1-demo")
+        .join("20260101T000000Z");
 
     let count = if sink == "memory" {
         // The negative control: the record goes into a process-local Vec and nowhere else.
@@ -175,7 +182,9 @@ fn sigkill_child() {
         memory.len()
     } else {
         let mut writer = ExperimentRecordWriter::open(Path::new(&dir)).unwrap();
-        let report = writer.absorb(SourceFormat::PeregrineAgent, &fixture).unwrap();
+        let report = writer
+            .absorb(SourceFormat::PeregrineAgent, &fixture)
+            .unwrap();
         report.records
     };
 
@@ -226,12 +235,18 @@ fn sigkill_keeps_the_acknowledged_records_through_the_real_store() {
     write_fixture(&dir.join("fixtures"));
 
     let status = run_child_until_ack(&dir, "store");
-    assert!(!status.success(), "the child was killed, so it did not exit cleanly");
+    assert!(
+        !status.success(),
+        "the child was killed, so it did not exit cleanly"
+    );
 
     // Re-open the record: what was acknowledged must still be there.
     let writer = ExperimentRecordWriter::open(&dir).unwrap();
     let records = writer.count_records().unwrap();
-    assert!(records > 0, "the acknowledged records must survive the kill");
+    assert!(
+        records > 0,
+        "the acknowledged records must survive the kill"
+    );
 
     // The run is queryable, and its fingerprint is the one the fixture implies.
     let fingerprint = super::schema::Fingerprint::new(
@@ -245,7 +260,11 @@ fn sigkill_keeps_the_acknowledged_records_through_the_real_store() {
         "d3aeccd8b7b42f142b866fc5dd92321c77686ad29b4929b185f06fdc3fe22ec5",
     );
     let prior = writer.already_ran(&fingerprint).unwrap();
-    assert_eq!(prior.len(), 1, "the run the fixture describes must be in the record");
+    assert_eq!(
+        prior.len(),
+        1,
+        "the run the fixture describes must be in the record"
+    );
     assert_eq!(prior[0].source_format, "peregrine-agent");
 }
 
@@ -259,7 +278,10 @@ fn the_same_scenario_against_an_in_memory_sink_loses_the_record() {
     write_fixture(&dir.join("fixtures"));
 
     let status = run_child_until_ack(&dir, "memory");
-    assert!(!status.success(), "the child was killed, so it did not exit cleanly");
+    assert!(
+        !status.success(),
+        "the child was killed, so it did not exit cleanly"
+    );
 
     let writer = ExperimentRecordWriter::open(&dir).unwrap();
     assert_eq!(
@@ -275,11 +297,17 @@ fn the_time_index_answers_a_window_query() {
     let dir = scratch("window");
     let fixture = write_fixture(&dir.join("fixtures"));
     let mut writer = ExperimentRecordWriter::open(&dir).unwrap();
-    writer.absorb(SourceFormat::PeregrineAgent, &fixture).unwrap();
+    writer
+        .absorb(SourceFormat::PeregrineAgent, &fixture)
+        .unwrap();
     writer.seal().unwrap();
 
     let ids = writer.runs_in_window(1_767_225_600, 1_767_225_605).unwrap();
-    assert_eq!(ids.len(), 1, "the run must be found in the window its events fall in");
+    assert_eq!(
+        ids.len(),
+        1,
+        "the run must be found in the window its events fall in"
+    );
     let none = writer.runs_in_window(1, 2).unwrap();
     assert!(none.is_empty(), "a window with no events must find nothing");
 
@@ -288,9 +316,14 @@ fn the_time_index_answers_a_window_query() {
         drop(writer);
         ExperimentRecordWriter::open(&dir).unwrap()
     };
-    let ids = reopened.runs_in_window(1_767_225_600, 1_767_225_605).unwrap();
+    let ids = reopened
+        .runs_in_window(1_767_225_600, 1_767_225_605)
+        .unwrap();
     assert_eq!(ids.len(), 1, "the time index must survive the reopen");
-    assert!(reopened.timeline_version().is_some(), "the timeline ref must be on disk");
+    assert!(
+        reopened.timeline_version().is_some(),
+        "the timeline ref must be on disk"
+    );
 }
 
 /// Re-absorbing the same source adds nothing: the record's ids are derived from the source's
@@ -300,11 +333,25 @@ fn absorbing_the_same_source_twice_adds_nothing() {
     let dir = scratch("idempotent");
     let fixture = write_fixture(&dir.join("fixtures"));
     let mut writer = ExperimentRecordWriter::open(&dir).unwrap();
-    let first = writer.absorb(SourceFormat::PeregrineAgent, &fixture).unwrap();
-    let second = writer.absorb(SourceFormat::PeregrineAgent, &fixture).unwrap();
-    assert_eq!(first.records, second.records, "the second absorb writes the same records");
-    assert_eq!(second.duplicates, second.records, "every record of the second absorb is a duplicate");
-    assert_eq!(writer.count_records().unwrap(), first.records, "the record holds one copy");
+    let first = writer
+        .absorb(SourceFormat::PeregrineAgent, &fixture)
+        .unwrap();
+    let second = writer
+        .absorb(SourceFormat::PeregrineAgent, &fixture)
+        .unwrap();
+    assert_eq!(
+        first.records, second.records,
+        "the second absorb writes the same records"
+    );
+    assert_eq!(
+        second.duplicates, second.records,
+        "every record of the second absorb is a duplicate"
+    );
+    assert_eq!(
+        writer.count_records().unwrap(),
+        first.records,
+        "the record holds one copy"
+    );
 }
 
 /// The chain is verified, not copied: a tampered event log does not verify.
@@ -312,20 +359,73 @@ fn absorbing_the_same_source_twice_adds_nothing() {
 fn a_tampered_event_log_does_not_verify() {
     let dir = scratch("tampered");
     let fixture = write_fixture(&dir.join("fixtures"));
-    let events = fixture.join("run-1").join("t01-write-greeting").join("trial_0").join("events.jsonl");
+    let events = fixture
+        .join("run-1")
+        .join("t01-write-greeting")
+        .join("trial_0")
+        .join("events.jsonl");
     let text = std::fs::read_to_string(&events).unwrap();
     std::fs::write(&events, text.replace("session_started", "session_stopped")).unwrap();
 
     let mut writer = ExperimentRecordWriter::open(&dir).unwrap();
-    let report = writer.absorb(SourceFormat::PeregrineAgent, &fixture).unwrap();
+    let report = writer
+        .absorb(SourceFormat::PeregrineAgent, &fixture)
+        .unwrap();
     assert_eq!(report.runs, 1);
 
     let harness_bytes = std::fs::read(fixture.join("harness.json")).unwrap();
 
-    let attempt_id = format!("peregrine-agent:20260101T000000Z:{}#0", &super::schema::sha256_hex(&harness_bytes)[..12]);
-    let row = writer.row(super::schema::RecordKind::Attempt, &attempt_id).expect("the attempt is in the record");
+    let attempt_id = format!(
+        "peregrine-agent:20260101T000000Z:{}#0",
+        &super::schema::sha256_hex(&harness_bytes)[..12]
+    );
+    let row = writer
+        .row(super::schema::RecordKind::Attempt, &attempt_id)
+        .expect("the attempt is in the record");
     assert!(
         row.contains("\"chain_verified\":false"),
         "the tampered event log must not verify: {row}"
     );
+}
+
+/// G1: a run the peregrine adapter wrote is found by the HTTP face's `already_ran`.
+///
+/// The service used to scan only MLflow-namespaced runs, so the cross-tool dedup rule held only
+/// within one writer (the review's probe: indexed writer 1, service 0). It now asks the same
+/// fingerprint index every adapter writes to, and still recomputes a tracking run's key.
+#[test]
+fn already_ran_through_the_http_face_finds_a_peregrine_run() {
+    let dir = scratch("cross-writer");
+    let fixture = write_fixture(&dir.join("fixtures"));
+    {
+        let mut writer = ExperimentRecordWriter::open(&dir).unwrap();
+        writer
+            .absorb(SourceFormat::PeregrineAgent, &fixture)
+            .unwrap();
+        writer.seal().unwrap();
+    }
+    let fingerprint = super::schema::Fingerprint::new(
+        "domains/tiny",
+        "base",
+        "script/recorded",
+        sha256_hex(
+            b"b369fa85c6c32eca0de4e91d78a963eb5b3aece7afb1dede85ccb4d29bb29b24\0\
+              2b98fa59a07ad4add3a8dea93a1fff86b0d8d2ed1eca7df2956fdc8efbc1f6a5",
+        ),
+        "d3aeccd8b7b42f142b866fc5dd92321c77686ad29b4929b185f06fdc3fe22ec5",
+    );
+    let service = super::mlflow::MlflowService::open(&dir).unwrap();
+    let found = service.already_ran(&fingerprint);
+    assert_eq!(
+        found.len(),
+        1,
+        "the peregrine run is found through the MLflow face: {found:?}"
+    );
+    assert!(found[0].starts_with("peregrine-agent:"), "{found:?}");
+    // The negative control: a different key finds nothing.
+    assert!(service
+        .already_ran(&super::schema::Fingerprint::new(
+            "no", "such", "run", "cfg", "data"
+        ))
+        .is_empty());
 }
