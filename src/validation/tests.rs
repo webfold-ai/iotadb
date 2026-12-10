@@ -252,7 +252,7 @@ fn memory_documents_validate_through_the_same_vocabulary() {
     }
     let rows = memory_rows(dir.path(), "memoryfold").unwrap();
     assert_eq!(rows.len(), 3);
-    let ds = Dataset::rows("memoryfold", rows).with_digest("journal");
+    let ds = Dataset::rows("memoryfold", rows.clone()).with_digest("journal");
 
     let suite = ExpectationSet::new(
         "memory",
@@ -278,6 +278,22 @@ fn memory_documents_validate_through_the_same_vocabulary() {
     );
     let run = suite.validate(&ds, 1);
     assert_eq!(run.failed(), 0, "{:?}", run.outcomes);
+
+    // The generated proposal on this real replayed table, and a regression it catches: a new
+    // `scope` value is outside the accepted set.
+    let profile = TableProfile::from_rows("memoryfold", &rows, "journal");
+    let accepted = Proposal::from_profile(&profile).accept();
+    let proposed = accepted.to_expectation_set("proposed");
+    let clean = proposed.validate(&Dataset::rows("memoryfold", rows.clone()).with_digest("journal"), 1);
+    assert_eq!(clean.failed(), 0, "the proposal passes on the table it came from");
+    let mut changed = rows;
+    changed.push(row(&[("kind", json!("record")), ("scope", json!("other")), ("text", json!("delta note"))]));
+    let dirty = proposed.validate(&Dataset::rows("memoryfold", changed).with_digest("journal-2"), 2);
+    assert!(
+        dirty.outcomes.iter().any(|o| !o.passed && o.expr == "column_values_in_set"),
+        "the proposal catches the new scope: {:?}",
+        dirty.outcomes.iter().filter(|o| !o.passed).collect::<Vec<_>>()
+    );
 }
 
 #[test]
