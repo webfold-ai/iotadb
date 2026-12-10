@@ -385,3 +385,59 @@ MRL algorithm and point at `iotadb::mrl`, which remains.
   left as written; they record a past state and do not name the deleted file.
 - Counts: nothing was added; 189 code lines and 4 documentation/attribution lines changed (3 rows rewritten,
   1 attribution path). The base and head test counts are in the slice 1 pull request.
+
+## 15. Slice 2 (2026-12-10): the stale documentation rows
+
+Documents only: no code change, no build. Read at `origin/main` `0a773cb`; every claim below maps to a file or
+symbol read at that sha. Slice 2 of the item's plan: **done in this PR** (the document change is the deliverable;
+the row closes when the PR merges).
+
+`docs/DESIGN-NOTES.md`, rows changed (before → after):
+
+- Workspace members listed `memoryfold` → the members `Cargo.toml` declares at `0a773cb` (`.`, `iotadb-log`,
+  `iotadb-server`, `auth/kleis`, `bm25`, `cluster`, `crates/iotadb-catalog`, `codeindex`, `sim`), with memory as
+  the engine's `src/memory/` module.
+- `src/posting_durable.rs`, `src/lex_bm25.rs`, `src/meili.rs` as three separate things ("durable document store,
+  BM25 scoring, Meilisearch-compatible surface") → one posting face: the durable store plus the one
+  `Bm25Index`/`LXS3` ranking, the formula in `iotadb-bm25`, and `meili.rs` as a wire adapter with no index of its own.
+- `src/vector.rs`, `src/lsh.rs`, `src/mrl.rs` as three peers → one vector index (`LshIndex`, cached per table
+  by `http.rs` and reused until the next write) served through `VectorCollection`/`QuantIndex`, with `mrl.rs` as
+  prefix truncation over the same `QuantIndex`; `codebook.rs` and `jev.rs` are no longer listed as vector-face
+  code (checkpoint compression and the memory decision layer).
+- The `memoryfold/` workspace-member line, map row and §7 paragraph → `src/memory/`; the benchmark binaries are
+  `src/bin/*` (87 files).
+- `iotadb::RelGraph` as the edge wire (§3.5 and §5) → `iotadb::rel_store::DurableRel` (the in-memory `RelGraph`
+  was deleted).
+- `memoryfold::trace_ontology::TraceNode` (§4.3 and §8) → `crate::memory::trace_ontology::TraceNode`.
+- The `bm25/` row → the one scoring formula with no index of its own, naming the callers (`lex_bm25`,
+  `memory`'s doctree).
+- The dated `examples/mrl_bench.rs` gate row → its reason corrected (it named `matryoshka`, since deleted, and
+  `mrl`, present again); the failure itself is dated and was not re-measured.
+
+`docs/NIX.md`, rows changed:
+
+- The pre-consolidation layout table → a then/now table: one workspace, one flake; `iotadb-core` merged into the
+  `iotadb` package; `iotadb-server` a workspace member built by this flake; the workspace is not a
+  binary-less library (`src/bin/` holds 87 binaries). The old "one flake per repository" decision is kept as
+  the history it was and the current reason is stated next to it.
+- "the six git sources of `Cargo.lock`: apeiron, wirefold, aim, relayfold, servelet, transport" → the flake derives
+  them from the lock, which at `0a773cb` has 21 git entries over 16 URLs (`relayfold` is not among them).
+- The `testSkip` row named two exclusions → the four `flake.nix` declares at `0a773cb`; the recorded run's
+  counts stay labelled as the 2026-10-23 result.
+- The hashtrinity note → keeps "no crate depends on hashtrinity" with the check that supports it (`Cargo.lock`
+  has no `hashtrinity` package at `0a773cb`).
+- The `tas-nix` pin → the rev `flake.nix` names at `0a773cb` (`webfold-ai/caretaker?dir=nix`), with the earlier
+  unmerged `hosting-runtime` branch recorded as history.
+- The `examples/mrl_bench.rs` sentence → dated, with its stale reason corrected.
+
+What remains open after this slice:
+
+- `docs/DESIGN-NOTES.md` §5 and §12 still call the S3, rel-graph and event-log faces RAM-only; `README.md` at
+  `0a773cb` says they are durable (`/s3` with `IOTADB_LAKE_DIR`). That is a separate, code-facing claim and was
+  not changed here.
+- `nix build .#iotadb-sbom` (NIX.md, Commands): the flake at `0a773cb` explicitly names the three server
+  packages and `iotadb-<gate>` checks; whether the caretaker pipeline still yields an `iotadb-sbom` package
+  needs a `nix eval` (needs-a-build), so the line is left as recorded.
+- The `bench-results/` map row and the "measured artifacts in-tree" sentence in DESIGN-NOTES §10: the directory
+  is absent at `0a773cb` (deleted in `b95ad04`), which is not a consolidation change.
+- This slice changed no code, and `docs/NIX.md` had no bm25-specific row to merge (searched at `0a773cb`).
