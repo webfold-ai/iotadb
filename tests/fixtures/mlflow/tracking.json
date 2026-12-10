@@ -422,6 +422,6 @@
       "route": "artifacts.list"
     }
   ],
-  "mlflow_client": "mlflow==2.17.2",
-  "note": "One request/response pair per MLflow tracking route, in replay order. The request bodies are the exact documents mlflow's Python client sends (MlflowClient().create_experiment / create_run / log_metric / log_param / set_tag / log_artifact, then get_run / search_runs / get_metric_history). Regenerate the responses with UPDATE_FIXTURES=1; they are the server's real answers, not hand-written. {run_id} and {experiment_id} in a request are substituted from the preceding responses."
+  "mlflow_client": "mlflow==3.18.1 (measured against this face on the build box, 2026-12-10; the request documents below were transcribed from the 2.x tracking protocol, not captured from that client)",
+  "note": "One request/response pair per MLflow tracking route, in replay order. Regenerate the responses with UPDATE_FIXTURES=1; they are the server's real answers, not hand-written. {run_id} and {experiment_id} in a request are substituted from the preceding responses. Measured round trip with mlflow 3.18.1: 11 of the 14 routes are called by the client and answer 200; runs/update-info is NOT called by the client (a run-name change goes to runs/update, and status/end_time to runs/update too), and runs/log-artifact / artifacts/list are addressed by the client through /api/2.0/mlflow-artifacts/... (the artifact proxy), which this tracking face does not serve (404). The tracking routes themselves answer 200 when called directly."
 }
