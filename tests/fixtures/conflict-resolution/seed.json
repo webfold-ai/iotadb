@@ -1,0 +1,74 @@
+{
+  "note": "Data-only seeds for docs/design/conflict-resolution-test-plan.md. Nothing reads this yet: no test code lands in this slice. Each document's quote is an exact substring of its file; the test computes byte_range with text.find(quote) at load time.",
+  "claim_metadata": { "subject_key": "claim.subject", "value_key": "claim.value" },
+  "cases": [
+    {
+      "name": "recency",
+      "query": "how long does the beacon take to charge",
+      "documents": [
+        {
+          "id": 1,
+          "path": "01-beacon-charging.md",
+          "source_id": "docs/design/beacon-charging.md",
+          "session": 1,
+          "turn": 4,
+          "subject": "beacon.charge_time",
+          "value": "2 hours",
+          "quote": "The beacon draws 5 W and charges from empty to full in two hours over USB-C."
+        },
+        {
+          "id": 2,
+          "path": "02-beacon-4471.md",
+          "source_id": "tickets/BEACON-4471.md",
+          "session": 2,
+          "turn": 1,
+          "subject": "beacon.charge_time",
+          "value": "90 minutes",
+          "quote": "Field report: with the 3 A supply the beacon reaches full charge in 90 minutes."
+        }
+      ],
+      "expect": {
+        "resolved": true,
+        "rule": "recency",
+        "winner": 2,
+        "loser": 1,
+        "answer_from_record": 2,
+        "citations": [2, 1]
+      }
+    },
+    {
+      "name": "tie",
+      "query": "how long is the pairing window open",
+      "documents": [
+        {
+          "id": 3,
+          "path": "03-pairing-window-release-notes.md",
+          "source_id": "release-notes/pairing.md",
+          "session": 3,
+          "turn": 2,
+          "subject": "beacon.pairing_window",
+          "value": "30 seconds",
+          "quote": "The pairing window stays open for 30 seconds after the last keypress."
+        },
+        {
+          "id": 4,
+          "path": "04-pairing-window-runbook.md",
+          "source_id": "runbooks/pairing.md",
+          "session": 3,
+          "turn": 2,
+          "subject": "beacon.pairing_window",
+          "value": "60 seconds",
+          "quote": "The pairing window stays open for 60 seconds after the last keypress."
+        }
+      ],
+      "expect": {
+        "resolved": false,
+        "rule": null,
+        "winner": null,
+        "loser": null,
+        "answer_from_record": null,
+        "citations": [3, 4]
+      }
+    }
+  ]
+}
