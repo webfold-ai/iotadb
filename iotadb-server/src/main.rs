@@ -438,6 +438,38 @@ async fn main() {
     http_router = http_router.layer(iotadb_server::operations::layer(metrics.clone()));
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let stop_rx_blob = stop_rx.clone();
+    // A dedicated metrics listener (IOTADB_METRICS_PORT): the scrape port a deployment needs
+    // without exposing the whole API face on it. It serves only /metrics, /version and /readyz,
+    // behind the SAME gate as every other face (kleis key when authentication is on, nothing
+    // when IOTADB_ALLOW_UNAUTHENTICATED opted out), and binds the same address (loopback by
+    // default). It exists so a separate metrics process is not needed.
+    let metrics_port: Option<u16> = match std::env::var("IOTADB_METRICS_PORT").ok().filter(|v| !v.trim().is_empty()) {
+        None => None,
+        Some(v) => Some(v.trim().parse().unwrap_or_else(|_| {
+            eprintln!("iotadb-server: invalid IOTADB_METRICS_PORT `{v}`");
+            std::process::exit(2)
+        })),
+    };
+    let metrics_face: IoFuture = match metrics_port {
+        Some(port) => {
+            let mut router = iotadb_server::operations::router(metrics.clone(), role.as_str())
+                .fallback(face_auth::not_found)
+                .layer(iotadb_server::operations::admission(metrics.clone()));
+            if let Some(guard) = &face_guard {
+                router = router.fallback(face_auth::not_found).layer(face_auth::http_gate(guard.clone()));
+            }
+            println!("  METRICS :{port}  (/metrics /version /readyz only, same authentication as every other face)");
+            Box::pin(iotadb_server::drain::serve(
+                (bind.clone(), port),
+                router,
+                tls_config.clone(),
+                stop_rx.clone(),
+                std::time::Duration::from_secs(drain_secs),
+            ))
+        }
+        None => idle_until_stop(stop_rx.clone()),
+    };
+    tokio::pin!(metrics_face);
     let http = iotadb_server::drain::serve(http_addr, http_router, tls_config.clone(), stop_rx, std::time::Duration::from_secs(drain_secs));
     tokio::pin!(http);
     // The blob face (streaming content-addressed blobs) on its own listener: servelet buffers whole request bodies, so
@@ -511,14 +543,19 @@ async fn main() {
             access.clone(),
         )),
     };
-    let pg: IoFuture = match tls_config.clone() {
-        Some(config) => Box::pin(iotadb::resp::pg_serve_tls(
-            pg_addr,
-            pg_db,
-            access,
-            tokio_rustls::TlsAcceptor::from(config),
-        )),
-        None => Box::pin(iotadb::resp::pg_serve(pg_addr, pg_db, access)),
+    let pg: IoFuture = {
+        // The PG face's transport policy: TLS is offered on SSLRequest when a certificate is
+        // configured, and IOTADB_PG_REQUIRE_TLS=1 refuses a plaintext session. Requiring TLS
+        // without a certificate is a startup error, not a silent fallback to cleartext.
+        let transport = iotadb::resp::PgTransport::from_lookup(
+            |k| std::env::var(k).ok(),
+            tls_config.clone().map(tokio_rustls::TlsAcceptor::from),
+        )
+        .unwrap_or_else(|e| {
+            eprintln!("iotadb-server: {e}");
+            std::process::exit(2);
+        });
+        Box::pin(iotadb::resp::pg_serve_with(pg_addr, pg_db, access, transport))
     };
 
     // RESP and PG expose mixed read/write commands; dedicated roles are HTTP-only
@@ -530,12 +567,14 @@ async fn main() {
         r = &mut blob => r.expect("iotadb blob server"),
         r = resp => r.expect("iotadb RESP server"),
         r = pg => r.expect("iotadb PG-wire server"),
+        r = &mut metrics_face => r.expect("iotadb metrics server"),
         signal = iotadb_server::drain::signal() => {
             signal.expect("install shutdown signals");
             metrics.draining.store(true, std::sync::atomic::Ordering::SeqCst);
             stop_tx.send_replace(true);
             http.await.expect("drain HTTP server");
             blob.await.expect("drain blob server");
+            metrics_face.await.expect("drain metrics server");
             // Bounded shutdown also applies to spawn_blocking search/reload work: runtime drop
             // otherwise waits forever for a stuck disk operation after the connection timeout.
             std::process::exit(0);

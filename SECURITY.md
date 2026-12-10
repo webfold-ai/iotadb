@@ -47,8 +47,18 @@ listens, and it exits with status 2 on anything ambiguous.
   0600 file and never prints it (server stopped: kleis locks the directory).
 - **An unreadable lake stops the server.** `IOTADB_LAKE_DIR` that cannot be loaded exits with status 2 instead of starting
   with an empty lake.
-- **Limits that remain.** No TLS: keys travel in cleartext (the Postgres face declines SSL), so a non-loopback bind
-  needs a trusted network or a tunnel. There is no pre-authentication connection timeout or per-IP throttle yet.
+- **Operational endpoints.** `/metrics`, `/version` and `/readyz` are behind the same gate as every other HTTP route.
+  A dedicated scrape listener can be enabled with `IOTADB_METRICS_PORT`: it binds the same address (loopback by
+  default), serves only those three endpoints, and applies the same authentication, so a metrics scrape port never
+  needs to be an open second face. It is meant to replace a separate unauthenticated metrics exporter.
+- **TLS is available for every face.** `IOTADB_TLS_CERT` and `IOTADB_TLS_KEY` (both or neither) serve HTTP, RESP2
+  and Postgres wire over TLS. The Postgres face negotiates it the standard way (a client's `SSLRequest` is answered
+  `S`, then the handshake); without a certificate it is declined with `N`. `IOTADB_PG_REQUIRE_TLS=1` refuses a
+  plaintext Postgres session with a FATAL `28000` instead of asking for the password in the clear; it requires the
+  certificate and key. The password message itself is still the cleartext-password form (the key), so it is only
+  private inside TLS.
+- **Limits that remain.** Without TLS, keys travel in cleartext, so a non-loopback bind needs a trusted network or a
+  tunnel. There is no pre-authentication connection timeout or per-IP throttle yet.
   The server holds an exclusive lock on `IOTADB_KLEIS_DIR` and reads the keys when it starts: mint or revoke keys
   with the server stopped (a running kleis daemon on the same directory also blocks it), then restart.
 
