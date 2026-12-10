@@ -46,13 +46,17 @@ fingerprint = sha256( suite \0 target \0 model \0 config_digest \0 dataset_diges
 
 The file-store adapter (`adapters/mlflow.rs`) derives the same five fields from `meta.yaml`,
 `params/`, `tags/` and `inputs/<id>/dataset.json`, so absorbing a completed MLflow run and logging
-it over HTTP agree.
+it over HTTP agree. The field extraction is one function, `fingerprint::Identity`: the model is
+the `model` tag else the `model` parameter, and the dataset is a read input digest else the
+`dataset` / `mlflow.dataset.digest` tag. Both faces build that identity; neither re-derives a
+field on its own.
 
 **A run is created before its params arrive**, so the fingerprint stored in the `RunRecord` is the
-one known at creation. The canonical fingerprint is recomputed from the run's annotations on every
-query, and `MlflowService::already_ran` matches that across every run in the record. The indexed
-`ExperimentRecordWriter::already_ran` remains the fast path for a record whose stored fingerprint
-is final (the file-store adapter).
+one known at creation. `MlflowService::already_ran` answers from two paths and deduplicates their
+union: the writer's fingerprint index (where the file-store adapter's runs are keyed by their
+final fingerprint) and a recomputation of each tracking run's canonical fingerprint from its
+annotations. So a run logged over HTTP, a run absorbed from `mlruns/`, and a run another adapter
+wrote are all found by the same key.
 
 ## The endpoints
 
@@ -95,7 +99,9 @@ offset of the next page.
 - **Tags are last-wins**: MLflow keeps one value per tag key, and so does this; there is no tag
   history.
 - **Dataset inputs** are read for the fingerprint and are not returned in `runs/get` (`inputs` is
-  omitted). The dataset tags/digest survive on the run.
+  omitted). The dataset tags/digest survive on the run. There is no `runs/log-inputs` route yet, so
+  over HTTP a dataset can only arrive as a tag; a run whose dataset exists only under
+  `inputs/<id>/dataset.json` has that part of its identity visible to the file-store face alone.
 - **The artifact URI is logical** (`mlflow-artifacts:/…`): the bytes are in the lake, not on the
   client's filesystem, so a client that resolves the URI as a local path cannot fetch them that way.
 - **Run deletion / lifecycle transitions** (`runs/delete`, `restore`) are not implemented; every
@@ -119,8 +125,13 @@ The HTTP face sits behind iotadb's existing edge face: one `DurableRel::check` p
 same check the Iceberg catalog runs. There is no second policy engine. MLflow's
 `Authorization: Bearer <token>` (or an edge-injected `X-MLflow-Principal`) is the principal; a bare
 subject is normalised to `user:<subject>`. The relations are `read` and `write` on `mlflow`, or on
-`experiment:<name>` / `run:<run_id>` for the routes that name one. `MlflowAuth::AllowAll` exists only
-for an explicit unauthenticated run.
+`experiment:<name>` / `run:<run_id>` for the routes that name one.
+
+Every route is guarded by one middleware on the router (`runs/log-*`, `runs/set-tag`,
+`runs/update`, `runs/update-info`, `runs/log-artifact`, `metrics/get-history` and
+`artifacts/list` used to be unguarded). No credential is `401` with `www-authenticate: Bearer`; a
+credential without the relation is `403`. `MlflowAuth::AllowAll` exists only for an explicit
+unauthenticated run, and the fixture replay runs under it.
 
 ## The conformance harness
 

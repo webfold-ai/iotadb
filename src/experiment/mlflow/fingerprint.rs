@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::experiment::schema::{Fingerprint, UNKNOWN, sha256_hex};
+use crate::experiment::schema::{sha256_hex, Fingerprint, UNKNOWN};
 
 /// The parameter digest: `sha256` over the parameters sorted by key, each `key=value` NUL-terminated.
 ///
@@ -82,7 +82,73 @@ pub fn derive(
     params: &BTreeMap<String, String>,
     dataset: Option<&str>,
 ) -> Fingerprint {
-    Fingerprint::new(suite, target, model_tag, config_digest(params), dataset_digest(dataset))
+    Fingerprint::new(
+        suite,
+        target,
+        model_tag,
+        config_digest(params),
+        dataset_digest(dataset),
+    )
+}
+
+/// The model under test: the `model` tag, else the `model` parameter.
+///
+/// Both faces call this, so a run whose model is a logged parameter (the normal MLflow path) and
+/// the same run absorbed from `mlruns/` resolve the field identically.
+#[must_use]
+pub fn model(tags: &BTreeMap<String, String>, params: &BTreeMap<String, String>) -> String {
+    tags.get("model")
+        .or_else(|| params.get("model"))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The dataset digest: the dataset input when the face read one, else the `dataset` /
+/// `mlflow.dataset.digest` tag.
+#[must_use]
+pub fn dataset(tags: &BTreeMap<String, String>, input: Option<&str>) -> Option<String> {
+    input.map(str::to_string).or_else(|| {
+        tags.get("dataset")
+            .or_else(|| tags.get("mlflow.dataset.digest"))
+            .cloned()
+    })
+}
+
+/// One MLflow run's identity, as either face can see it.
+///
+/// The file-store adapter fills `dataset_input` from `inputs/<id>/dataset.json`; the tracking
+/// face fills it from nothing (there is no `runs/log-inputs` route yet) and the tag fallback in
+/// [`dataset`] applies. Everything else comes from the run's tags and parameters on both faces.
+#[derive(Clone, Copy, Debug)]
+pub struct Identity<'a> {
+    /// The experiment's name (the fingerprint's `suite`).
+    pub experiment: &'a str,
+    /// The run's tags.
+    pub tags: &'a BTreeMap<String, String>,
+    /// The run's parameters.
+    pub params: &'a BTreeMap<String, String>,
+    /// A dataset digest read from MLflow's inputs directory, when the face has one.
+    pub dataset_input: Option<&'a str>,
+}
+
+impl Identity<'_> {
+    /// The canonical fingerprint of this identity.
+    #[must_use]
+    pub fn fingerprint(&self) -> Fingerprint {
+        let dataset = dataset(self.tags, self.dataset_input);
+        derive(
+            self.experiment,
+            &target(
+                self.tags
+                    .get("mlflow.project.entryPoint")
+                    .map(String::as_str),
+                self.tags.get("mlflow.source.name").map(String::as_str),
+            ),
+            &model(self.tags, self.params),
+            self.params,
+            dataset.as_deref(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -90,7 +156,10 @@ mod tests {
     use super::*;
 
     fn params(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
     }
 
     #[test]
@@ -99,7 +168,10 @@ mod tests {
         let b = params(&[("epochs", "3"), ("lr", "0.1")]);
         assert_eq!(config_digest(&a), config_digest(&b));
         // A boundary cannot be forged: moving a character across the separator changes the digest.
-        assert_ne!(config_digest(&params(&[("a", "bc")])), config_digest(&params(&[("ab", "c")])));
+        assert_ne!(
+            config_digest(&params(&[("a", "bc")])),
+            config_digest(&params(&[("ab", "c")]))
+        );
         assert_eq!(config_digest(&BTreeMap::new()), UNKNOWN);
     }
 
@@ -107,7 +179,10 @@ mod tests {
     fn a_dataset_is_a_digest_whether_it_arrives_as_one_or_as_a_path() {
         assert_eq!(dataset_digest(Some("sha256:abc123")), "abc123");
         assert_eq!(dataset_digest(Some("0123456789abcdef")), "0123456789abcdef");
-        assert_eq!(dataset_digest(Some("train.jsonl")), sha256_hex(b"train.jsonl"));
+        assert_eq!(
+            dataset_digest(Some("train.jsonl")),
+            sha256_hex(b"train.jsonl")
+        );
         assert_eq!(dataset_digest(None), UNKNOWN);
         assert_eq!(dataset_digest(Some("  ")), UNKNOWN);
     }
@@ -117,5 +192,47 @@ mod tests {
         assert_eq!(target(Some("main"), Some("/a/b/train.py")), "main");
         assert_eq!(target(None, Some("/a/b/train.py")), "train.py");
         assert_eq!(target(None, None), UNKNOWN);
+    }
+
+    #[test]
+    fn the_model_is_the_tag_then_the_parameter() {
+        let mut tags = BTreeMap::new();
+        let mut params = params(&[("model", "ridge")]);
+        assert_eq!(
+            model(&tags, &params),
+            "ridge",
+            "a model logged as a parameter is still the model"
+        );
+        tags.insert("model".to_string(), "tagged".to_string());
+        assert_eq!(
+            model(&tags, &params),
+            "tagged",
+            "the tag wins over the parameter"
+        );
+        params.remove("model");
+        tags.remove("model");
+        assert_eq!(
+            model(&tags, &params),
+            "",
+            "nothing said is UNKNOWN after Fingerprint::new"
+        );
+    }
+
+    #[test]
+    fn the_dataset_prefers_a_read_input_over_a_tag() {
+        let mut tags = BTreeMap::new();
+        tags.insert("dataset".to_string(), "sha256:tagged".to_string());
+        assert_eq!(
+            dataset(&tags, Some("sha256:input")).as_deref(),
+            Some("sha256:input")
+        );
+        assert_eq!(dataset(&tags, None).as_deref(), Some("sha256:tagged"));
+        tags.clear();
+        tags.insert(
+            "mlflow.dataset.digest".to_string(),
+            "sha256:other".to_string(),
+        );
+        assert_eq!(dataset(&tags, None).as_deref(), Some("sha256:other"));
+        assert_eq!(dataset(&BTreeMap::new(), None), None);
     }
 }
