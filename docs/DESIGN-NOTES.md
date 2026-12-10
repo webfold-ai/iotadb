@@ -5,11 +5,13 @@ vector, edge — over version-chunked durable storage, with `Lorelake` as the ru
 that versions, indexes, transfers and reads them.
 
 This repository is the **single home** of the engine, its wire surfaces, the journal,
-the credential plane and the episodic-memory crate. Each file exists once.
+the credential plane and the episodic-memory module. Each file exists once.
 
 - Crate: `iotadb` 0.1.0 · SPDX `Apache-2.0`.
-- Workspace members: `.` (engine), `iotadb-log`, `iotadb-server`, `auth/kleis`,
-  `memoryfold`, `bm25` (crate `iotadb-bm25`).
+- Workspace members at `0a773cb` (`Cargo.toml` `[workspace] members`): `.` (engine),
+  `iotadb-log`, `iotadb-server`, `auth/kleis`, `bm25` (crate `iotadb-bm25`), `cluster`,
+  `crates/iotadb-catalog`, `codeindex`, `sim`. Episodic memory is a module of the engine
+  crate (`src/memory/`), not a workspace member.
 - The engine crate header (`src/lib.rs`) describes the model: the 18-lifted data plane as
   **five faces of one `wirefold::Table`**, all `.seed`. The engine also carries a
   *stream/event-log* face (`src/event_log.rs`, `src/gossip.rs`). This README documents what
@@ -55,8 +57,10 @@ transport), and the **durability/runtime layer** (`Lorelake`, `src/durable_fs.rs
 | `src/http_stack.rs` | the HTTP + ring-hash surface this crate builds on |
 | `src/resp.rs`, `src/resp_durable.rs` | RESP2 row-face server and its write-ahead journal |
 | `src/sqlexec.rs` | write side of the SQL face (INSERT/UPDATE/DELETE/CREATE/ALTER/DROP) |
-| `src/posting_durable.rs`, `src/lex_bm25.rs`, `src/meili.rs` | durable document store, BM25 scoring, Meilisearch-compatible surface |
-| `src/vector.rs`, `src/lsh.rs`, `src/mrl.rs` | vector face, LSH ANN, Matryoshka (MRL) embeddings and truncation |
+| `src/posting_durable.rs`, `src/lex_bm25.rs` | the ONE posting face: the durable document store (`PostingStore`, journaled through `iotadb-log`) and the one ranking (`Bm25Index`/`Bm25Searcher` over `LXS3` `LexBm25Segment`); the formula is the shared `iotadb-bm25` crate |
+| `src/meili.rs` | the Meilisearch wire vocabulary over that face (`Bm25Index` + `LexBm25Segment`): a wire adapter, no index of its own |
+| `src/vector.rs`, `src/lsh.rs` | the vector face: `LshIndex` (the one ANN index, `src/lsh.rs`) served through `VectorCollection` and the quantised `QuantIndex` (`src/vector.rs`) |
+| `src/mrl.rs` | Matryoshka prefix truncation over the same `QuantIndex` (a coarse prefix column, not a second vector store) |
 | `src/ontology/` | the one ontology implementation + domain catalogues |
 | `src/event_log.rs`, `src/events_http.rs` | event log face and its HTTP surface |
 | `src/gossip.rs`, `src/shuffle.rs` | gossip transport, distributed order-free `GROUP BY` |
@@ -69,8 +73,8 @@ transport), and the **durability/runtime layer** (`Lorelake`, `src/durable_fs.rs
 | `iotadb-log/` | CRC32-framed, fsync-policy append-only log (std-only, Aeneas-extractable) |
 | `iotadb-server/` | the daemon: HTTP + RESP2 + Postgres wire (+ `/rel/*`) |
 | `auth/kleis/` | the credential plane (API keys + OpenBao/Vault secrets, one shape) |
-| `memoryfold/` | fold-native episodic memory retrieval + ~100 benchmark binaries |
-| `bm25/` | `iotadb-bm25` — the one BM25 formula (owner rule 2026-11-16: BM25 has one home) |
+| `src/memory/` | fold-native episodic memory retrieval, a module of the engine crate (the former `memoryfold/` directory is gone); the benchmark binaries are `src/bin/*` (87 files at `0a773cb`) |
+| `bm25/` | `iotadb-bm25` — the one BM25 scoring formula and nothing else (owner rule 2026-11-16: BM25 has one home); it stores no postings and builds no index |
 | `docs/` | `NIX.md` (gate results), `REVIEW-RUNBOOK.md`, `REVIEW-SCHEMA.md` |
 | `bench-results/` | measured artifacts: `lanes_bench.json`, `mrl_bench_norenorm.json`, `mrl_bench_renorm.json` |
 | `tests/` | store durability, cross-process, big-record, snapshot, trace-sink, review-pipeline tests |
@@ -95,20 +99,20 @@ transport), and the **durability/runtime layer** (`Lorelake`, `src/durable_fs.rs
 
 ### 3.3 Posting face — membership (`WHERE` / `LIKE` / BM25)
 
-- **Code:** `src/posting_durable.rs` (durable document store: upsert/delete/drop by id, journaled when the server has a data directory, **BM25 at `/<table>/bm25`**), `src/lex_bm25.rs` (the lexical face, BM25-scored, multi-segment union), `src/meili.rs` (Meilisearch-compatible surface — "the posting face wearing Meilisearch's vocabulary").
+- **Code:** one implementation, not three. `src/posting_durable.rs` is the durable document store (upsert/delete/drop by id, journaled through `iotadb-log` when the server has a data directory, **BM25 at `/<table>/bm25`**); its ranking is `src/lex_bm25.rs`, the one posting index (`LexBm25Segment`/`Bm25Index`/`Bm25Searcher` over `LXS3`, multi-segment union); the formula is the shared `iotadb-bm25` crate. `src/meili.rs` is the Meilisearch route vocabulary over the same `Bm25Index`/`LexBm25Segment` (its own module doc records that it rebuilds the index per query): a wire adapter with no index of its own.
 - **Wire:** `POST /<table>/posting/ingest` with NDJSON `{id,text,payload}` per document (the shape `webfold-saas-api`'s `PostingClient::ingest` sends), plus `/:table/search` and `/:table/search_prefix` membership routes.
 - **Durability:** **durable** — the posting face survives a restart by replaying `posting.log` from the data directory. `PostingStore::ephemeral()` is the RAM-only variant.
 - **Where crawls land:** the Webfold API's crawl path ingests here (BM25 documents, inline text + payload). Content-addressed chunk writes (`put_chunk`) exist but are **not** what that path uses — see §7.
 
 ### 3.4 Vector face — resonance (multi-table LSH ANN)
 
-- **Code:** `src/vector.rs` (the SangData three faces over one store), `src/lsh.rs` (`LshIndex` on the LSH primitives `modelfold::arch::speclane` proved), `src/mrl.rs` (Matryoshka representation learning: variable-dimension embeddings and truncation), `src/geo_embed.rs` (GeoJSON features as Matryoshka-ordered embeddings, coarse-to-fine retrieval), `src/jev.rs` (decision layer), `src/codebook.rs` (δS=0 Lloyd codebook fit, `Song Boost.lean`).
+- **Code:** one vector index. `src/lsh.rs` is `LshIndex`, the ANN index built on the LSH primitives `modelfold::arch::speclane` proved (`http.rs` caches one per table in `VectorTable::index` and reuses it until the next write); `src/vector.rs` is the SangData three faces over one store that serve it (`VectorCollection`, the quantised `QuantIndex`, `rrf` fusion). `src/mrl.rs` is Matryoshka prefix truncation over the same `QuantIndex`; `src/geo_embed.rs` turns GeoJSON features into MRL-ordered embeddings. `src/jev.rs` is the decision layer over the memory pipeline, and `src/codebook.rs` is the δS=0 Lloyd codebook fit (`Song Boost.lean`) that checkpoint compression (`compress_tensor`) calls — not the vector index's quantiser, which is `vector.rs::Codebook`.
 - **Wire:** HTTP; **durability:** RAM-only in the current server build.
 
 ### 3.5 Edge face — predicate (reachability / ACL)
 
 - **Code:** `src/ontology/` — the one ontology implementation: schema/entity/provenance, Foundry-style object/link/action types, `Relationships`, `OntologyStore`, OWL/Turtle and OpenAPI/GraphQL/SQL importers, conflict resolution, reasoning, the reflective face, domain catalogues (`agent_sessions`, `board`, `civic`, `codebase_memory`, `conflicts`, `dbx`, `foundry`, `geopolity`, …).
-- **Wire:** `iotadb::RelGraph` — authzed/Zanzibar-shaped relationship tuples — exposed by the daemon over HTTP (first wired here): `POST /rel/write`, `POST /rel/check` → `{"allowed":true}`, `POST /rel/delete`. `check` is a FIFO-worklist port of `Iotadb.lean:351-357`'s transitive userset-rewrite walk.
+- **Wire:** `iotadb::rel_store::DurableRel` (the in-memory `RelGraph` was deleted in Orca item 183) — authzed/Zanzibar-shaped relationship tuples — exposed by the daemon over HTTP (first wired here): `POST /rel/write`, `POST /rel/check` → `{"allowed":true}`, `POST /rel/delete`. `check` is a FIFO-worklist port of `Iotadb.lean:351-357`'s transitive userset-rewrite walk.
 - **Durability:** RAM-only in the current server build; the edge face is otherwise in-process.
 
 ### 3.6 Event log / stream face — the shared log
@@ -163,7 +167,7 @@ for a lexical segment, `IndexInput::time` for a time-partitioned one (each with
 segments to a version **without new objects** — the segment bytes cost zero extra
 objects, and `absorb`/`fork_ref`/`seal_to_dir` stay untouched.
 
-`src/trace_sink.rs` uses exactly this path: it persists `memoryfold::trace_ontology::TraceNode`
+`src/trace_sink.rs` uses exactly this path: it persists `crate::memory::trace_ontology::TraceNode`
 into a `Lorelake` via `commit_indexed_onto`, as one artifact.
 
 ### 4.4 Durability and transfer
@@ -191,7 +195,8 @@ IOTADB_DATA_DIR=/var/lib/iotadb ./target/release/iotadb-server 8080 6379 5432
 | 3rd | 5432 | Postgres wire | SQL face | `iotadb::resp::pg_serve` |
 
 Plus, on the HTTP port: `/rel/write`, `/rel/check`, `/rel/delete` (authzed-shaped
-rel-graph, `iotadb::RelGraph`).
+rel-graph, `iotadb::rel_store::DurableRel`; the in-memory `RelGraph` was deleted in
+Orca item 183).
 
 | Environment variable | Meaning |
 |---|---|
@@ -214,12 +219,15 @@ for sealed secrets, TOTP (`webfold totp`, `webfold secret-put`) and MCP
 
 ## 7 · Memory and BM25
 
-- **`memoryfold/`** — fold-native episodic memory retrieval. Ingest is **ADD-only**:
-  records are kept in a store rather than rewritten. Ships ~100 benchmark binaries
-  (`memorybench`, `locobench_agent`, `membench`, `evomemory`, `webagents_longctx`, …).
-- **`bm25/` = `iotadb-bm25`** — the **one** BM25 formula. Owner rule (2026-11-16): BM25
-  has one home, iotadb; before this crate the same Okapi BM25 math existed in more than
-  one place.
+- **`src/memory/`** (absorbed from the former `memoryfold/` crate) — fold-native episodic
+  memory retrieval, now a module of the engine crate. Ingest is **ADD-only**: records are
+  kept in a store rather than rewritten. The benchmark binaries live in `src/bin/` (87
+  files at `0a773cb`, including `memorybench`, `locobench_agent`, `membench`, `evomemory`
+  and `webagents_longctx`).
+- **`bm25/` = `iotadb-bm25`** — the **one** BM25 scoring formula, with no index of its own.
+  Owner rule (2026-11-16): BM25 has one home, iotadb; before this crate the same Okapi BM25
+  math existed in more than one place. `lex_bm25` scores with it (`src/lex_bm25.rs:1008`),
+  and `memory`'s doctree reads its `K1`/`B` constants (`src/memory/doctree.rs:66-68`).
 
 ### How crawled pages land here (and where they do not)
 
@@ -240,7 +248,7 @@ not have to rediscover it.
 | Ontology | `src/ontology/` | the one implementation; OWL/Turtle, OpenAPI/GraphQL/SQL importers; conflict resolution; reasoning; reflective face; domain catalogues |
 | Review pipeline | `src/review.rs`, `docs/REVIEW-RUNBOOK.md`, `docs/REVIEW-SCHEMA.md` | the review/runbook schema and driver |
 | AI bill of materials | `src/bom.rs` | BOM types sealed by `DatasetStore::render_bom` (ported from `modelfold::vision::corpus`) |
-| Trace ontology | `src/trace_sink.rs` | persists `memoryfold::trace_ontology::TraceNode` into a `Lorelake` via `commit_indexed_onto` |
+| Trace ontology | `src/trace_sink.rs` | persists `crate::memory::trace_ontology::TraceNode` into a `Lorelake` via `commit_indexed_onto` |
 | ML-ops | `src/experiment.rs` | experiment-run store — the fold-shaped answer to MLflow / ClearML / W&B / Aim / ZenML / ModelDB / ORMB |
 | Workflow | `src/workflow.rs` | workflow store |
 | Decision layer | `src/jev.rs` | Jev-class decisions (Part 4 of the embed-plane work) |
@@ -278,7 +286,7 @@ start). Quoted as recorded there — **not re-run here**:
 | `doc` | **fail**: `iotadb-log` has 3 unresolved intra-doc links; cargo stops there, so the `iotadb` crate's own docs were not checked |
 | `deny` | **fail**: 3 wildcard dependencies (`hashtrinity`/`transport` git deps without `version`, path dep `iotadb-log`); `iotadb` itself had no `license` field (now `Apache-2.0`) |
 | `audit` | **fail** for configuration (`cargo-audit` rejects `.cargo/audit.toml`'s `database.source`); with that file aside the lock carries **5 advisories** (rustls 0.23.45 ×4, rustls-webpki 0.103.15 ×1) |
-| default `cargo test` (examples included) | **fail**: `examples/mrl_bench.rs` imports `iotadb::mrl`, which PR #15 replaced with `iotadb::matryoshka` |
+| default `cargo test` (examples included) | **fail** (2026-10-23): `examples/mrl_bench.rs` then imported `iotadb::mrl`, which PR #15 had replaced with `iotadb::matryoshka`. Both names have moved since: `matryoshka` was deleted in Orca item 183 slice 1 and `src/mrl.rs` exists again, so this reason is dated; whether the example compiles at `0a773cb` was not re-measured (needs a build) |
 
 No gate was weakened to obtain those results and no product code was edited; the
 findings are the repository's. Because a gate table is only as fresh as its run, treat
