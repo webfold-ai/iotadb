@@ -362,3 +362,26 @@ Re-verified at 2047598 (box had room again): clippy 0 errors, 63 warnings in the
 * Behaviour recorded: `/nearest` is **approximate above 256 points** (`LshIndex` scans exactly below that); the k-d tree it replaced was exact at any size. Recall on 600 random 4-dimensional points was 200/200 queries in the pinned test.
 * Resident cost of the cache: a table that has been queried keeps a second copy of its vectors inside the cached `LshIndex` (the index stores its points) for as long as any snapshot that holds it lives; a write publishes a new snapshot and the old index is freed once its last reader finishes.
 * Where the rebuild runs: the first query after a write builds the index inline in the request handler, on one tokio worker, so that query pays O(corpus) and blocks that worker for the build. Later queries only read the cached `Arc`.
+
+## 14. Slice 1 (2026-12-09): the dead `matryoshka` module deleted
+
+The plan on item 183 (section 6, slice 1) named `src/matryoshka.rs` as a dead duplicate of the MRL work in
+`src/mrl.rs`. A whole-workspace search for the name (`rg -n -i matryoshka`) found no caller in `src/`,
+`iotadb-server/`, `examples/`, `benches/`, `tests/` or the Cargo files: the only code references were the
+module's own declaration at `src/lib.rs:166` and the module itself. The comments that mention Matryoshka in
+`src/geo_embed.rs`, `iotadb-server/src/geo.rs`, `codeindex/README.md` and `examples/mrl_bench.rs` describe the
+MRL algorithm and point at `iotadb::mrl`, which remains.
+
+- Deleted: `src/matryoshka.rs` (188 lines: `truncate`, `truncate_query`, `matryoshka_score`,
+  `matryoshka_dist2`, `best_dim_recall` and their tests) and `pub mod matryoshka;` at `src/lib.rs:166`
+  (1 line). 189 lines removed in code.
+- Survivor: `mrl::truncate_and_renormalize` (`src/mrl.rs:378`) with `MrlIndex` (`src/mrl.rs:172`).
+- Attribution: the Kusupati et al. MRL entry in `ATTRIBUTION.md` stays; it cites the paper, and the surviving
+  `src/mrl.rs` implements that paper's prefix-truncation property. Only the file it points at changed, from
+  `src/matryoshka.rs` to `src/mrl.rs`.
+- Docs: the vector-face rows in `docs/DESIGN-NOTES.md` (line 59 and the code bullet at line 105) and
+  `docs/PRODUCTION-ACCEPTANCE.md:29` now list `src/vector.rs`, `src/lsh.rs` and `src/mrl.rs`. The historical
+  gate-failure sentences at `docs/DESIGN-NOTES.md:281` and `docs/NIX.md:89` (a 2026 note about PR #15) were
+  left as written; they record a past state and do not name the deleted file.
+- Counts: nothing was added; 189 code lines and 4 documentation/attribution lines changed (3 rows rewritten,
+  1 attribution path). The base and head test counts are in the slice 1 pull request.

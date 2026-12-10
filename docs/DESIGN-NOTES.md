@@ -56,7 +56,7 @@ transport), and the **durability/runtime layer** (`Lorelake`, `src/durable_fs.rs
 | `src/resp.rs`, `src/resp_durable.rs` | RESP2 row-face server and its write-ahead journal |
 | `src/sqlexec.rs` | write side of the SQL face (INSERT/UPDATE/DELETE/CREATE/ALTER/DROP) |
 | `src/posting_durable.rs`, `src/lex_bm25.rs`, `src/meili.rs` | durable document store, BM25 scoring, Meilisearch-compatible surface |
-| `src/vector.rs`, `src/lsh.rs`, `src/matryoshka.rs`, `src/mrl.rs` | vector face, LSH ANN, Matryoshka (MRL) embeddings and truncation |
+| `src/vector.rs`, `src/lsh.rs`, `src/mrl.rs` | vector face, LSH ANN, Matryoshka (MRL) embeddings and truncation |
 | `src/ontology/` | the one ontology implementation + domain catalogues |
 | `src/event_log.rs`, `src/events_http.rs` | event log face and its HTTP surface |
 | `src/gossip.rs`, `src/shuffle.rs` | gossip transport, distributed order-free `GROUP BY` |
@@ -102,7 +102,7 @@ transport), and the **durability/runtime layer** (`Lorelake`, `src/durable_fs.rs
 
 ### 3.4 Vector face — resonance (multi-table LSH ANN)
 
-- **Code:** `src/vector.rs` (the SangData three faces over one store), `src/lsh.rs` (`LshIndex` on the LSH primitives `modelfold::arch::speclane` proved), `src/matryoshka.rs` + `src/mrl.rs` (Matryoshka representation learning: variable-dimension embeddings and truncation), `src/geo_embed.rs` (GeoJSON features as Matryoshka-ordered embeddings, coarse-to-fine retrieval), `src/jev.rs` (decision layer), `src/codebook.rs` (δS=0 Lloyd codebook fit, `Song Boost.lean`).
+- **Code:** `src/vector.rs` (the SangData three faces over one store), `src/lsh.rs` (`LshIndex` on the LSH primitives `modelfold::arch::speclane` proved), `src/mrl.rs` (Matryoshka representation learning: variable-dimension embeddings and truncation), `src/geo_embed.rs` (GeoJSON features as Matryoshka-ordered embeddings, coarse-to-fine retrieval), `src/jev.rs` (decision layer), `src/codebook.rs` (δS=0 Lloyd codebook fit, `Song Boost.lean`).
 - **Wire:** HTTP; **durability:** RAM-only in the current server build.
 
 ### 3.5 Edge face — predicate (reachability / ACL)

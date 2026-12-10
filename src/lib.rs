@@ -163,7 +163,6 @@ pub mod gossip;
 pub mod shuffle;
 pub mod lsh;
 pub mod vector;
-pub mod matryoshka; // Matryoshka Representation Learning — variable-dim embeddings on the vector face
 pub mod mrl; // MRL truncation + quantised coarse store; `examples/mrl_bench.rs` already imports `iotadb::mrl`, but nothing declared it
 pub mod partition;
 /// The write side of the SQL face: CREATE/ALTER/DROP/INSERT/UPDATE/DELETE over the same

@@ -25,7 +25,7 @@ table in `src/memory/auto/rrsi/mod.rs` says which is which.
 - Xia et al., "Regularized Recursive Self-Improvement of Agent Harnesses", arXiv:2609.24972 — the RRSI loop
   (`src/memory/auto/rrsi/mod.rs`).
 - Kusupati et al., "Matryoshka Representation Learning", arXiv:2205.13147 — the nested-dimension embeddings
-  (`src/matryoshka.rs`).
+  (`src/mrl.rs`).
 
 ## Algorithms in the public domain or published as reference
 
