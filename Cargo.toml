@@ -71,6 +71,10 @@ wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", 
 # The two-slot algebra R[x]/(x^2 - sigma) and its Table. The planner's scores are cells and its merges are the algebra's
 # order-free fold; already in the graph through wirefold, at this one rev.
 apeiron = { version = "0.1.0", git = "https://github.com/webfold-ai/apeiron", rev = "85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc" }
+# Fold-native statistics (webfold-ai/statfold): the validation profile's accumulators — moments
+# (mean/variance) and a quantile sketch. Zero dependencies itself; pinned by rev like every other
+# Webfold dependency.
+statfold = { git = "https://github.com/webfold-ai/statfold", rev = "f7fda2a6ee278a297e3d0df81110968825fbc303" }
 transport = { version = "0.4.0", git = "https://github.com/webfold-ai/transport", rev = "52d413a66305ca17d81061c67e8acb85e87df059", features = ["syncfold"] }
 # The HTTP stack the wire modules (http/s3/meili/crud/client) serve and fetch with; re-exported through `http_stack`.
 servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "098a59421f3351866c1057a7e469cdd36076be8c" }
