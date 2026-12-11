@@ -66,3 +66,7 @@ listens, and it exits with status 2 on anything ambiguous.
 
 `cargo deny` (licences, bans, sources) and `cargo audit` run in CI
 (`.github/workflows/supply-chain.yml`); `Cargo.lock` is committed.
+
+## Contact
+
+Security: security@webfold.ai. Privacy requests: privacy@webfold.ai.
