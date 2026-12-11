@@ -90,6 +90,16 @@ Every share is floored at `1e-6` first, so an empty bin stays finite. The **thre
 decided before the implementation: below 0.1 is noise, 0.1–0.25 is mild, above 0.25 the
 distribution has materially moved.
 
+**A constant reference has no bins to compare.** When every reference score is the same value,
+every quantile edge is that value too, so the binning separates nothing: a current set shifted
+anywhere above it lands in the same last bin and the raw formula reads `0.0` - "no shift" -
+which is false. PSI therefore returns the documented cap `PSI_CONSTANT_REFERENCE_CAP` (`+inf`)
+whenever the reference has zero variance, for an identical current set as much as a shifted one:
+no comparison is defined against a point mass, and identity is what the set digests answer. The
+cap is above every threshold, so the source is reported as shifted and its run outcome fails
+rather than passing silently. The rank-AUC read is unaffected - it ranks within each set and
+never reads the reference's spread.
+
 **Rank-ordered AUC** is the area under the ROC curve of the label ranked by the score - the
 Mann–Whitney statistic with ties averaged:
 
