@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use iotadb::experiment::{
-    ExperimentRecordWriter, Fingerprint, SourceFormat, UNKNOWN,
+    source_digest::source_digest, ExperimentRecordWriter, Fingerprint, SourceFormat, UNKNOWN,
 };
 
 fn main() -> ExitCode {
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
 fn usage() {
     eprintln!("usage: experiment_record <ingest|already-ran|runs|window> [options]");
     eprintln!("  ingest      --data-dir D --format F --path P");
-    eprintln!("  already-ran --data-dir D --suite S --target T --model M [--config C] [--dataset DS]");
+    eprintln!("  already-ran --data-dir D --suite S --target T --model M [--config C] [--dataset DS] [--source PATH]...");
     eprintln!("  runs        --data-dir D");
     eprintln!("  window      --data-dir D --from UNIX --to UNIX");
 }
@@ -60,6 +60,20 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 
 fn data_dir(args: &[String]) -> Option<PathBuf> {
     arg_value(args, "--data-dir").map(PathBuf::from)
+}
+
+/// Every value of a repeatable `--name` option, in the order given.
+fn arg_values(args: &[String], name: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut i = 0;
+    while i + 1 < args.len() {
+        if args[i] == name {
+            values.push(args[i + 1].clone());
+            i += 1;
+        }
+        i += 1;
+    }
+    values
 }
 
 fn ingest(args: &[String]) -> ExitCode {
@@ -106,13 +120,23 @@ fn already_ran(args: &[String]) -> ExitCode {
         eprintln!("already-ran needs --data-dir");
         return ExitCode::from(2);
     };
-    let fingerprint = Fingerprint::new(
+    let mut fingerprint = Fingerprint::new(
         arg_value(args, "--suite").unwrap_or_else(|| UNKNOWN.to_string()),
         arg_value(args, "--target").unwrap_or_else(|| UNKNOWN.to_string()),
         arg_value(args, "--model").unwrap_or_else(|| UNKNOWN.to_string()),
         arg_value(args, "--config").unwrap_or_else(|| UNKNOWN.to_string()),
         arg_value(args, "--dataset").unwrap_or_else(|| UNKNOWN.to_string()),
     );
+    let sources: Vec<PathBuf> = arg_values(args, "--source").into_iter().map(PathBuf::from).collect();
+    if !sources.is_empty() {
+        match source_digest(&sources) {
+            Ok(digest) => fingerprint = fingerprint.with_source_digest(digest),
+            Err(e) => {
+                eprintln!("cannot digest the source paths: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     let writer = match ExperimentRecordWriter::open(&dir) {
         Ok(w) => w,
         Err(e) => {

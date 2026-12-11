@@ -33,7 +33,7 @@ source's own identity, so re-absorbing a source is a no-op rather than a second 
 
 | kind | one record is | id | key columns |
 |---|---|---|---|
-| **run** | one invocation of a benchmark or experiment | `<format>:<source run id>` | `suite`, `target`, `model`, `config_digest`, `dataset_digest`, `fingerprint`, `source_format`, `source_ref`, `started_at`, `finished_at`, `status`, `score`, `score_units`, `n_attempts`, `k`, `split`, `strata`, `identity` |
+| **run** | one invocation of a benchmark or experiment | `<format>:<source run id>` | `suite`, `target`, `model`, `config_digest`, `dataset_digest`, `source_digest`, `fingerprint`, `source_format`, `source_ref`, `started_at`, `finished_at`, `status`, `score`, `score_units`, `n_attempts`, `k`, `split`, `strata`, `identity` |
 | **attempt** | one repetition or trial inside a run | `<run_id>#<index>` | `run_id`, `shard_id`, `index`, `task`, `terminal`, `reward`, `wall_ms`, `graded`, `grading_status`, `model`, `binary_sha256`, `instrument_sha256`, `source_sha256`, `patch_sha256`, `chain_head`, `chain_verified`, `chain_count`, `events`, `started_at`, `finished_at` |
 | **shard** | one separately-reportable slice of a run's work | `<run_id>@<index>` | `run_id`, `index`, `kind`, `host`, `replica`, `status`, `items`, `started_at`, `finished_at` |
 | **artifact** | one file or blob the run produced or consumed | `<owner>/<role>#<n>` | `owner_id`, `role`, `media_type`, `bytes`, `digest` (sha256), **`integrity`**, `chunk_hash`, `source_path` |
@@ -58,12 +58,19 @@ column on the artifact row, not a second store.
 ### The fingerprint — the key
 
 ```
-fingerprint = sha256( suite \0 target \0 model \0 config_digest \0 dataset_digest )
+fingerprint = sha256( suite \0 target \0 model \0 config_digest \0 dataset_digest [\0 source_digest \0] )
 ```
 
 It carries **no source-format field**. That is the whole point: the same experiment recorded by
 two different tools produces the same key, so the query spans formats instead of being scoped to
 one.
+
+`source_digest` is the third identity beside configuration and dataset: the digest of the **code**
+the run built from, computed by `source_digest::source_digest(&[crate paths])` (sha256 over each
+file's crate label, path inside the crate and content hash, sorted). It is a code digest, not a
+source format. It is appended to the key only when it is known, so a fingerprint that cannot say
+which code it ran keeps the exact key it had before the field existed and every run already in
+the record stays findable; a known code digest never matches an unknown one.
 
 Fail-closed: a field a source cannot supply is the sentinel `unknown`, and a fingerprint with
 `unknown` in a position only matches another fingerprint with `unknown` in the *same* position. A

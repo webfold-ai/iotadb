@@ -13,10 +13,13 @@
 //!
 //! ## The key
 //!
-//! [`schema::Fingerprint`] is `(suite, target, model, config_digest, dataset_digest)`. It carries
+//! [`schema::Fingerprint`] is `(suite, target, model, config_digest, dataset_digest, source_digest)`. It carries
 //! **no source-format field**, so the same experiment recorded by two different tools produces
 //! the same key — which is what makes the query "did we already run this?" answer across every
-//! format the record holds rather than within one format.
+//! format the record holds rather than within one format. `source_digest` is a code digest, not a
+//! format: [`source_digest::source_digest`] hashes the crate paths a run built from, so the same
+//! experiment on different code is a different key (and an unknown code identity only matches
+//! another unknown one).
 //!
 //! ## The shape of it
 //!
@@ -42,6 +45,7 @@ pub mod adapters;
 pub mod mlflow;
 pub mod schema;
 pub mod source;
+pub mod source_digest;
 pub mod writer;
 
 #[cfg(test)]
