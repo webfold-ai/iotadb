@@ -2,7 +2,7 @@
 //! tracking HTTP face.
 //!
 //! MLflow identifies a run by an experiment, an entry point, a model tag, a bag of parameters and
-//! a dataset. [`Fingerprint`] wants exactly five fields, so the mapping is stated once here and
+//! a dataset. [`Fingerprint`] wants exactly five of those, so the mapping is stated once here and
 //! both readers use it:
 //!
 //! | Fingerprint field | MLflow source |
@@ -15,6 +15,11 @@
 //!
 //! The same five fields produce the same key whichever tool recorded the run, which is the whole
 //! point of the fingerprint being format-blind.
+//!
+//! The sixth field, `source_digest`, is **not** derived here: MLflow's identity says nothing about
+//! the code a run was built from, so the caller carries the stored run's own column onto the
+//! derived fingerprint with [`Fingerprint::with_source_digest`]. A rebuild that dropped it would
+//! answer a six-field question with a five-field key.
 
 use std::collections::BTreeMap;
 

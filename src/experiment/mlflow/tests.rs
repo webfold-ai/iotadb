@@ -704,3 +704,76 @@ async fn a_route_refuses_a_principal_without_the_grant() {
         "the run write grant is missing"
     );
 }
+
+/// Write one run straight into the record, with or without a code digest, and return its key.
+fn store_run(dir: &Path, run_id: &str, digest: Option<&str>) -> String {
+    let mut writer =
+        crate::experiment::ExperimentRecordWriter::open(dir).expect("the record opens");
+    let mut fingerprint = crate::experiment::Fingerprint::new("tiny", "base", "ridge", "cfg", "ds");
+    if let Some(digest) = digest {
+        fingerprint = fingerprint.with_source_digest(digest);
+    }
+    let run = crate::experiment::RunRecord::new(
+        run_id.to_string(),
+        &fingerprint,
+        "experiments-bin",
+        "stdout",
+    );
+    let normalized = crate::experiment::NormalizedRun {
+        run,
+        attempts: Vec::new(),
+        shards: Vec::new(),
+        artifacts: Vec::new(),
+        metrics: Vec::new(),
+        timeline: Vec::new(),
+    };
+    writer.record(normalized).expect("the run is written");
+    writer.seal().expect("the record seals");
+    fingerprint.key()
+}
+
+/// G1: a run recorded WITH a code digest must never answer "yes, already ran" to a query that
+/// cannot say what code it means, nor to one naming different code — and must answer yes to the
+/// query that names the same code.
+#[test]
+fn a_run_stored_with_a_code_digest_never_matches_a_query_without_one() {
+    let dir = scratch("code-digest");
+    let stored_key = store_run(&dir, "experiments-bin:run-1", Some("sha256:aaaa"));
+    let service = MlflowService::open(&dir).expect("the record opens");
+
+    let without = crate::experiment::Fingerprint::new("tiny", "base", "ridge", "cfg", "ds");
+    assert_ne!(without.key(), stored_key);
+    assert!(
+        service.already_ran(&without).is_empty(),
+        "a query without a code digest must not match a run recorded with one"
+    );
+
+    let different = without.clone().with_source_digest("sha256:bbbb");
+    assert!(
+        service.already_ran(&different).is_empty(),
+        "different code is a different experiment"
+    );
+
+    let same = without.with_source_digest("sha256:aaaa");
+    assert_eq!(
+        service.already_ran(&same),
+        vec!["experiments-bin:run-1".to_string()],
+        "the same code is the same experiment"
+    );
+}
+
+/// G1 (the legacy half): a run recorded before the column existed keeps the five-field key, so a
+/// five-field query still finds it.
+#[test]
+fn a_legacy_run_without_a_code_digest_still_matches_a_legacy_query() {
+    let dir = scratch("legacy-digest");
+    let stored_key = store_run(&dir, "experiments-bin:run-2", None);
+    let service = MlflowService::open(&dir).expect("the record opens");
+
+    let legacy = crate::experiment::Fingerprint::new("tiny", "base", "ridge", "cfg", "ds");
+    assert_eq!(legacy.key(), stored_key, "the legacy key is unchanged");
+    assert_eq!(
+        service.already_ran(&legacy),
+        vec!["experiments-bin:run-2".to_string()]
+    );
+}

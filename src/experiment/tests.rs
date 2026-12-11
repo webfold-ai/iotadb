@@ -429,3 +429,78 @@ fn already_ran_through_the_http_face_finds_a_peregrine_run() {
         ))
         .is_empty());
 }
+
+/// G2: `ingest --source` has a producer — a run absorbed with a source list is keyed on the code
+/// digest, so `already-ran --source` answers true for unchanged code, false once a file changes,
+/// and false for a query that cannot say what code it means.
+#[test]
+fn an_ingested_run_with_a_source_list_answers_already_ran_until_the_source_changes() {
+    let dir = scratch("source-list");
+    let fixture = write_fixture(&dir.join("fixtures"));
+    let tree = dir.join("crate-a");
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::write(tree.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
+
+    let base = super::schema::Fingerprint::new(
+        "domains/tiny",
+        "base",
+        "script/recorded",
+        sha256_hex(
+            b"b369fa85c6c32eca0de4e91d78a963eb5b3aece7afb1dede85ccb4d29bb29b24\0\
+              2b98fa59a07ad4add3a8dea93a1fff86b0d8d2ed1eca7df2956fdc8efbc1f6a5",
+        ),
+        "d3aeccd8b7b42f142b866fc5dd92321c77686ad29b4929b185f06fdc3fe22ec5",
+    );
+    let stored = base
+        .clone()
+        .with_source_digest(super::source_digest::source_digest(&[&tree]).unwrap());
+
+    let mut writer = ExperimentRecordWriter::open(&dir).unwrap();
+    writer
+        .absorb_with_sources(SourceFormat::PeregrineAgent, &fixture, &[&tree])
+        .unwrap();
+    writer.seal().unwrap();
+
+    assert!(
+        !writer.already_ran(&stored).unwrap().is_empty(),
+        "unchanged source: the record answers yes"
+    );
+    assert!(
+        writer.already_ran(&base).unwrap().is_empty(),
+        "a query that cannot say what code it means must not match a run recorded with a digest"
+    );
+
+    std::fs::write(tree.join("src/lib.rs"), "pub fn answer() -> u32 { 43 }\n").unwrap();
+    let changed = base.with_source_digest(super::source_digest::source_digest(&[&tree]).unwrap());
+    assert_ne!(changed.key(), stored.key(), "changed code is a changed key");
+    assert!(
+        writer.already_ran(&changed).unwrap().is_empty(),
+        "changed code is a different experiment: the record answers no"
+    );
+}
+
+/// G3: the done-means row end to end — a real source tree, a real digest, a real fingerprint key.
+/// An unchanged tree keeps the key; editing one file in it changes the key.
+#[test]
+fn a_real_source_tree_changes_the_fingerprint_key_and_an_unchanged_one_does_not() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let tree = dir.path().join("crate-a");
+    std::fs::create_dir_all(tree.join("src")).unwrap();
+    std::fs::write(tree.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
+
+    let key_for = |tree: &Path| {
+        super::schema::Fingerprint::new("suite", "target", "model", "cfg", "ds")
+            .with_source_digest(super::source_digest::source_digest(&[tree]).unwrap())
+            .key()
+    };
+    let first = key_for(&tree);
+    assert_eq!(
+        first,
+        key_for(&tree),
+        "an unchanged source tree keeps the key"
+    );
+
+    std::fs::write(tree.join("src/lib.rs"), "pub fn answer() -> u32 { 43 }\n").unwrap();
+    let changed = key_for(&tree);
+    assert_ne!(first, changed, "a changed source tree is a changed key");
+}

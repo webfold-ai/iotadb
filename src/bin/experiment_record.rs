@@ -2,10 +2,10 @@
 //!
 //! ```sh
 //! experiment_record ingest --data-dir /var/lib/iotadb/experiments \
-//!     --format peregrine-agent --path ~/projects/peregrine-agent/crates/intent/artifacts/m1-demo
+//!     --format peregrine-agent --path <artifacts>/m1-demo --source <the crate the run built from>
 //!
 //! experiment_record already-ran --data-dir /var/lib/iotadb/experiments \
-//!     --suite domains/tiny --target base --model script/recorded
+//!     --suite domains/tiny --target base --model script/recorded --source <the same crate path>
 //!
 //! experiment_record runs --data-dir /var/lib/iotadb/experiments
 //! experiment_record window --data-dir /var/lib/iotadb/experiments --from 1750000000 --to 1800000000
@@ -40,7 +40,7 @@ fn main() -> ExitCode {
 
 fn usage() {
     eprintln!("usage: experiment_record <ingest|already-ran|runs|window> [options]");
-    eprintln!("  ingest      --data-dir D --format F --path P");
+    eprintln!("  ingest      --data-dir D --format F --path P [--source PATH]...");
     eprintln!("  already-ran --data-dir D --suite S --target T --model M [--config C] [--dataset DS] [--source PATH]...");
     eprintln!("  runs        --data-dir D");
     eprintln!("  window      --data-dir D --from UNIX --to UNIX");
@@ -93,7 +93,8 @@ fn ingest(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match writer.absorb(format, std::path::Path::new(&path)) {
+    let sources: Vec<PathBuf> = arg_values(args, "--source").into_iter().map(PathBuf::from).collect();
+    match writer.absorb_with_sources(format, std::path::Path::new(&path), &sources) {
         Ok(report) => {
             println!(
                 "ingested {} run(s) from {format}: {} record(s), {} duplicate(s)",
