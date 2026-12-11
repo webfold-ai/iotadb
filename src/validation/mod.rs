@@ -11,6 +11,7 @@
 //! | results are a document | a run is written as an experiment record ([`ValidationRun::to_records`]) |
 //! | a column profile / schema inference | [`TableProfile`] over statfold accumulators |
 //! | drift between two datasets | [`drift::profile_diff`] with a pre-registered distance and threshold |
+//! | a typed anomaly record + a schema | [`Anomaly`] with a closed reason code, and [`TypeCatalogue`] over [`ColumnType`] |
 //! | test generation from a profile | [`generate::Proposal`] → [`generate::AcceptedSuite`] (a manifest face) |
 //! | JSON Schema for documents | [`json_schema::JsonSchema`] over a documented subset |
 //!
@@ -39,6 +40,7 @@ use crate::experiment::schema::{
 use crate::experiment::writer::ExperimentRecordWriter;
 use crate::ontology_manifest::OntologyManifest;
 
+pub mod anomaly;
 pub mod drift;
 pub mod generate;
 pub mod index;
@@ -52,6 +54,7 @@ mod fixture;
 #[cfg(test)]
 mod tests;
 
+pub use anomaly::{Anomaly, AnomalyReason, Evidence, EvidenceValue, TypeCatalogue};
 pub use drift::{profile_diff, DriftReport, DriftVerdict, DRIFT_THRESHOLD};
 pub use generate::{AcceptedSuite, Proposal};
 pub use index::IndexView;
@@ -162,7 +165,11 @@ pub enum Severity {
 }
 
 /// The type of a column value, as JSON sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// This enum is the member set of the closed type catalogue ([`TypeCatalogue`]): every
+/// declared per-feature type is one of these, and [`ColumnType::ALL`] enumerates them. Adding
+/// a type is a code change here (the variant, `of`, `as_str` and `ALL`), never a config value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColumnType {
     /// JSON null (or an absent column).
@@ -180,6 +187,16 @@ pub enum ColumnType {
 }
 
 impl ColumnType {
+    /// Every member of the type catalogue, in declaration order.
+    pub const ALL: [ColumnType; 6] = [
+        ColumnType::Null,
+        ColumnType::Bool,
+        ColumnType::Number,
+        ColumnType::String,
+        ColumnType::Array,
+        ColumnType::Object,
+    ];
+
     /// The type of a JSON value.
     #[must_use]
     pub fn of(value: Option<&Value>) -> Self {
@@ -719,13 +736,26 @@ pub struct ExpectationSet {
     pub name: String,
     /// Its expectations.
     pub expectations: Vec<Expectation>,
+    /// The closed per-feature type catalogue the run consults beside the expectations.
+    ///
+    /// Defaulted on deserialisation, so a suite written before the catalogue existed reads
+    /// with an empty one (which checks nothing).
+    #[serde(default)]
+    pub catalogue: TypeCatalogue,
 }
 
 impl ExpectationSet {
-    /// A suite.
+    /// A suite with no type catalogue.
     #[must_use]
     pub fn new(name: impl Into<String>, expectations: Vec<Expectation>) -> Self {
-        ExpectationSet { name: name.into(), expectations }
+        ExpectationSet { name: name.into(), expectations, catalogue: TypeCatalogue::new() }
+    }
+
+    /// The same suite with a closed type catalogue attached.
+    #[must_use]
+    pub fn with_catalogue(mut self, catalogue: TypeCatalogue) -> Self {
+        self.catalogue = catalogue;
+        self
     }
     /// The digest over the set: expectation JSON sorted by id, so the order of the vector is
     /// not part of the identity.
@@ -737,9 +767,17 @@ impl ExpectationSet {
             .map(|e| format!("{}\t{}", e.id(), e.digest()))
             .collect();
         lines.sort_unstable();
+        // An empty catalogue adds no line, so every suite written before it existed keeps its
+        // digest (and its recorded runs stay `already_ran`).
+        if !self.catalogue.is_empty() {
+            lines.push(format!("catalogue\t{}", self.catalogue.digest()));
+        }
         sha256_hex(lines.join("\n").as_bytes())
     }
     /// Run every expectation against `ds` at `started_at` (unix seconds).
+    ///
+    /// The catalogue, when one is declared, is checked over the dataset's rows as well: its
+    /// findings are the run's structured type anomalies.
     #[must_use]
     pub fn validate(&self, ds: &Dataset, started_at: u64) -> ValidationRun {
         let mut outcomes = Vec::with_capacity(self.expectations.len());
@@ -753,6 +791,7 @@ impl ExpectationSet {
             }
             outcomes.push(outcome);
         }
+        let type_anomalies = self.catalogue.check_rows(&ds.name, &ds.rows);
         ValidationRun {
             target: ds.name.clone(),
             suite_name: self.name.clone(),
@@ -761,6 +800,7 @@ impl ExpectationSet {
             started_at,
             finished_at: started_at,
             outcomes,
+            type_anomalies,
         }
     }
 }
@@ -782,6 +822,9 @@ pub struct ValidationRun {
     pub finished_at: u64,
     /// One outcome per expectation.
     pub outcomes: Vec<Outcome>,
+    /// The type catalogue's findings, in addition to the outcomes' (empty when no catalogue
+    /// is declared or every value matches it).
+    pub type_anomalies: Vec<Anomaly>,
 }
 
 impl ValidationRun {
@@ -802,23 +845,47 @@ impl ValidationRun {
     pub fn passed(&self) -> usize {
         self.outcomes.iter().filter(|o| o.passed).count()
     }
-    /// How many expectations failed at `fail` severity.
+    /// How many findings failed at `fail` severity: failed outcomes plus the type
+    /// catalogue's `fail` anomalies.
     #[must_use]
     pub fn failed(&self) -> usize {
         self.outcomes.iter().filter(|o| !o.passed && o.severity == Severity::Fail).count()
+            + self.type_anomalies.iter().filter(|a| a.severity == Severity::Fail).count()
     }
-    /// How many expectations failed at `warn` severity.
+    /// How many findings failed at `warn` severity.
     #[must_use]
     pub fn warnings(&self) -> usize {
         self.outcomes.iter().filter(|o| !o.passed && o.severity == Severity::Warn).count()
+            + self.type_anomalies.iter().filter(|a| a.severity == Severity::Warn).count()
     }
-    /// The pass fraction, in `[0, 1]`.
+    /// The pass fraction of every finding, in `[0, 1]`: passed outcomes over outcomes plus the
+    /// type catalogue's anomalies.
     #[must_use]
     pub fn score(&self) -> f64 {
-        if self.outcomes.is_empty() {
+        let findings = self.outcomes.len() + self.type_anomalies.len();
+        if findings == 0 {
             return 1.0;
         }
-        self.passed() as f64 / self.outcomes.len() as f64
+        self.passed() as f64 / findings as f64
+    }
+    /// Every anomaly the run found: the failed outcomes as records, then the type
+    /// catalogue's own.
+    #[must_use]
+    pub fn anomalies(&self) -> Vec<Anomaly> {
+        let mut anomalies: Vec<Anomaly> =
+            self.outcomes.iter().filter_map(Anomaly::from_outcome).collect();
+        anomalies.extend(self.type_anomalies.iter().cloned());
+        anomalies
+    }
+    /// The anomalies at one severity.
+    #[must_use]
+    pub fn anomalies_by_severity(&self, severity: Severity) -> Vec<Anomaly> {
+        self.anomalies().into_iter().filter(|a| a.severity == severity).collect()
+    }
+    /// The anomalies carrying one reason code.
+    #[must_use]
+    pub fn anomalies_by_reason(&self, reason: AnomalyReason) -> Vec<Anomaly> {
+        self.anomalies().into_iter().filter(|a| a.reason == reason).collect()
     }
     /// `completed` when no failing expectation failed, `failed` otherwise.
     #[must_use]
@@ -837,7 +904,8 @@ impl ValidationRun {
         run.status = self.status().to_string();
         run.score = Some(self.score());
         run.score_units = Some("pass_fraction".to_string());
-        run.n_attempts = u32::try_from(self.outcomes.len()).unwrap_or(u32::MAX);
+        run.n_attempts =
+            u32::try_from(self.outcomes.len() + self.type_anomalies.len()).unwrap_or(u32::MAX);
         let mut records = vec![Record::Run(run)];
         for (i, outcome) in self.outcomes.iter().enumerate() {
             let mut pass = MetricRecord::new(
@@ -862,6 +930,18 @@ impl ValidationRun {
                 measured.step = Some(i as i64);
                 records.push(Record::Metric(measured));
             }
+        }
+        for (j, anomaly) in self.type_anomalies.iter().enumerate() {
+            let mut record = MetricRecord::new(
+                &run_id,
+                RecordKind::Run,
+                &format!("anomaly.{j}.{}", anomaly.code()),
+                1.0,
+            );
+            record.unit = Some("bool".to_string());
+            record.step = Some((self.outcomes.len() + j) as i64);
+            record.payload = serde_json::to_string(anomaly).ok();
+            records.push(Record::Metric(record));
         }
         records
     }

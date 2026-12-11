@@ -377,6 +377,7 @@ impl StabilityReport {
             started_at,
             finished_at: started_at,
             outcomes,
+            type_anomalies: Vec::new(),
         }
     }
 }
@@ -648,5 +649,39 @@ mod tests {
         // The thresholds are the run's configuration, so two reports at one threshold agree.
         let again = compare(&current, &reference).to_run("scores", 43);
         assert_eq!(run.config_digest, again.config_digest);
+    }
+
+    #[test]
+    fn a_shift_becomes_a_structured_anomaly_record() {
+        use crate::validation::AnomalyReason;
+        let base = lcg(400, 21);
+        let reference: Vec<ScoredRow> = base
+            .iter()
+            .map(|&s| ScoredRow::new("web", s, s > 0.5))
+            .collect();
+        let current: Vec<ScoredRow> = base
+            .iter()
+            .map(|&s| ScoredRow::new("web", s + 0.4, s > 0.5))
+            .collect();
+        let report = compare(&reference, &current);
+        let run = report.to_run("scores", 1);
+        let anomalies = run.anomalies();
+        let shift = anomalies
+            .iter()
+            .find(|a| a.reason == AnomalyReason::DistributionShift)
+            .expect("the shifted source is a distribution-shift record");
+        assert_eq!(shift.path, "source:scores.web");
+        assert_eq!(shift.severity, Severity::Warn);
+        assert_eq!(shift.code(), "distribution_shift");
+        let measured = shift
+            .evidence
+            .as_number("measured")
+            .expect("the PSI is evidence");
+        assert!(
+            measured > PSI_THRESHOLD,
+            "PSI {measured} is above {PSI_THRESHOLD}"
+        );
+        assert_eq!(shift.evidence.as_text("unit"), Some("psi"));
+        assert!(!run.anomalies_by_severity(Severity::Warn).is_empty());
     }
 }

@@ -163,6 +163,7 @@ impl DriftReport {
             started_at,
             finished_at: started_at,
             outcomes,
+            type_anomalies: Vec::new(),
         }
     }
 }
