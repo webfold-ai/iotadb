@@ -184,7 +184,12 @@ impl DurableStore {
             log.sort_by_key(|e| e.event_id);
         }
 
-        Ok(Self { node, adj, log_path: path, log: Some(log) })
+        Ok(Self {
+            node,
+            adj,
+            log_path: path,
+            log: Some(log),
+        })
     }
 
     /// **`append` — insertWith + kvSet.** Push the event onto the workflow's log (the
@@ -199,7 +204,10 @@ impl DurableStore {
         line.extend_from_slice(event.event_id.to_string().as_bytes());
         line.push(b'\t');
         line.extend_from_slice(encode(&event).as_bytes());
-        let log = self.log.as_mut().expect("log always present while store is alive");
+        let log = self
+            .log
+            .as_mut()
+            .expect("log always present while store is alive");
         log.append(&line).map_err(io_err_from_writer)?;
         self.node.entry(wf.to_string()).or_default().push(event);
         Ok(())
@@ -223,9 +231,15 @@ impl DurableStore {
         line.extend_from_slice(parent.as_bytes());
         line.push(b'\t');
         line.extend_from_slice(child.as_bytes());
-        let log = self.log.as_mut().expect("log always present while store is alive");
+        let log = self
+            .log
+            .as_mut()
+            .expect("log always present while store is alive");
         log.append(&line).map_err(io_err_from_writer)?;
-        self.adj.entry(parent.to_string()).or_default().push(child.to_string());
+        self.adj
+            .entry(parent.to_string())
+            .or_default()
+            .push(child.to_string());
         Ok(())
     }
 
@@ -247,20 +261,29 @@ impl DurableStore {
     /// otherwise the last events of a quiet store stay un-synced until the next `append`/`link`.
     /// A no-op (no fsync) when nothing is pending. See the module docs for the exact guarantee.
     pub fn flush_due(&mut self) -> std::io::Result<bool> {
-        let log = self.log.as_mut().expect("log always present while store is alive");
+        let log = self
+            .log
+            .as_mut()
+            .expect("log always present while store is alive");
         log.flush_due().map_err(io_err_from_writer)
     }
 
     /// Milliseconds until [`flush_due`](Self::flush_due) would sync (`Some(0)` = due now, `None` =
     /// nothing pending): lets the owner loop sleep to the next deadline instead of polling.
     pub fn flush_due_in_ms(&self) -> Option<u64> {
-        self.log.as_ref().expect("log always present while store is alive").due_in()
+        self.log
+            .as_ref()
+            .expect("log always present while store is alive")
+            .due_in()
     }
 
     /// Force an fsync now (clean shutdown, or a caller that needs an event durable *before* it
     /// acknowledges something outward). Also refreshes the checkpoint sidecar.
     pub fn sync(&mut self) -> std::io::Result<()> {
-        let log = self.log.as_mut().expect("log always present while store is alive");
+        let log = self
+            .log
+            .as_mut()
+            .expect("log always present while store is alive");
         log.sync().map_err(io_err_from_writer)
     }
 
@@ -308,17 +331,28 @@ impl DurableStore {
 // ── helpers (private) ─────────────────────────────────────────────────────────
 
 /// One `.kvlog` line in raw bytes (NO trailing newline — the frame handles byte separation).
+///
+/// Value form: `tag|ref_id|timer_id|payload`. The payload field is appended last and may be empty
+/// (every pre-retry record was `tag|ref_id|timer_id`, which still decodes: a missing fourth field
+/// reads as the empty payload).
 fn encode(e: &Event) -> String {
-    // event_id rides in the key; value = tag|ref_id|timer_id
-    format!("{}|{}|{}", e.kind.tag(), e.ref_id, e.timer_id)
+    // event_id rides in the key; value = tag|ref_id|timer_id|payload
+    format!("{}|{}|{}|{}", e.kind.tag(), e.ref_id, e.timer_id, e.payload)
 }
 
 fn decode(event_id: i64, v: &str) -> Option<Event> {
-    let mut it = v.splitn(3, '|');
+    let mut it = v.splitn(4, '|');
     let tag: u8 = it.next()?.parse().ok()?;
     let ref_id: i64 = it.next()?.parse().ok()?;
-    let timer_id = it.next()?.to_string(); // may contain '|', faithfully kept
-    Some(Event { event_id, kind: EventType::from_tag(tag)?, ref_id, timer_id })
+    let timer_id = it.next()?.to_string();
+    let payload = it.next().unwrap_or("").to_string();
+    Some(Event {
+        event_id,
+        kind: EventType::from_tag(tag)?,
+        ref_id,
+        timer_id,
+        payload,
+    })
 }
 
 /// Apply one framed-log payload (a legacy `.kvlog` line WITHOUT trailing newline) to the
@@ -339,10 +373,14 @@ fn ingest_line_payload(
     let line = line.strip_suffix('\n').unwrap_or(line);
     let mut f = line.split('\t');
     if let Some("S") = f.next() {
-        let (Some(key), Some(val)) = (f.next(), f.next()) else { return };
+        let (Some(key), Some(val)) = (f.next(), f.next()) else {
+            return;
+        };
         if let Some(parent) = key.strip_prefix("@edge:") {
             // adjacency record (the 4th/graph face) → child is the value
-            adj.entry(parent.to_string()).or_default().push(val.to_string());
+            adj.entry(parent.to_string())
+                .or_default()
+                .push(val.to_string());
         } else if let Some(cut) = key.rfind(':') {
             // event record "{wf}:{eid}" (split on the LAST ':', so wf may contain ':')
             let wf = key[..cut].to_string();
@@ -510,8 +548,9 @@ fn io_err_from_iter(e: iotadb_log::log::FrameReadErr) -> std::io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::engine::{Command, WorkflowExecution};
+    use super::*;
+    use crate::workflow::replay::RetryPolicy;
 
     fn scratch(name: &str) -> PathBuf {
         let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -527,7 +566,11 @@ mod tests {
     fn store_fsync_policy_has_a_bounded_delay() {
         assert_eq!(STORE_MAX_DELAY_TICKS, 100, "100 ms in 1-tick-per-ms units");
         match STORE_FSYNC_POLICY {
-            FsyncPolicy::GroupCommit { max_records, max_bytes, max_delay } => {
+            FsyncPolicy::GroupCommit {
+                max_records,
+                max_bytes,
+                max_delay,
+            } => {
                 assert_eq!(max_records, 256);
                 assert_eq!(max_bytes, 1024 * 1024);
                 assert_eq!(max_delay, Some(STORE_MAX_DELAY_TICKS));
@@ -547,11 +590,18 @@ mod tests {
         let mut s = DurableStore::open(&path).unwrap();
         assert!(!s.flush_due().unwrap(), "empty store: nothing pending");
         assert_eq!(s.flush_due_in_ms(), None);
-        s.append("wf-q", Event::new(1, EventType::WorkflowExecutionStarted)).unwrap();
-        assert!(s.flush_due_in_ms().is_some(), "an acknowledged, un-synced event is pending");
+        s.append("wf-q", Event::new(1, EventType::WorkflowExecutionStarted))
+            .unwrap();
+        assert!(
+            s.flush_due_in_ms().is_some(),
+            "an acknowledged, un-synced event is pending"
+        );
         std::thread::sleep(std::time::Duration::from_millis(STORE_MAX_DELAY_TICKS + 50));
         assert_eq!(s.flush_due_in_ms(), Some(0), "past max_delay: due now");
-        assert!(s.flush_due().unwrap(), "flush_due must fsync the quiet store's last event");
+        assert!(
+            s.flush_due().unwrap(),
+            "flush_due must fsync the quiet store's last event"
+        );
         assert!(!s.flush_due().unwrap(), "and then be a no-op");
         assert_eq!(s.flush_due_in_ms(), None);
         drop(s);
@@ -569,7 +619,14 @@ mod tests {
         // run a workflow through the engine, persisting every produced event
         let mut e = WorkflowExecution::start();
         e.start_workflow_task();
-        e.complete_workflow_task(&[Command::ScheduleActivity, Command::StartTimer { timer_id: "t".into() }]);
+        e.complete_workflow_task(&[
+            Command::ScheduleActivity {
+                policy: RetryPolicy::default(),
+            },
+            Command::StartTimer {
+                timer_id: "t".into(),
+            },
+        ]);
         let act = *e.state.pending_activities.keys().next().unwrap();
         e.complete_activity(act);
         let live = e.state.clone();
@@ -584,7 +641,11 @@ mod tests {
 
         // reopen from disk alone
         let s2 = DurableStore::open(&path).unwrap();
-        assert_eq!(s2.state("wf-1"), live, "recovered state must equal the live replay");
+        assert_eq!(
+            s2.state("wf-1"),
+            live,
+            "recovered state must equal the live replay"
+        );
         assert_eq!(s2.history("wf-1").len(), e.history.len());
         assert_eq!(s2.workflows(), vec!["wf-1".to_string()]);
         std::fs::remove_file(&path).ok();
@@ -596,8 +657,10 @@ mod tests {
         let path = scratch("graph.kvlog");
         {
             let mut s = DurableStore::open(&path).unwrap();
-            s.append("parent", Event::new(1, EventType::WorkflowExecutionStarted)).unwrap();
-            s.append("child", Event::new(1, EventType::WorkflowExecutionStarted)).unwrap();
+            s.append("parent", Event::new(1, EventType::WorkflowExecutionStarted))
+                .unwrap();
+            s.append("child", Event::new(1, EventType::WorkflowExecutionStarted))
+                .unwrap();
             s.link("parent", "child").unwrap();
         }
         let s2 = DurableStore::open(&path).unwrap();
@@ -613,8 +676,10 @@ mod tests {
         let path = scratch("torn.kvlog");
         {
             let mut s = DurableStore::open(&path).unwrap();
-            s.append("wf", Event::new(1, EventType::WorkflowExecutionStarted)).unwrap();
-            s.append("wf", Event::new(2, EventType::WorkflowTaskScheduled)).unwrap();
+            s.append("wf", Event::new(1, EventType::WorkflowExecutionStarted))
+                .unwrap();
+            s.append("wf", Event::new(2, EventType::WorkflowTaskScheduled))
+                .unwrap();
         }
         // simulate a torn append: a frame header that's a valid length but a CRC mismatch
         // (equivalent of a torn mid-write — the recovery scan stops at the first bad CRC).
@@ -627,58 +692,65 @@ mod tests {
             h.write_all(b"abc").unwrap();
         }
         let s2 = DurableStore::open(&path).unwrap();
-        assert_eq!(s2.history("wf").len(), 2, "torn record dropped, intact prefix kept");
+        assert_eq!(
+            s2.history("wf").len(),
+            2,
+            "torn record dropped, intact prefix kept"
+        );
         std::fs::remove_file(&path).ok();
     }
 
     /// **Legacy migration**: an existing legacy `.kvlog` opens and rewrites itself in framed format.
-/// After this one-time migration the file is in new format forever and the in-memory state
-/// matches what the legacy reader would have produced.
-#[test]
-fn legacy_kvlog_migrates_to_framed() {
-    let path = scratch("legacy_migrate.kvlog");
-    // Hand-write a legacy `.kvlog` (S\t…\n lines, no framing). Use the wire format the
-    // engine actually writes: `tag|ref|timer` where `tag` is the EventType index.
-    //   0 = WorkflowExecutionStarted; 1 = WorkflowTaskScheduled.
-    {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)
-            .unwrap();
-        f.write_all(b"S\twf-1:1\t0|0|\n").unwrap();
-        f.write_all(b"S\twf-2:1\t1|0|\n").unwrap();
-        f.write_all(b"S\t@edge:wf-1\tchrg\n").unwrap();
-        f.sync_all().unwrap();
+    /// After this one-time migration the file is in new format forever and the in-memory state
+    /// matches what the legacy reader would have produced.
+    #[test]
+    fn legacy_kvlog_migrates_to_framed() {
+        let path = scratch("legacy_migrate.kvlog");
+        // Hand-write a legacy `.kvlog` (S\t…\n lines, no framing). Use the wire format the
+        // engine actually writes: `tag|ref|timer` where `tag` is the EventType index.
+        //   0 = WorkflowExecutionStarted; 1 = WorkflowTaskScheduled.
+        {
+            let mut f = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(b"S\twf-1:1\t0|0|\n").unwrap();
+            f.write_all(b"S\twf-2:1\t1|0|\n").unwrap();
+            f.write_all(b"S\t@edge:wf-1\tchrg\n").unwrap();
+            f.sync_all().unwrap();
+        }
+        // Open it: migration runs.
+        let s = DurableStore::open(&path).unwrap();
+        assert_eq!(s.workflows().len(), 2);
+        assert_eq!(s.children("wf-1"), &["chrg".to_string()]);
+        assert_eq!(s.history("wf-1").len(), 1);
+        assert_eq!(s.history("wf-2").len(), 1);
+        drop(s);
+
+        // Reopen: it's now framed; the maps rebuild identically.
+        let s2 = DurableStore::open(&path).unwrap();
+        assert_eq!(s2.workflows().len(), 2);
+        assert_eq!(s2.children("wf-1"), &["chrg".to_string()]);
+        assert_eq!(s2.history("wf-1").len(), 1);
+        assert_eq!(s2.history("wf-2").len(), 1);
+
+        // Sanity: the file now starts with a framed header (length+CRC), not a 'S' byte.
+        let mut head = [0u8; 1];
+        File::open(&path).unwrap().read_exact(&mut head).unwrap();
+        assert_ne!(
+            head[0], b'S',
+            "file rewritten in framed format, first byte is no longer 'S'"
+        );
+        // First 4 bytes = length (any non-zero value), 5..8 = CRC.
+        let mut header = [0u8; 8];
+        File::open(&path).unwrap().read_exact(&mut header).unwrap();
+        let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        assert!(len > 0 && len <= MAX_LEN, "framed length in [1, MAX_LEN]");
+
+        std::fs::remove_file(&path).ok();
     }
-    // Open it: migration runs.
-    let s = DurableStore::open(&path).unwrap();
-    assert_eq!(s.workflows().len(), 2);
-    assert_eq!(s.children("wf-1"), &["chrg".to_string()]);
-    assert_eq!(s.history("wf-1").len(), 1);
-    assert_eq!(s.history("wf-2").len(), 1);
-    drop(s);
-
-    // Reopen: it's now framed; the maps rebuild identically.
-    let s2 = DurableStore::open(&path).unwrap();
-    assert_eq!(s2.workflows().len(), 2);
-    assert_eq!(s2.children("wf-1"), &["chrg".to_string()]);
-    assert_eq!(s2.history("wf-1").len(), 1);
-    assert_eq!(s2.history("wf-2").len(), 1);
-
-    // Sanity: the file now starts with a framed header (length+CRC), not a 'S' byte.
-    let mut head = [0u8; 1];
-    File::open(&path).unwrap().read_exact(&mut head).unwrap();
-    assert_ne!(head[0], b'S', "file rewritten in framed format, first byte is no longer 'S'");
-    // First 4 bytes = length (any non-zero value), 5..8 = CRC.
-    let mut header = [0u8; 8];
-    File::open(&path).unwrap().read_exact(&mut header).unwrap();
-    let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
-    assert!(len > 0 && len <= MAX_LEN, "framed length in [1, MAX_LEN]");
-
-    std::fs::remove_file(&path).ok();
-}
 
     /// **Export back to legacy `.kvlog` line format** — `reference-cli db kv` compat is preserved via
     /// [`DurableStore::export_kvlog_lines`].
@@ -688,8 +760,10 @@ fn legacy_kvlog_migrates_to_framed() {
         let out_path = scratch("export_dump.kvlog");
         {
             let mut s = DurableStore::open(&path).unwrap();
-            s.append("wf-1", Event::new(1, EventType::WorkflowExecutionStarted)).unwrap();
-            s.append("wf-1", Event::new(2, EventType::WorkflowTaskScheduled)).unwrap();
+            s.append("wf-1", Event::new(1, EventType::WorkflowExecutionStarted))
+                .unwrap();
+            s.append("wf-1", Event::new(2, EventType::WorkflowTaskScheduled))
+                .unwrap();
             s.link("parent", "child").unwrap();
         }
         let s = DurableStore::open(&path).unwrap();
@@ -699,12 +773,36 @@ fn legacy_kvlog_migrates_to_framed() {
         // The dump is plain kvlog lines (one per record, trailing newlines).
         let dump = std::fs::read(&out_path).unwrap();
         let s_str = std::str::from_utf8(&dump).unwrap();
-        assert_eq!(s_str.matches('\n').count(), 3, "every exported line ends in \\n");
+        assert_eq!(
+            s_str.matches('\n').count(),
+            3,
+            "every exported line ends in \\n"
+        );
         assert!(s_str.contains("S\twf-1:1\t"));
         assert!(s_str.contains("S\twf-1:2\t"));
         assert!(s_str.contains("S\t@edge:parent\tchild\n"));
 
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(&out_path).ok();
+    }
+
+    /// **The payload field survives the durable round-trip** — a retry policy or error text written
+    /// to the log is what replay reads after a restart.
+    #[test]
+    fn event_payload_survives_restart() {
+        let path = scratch("payload.kvlog");
+        {
+            let mut s = DurableStore::open(&path).unwrap();
+            s.append("wf", Event::new(1, EventType::WorkflowExecutionStarted))
+                .unwrap();
+            s.append(
+                "wf",
+                Event::new(2, EventType::ActivityTaskScheduled).payload("3:30:1"),
+            )
+            .unwrap();
+        }
+        let s2 = DurableStore::open(&path).unwrap();
+        assert_eq!(s2.history("wf")[1].payload, "3:30:1");
+        std::fs::remove_file(&path).ok();
     }
 }

@@ -30,6 +30,102 @@
 use std::collections::BTreeMap;
 
 // ─────────────────────────────────────────────────────────────────────────────
+// §0. THE RETRY POLICY — a step's budget and backoff (the runner's `retry_after_seconds`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Prefix of the engine-owned backoff timer for a step (`retry:<scheduled event id>`).
+/// One timer id per pending retry, so the fold can find the step from the timer alone.
+pub const RETRY_TIMER_PREFIX: &str = "retry:";
+
+/// The backoff timer id for a scheduled activity (the step).
+pub fn retry_timer_id(scheduled_id: i64) -> String {
+    format!("{RETRY_TIMER_PREFIX}{scheduled_id}")
+}
+
+/// The step a backoff timer id belongs to, or `None` for an ordinary user timer.
+pub fn parse_retry_timer_id(timer_id: &str) -> Option<i64> {
+    timer_id.strip_prefix(RETRY_TIMER_PREFIX)?.parse().ok()
+}
+
+/// **The retry policy of one workflow step** (an activity is the step model here). A failure is
+/// not retried by a busy loop: it schedules the engine's backoff timer for at least
+/// [`retry_after_seconds`](Self::retry_after_seconds), and a step that exhausts
+/// [`max_attempts`](Self::max_attempts) is parked in the dead-letter queue instead of failing
+/// forever.
+///
+/// The defaults are the engine's policy, never zero: three attempts in total (the first plus two
+/// retries). A step may narrow or widen that per step. `dead_letter_retryable` decides whether an
+/// explicit operator retry may re-run a parked step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RetryPolicy {
+    /// Total attempts allowed, the first included. `1` = no retry. Clamped to at least one.
+    pub max_attempts: u32,
+    /// The minimum delay before a retry, in seconds (the runner's `retry_after_seconds`).
+    pub retry_after_seconds: u64,
+    /// Whether a step parked in the dead-letter queue may be re-run explicitly.
+    pub dead_letter_retryable: bool,
+}
+
+impl RetryPolicy {
+    /// The engine default: three attempts in total.
+    pub const ENGINE_DEFAULT_MAX_ATTEMPTS: u32 = 3;
+
+    pub const fn new(max_attempts: u32, retry_after_seconds: u64) -> Self {
+        Self {
+            max_attempts,
+            retry_after_seconds,
+            dead_letter_retryable: true,
+        }
+    }
+
+    /// A policy that keeps the default budget but honours a step's declared backoff.
+    pub const fn with_retry_after(retry_after_seconds: u64) -> Self {
+        Self::new(Self::ENGINE_DEFAULT_MAX_ATTEMPTS, retry_after_seconds)
+    }
+
+    /// Whether one more attempt is allowed after `attempts` failed attempts.
+    pub fn retries_left(&self, attempts: u32) -> bool {
+        attempts < self.effective_max_attempts()
+    }
+
+    /// `max_attempts`, clamped so a misconfigured zero still makes one attempt.
+    pub fn effective_max_attempts(&self) -> u32 {
+        self.max_attempts.max(1)
+    }
+
+    /// The wire form carried by an `ActivityTaskScheduled` event's payload.
+    pub fn encode(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.max_attempts, self.retry_after_seconds, self.dead_letter_retryable as u8
+        )
+    }
+
+    /// Read the wire form; an empty payload (an older history, or the plain `ScheduleActivity`
+    /// command) is the engine default.
+    pub fn decode(s: &str) -> Option<Self> {
+        if s.is_empty() {
+            return Some(Self::default());
+        }
+        let mut it = s.split(':');
+        let max_attempts = it.next()?.parse().ok()?;
+        let retry_after_seconds = it.next()?.parse().ok()?;
+        let dead_letter_retryable = !matches!(it.next(), Some("0"));
+        Some(Self {
+            max_attempts,
+            retry_after_seconds,
+            dead_letter_retryable,
+        })
+    }
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self::new(Self::ENGINE_DEFAULT_MAX_ATTEMPTS, 0)
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // §1. THE EVENT — the α of the fold (mutable_state_rebuilder.go:153 `switch`)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -78,6 +174,12 @@ pub enum EventType {
     /// Catch-all for the remaining recorded-only cases (external signal/cancel, update lifecycle,
     /// options/pause). Faithful: they advance the event stream without touching modeled state.
     OtherRecorded,
+    /// A failed attempt whose retry was scheduled; the backoff `TimerStarted` follows it.
+    ActivityTaskRetryScheduled,
+    /// The step exhausted its retry budget and is parked in the dead-letter queue.
+    ActivityTaskDeadLettered,
+    /// An explicit operator retry re-ran a dead-lettered step.
+    DeadLetterRetried,
 }
 
 impl EventType {
@@ -86,17 +188,45 @@ impl EventType {
     pub const ALL: &'static [EventType] = {
         use EventType::*;
         &[
-            WorkflowExecutionStarted, WorkflowTaskScheduled, WorkflowTaskStarted, WorkflowTaskCompleted,
-            WorkflowTaskTimedOut, WorkflowTaskFailed, ActivityTaskScheduled, ActivityTaskStarted,
-            ActivityTaskCompleted, ActivityTaskFailed, ActivityTaskTimedOut, ActivityTaskCancelRequested,
-            ActivityTaskCanceled, TimerStarted, TimerFired, TimerCanceled,
-            StartChildWorkflowExecutionInitiated, StartChildWorkflowExecutionFailed,
-            ChildWorkflowExecutionStarted, ChildWorkflowExecutionCompleted, ChildWorkflowExecutionFailed,
-            ChildWorkflowExecutionCanceled, ChildWorkflowExecutionTimedOut, ChildWorkflowExecutionTerminated,
-            WorkflowExecutionSignaled, WorkflowExecutionCancelRequested, MarkerRecorded,
-            UpsertWorkflowSearchAttributes, WorkflowPropertiesModified, WorkflowExecutionCompleted,
-            WorkflowExecutionFailed, WorkflowExecutionTimedOut, WorkflowExecutionCanceled,
-            WorkflowExecutionTerminated, WorkflowExecutionContinuedAsNew, OtherRecorded,
+            WorkflowExecutionStarted,
+            WorkflowTaskScheduled,
+            WorkflowTaskStarted,
+            WorkflowTaskCompleted,
+            WorkflowTaskTimedOut,
+            WorkflowTaskFailed,
+            ActivityTaskScheduled,
+            ActivityTaskStarted,
+            ActivityTaskCompleted,
+            ActivityTaskFailed,
+            ActivityTaskTimedOut,
+            ActivityTaskCancelRequested,
+            ActivityTaskCanceled,
+            TimerStarted,
+            TimerFired,
+            TimerCanceled,
+            StartChildWorkflowExecutionInitiated,
+            StartChildWorkflowExecutionFailed,
+            ChildWorkflowExecutionStarted,
+            ChildWorkflowExecutionCompleted,
+            ChildWorkflowExecutionFailed,
+            ChildWorkflowExecutionCanceled,
+            ChildWorkflowExecutionTimedOut,
+            ChildWorkflowExecutionTerminated,
+            WorkflowExecutionSignaled,
+            WorkflowExecutionCancelRequested,
+            MarkerRecorded,
+            UpsertWorkflowSearchAttributes,
+            WorkflowPropertiesModified,
+            WorkflowExecutionCompleted,
+            WorkflowExecutionFailed,
+            WorkflowExecutionTimedOut,
+            WorkflowExecutionCanceled,
+            WorkflowExecutionTerminated,
+            WorkflowExecutionContinuedAsNew,
+            OtherRecorded,
+            ActivityTaskRetryScheduled,
+            ActivityTaskDeadLettered,
+            DeadLetterRetried,
         ]
     };
     pub fn tag(self) -> u8 {
@@ -109,18 +239,27 @@ impl EventType {
 
 /// One history event. `ref_id` is the *referenced* prior event id (the scheduled/initiated event a
 /// completion closes); `timer_id` keys timers (Temporal keys timers by user id, activities/children by
-/// their scheduled/initiated event id — the natural HashTrinity Map keys).
+/// their scheduled/initiated event id — the natural HashTrinity Map keys). `payload` carries the
+/// event's small data (a failure's error text, a step's encoded [`RetryPolicy`], a backoff deadline) —
+/// it is part of the durable history, so replay sees exactly what the engine recorded.
 #[derive(Clone, Debug)]
 pub struct Event {
     pub event_id: i64,
     pub kind: EventType,
     pub ref_id: i64,
     pub timer_id: String,
+    pub payload: String,
 }
 
 impl Event {
     pub fn new(event_id: i64, kind: EventType) -> Self {
-        Self { event_id, kind, ref_id: 0, timer_id: String::new() }
+        Self {
+            event_id,
+            kind,
+            ref_id: 0,
+            timer_id: String::new(),
+            payload: String::new(),
+        }
     }
     pub fn refer(mut self, ref_id: i64) -> Self {
         self.ref_id = ref_id;
@@ -128,6 +267,10 @@ impl Event {
     }
     pub fn timer(mut self, id: &str) -> Self {
         self.timer_id = String::from(id);
+        self
+    }
+    pub fn payload(mut self, payload: &str) -> Self {
+        self.payload = String::from(payload);
         self
     }
 }
@@ -162,10 +305,31 @@ pub enum WfTask {
     Started { scheduled_id: i64, started_id: i64 },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// One scheduled step (activity) and its retry state. `attempts` counts failed attempts;
+/// `awaiting_retry` means the backoff timer is pending and the step must NOT be handed to a worker
+/// again until it fires; `retry_deadline` is the absolute second the backoff ends.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ActivityInfo {
     pub scheduled_id: i64,
     pub started: bool,
+    pub attempts: u32,
+    pub policy: RetryPolicy,
+    pub last_error: Option<String>,
+    pub awaiting_retry: bool,
+    pub retry_deadline: Option<i64>,
+}
+
+/// A step parked after exhausting its retry budget: the error is recorded (observable through the
+/// state/query surface), the workflow continues around it, and an explicit retry may re-run it when
+/// its policy allows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DeadLetter {
+    pub scheduled_id: i64,
+    pub attempts: u32,
+    pub error: String,
+    /// The event that recorded the dead-letter (its place in the durable history).
+    pub event_id: i64,
+    pub policy: RetryPolicy,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -186,13 +350,27 @@ pub struct MutableState {
     pub pending_activities: BTreeMap<i64, ActivityInfo>,
     pub pending_timers: BTreeMap<String, i64>, // timer_id → started event id
     pub pending_children: BTreeMap<i64, ChildInfo>,
+    /// Steps parked after exhausting their retry budget, keyed by their scheduled event id. Part of
+    /// the folded state, so a dead-letter is durable and queryable, never a log line.
+    pub dead_letters: BTreeMap<i64, DeadLetter>,
     pub signal_count: i64,
     pub completion_event_id: i64, // the event that closed the run (0 while open)
 }
 
 impl MutableState {
     pub fn new() -> Self {
-        Self { next_event_id: 1, ..Default::default() }
+        Self {
+            next_event_id: 1,
+            ..Default::default()
+        }
+    }
+
+    /// The earliest pending backoff deadline, if any retry is waiting.
+    pub fn next_retry_deadline(&self) -> Option<i64> {
+        self.pending_activities
+            .values()
+            .filter_map(|a| a.retry_deadline)
+            .min()
     }
 }
 
@@ -213,11 +391,16 @@ pub fn apply_event(state: &mut MutableState, event: &Event) {
 
         // ── workflow task (the decision loop) ────────────────────────────────
         WorkflowTaskScheduled => {
-            state.workflow_task = Some(WfTask::Scheduled { event_id: event.event_id });
+            state.workflow_task = Some(WfTask::Scheduled {
+                event_id: event.event_id,
+            });
         }
         WorkflowTaskStarted => {
             if let Some(WfTask::Scheduled { event_id: sched }) = state.workflow_task {
-                state.workflow_task = Some(WfTask::Started { scheduled_id: sched, started_id: event.event_id });
+                state.workflow_task = Some(WfTask::Started {
+                    scheduled_id: sched,
+                    started_id: event.event_id,
+                });
             }
         }
         WorkflowTaskCompleted | WorkflowTaskTimedOut | WorkflowTaskFailed => {
@@ -226,33 +409,116 @@ pub fn apply_event(state: &mut MutableState, event: &Event) {
 
         // ── activities (pending = HashTrinity Map face, keyed by scheduled id) ─
         ActivityTaskScheduled => {
-            state
-                .pending_activities
-                .insert(event.event_id, ActivityInfo { scheduled_id: event.event_id, started: false });
+            let policy = RetryPolicy::decode(&event.payload).unwrap_or_default();
+            state.pending_activities.insert(
+                event.event_id,
+                ActivityInfo {
+                    scheduled_id: event.event_id,
+                    started: false,
+                    attempts: 0,
+                    policy,
+                    last_error: None,
+                    awaiting_retry: false,
+                    retry_deadline: None,
+                },
+            );
         }
         ActivityTaskStarted => {
             if let Some(a) = state.pending_activities.get_mut(&event.ref_id) {
                 a.started = true;
             }
         }
-        ActivityTaskCompleted | ActivityTaskFailed | ActivityTaskTimedOut | ActivityTaskCanceled => {
+        ActivityTaskCompleted
+        | ActivityTaskFailed
+        | ActivityTaskTimedOut
+        | ActivityTaskCanceled => {
             state.pending_activities.remove(&event.ref_id);
         }
-        ActivityTaskCancelRequested => { /* recorded; cancel-requested doesn't close the activity */ }
+        ActivityTaskCancelRequested => { /* recorded; cancel-requested doesn't close the activity */
+        }
+        ActivityTaskRetryScheduled => {
+            // a failed attempt that still has budget: keep the step pending, but out of the
+            // worker's reach until its backoff timer fires
+            if let Some(a) = state.pending_activities.get_mut(&event.ref_id) {
+                a.attempts += 1;
+                a.started = false;
+                a.last_error = Some(event.payload.clone());
+                a.awaiting_retry = true;
+            }
+        }
+        ActivityTaskDeadLettered => {
+            // the budget is exhausted: park the step with its error; the workflow carries on
+            let attempts = state
+                .pending_activities
+                .get(&event.ref_id)
+                .map(|a| a.attempts + 1)
+                .unwrap_or(1);
+            let policy = state
+                .pending_activities
+                .get(&event.ref_id)
+                .map(|a| a.policy)
+                .unwrap_or_default();
+            state.pending_activities.remove(&event.ref_id);
+            state.dead_letters.insert(
+                event.ref_id,
+                DeadLetter {
+                    scheduled_id: event.ref_id,
+                    attempts,
+                    error: event.payload.clone(),
+                    event_id: event.event_id,
+                    policy,
+                },
+            );
+        }
+        DeadLetterRetried => {
+            if let Some(dl) = state.dead_letters.remove(&event.ref_id) {
+                state.pending_activities.insert(
+                    event.ref_id,
+                    ActivityInfo {
+                        scheduled_id: event.ref_id,
+                        started: false,
+                        attempts: 0,
+                        policy: dl.policy,
+                        last_error: None,
+                        awaiting_retry: false,
+                        retry_deadline: None,
+                    },
+                );
+            }
+        }
 
         // ── timers (keyed by user timer id) ──────────────────────────────────
         TimerStarted => {
-            state.pending_timers.insert(event.timer_id.clone(), event.event_id);
+            state
+                .pending_timers
+                .insert(event.timer_id.clone(), event.event_id);
+            if let Some(id) = parse_retry_timer_id(&event.timer_id) {
+                if let Some(a) = state.pending_activities.get_mut(&id) {
+                    a.retry_deadline = event.payload.parse().ok();
+                }
+            }
         }
         TimerFired | TimerCanceled => {
             state.pending_timers.remove(&event.timer_id);
+            if let Some(id) = parse_retry_timer_id(&event.timer_id) {
+                // the backoff is over (or was cancelled deliberately): the step is available again
+                if let Some(a) = state.pending_activities.get_mut(&id) {
+                    a.awaiting_retry = false;
+                    a.retry_deadline = None;
+                    a.started = false;
+                }
+            }
         }
 
         // ── child workflows (pending = Map face, keyed by initiated id) ──────
         StartChildWorkflowExecutionInitiated => {
-            state
-                .pending_children
-                .insert(event.event_id, ChildInfo { initiated_id: event.event_id, started: false });
+            state.pending_children.insert(
+                event.event_id,
+                ChildInfo {
+                    initiated_id: event.event_id,
+                    started: false,
+                },
+            );
         }
         ChildWorkflowExecutionStarted => {
             if let Some(c) = state.pending_children.get_mut(&event.ref_id) {
@@ -279,7 +545,9 @@ pub fn apply_event(state: &mut MutableState, event: &Event) {
         WorkflowExecutionTimedOut => terminate(state, WfStatus::TimedOut, event.event_id),
         WorkflowExecutionCanceled => terminate(state, WfStatus::Canceled, event.event_id),
         WorkflowExecutionTerminated => terminate(state, WfStatus::Terminated, event.event_id),
-        WorkflowExecutionContinuedAsNew => terminate(state, WfStatus::ContinuedAsNew, event.event_id),
+        WorkflowExecutionContinuedAsNew => {
+            terminate(state, WfStatus::ContinuedAsNew, event.event_id)
+        }
 
         // ── recorded-only (advance the stream; modeled fields untouched) ─────
         WorkflowExecutionCancelRequested
@@ -354,7 +622,7 @@ mod tests {
         assert_eq!(s.next_event_id, 15);
         assert_eq!(s.completion_event_id, 14);
         assert_eq!(s.workflow_task, None); // cleared by terminate
-        // activity 5 completed (removed), activity 6 still pending
+                                           // activity 5 completed (removed), activity 6 still pending
         assert_eq!(s.pending_activities.len(), 1);
         assert!(s.pending_activities.contains_key(&6));
         // timer t1 fired → removed
@@ -383,7 +651,11 @@ mod tests {
             let (prefix, suffix) = h.split_at(split);
             let mut incremental = replay(prefix);
             apply_all(&mut incremental, suffix);
-            assert_eq!(incremental, replay(&h), "streaming law broke at split {split}");
+            assert_eq!(
+                incremental,
+                replay(&h),
+                "streaming law broke at split {split}"
+            );
         }
     }
 
@@ -401,8 +673,20 @@ mod tests {
         let mut a = replay(&open);
         let mut b = replay(&open);
         // close 2 then 4 vs 4 then 2 — the surviving pending set (just 3) must be identical
-        apply_all(&mut a, &[Event::new(5, ActivityTaskCompleted).refer(2), Event::new(6, ActivityTaskCompleted).refer(4)]);
-        apply_all(&mut b, &[Event::new(5, ActivityTaskCompleted).refer(4), Event::new(6, ActivityTaskCompleted).refer(2)]);
+        apply_all(
+            &mut a,
+            &[
+                Event::new(5, ActivityTaskCompleted).refer(2),
+                Event::new(6, ActivityTaskCompleted).refer(4),
+            ],
+        );
+        apply_all(
+            &mut b,
+            &[
+                Event::new(5, ActivityTaskCompleted).refer(4),
+                Event::new(6, ActivityTaskCompleted).refer(2),
+            ],
+        );
         assert_eq!(a.pending_activities, b.pending_activities);
         assert_eq!(a.pending_activities.len(), 1);
         assert!(a.pending_activities.contains_key(&3));
