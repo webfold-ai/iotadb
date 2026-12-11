@@ -10,7 +10,8 @@ use super::json_schema::JsonSchema;
 use super::profile::TableProfile;
 use super::source::{lake_rows, memory_rows};
 use super::{
-    Dataset, Expectation, ExpectationSet, Expr, IndexView, Target, ValidationRun,
+    AnomalyReason, ColumnType, Dataset, Expectation, ExpectationSet, Expr, IndexView, Severity,
+    Target, TypeCatalogue, ValidationRun,
 };
 use crate::corpus_ingest::{
     build_shard_posting_pack, build_shard_term_directory, ingest_records, IngestConfig, RawRecord,
@@ -387,4 +388,138 @@ fn the_json_schema_subset_checks_what_it_documents() {
     assert!(!schema.is_valid(&json!({"id": 1, "tags": ["a"], "extra": true})));
     assert!(!schema.is_valid(&json!({"tags": ["a"]})));
     assert!(schema.is_valid(&json!({"id": 2, "tags": ["a"], "note": null})));
+}
+
+#[test]
+fn a_validation_run_yields_queryable_anomaly_records() {
+    let ds = Dataset::rows(
+        "t",
+        vec![
+            row(&[("n", json!(1)), ("s", json!("a"))]),
+            row(&[("n", json!(null)), ("s", json!(2))]),
+            row(&[("n", json!(3)), ("s", json!("c"))]),
+        ],
+    );
+    let mut catalogue = TypeCatalogue::new();
+    catalogue.declare("t", "n", [ColumnType::Number, ColumnType::Null]);
+    catalogue.declare("t", "s", [ColumnType::String]);
+    let suite = ExpectationSet::new(
+        "suite",
+        vec![
+            Expectation::new(
+                Target::table("t"),
+                Expr::RowCountBetween { min: 10, max: 20 },
+            ),
+            Expectation::warning(
+                Target::column("t", "n"),
+                Expr::ColumnNotNullFractionAtLeast { min: 1.0 },
+            ),
+            Expectation::new(Target::column("t", "s"), Expr::ColumnUnique),
+        ],
+    )
+    .with_catalogue(catalogue);
+    let run = suite.validate(&ds, 7);
+
+    assert_eq!(run.outcomes.len(), 3);
+    let anomalies = run.anomalies();
+    assert_eq!(
+        anomalies.len(),
+        3,
+        "two failed outcomes and one type anomaly: {anomalies:?}"
+    );
+    assert_eq!(run.anomalies_by_severity(Severity::Fail).len(), 2);
+    assert_eq!(
+        run.anomalies_by_severity(Severity::Warn).len(),
+        1,
+        "warns: {:?}",
+        run.anomalies_by_severity(Severity::Warn)
+    );
+    assert_eq!(
+        run.anomalies_by_reason(AnomalyReason::TypeMismatch).len(),
+        1
+    );
+    assert_eq!(
+        run.anomalies_by_reason(AnomalyReason::ExpectationFailed)
+            .len(),
+        2,
+        "the row-count and not-null expectations both failed"
+    );
+    assert!(
+        anomalies
+            .iter()
+            .all(|a| AnomalyReason::ALL.contains(&a.reason)),
+        "every reason is a catalogue member"
+    );
+
+    let type_anomaly = &run.anomalies_by_reason(AnomalyReason::TypeMismatch)[0];
+    assert_eq!(type_anomaly.path, "t.s");
+    assert_eq!(type_anomaly.severity, Severity::Fail);
+    assert_eq!(
+        type_anomaly.evidence.as_text("observed_type"),
+        Some("number")
+    );
+    assert_eq!(
+        type_anomaly.evidence.as_text("expected_types"),
+        Some("string")
+    );
+
+    let failed_outcome = &run.anomalies_by_reason(AnomalyReason::ExpectationFailed)[0];
+    assert_eq!(
+        failed_outcome.evidence.as_number("measured"),
+        Some(3.0),
+        "the row count"
+    );
+    assert_eq!(failed_outcome.evidence.as_text("unit"), Some("rows"));
+
+    assert_eq!(run.failed(), 2);
+    assert_eq!(run.warnings(), 1);
+    assert_eq!(run.status(), "failed");
+
+    // The record mapping writes the catalogue's findings beside the outcomes, with the
+    // structured anomaly as the metric's payload.
+    let records = run.to_records();
+    let anomaly_metrics: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            crate::experiment::schema::Record::Metric(m) if m.name.starts_with("anomaly.") => {
+                Some(m)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(anomaly_metrics.len(), 1);
+    let payload: serde_json::Value =
+        serde_json::from_str(anomaly_metrics[0].payload.as_deref().expect("a payload")).unwrap();
+    assert_eq!(payload["reason"], json!("type_mismatch"));
+    assert_eq!(payload["path"], json!("t.s"));
+    assert_eq!(
+        payload["evidence"]["observed_type"]["value"],
+        json!("number")
+    );
+}
+
+#[test]
+fn the_catalogue_is_part_of_the_suite_digest_only_when_declared() {
+    let plain = ExpectationSet::new("s", vec![]);
+    assert_eq!(plain.digest(), ExpectationSet::new("s", vec![]).digest());
+    let mut catalogue = TypeCatalogue::new();
+    catalogue.declare("t", "x", [ColumnType::Number]);
+    let with_catalogue = ExpectationSet::new("s", vec![]).with_catalogue(catalogue.clone());
+    assert_ne!(
+        plain.digest(),
+        with_catalogue.digest(),
+        "a declaration is configuration"
+    );
+    let mut same = TypeCatalogue::new();
+    same.declare("t", "x", [ColumnType::Number]);
+    assert_eq!(
+        with_catalogue.digest(),
+        ExpectationSet::new("s", vec![])
+            .with_catalogue(same)
+            .digest()
+    );
+    // A suite serialised without a catalogue reads back with the empty one.
+    let json = serde_json::to_string(&plain).unwrap();
+    let back: ExpectationSet = serde_json::from_str(&json).unwrap();
+    assert!(back.catalogue.is_empty());
 }

@@ -115,6 +115,65 @@ A stability report becomes a validation run (`StabilityReport::to_run`) whose `d
 is the current set's canonical digest - the rows' source, score bits and label, sorted and
 hashed - and whose `config_digest` is the digest of the two thresholds.
 
+## Anomaly records and the closed type catalogue
+
+A validation run answers with **structured anomaly records** beside its outcomes. The record is
+TFDV's anomaly shape (`AnomalyProto`, Apache-2.0), implemented over this run:
+
+```text
+Anomaly {
+    path:     String,          // the feature path: "users.email", "source:scores.web"
+    severity: fail | warn,     // the run's Severity
+    reason:   AnomalyReason,   // a closed enum
+    evidence: Evidence,        // named, typed fields
+}
+```
+
+`AnomalyReason` is closed and enumerable (`AnomalyReason::ALL`): `expectation_failed`,
+`type_mismatch`, `undeclared_feature`, `distribution_shift`, `ranking_moved`,
+`one_sided_source`. A failed outcome becomes a record with the reason its expression carries:
+the stability reads map PSI to `distribution_shift`, the rank-AUC delta to `ranking_moved` and a
+one-sided source to `one_sided_source`; every other expression is `expectation_failed`. Evidence
+is a map of named `EvidenceValue`s (`number`, `count`, `text`, `bool`) - not a string - so a
+reader asks `anomaly.evidence.as_number("measured")` or `evidence.as_text("observed_type")`.
+
+`ValidationRun::anomalies()` returns every record; `anomalies_by_severity(..)` and
+`anomalies_by_reason(..)` filter them. The run's `failed()`, `warnings()` and `score()` count the
+catalogue's records beside the outcomes, and `to_records()` writes each catalogue record as a
+metric whose payload is the record's JSON.
+
+### The closed type catalogue
+
+`TypeCatalogue` declares, per table and column, the `ColumnType` set a column may hold:
+
+```rust
+let mut catalogue = TypeCatalogue::new();
+catalogue.declare("users", "email", [ColumnType::String]);
+catalogue.declare("users", "age", [ColumnType::Number, ColumnType::Null]);
+let suite = ExpectationSet::new("users", expectations).with_catalogue(catalogue);
+```
+
+`ColumnType` is the catalogue's member set and it is **closed at compile time**: `null`, `bool`,
+`number`, `string`, `array`, `object` (`ColumnType::ALL`). A declaration is a subset of that set,
+so no configuration value can introduce a type outside the enum. `validate()` reads the
+dataset's rows against the declarations for its table:
+
+* a value whose type is not declared is one anomaly per (column, observed type), a `fail`
+  record carrying the declared set, the observed type, the violating row count and the first
+  violating row;
+* a column present in the rows with no declaration is an `undeclared_feature` `warn` record.
+
+An absent column reads as `null` (the existing rule), so a declared column that never appears is
+reported whenever `null` is not declared. The catalogue's digest joins the expectation set's
+digest only when it is non-empty, so every suite recorded before the catalogue existed keeps its
+fingerprint and stays `already_ran`.
+
+**Extension path.** A new *type* is a code change in `ColumnType` (the variant, `of`, `as_str`
+and `ALL`) - reviewed like any other, never a config value. A new *feature* is a `declare` call
+on a catalogue (data). A new *reason* is a code change in `AnomalyReason` (the variant, its code
+and `ALL`). The sets stay enumerable, which is what keeps every consumer able to match every
+code.
+
 ## Generated expectations
 
 `Proposal::from_profile` proposes: row count within ±10%, per column the observed type, the
@@ -168,7 +227,8 @@ counts, distinct counts, lengths and value sets are exact. The 6M profile is a *
 
 * Great Expectations' Python DSL and its data-docs renderer: the vocabulary and the result
   document are taken, the implementation is not.
-* TFDV's full schema inference: the profile and the drift comparison are taken; a protobuf
+* TFDV's full schema inference: the profile, the drift comparison, the structured anomaly
+  record and the closed type catalogue are taken; inferring a schema from data, a protobuf
   schema and a serving-time anomaly detector are not.
 * Cleanlab's label-error detection: it is model-adjacent and needs a classifier; the enum has
   room for an `eval` expectation later.
