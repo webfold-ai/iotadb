@@ -72,6 +72,39 @@ A drift report becomes a validation run whose `dataset_digest` is the NEW profil
 digest and whose `config_digest` is the digest of the expectation `unchanged from <old manifest
 digest>`.
 
+## Stability between validation sets
+
+`stability::compare(reference, current)` reads two validation sets against each other. A
+validation set is a list of scored rows - `ScoredRow { source, score, label }` - and the read is
+per source, because a shift in one source is not a shift in another.
+
+**Population stability index (PSI)** compares the score distribution of one source between the
+two sets. The bins are the reference's quantiles (ten), with shares `e_i` (reference) and `a_i`
+(current):
+
+```text
+PSI = Σ_i (a_i − e_i) · ln(a_i / e_i)
+```
+
+Every share is floored at `1e-6` first, so an empty bin stays finite. The **threshold is 0.25**,
+decided before the implementation: below 0.1 is noise, 0.1–0.25 is mild, above 0.25 the
+distribution has materially moved.
+
+**Rank-ordered AUC** is the area under the ROC curve of the label ranked by the score - the
+Mann–Whitney statistic with ties averaged:
+
+```text
+AUC = (Σ_{positive rows} rank − n₁(n₁ + 1) / 2) / (n₁ · n₀)
+```
+
+`0.5` is a coin, `1` is every positive above every negative, and it is unmeasured (`None`) when a
+set has one class. The **rank-AUC delta** is `current − reference`; a ranking has moved when
+`|delta| > 0.01`. A source present on one side only is named in `one_sided`, never scored.
+
+A stability report becomes a validation run (`StabilityReport::to_run`) whose `dataset_digest`
+is the current set's canonical digest - the rows' source, score bits and label, sorted and
+hashed - and whose `config_digest` is the digest of the two thresholds.
+
 ## Generated expectations
 
 `Proposal::from_profile` proposes: row count within ±10%, per column the observed type, the

@@ -45,6 +45,7 @@ pub mod index;
 pub mod json_schema;
 pub mod profile;
 pub mod source;
+pub mod stability;
 
 #[cfg(test)]
 mod fixture;
@@ -56,6 +57,7 @@ pub use generate::{AcceptedSuite, Proposal};
 pub use index::IndexView;
 pub use json_schema::JsonSchema;
 pub use profile::{ColumnProfile, TableProfile};
+pub use stability::{compare, rank_auc, psi, StabilityReport, StabilityVerdict, PSI_THRESHOLD};
 
 /// One row of a table or one document of a collection: a column/value map.
 pub type Row = BTreeMap<String, Value>;
