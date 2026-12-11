@@ -2,10 +2,10 @@
 //!
 //! ```sh
 //! experiment_record ingest --data-dir /var/lib/iotadb/experiments \
-//!     --format peregrine-agent --path <artifacts>/m1-demo --source <the crate the run built from>
+//!     --format peregrine-agent --path ~/projects/peregrine-agent/crates/intent/artifacts/m1-demo
 //!
 //! experiment_record already-ran --data-dir /var/lib/iotadb/experiments \
-//!     --suite domains/tiny --target base --model script/recorded --source <the same crate path>
+//!     --suite domains/tiny --target base --model script/recorded
 //!
 //! experiment_record runs --data-dir /var/lib/iotadb/experiments
 //! experiment_record window --data-dir /var/lib/iotadb/experiments --from 1750000000 --to 1800000000
