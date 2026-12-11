@@ -19,6 +19,13 @@
 //! **pre-registered threshold is [`PSI_THRESHOLD`] = 0.25**: below 0.1 is noise, 0.1–0.25 is a
 //! mild shift, and above 0.25 the distribution has materially moved.
 //!
+//! A reference set with **no spread** (every value identical) has no quantile edges to cut at -
+//! every edge is that one value - so no bin comparison is defined, and a current set shifted
+//! above it lands in the same last bin and reads `0.0`, "no shift", which is false. PSI reads
+//! [`PSI_CONSTANT_REFERENCE_CAP`] there instead, for an identical current set as much as a
+//! shifted one: identity is the set digests' answer, not PSI's. The cap is above every threshold,
+//! so such a source is reported as shifted rather than silently stable.
+//!
 //! **Rank-ordered AUC** is the area under the ROC curve of the label ranked by the score, which
 //! is the Mann–Whitney statistic with ties averaged: sort by score, give tied scores the mean of
 //! the positions they cover, and for `n1` positives and `n0` negatives
@@ -48,6 +55,10 @@ pub const PSI_THRESHOLD: f64 = 0.25;
 pub const PSI_BINS: usize = 10;
 /// The floor every bin share gets before the logarithm.
 pub const PSI_EPSILON: f64 = 1e-6;
+/// The PSI reported when the reference set has no spread: a point mass has no quantile edges to
+/// compare against, so the read is the cap `+∞` (above every threshold) rather than a number
+/// that would read as "no shift".
+pub const PSI_CONSTANT_REFERENCE_CAP: f64 = f64::INFINITY;
 /// The pre-registered rank-AUC delta: a ranking has moved when `|delta|` is greater.
 pub const RANK_AUC_DELTA_THRESHOLD: f64 = 0.01;
 
@@ -96,7 +107,8 @@ pub fn set_digest(rows: &[ScoredRow]) -> String {
 
 /// The population stability index of `current` against `reference` at [`PSI_BINS`] bins.
 ///
-/// `None` when either side is empty or has no finite value to bin.
+/// `None` when either side is empty or has no finite value to bin, and
+/// [`PSI_CONSTANT_REFERENCE_CAP`] when the reference has no spread (one distinct value).
 #[must_use]
 pub fn psi(reference: &[f64], current: &[f64]) -> Option<f64> {
     psi_with_bins(reference, current, PSI_BINS)
@@ -115,6 +127,12 @@ pub fn psi_with_bins(reference: &[f64], current: &[f64], bins: usize) -> Option<
     }
     let mut sorted = reference.clone();
     sorted.sort_by(f64::total_cmp);
+    // A reference with one distinct value is a point mass: every quantile edge is that value, so
+    // the bins cannot separate a shifted current set from the reference and the formula would
+    // answer 0.0 for a real shift. Report the documented cap instead of a false "no shift".
+    if sorted[0] == sorted[sorted.len() - 1] {
+        return Some(PSI_CONSTANT_REFERENCE_CAP);
+    }
     let edges: Vec<f64> = (1..bins)
         .map(|q| quantile_sorted(&sorted, q as f64 / bins as f64))
         .collect();
@@ -514,6 +532,56 @@ mod tests {
         assert!(psi(&[], &a).is_none());
         assert!(psi(&a, &[]).is_none());
         assert!(psi_with_bins(&a, &a, 0).is_none());
+    }
+
+    #[test]
+    fn a_constant_reference_reads_the_cap_not_zero() {
+        // The reference has no spread: every quantile edge is the same value, so no bin
+        // comparison is defined. A shifted current set must not read 0.0 ("no shift"), and an
+        // identical one reads the same cap because PSI has nothing to compare there either.
+        let reference = [0.5; 64];
+        let identical = reference;
+        let shifted = lcg(64, 5);
+        assert_eq!(
+            psi(&reference, &identical),
+            Some(PSI_CONSTANT_REFERENCE_CAP),
+            "a constant reference is not a zero PSI"
+        );
+        assert_eq!(
+            psi(&reference, &shifted),
+            Some(PSI_CONSTANT_REFERENCE_CAP),
+            "a shifted current set against a constant reference"
+        );
+        assert_eq!(
+            psi_with_bins(&reference, &shifted, 4),
+            Some(PSI_CONSTANT_REFERENCE_CAP),
+            "the cap is the same at an explicit bin count"
+        );
+        assert!(PSI_CONSTANT_REFERENCE_CAP > PSI_THRESHOLD);
+        // The rank-AUC read is separate: it ranks within each set and never reads the
+        // reference's spread, so all-tied scores stay a coin in both sets.
+        let labels = [true, false, true, false];
+        assert_eq!(rank_auc(&[0.5; 4], &labels), Some(0.5));
+        assert_eq!(rank_auc(&[0.7; 4], &labels), Some(0.5));
+    }
+
+    #[test]
+    fn a_constant_reference_source_is_reported_as_shifted() {
+        let reference = rows("a", &[0.5; 32], |i, _| i % 2 == 0);
+        let current = rows("a", &[0.6; 32], |i, _| i % 2 == 0);
+        let report = compare(&reference, &current);
+        let source = &report.sources[0];
+        assert_eq!(source.psi, Some(PSI_CONSTANT_REFERENCE_CAP));
+        assert!(source.shifted(PSI_THRESHOLD));
+        assert_eq!(source.rank_auc_delta, Some(0.0), "the ranking is untouched");
+        assert_eq!(report.verdict(), StabilityVerdict::Shift);
+        let run = report.to_run("scores", 1);
+        let psi_outcome = run
+            .outcomes
+            .iter()
+            .find(|o| o.expectation == "stability:a.psi")
+            .expect("the PSI outcome is in the run");
+        assert!(!psi_outcome.passed, "the cap is above the threshold");
     }
 
     #[test]
