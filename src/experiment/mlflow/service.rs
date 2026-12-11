@@ -932,6 +932,11 @@ impl MlflowService {
     /// A tracking run stores the fingerprint it had at creation, so it is recomputed from the
     /// params and tags logged since. A run written by an adapter has no annotations and a final
     /// stored fingerprint, which is returned as it stands.
+    ///
+    /// Both paths carry the run's stored `source_digest`: the MLflow identity carries no code
+    /// digest of its own, so a rebuild that dropped the column would answer `already_ran` with a
+    /// five-field key and a query made **without** a code digest would match a run that was
+    /// recorded **with** one — a false "yes, we already ran this" across different code.
     fn fingerprint_of_owner(&self, owner: &str) -> Option<Fingerprint> {
         let records = self.writer.records_with_rev().ok()?;
         let run = records.iter().find_map(|(_, r)| match r {
@@ -940,13 +945,16 @@ impl MlflowService {
         })?;
         let annotations = latest_annotations(&records, owner);
         if annotations.is_empty() {
-            return Some(Fingerprint::new(
-                &run.suite,
-                &run.target,
-                &run.model,
-                &run.config_digest,
-                &run.dataset_digest,
-            ));
+            return Some(
+                Fingerprint::new(
+                    &run.suite,
+                    &run.target,
+                    &run.model,
+                    &run.config_digest,
+                    &run.dataset_digest,
+                )
+                .with_source_digest(&run.source_digest),
+            );
         }
         let mut params = BTreeMap::new();
         let mut tags = BTreeMap::new();
@@ -968,7 +976,8 @@ impl MlflowService {
                 params: &params,
                 dataset_input: None,
             }
-            .fingerprint(),
+            .fingerprint()
+            .with_source_digest(&run.source_digest),
         )
     }
 

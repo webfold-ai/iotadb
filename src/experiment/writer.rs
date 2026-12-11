@@ -146,6 +146,47 @@ impl ExperimentRecordWriter {
         Ok(report)
     }
 
+    /// Absorb a source in `format` from `path`, stamping every absorbed run with the code digest
+    /// of `sources` when that list is not empty.
+    ///
+    /// This is what gives `experiment_record ingest --source` a producer: without it every
+    /// adapter builds a five-field fingerprint, so `already-ran --source` can never match a
+    /// stored run. An empty `sources` is exactly [`Self::absorb`] — the code identity stays
+    /// [`UNKNOWN`](crate::experiment::schema::UNKNOWN) and the legacy key is kept.
+    ///
+    /// # Errors
+    /// Returns an error when `sources` cannot be digested, when the source cannot be read, is not
+    /// in that format, or when the record cannot be written durably.
+    pub fn absorb_with_sources<P: AsRef<Path>>(
+        &mut self,
+        format: SourceFormat,
+        path: &Path,
+        sources: &[P],
+    ) -> io::Result<AbsorbReport> {
+        if sources.is_empty() {
+            return self.absorb(format, path);
+        }
+        let digest = crate::experiment::source_digest::source_digest(sources)?;
+        let adapter = adapter_for(format);
+        let runs = adapter
+            .absorb(path)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let mut report = AbsorbReport {
+            format: format.as_str().to_string(),
+            ..AbsorbReport::default()
+        };
+        for mut run in runs {
+            stamp_source_digest(&mut run, &digest);
+            let written = self.record(run)?;
+            report.runs += 1;
+            report.records += written.records;
+            report.duplicates += written.duplicates;
+            report.run_ids.extend(written.run_ids);
+            report.fingerprints.extend(written.fingerprints);
+        }
+        Ok(report)
+    }
+
     /// Write one normalised run and report what it did. The same durable path [`Self::absorb`] uses.
     ///
     /// # Errors
@@ -562,6 +603,25 @@ struct WrittenRun {
 /// An edge between two records.
 fn relationship(from: &str, to: &str, kind: &str) -> crate::ontology::Relationship {
     crate::ontology::Relationship::new(format!("{from}->{to}"), from, to, kind, Vec::new())
+}
+
+/// Re-key a normalised run onto a known code digest.
+///
+/// The run's own columns are kept exactly as the adapter produced them; only the code identity
+/// changes, so the stored key (`RunRecord::fingerprint`, which the posting index is keyed by) and
+/// the record's `source_digest` column agree with what
+/// [`Fingerprint::key`] computes for the six-field tuple.
+fn stamp_source_digest(run: &mut NormalizedRun, digest: &str) {
+    let fingerprint = Fingerprint::new(
+        &run.run.suite,
+        &run.run.target,
+        &run.run.model,
+        &run.run.config_digest,
+        &run.run.dataset_digest,
+    )
+    .with_source_digest(digest);
+    run.run.source_digest = fingerprint.source_digest.clone();
+    run.run.fingerprint = fingerprint.key();
 }
 
 #[cfg(test)]

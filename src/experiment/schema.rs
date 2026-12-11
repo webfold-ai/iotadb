@@ -1,10 +1,13 @@
 //! The experiment record's schema: five record kinds over one fingerprint.
 //!
 //! One schema, five kinds, one key. The key is the [`Fingerprint`]: the tuple that says *what
-//! experiment was run* — `(suite, target, model, config_digest, dataset_digest)` — and it is
-//! deliberately **format-blind**: it carries no source-format field, so the same experiment
-//! recorded by two different tools produces the same fingerprint and therefore the same answer to
-//! "did we already run this?".
+//! experiment was run* — `(suite, target, model, config_digest, dataset_digest, source_digest)` —
+//! and it is deliberately **format-blind**: it carries no source-format field, so the same
+//! experiment recorded by two different tools produces the same fingerprint and therefore the
+//! same answer to "did we already run this?". `source_digest` is the one addition that is not a
+//! source *format*: it is a content digest of the code the run built from (see
+//! [`crate::experiment::source_digest`]), so two runs of the same experiment on different code are
+//! not the same experiment.
 //!
 //! The five kinds:
 //!
@@ -114,6 +117,19 @@ pub struct Fingerprint {
     pub config_digest: String,
     /// The digest of the dataset the run measured.
     pub dataset_digest: String,
+    /// The digest of the **code** that produced the run: sha256 over the crate paths the run
+    /// built from, computed by [`crate::experiment::source_digest::source_digest`].
+    ///
+    /// This is a code digest, not a source-format field: the format a record was absorbed from
+    /// still never enters the key. [`UNKNOWN`] when the source could not say; the sentinel only
+    /// matches the sentinel, so an unknown code identity can never answer "yes, already ran".
+    #[serde(default = "unknown_sentinel")]
+    pub source_digest: String,
+}
+
+/// The serde default for a field a record written before the field existed does not carry.
+fn unknown_sentinel() -> String {
+    UNKNOWN.to_string()
 }
 
 impl Fingerprint {
@@ -133,17 +149,39 @@ impl Fingerprint {
             model: norm(model.as_ref()),
             config_digest: norm(config_digest.as_ref()),
             dataset_digest: norm(dataset_digest.as_ref()),
+            source_digest: UNKNOWN.to_string(),
         }
     }
 
-    /// The fingerprint's key: sha256 over the five fields, NUL-separated.
+    /// The same fingerprint, with the code digest set. An empty digest stays [`UNKNOWN`].
+    #[must_use]
+    pub fn with_source_digest(mut self, digest: impl AsRef<str>) -> Self {
+        let digest = digest.as_ref().trim();
+        self.source_digest = if digest.is_empty() {
+            UNKNOWN.to_string()
+        } else {
+            digest.to_string()
+        };
+        self
+    }
+
+    /// The fingerprint's key: sha256 over the fields, NUL-separated.
     ///
     /// NUL-separated so no field value can forge a different tuple by containing the separator.
+    ///
+    /// The code digest is appended only when it is known: a fingerprint that cannot say what code
+    /// it ran keeps the exact key it had before the field existed, so every run already in the
+    /// record stays findable. A known code digest is a different key from an unknown one, and an
+    /// unknown one never matches it.
     #[must_use]
     pub fn key(&self) -> String {
         let mut buf = Vec::new();
         for field in [&self.suite, &self.target, &self.model, &self.config_digest, &self.dataset_digest] {
             buf.extend_from_slice(field.as_bytes());
+            buf.push(0);
+        }
+        if self.source_digest != UNKNOWN && !self.source_digest.trim().is_empty() {
+            buf.extend_from_slice(self.source_digest.trim().as_bytes());
             buf.push(0);
         }
         sha256_hex(&buf)
@@ -186,6 +224,9 @@ pub struct RunRecord {
     pub config_digest: String,
     /// The dataset digest.
     pub dataset_digest: String,
+    /// The code digest (the fingerprint's `source_digest`).
+    #[serde(default = "unknown_sentinel")]
+    pub source_digest: String,
     /// Which format this record was absorbed from ("peregrine-agent", "caretaker-evidence", ...).
     pub source_format: String,
     /// Where the record came from (a path, a URL, a stream name).
@@ -225,6 +266,7 @@ impl RunRecord {
             model: fingerprint.model.clone(),
             config_digest: fingerprint.config_digest.clone(),
             dataset_digest: fingerprint.dataset_digest.clone(),
+            source_digest: fingerprint.source_digest.clone(),
             source_format: source_format.to_string(),
             source_ref: source_ref.to_string(),
             started_at: None,
@@ -604,6 +646,69 @@ mod tests {
         assert_eq!(Fingerprint::new("s", "t", "m", "", "").config_digest, UNKNOWN);
         assert_eq!(Fingerprint::new("s", "t", "m", "", "").dataset_digest, UNKNOWN);
         assert_eq!(Fingerprint::new("s", "t", "m", "c", "d").suite, "s");
+    }
+
+    #[test]
+    fn a_known_code_digest_rekeys_and_an_unknown_one_keeps_the_legacy_key() {
+        let legacy = Fingerprint::new("reasoning", "mmlu", "runner-a", "cfg", "ds");
+        assert_eq!(legacy.source_digest, UNKNOWN);
+        // The exact key the five-field tuple produced before the field existed: every run already
+        // in the record stays findable by already_ran().
+        assert_eq!(
+            legacy.key(),
+            "177bc8db307f3bdbc6520da354d76a6347cdb4088e22e883ac1d05d4a60d9f79"
+        );
+
+        let known = legacy.clone().with_source_digest("sha256:deadbeef");
+        assert_eq!(
+            known.key(),
+            "9e7415dd13bd1a5bc221d5268d9ce563f636703608c24a6dafa1f81b437a6e65"
+        );
+        assert_ne!(
+            known.key(),
+            legacy.key(),
+            "different code is a different experiment"
+        );
+
+        // An empty digest is the sentinel, not a third identity.
+        assert_eq!(legacy.clone().with_source_digest("  ").key(), legacy.key());
+        assert_eq!(
+            Fingerprint {
+                source_digest: String::new(),
+                ..legacy.clone()
+            }
+            .key(),
+            legacy.key(),
+            "a deserialized empty digest is the sentinel too"
+        );
+    }
+
+    #[test]
+    fn records_written_before_the_code_digest_still_read() {
+        let fp = Fingerprint::new("s", "t", "m", "c", "d");
+        let run = RunRecord::new(
+            "peregrine-agent:run-1".into(),
+            &fp,
+            "peregrine-agent",
+            "artifacts/m1-demo",
+        );
+        let mut json = serde_json::to_value(&run).expect("a run serializes");
+        // What a record written under the previous schema looks like: no source_digest anywhere.
+        json.as_object_mut()
+            .expect("an object")
+            .remove("source_digest");
+        let back: RunRecord = serde_json::from_value(json).expect("an old run still reads");
+        assert_eq!(back.source_digest, UNKNOWN);
+
+        let mut fp_json = serde_json::to_value(&fp).expect("a fingerprint serializes");
+        fp_json
+            .as_object_mut()
+            .expect("an object")
+            .remove("source_digest");
+        let back: Fingerprint =
+            serde_json::from_value(fp_json).expect("an old fingerprint still reads");
+        assert_eq!(back.source_digest, UNKNOWN);
+        assert_eq!(back.key(), fp.key());
     }
 
     #[test]
