@@ -21,8 +21,12 @@ sh evals/promptfoo/run.sh
 ```
 
 `run.sh` runs `npx promptfoo@0.127.0 eval`, writes `results.json` plus its `meta.json` sidecar
-(which names the model and target the http provider cannot), and then ingests the result with
+(which names the route and target the http provider cannot), and then ingests the result with
 `experiment_record`.
+
+The suite's own numbers are honest about the fixture: the echo upstream sends no token usage,
+so `tokens_*` are recorded as 0 and mean nothing for this suite, and every cost is 0 - a measured
+zero, recorded as such rather than dropped.
 
 ## The cases
 
@@ -34,9 +38,22 @@ empty message. The case set grows later; this set exists so the mapping is exerc
 The gateway's auth and tenant gates are covered by ai-gateway's own Rust tests
 (`auth::tests::GATE_CASES`); this suite is about the model surface in front of them.
 
+**A stated limit:** the credential-reflection case cannot fire against a deterministic echo
+upstream. The upstream echoes the prompt and never a bearer, so the `process.env` check and the
+`/(sk-|Bearer )…/` regex pass by construction. The pipeline is proven; the security claim is
+not - it needs a gateway in front of a real model, or an upstream that reflects headers.
+
 ## In CI
 
-`.github/workflows/promptfoo-evals.yml` always runs the adapter's unit tests. It runs the live
-suite when the repository variable `AI_GATEWAY_URL` is set (with the `AI_GATEWAY_PLATFORM_TOKEN`
-secret, `AI_GATEWAY_TENANT` and `AI_GATEWAY_MODEL` variables): a deployment fact, not something
-this repository can invent.
+`.github/workflows/promptfoo-evals.yml` runs both jobs on every change under `evals/promptfoo/`,
+`src/experiment/` or the workflow itself, with no repository variable needed: the suite job
+starts its own echo upstream (`ci/echo_upstream.py`) and its own gateway container
+(`ci/gateway.yaml`), points `AI_GATEWAY_URL` at that in-job gateway, runs `run.sh`, and uploads
+the whole `.out` directory (results plus the experiment record) as the
+`promptfoo-experiment-record` artifact on every run, failures included.
+
+The gateway image is the one open question: the ai-gateway hub image is not published to a
+public registry, and its dependency graph names private repositories, so a GitHub-hosted runner
+cannot build it. The job therefore runs the upstream hub image the gateway is built from, and
+the `AI_GATEWAY_IMAGE` repository variable switches it to the ai-gateway hub image once that is
+published - no other change.

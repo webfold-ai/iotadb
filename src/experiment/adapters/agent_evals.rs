@@ -59,7 +59,12 @@ impl SourceAdapter for AgentEvalsAdapter {
     }
 }
 
-/// The report files: the file itself, or every file in a directory.
+/// The report files: the file itself, or every file in a directory that is a report.
+///
+/// A directory is an output directory, not a report directory: it also holds sidecars (a
+/// `results.json.meta.json` beside a promptfoo export, a log, a partial write). Only a file that
+/// parses as one of the two shapes this adapter reads is absorbed, so a stray file never fails
+/// the whole directory.
 fn report_files(path: &Path) -> Result<Vec<PathBuf>, AdapterError> {
     if path.is_file() {
         return Ok(vec![path.to_path_buf()]);
@@ -67,10 +72,37 @@ fn report_files(path: &Path) -> Result<Vec<PathBuf>, AdapterError> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(path)?
         .filter_map(std::result::Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.is_file())
+        .filter(|p| p.is_file() && is_report(p))
         .collect();
     files.sort();
     Ok(files)
+}
+
+/// Whether a file parses as one of the two report shapes (a promptfoo export or an agent-evals
+/// report). An unreadable file is not a report.
+fn is_report(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) {
+        if is_promptfoo(&doc) || is_agent_evals(&doc) {
+            return true;
+        }
+    }
+    // The marker form: a key=value header, the marker, then the report JSON on the next line.
+    text.split_once(REPORT_MARKER)
+        .map(|(_, rest)| {
+            serde_json::from_str::<serde_json::Value>(rest.trim().lines().next().unwrap_or(""))
+        })
+        .map(|parsed| parsed.is_ok())
+        .unwrap_or(false)
+}
+
+/// Whether a JSON document carries an agent-evals report's own vocabulary.
+fn is_agent_evals(doc: &serde_json::Value) -> bool {
+    ["benchmark_id", "runner", "samples", "queries"]
+        .iter()
+        .any(|k| doc.get(k).is_some())
 }
 
 /// Absorb one captured stdout, or one promptfoo results document.
@@ -381,8 +413,11 @@ fn absorb_promptfoo(
         successes as f64 / total as f64
     };
     run.n_attempts = rows.len() as u32;
-    run.score = Some(pass_rate);
-    run.status = if successes > 0 && failures + errors == 0 {
+    // An export with no test result measured nothing: that is unknown, not a failed eval.
+    run.score = if total == 0 { None } else { Some(pass_rate) };
+    run.status = if total == 0 {
+        "unknown"
+    } else if successes > 0 && failures + errors == 0 {
         "completed"
     } else if successes == 0 {
         "failed"
@@ -417,12 +452,15 @@ fn absorb_promptfoo(
     push_run("successes", successes as f64, "count", Some(true));
     push_run("failures", failures as f64, "count", Some(false));
     push_run("errors", errors as f64, "count", Some(false));
-    push_run("pass_rate", pass_rate, "ratio", Some(true));
+    if total > 0 {
+        push_run("pass_rate", pass_rate, "ratio", Some(true));
+    }
     if let Some(ms) = duration_ms {
         push_run("duration_ms", ms as f64, "ms", Some(false));
     }
+    // promptfoo 0.127 nests the assertion counters under the stats' token usage.
     if let Some(n) = stats
-        .pointer("/assertions/total")
+        .pointer("/tokenUsage/assertions/total")
         .and_then(serde_json::Value::as_u64)
     {
         push_run("assertions_total", n as f64, "count", None);
@@ -442,7 +480,8 @@ fn absorb_promptfoo(
         .iter()
         .filter_map(|r| r.get("cost").and_then(serde_json::Value::as_f64))
         .sum();
-    if cost > 0.0 {
+    // A zero cost is a measured fact (the mock charges nothing), not a missing value.
+    if !rows.is_empty() {
         push_run("cost_usd", cost, "usd", Some(false));
     }
 
@@ -512,9 +551,7 @@ fn absorb_promptfoo(
             }
         }
         if let Some(c) = row.get("cost").and_then(serde_json::Value::as_f64) {
-            if c > 0.0 {
-                push_attempt("cost_usd", c, "usd", Some(false));
-            }
+            push_attempt("cost_usd", c, "usd", Some(false));
         }
         if let Some(named) = row
             .get("namedScores")
@@ -591,8 +628,10 @@ mod tests {
                 ],
                 "stats": {
                     "successes": 1, "failures": 1, "errors": 0, "durationMs": 120,
-                    "tokenUsage": {"prompt": 7, "completion": 11, "total": 18},
-                    "assertions": {"total": 2}
+                    "tokenUsage": {
+                        "prompt": 7, "completion": 11, "total": 18,
+                        "assertions": {"total": 3}
+                    }
                 }
             },
             "config": {"tests": [{"description": "answers"}, {"description": "refuses"}]}
@@ -636,6 +675,7 @@ mod tests {
                 .map(|m| m.value)
         };
         assert_eq!(metric(&run.run.run_id, "pass_rate"), Some(0.5));
+        assert_eq!(metric(&run.run.run_id, "assertions_total"), Some(3.0));
         assert_eq!(metric(&run.run.run_id, "tokens_total"), Some(18.0));
         assert_eq!(metric(&run.run.run_id, "cost_usd"), Some(0.003));
         assert_eq!(
@@ -645,5 +685,93 @@ mod tests {
         assert_eq!(metric(&run.attempts[0].attempt_id, "accuracy"), Some(1.0));
         assert_eq!(run.artifacts.len(), 1);
         assert_eq!(run.artifacts[0].role, "results");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An export that measured nothing is unknown, not failed.
+    #[test]
+    fn an_empty_export_is_unknown() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("promptfoo-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = serde_json::json!({
+            "evalId": "eval-empty",
+            "results": {
+                "timestamp": "2026-12-12T18:25:25.000Z",
+                "results": [],
+                "stats": {"successes": 0, "failures": 0, "errors": 0}
+            }
+        });
+        let path = dir.join("results.json");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let runs = AgentEvalsAdapter.absorb(&path).unwrap();
+        assert_eq!(runs[0].run.status, "unknown");
+        assert_eq!(runs[0].run.score, None);
+        assert!(!runs[0]
+            .metrics
+            .iter()
+            .any(|m| m.owner_id == runs[0].run.run_id && m.name == "pass_rate"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A zero cost is a measured fact, recorded - not a missing value.
+    #[test]
+    fn a_zero_cost_is_recorded() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("promptfoo-zero-cost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = serde_json::json!({
+            "evalId": "eval-zero",
+            "results": {
+                "timestamp": "2026-12-12T18:25:25.000Z",
+                "results": [
+                    {"success": true, "score": 1, "cost": 0.0, "provider": {"label": "ai-gateway"},
+                     "testCase": {"description": "a"}, "gradingResult": {"pass": true, "score": 1}}
+                ],
+                "stats": {"successes": 1, "failures": 0, "errors": 0}
+            }
+        });
+        let path = dir.join("results.json");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let runs = AgentEvalsAdapter.absorb(&path).unwrap();
+        let metric = |owner: &str, name: &str| {
+            runs[0]
+                .metrics
+                .iter()
+                .find(|m| m.owner_id == owner && m.name == name)
+                .map(|m| m.value)
+        };
+        assert_eq!(metric(&runs[0].run.run_id, "cost_usd"), Some(0.0));
+        assert_eq!(
+            metric(&runs[0].attempts[0].attempt_id, "cost_usd"),
+            Some(0.0)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A directory also holds the sidecar `run.sh` writes beside the export: it is not a report,
+    /// so it is skipped - not absorbed, not an error.
+    #[test]
+    fn a_directory_skips_a_non_report_file() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("promptfoo-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("results.json"), promptfoo_doc().to_string()).unwrap();
+        std::fs::write(
+            dir.join("results.json.meta.json"),
+            serde_json::json!({"model": "route-a", "target": "ai-gateway", "argv": "x"})
+                .to_string(),
+        )
+        .unwrap();
+        let runs = AgentEvalsAdapter.absorb(&dir).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].run.suite, "promptfoo");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -195,9 +195,11 @@ promptfoo is a harness we call rather than port. It is recognised by `evalId` pl
 |---|---|
 | the eval (`evalId`) | one **run**, id `agent-evals:promptfoo:<evalId>` |
 | one entry of `results.results[]` | one **attempt**: `success` is the reward, `latencyMs` the wall time, `error` a failed terminal |
-| `results.stats` | run metrics: `tests`, `successes`, `failures`, `errors`, `pass_rate`, `duration_ms`, `assertions_total`, `tokens_*`, `cost_usd` |
+| `results.stats` | run metrics: `tests`, `successes`, `failures`, `errors`, `pass_rate`, `duration_ms`, `assertions_total` (from `results.stats.tokenUsage.assertions.total` - promptfoo 0.127 does not emit a top-level `assertions`), `tokens_*`, `cost_usd` (recorded even at 0 - a zero cost is a measured fact) |
 | a result's `tokenUsage`, `cost`, `namedScores` | attempt metrics under the same names |
 | the results file | artifact `results` |
+
+An export with no test result carries no score and status `unknown`: it measured nothing, which is not the same as failing. A directory given to the adapter is filtered to files that parse as one of the two report shapes, so a sidecar (`results.json.meta.json`) or a log beside the export is skipped rather than failing the absorb.
 
 **Identity mapping:** `suite` ← `promptfoo`; `target` ← the sidecar's `target`, else the
 provider label (`ai-gateway`); `model` ← the sidecar's `model`, else the model segment of a

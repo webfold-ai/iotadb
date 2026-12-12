@@ -11,7 +11,7 @@ pub mod experiments_bin;
 pub mod mlflow;
 pub mod peregrine;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::experiment::schema::sha256_hex;
 
@@ -177,7 +177,16 @@ pub(crate) fn file_digest(path: &Path) -> Option<String> {
 /// sidecar, so the experiment identity they compute is the same — which is what lets the query
 /// match a run recorded through two different formats.
 pub(crate) fn meta_for(stdout: &Path, root: &Path) -> Option<serde_json::Value> {
-    let candidates = [stdout.with_extension("meta.json"), root.join("meta.json")];
+    // Both sidecar spellings: `results.meta.json` (the extension replaced) and
+    // `results.json.meta.json` (the whole file name plus `.meta.json`), then the directory's own
+    // `meta.json`.
+    let mut appended = stdout.as_os_str().to_os_string();
+    appended.push(".meta.json");
+    let candidates = [
+        stdout.with_extension("meta.json"),
+        PathBuf::from(appended),
+        root.join("meta.json"),
+    ];
     for c in candidates {
         if c.is_file() {
             if let Ok(v) = crate::experiment::source::read_json(&c) {
@@ -237,5 +246,35 @@ mod tests {
         assert_eq!(normalize_key("mean CER"), "mean_cer");
         assert_eq!(normalize_key("Held-out lines"), "held_out_lines");
         assert_eq!(normalize_key("  "), "");
+    }
+
+    #[test]
+    fn both_sidecar_spellings_are_read() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("meta-for-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let results = dir.join("results.json");
+        std::fs::write(&results, "{}").unwrap();
+        std::fs::write(
+            dir.join("results.json.meta.json"),
+            serde_json::json!({"model": "route-a"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            meta_for(&results, &dir).and_then(|m| m.get("model").and_then(|v| v.as_str()).map(str::to_string)),
+            Some("route-a".to_string())
+        );
+        std::fs::rename(
+            dir.join("results.json.meta.json"),
+            dir.join("results.meta.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            meta_for(&results, &dir).and_then(|m| m.get("model").and_then(|v| v.as_str()).map(str::to_string)),
+            Some("route-a".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
