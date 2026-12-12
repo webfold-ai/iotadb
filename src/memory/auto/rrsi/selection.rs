@@ -41,6 +41,7 @@
 use std::collections::HashMap;
 
 use crate::memory::auto::rrsi::components::{novelty as novelty_fn, Component};
+use crate::memory::auto::rrsi::evaluate::PairedCounts;
 
 /// The hyperparameter surface of the selection side — Eq. (tokenbudget),
 /// Eq. (within-band), and the noise band `delta`. Field names follow the
@@ -79,6 +80,15 @@ pub struct SelectionConfig {
     /// is RRSI's default (a small tie-breaker in favor of structural
     /// firsts — measured, not aspirational).
     pub w_n: f64,
+    /// The paired acceptance gate (M4). `None` is the default: the
+    /// single-evaluation path is unchanged, and the gate is only
+    /// consulted by [`select_round_with_evidence`] when it is set.
+    pub paired_gate: Option<PairedGate>,
+    /// The development-set resolution guard (M10): the minimum number of
+    /// questions a step must be measured on before a gain smaller than
+    /// the split's `2 sigma` band is treated as evidence. `None` is the
+    /// default (guard off).
+    pub min_resolution_n: Option<usize>,
 }
 
 impl Default for SelectionConfig {
@@ -90,7 +100,202 @@ impl Default for SelectionConfig {
             w_s: 100.0,
             w_c: 15.0,
             w_n: 0.5,
+            paired_gate: None,
+            min_resolution_n: None,
         }
+    }
+}
+
+/// The paired acceptance gate (M4): a candidate is admissible only when
+/// its *stable* repairs outnumber its *stable* regressions by at least
+/// `min_net`, and when `z = (f - b) / sqrt(f + b)` clears `min_z`.
+///
+/// Fragile questions are excluded on both sides by construction: the
+/// counts come from [`PairedCounts`], which only counts transitions
+/// where the parent and the candidate are both stable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairedGate {
+    /// Minimum stable net gain `f - b`.
+    pub min_net: isize,
+    /// Minimum `z = (f - b) / sqrt(f + b)`.
+    pub min_z: f64,
+}
+
+/// What a [`PairedGate`] measured for one candidate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairedGateReport {
+    pub repairs: usize,
+    pub regressions: usize,
+    /// `f - b`.
+    pub net: isize,
+    /// `(f - b) / sqrt(f + b)`; `0.0` when `f + b == 0` (undefined, and
+    /// reported as a refusal rather than a division).
+    pub z: f64,
+    pub min_net: isize,
+    pub min_z: f64,
+    /// The split's `2 sigma` band, when the caller measured one.
+    pub resolution_2sigma: Option<f64>,
+    pub passed: bool,
+    /// The structured refusal, empty when `passed`.
+    pub reason: String,
+}
+
+impl PairedGate {
+    /// Apply the gate to one candidate's stable counts.
+    ///
+    /// `f + b == 0` is a refusal, never a pass: with no stable
+    /// transition there is nothing to divide by, and a candidate whose
+    /// apparent gain is entirely fragile must not be accepted on it.
+    #[must_use]
+    pub fn evaluate(
+        &self,
+        repairs: usize,
+        regressions: usize,
+        resolution_2sigma: Option<f64>,
+    ) -> PairedGateReport {
+        let f = repairs as f64;
+        let b = regressions as f64;
+        let net = repairs as isize - regressions as isize;
+        let transitions = f + b;
+        let z = if transitions > 0.0 {
+            (f - b) / transitions.sqrt()
+        } else {
+            0.0
+        };
+        let band = resolution_2sigma
+            .map(|r| format!(", resolution_2sigma {r:.4}"))
+            .unwrap_or_default();
+        let (passed, reason) = if transitions == 0.0 {
+            (
+                false,
+                format!(
+                    "paired gate refused: no stable transitions \
+                     (repairs {repairs} + regressions {regressions} = 0), \
+                     z undefined{band}"
+                ),
+            )
+        } else if net < self.min_net {
+            (
+                false,
+                format!(
+                    "paired gate refused: net {net} < min_net {}{band} \
+                     (repairs {repairs}, regressions {regressions}, z {z:.4})",
+                    self.min_net
+                ),
+            )
+        } else if z < self.min_z {
+            (
+                false,
+                format!(
+                    "paired gate refused: z {z:.4} < min_z {}{band} \
+                     (repairs {repairs}, regressions {regressions})",
+                    self.min_z
+                ),
+            )
+        } else {
+            (
+                true,
+                format!(
+                    "paired gate passed: net {net} >= min_net {}, \
+                     z {z:.4} >= min_z {}{band} \
+                     (repairs {repairs}, regressions {regressions})",
+                    self.min_net, self.min_z
+                ),
+            )
+        };
+        PairedGateReport {
+            repairs,
+            regressions,
+            net,
+            z,
+            min_net: self.min_net,
+            min_z: self.min_z,
+            resolution_2sigma,
+            passed,
+            reason,
+        }
+    }
+}
+
+/// The development-set resolution of a measured gain (M10).
+///
+/// With `n` questions and a per-question no-edit flip rate `rho`, the
+/// score difference of two evaluations of the same system has standard
+/// deviation `sigma = sqrt(rho / n)`, so the `2 sigma` band is
+/// `2 * sqrt(rho / n)`. An effect `delta` needs `n >= 4 rho / delta^2`
+/// questions to be resolved at that band.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolutionReport {
+    /// Questions measured.
+    pub n: usize,
+    /// The no-edit flip rate the band is computed from.
+    pub rho: f64,
+    /// The effect size to resolve.
+    pub delta: f64,
+    /// `sqrt(rho / n)`.
+    pub sigma: f64,
+    /// `2 sigma`.
+    pub resolution_2sigma: f64,
+    /// `ceil(4 rho / delta^2)`; `usize::MAX` when `delta <= 0`.
+    pub min_n: usize,
+}
+
+impl ResolutionReport {
+    /// Measure the resolution of a split.
+    #[must_use]
+    pub fn compute(n: usize, rho: f64, delta: f64) -> Self {
+        let rho = rho.max(0.0);
+        let sigma = if n == 0 {
+            f64::INFINITY
+        } else {
+            (rho / n as f64).sqrt()
+        };
+        let min_n = if delta > 0.0 {
+            (4.0 * rho / (delta * delta)).ceil() as usize
+        } else {
+            usize::MAX
+        };
+        ResolutionReport {
+            n,
+            rho,
+            delta,
+            sigma,
+            resolution_2sigma: 2.0 * sigma,
+            min_n,
+        }
+    }
+
+    /// Whether the split is big enough to resolve `delta`.
+    #[must_use]
+    pub fn resolved(&self) -> bool {
+        self.n >= self.min_n
+    }
+}
+
+/// Everything the paired path measures for one candidate: its stable
+/// repair / regression counts and, when measured, the split's
+/// resolution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairedEvidence {
+    pub counts: PairedCounts,
+    pub resolution: Option<ResolutionReport>,
+}
+
+impl PairedEvidence {
+    /// Evidence from counts alone.
+    #[must_use]
+    pub fn from_counts(counts: PairedCounts) -> Self {
+        Self {
+            counts,
+            resolution: None,
+        }
+    }
+
+    /// Attach the split's resolution report.
+    #[must_use]
+    pub fn with_resolution(mut self, resolution: ResolutionReport) -> Self {
+        self.resolution = Some(resolution);
+        self
     }
 }
 
@@ -265,7 +470,7 @@ pub fn judge(
 /// Returns `(winner variant or None, all decisions)`. A `None` winner
 /// means no candidate cleared every gate — the incumbent stands.
 pub fn select_round<F>(
-    candidates: &[(String, Option<f64>, Option<f64>, Vec<Component>)],
+    candidates: &[CandidateMeasurement],
     incumbent_S: f64,
     incumbent_C: Option<f64>,
     S_star: f64,
@@ -277,7 +482,144 @@ pub fn select_round<F>(
 where
     F: Fn(f64, Option<f64>) -> Vec<String>,
 {
+    let (winner, decisions, _paired) = select_round_with_evidence(
+        candidates,
+        incumbent_S,
+        incumbent_C,
+        S_star,
+        delta,
+        cfg,
+        incumbent_counts,
+        guard_fn,
+        None,
+    );
+    (winner, decisions)
+}
+
+/// Judge one candidate, then apply the paired acceptance gate (M4) and
+/// the development-set resolution guard (M10) when the config enables
+/// them. Returns the [`Decision`] plus the gate's report (`None` when the
+/// gate is off).
+///
+/// With `cfg.paired_gate == None` and `cfg.min_resolution_n == None`
+/// this is exactly [`judge`] with a `None` report: the default path is
+/// unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_with_evidence(
+    variant: &str,
+    candidate_S: Option<f64>,
+    candidate_C: Option<f64>,
+    incumbent_S: f64,
+    incumbent_C: Option<f64>,
+    candidate_components: &[Component],
+    S_star: f64,
+    delta: f64,
+    cfg: &SelectionConfig,
+    incumbent_counts: &HashMap<Component, usize>,
+    guards: &[String],
+    evidence: Option<&PairedEvidence>,
+) -> (Decision, Option<PairedGateReport>) {
+    let mut decision = judge(
+        variant,
+        candidate_S,
+        candidate_C,
+        incumbent_S,
+        incumbent_C,
+        candidate_components,
+        S_star,
+        delta,
+        cfg,
+        incumbent_counts,
+        guards,
+    );
+    if !decision.admissible {
+        return (decision, None);
+    }
+
+    let resolution_2sigma = evidence
+        .and_then(|e| e.resolution.as_ref())
+        .map(|r| r.resolution_2sigma);
+
+    let mut report = None;
+    if let Some(gate) = &cfg.paired_gate {
+        let Some(evidence) = evidence else {
+            // Fail toward refusal: a gate with nothing to read cannot
+            // prove stability, and an unmeasured candidate is never
+            // accepted on an unmeasured gate.
+            decision.admissible = false;
+            decision.reason =
+                "paired gate refused: enabled but no paired evidence recorded".to_owned();
+            return (decision, report);
+        };
+        let r = gate.evaluate(
+            evidence.counts.repairs.len(),
+            evidence.counts.regressions.len(),
+            resolution_2sigma,
+        );
+        if !r.passed {
+            decision.admissible = false;
+            decision.reason = r.reason.clone();
+        }
+        report = Some(r);
+    }
+
+    if decision.admissible {
+        if let (Some(required_n), Some(evidence)) = (cfg.min_resolution_n, evidence) {
+            if let Some(resolution) = &evidence.resolution {
+                let gain = decision.delta_S.unwrap_or(0.0).abs();
+                if resolution.n < required_n && gain < resolution.resolution_2sigma {
+                    decision.admissible = false;
+                    decision.reason = format!(
+                        "below development-set resolution: |Delta S| {gain:.4} < \
+                         2 sigma {:.4} (N {} < N_min {required_n}, rho {:.4})",
+                        resolution.resolution_2sigma, resolution.n, resolution.rho
+                    );
+                }
+            }
+        }
+    }
+
+    (decision, report)
+}
+
+/// One candidate as the selection side measures it: variant label,
+/// measured score `S'`, measured cost `C'`, and the components its edits
+/// touched.
+pub type CandidateMeasurement = (String, Option<f64>, Option<f64>, Vec<Component>);
+
+/// The paired evidence of a round, keyed by candidate variant.
+pub type PairedEvidenceMap = HashMap<String, PairedEvidence>;
+
+/// Everything a paired round produces: the winner, each candidate's
+/// [`Decision`] in candidate order, and the paired-gate report for each
+/// candidate that reached the gate (in the same order).
+pub type PairedRound = (Option<String>, Vec<Decision>, Vec<Option<PairedGateReport>>);
+
+/// [`select_round`] with the paired path enabled: each candidate may
+/// carry [`PairedEvidence`], and the paired acceptance gate (M4) and
+/// resolution guard (M10) are applied *before* the argmax when
+/// `cfg` enables them.
+///
+/// Returns the winner, the per-candidate decisions (in candidate order)
+/// and, in the same order, the paired-gate report for each candidate
+/// that reached the gate.
+#[allow(clippy::too_many_arguments)]
+pub fn select_round_with_evidence<F>(
+    candidates: &[CandidateMeasurement],
+    incumbent_S: f64,
+    incumbent_C: Option<f64>,
+    S_star: f64,
+    delta: f64,
+    cfg: &SelectionConfig,
+    incumbent_counts: &HashMap<Component, usize>,
+    guard_fn: F,
+    evidence: Option<&PairedEvidenceMap>,
+) -> PairedRound
+where
+    F: Fn(f64, Option<f64>) -> Vec<String>,
+{
     let mut decisions = Vec::with_capacity(candidates.len());
+    let mut reports = Vec::with_capacity(candidates.len());
     let mut adm: Vec<(String, f64)> = Vec::new();
     for (variant, S, C, components) in candidates {
         let guards = if S.is_some() {
@@ -285,7 +627,8 @@ where
         } else {
             Vec::new()
         };
-        let d = judge(
+        let cand_evidence = evidence.and_then(|e| e.get(variant));
+        let (d, report) = judge_with_evidence(
             variant,
             *S,
             *C,
@@ -297,6 +640,7 @@ where
             cfg,
             incumbent_counts,
             &guards,
+            cand_evidence,
         );
         if d.admissible {
             if let Some(s) = d.S {
@@ -304,6 +648,7 @@ where
             }
         }
         decisions.push(d);
+        reports.push(report);
     }
     // argmax by S' (RRSI: stable on the candidate's own S, ties resolved
     // by the order in `candidates` — Rust's `max_by` keeps the first
@@ -311,7 +656,7 @@ where
     let winner = adm
         .into_iter()
         .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    (winner.map(|(v, _)| v), decisions)
+    (winner.map(|(v, _)| v), decisions, reports)
 }
 
 /// Relative cost change `Delta C = (C' - C_t) / C_t`; `0` when either
@@ -698,5 +1043,262 @@ mod tests {
         assert_eq!(d.S, Some(0.9));
         assert_eq!(d.delta_S, Some(0.01));
         assert_eq!(d.novelty, 1);
+    }
+
+    // ---- M4 / M10: the paired gate and the resolution guard ----
+
+    fn counts(repairs: &[&str], regressions: &[&str]) -> PairedCounts {
+        let repairs: Vec<String> = repairs.iter().map(|s| (*s).to_owned()).collect();
+        let regressions: Vec<String> = regressions.iter().map(|s| (*s).to_owned()).collect();
+        PairedCounts {
+            net_gain: repairs.len() as isize - regressions.len() as isize,
+            repairs,
+            regressions,
+            ..PairedCounts::default()
+        }
+    }
+
+    #[test]
+    fn paired_gate_refuses_when_there_are_no_stable_transitions() {
+        // f + b = 0: z is undefined, so the gate refuses rather than
+        // dividing by zero (and never accepts on fragile-only flips).
+        let gate = PairedGate {
+            min_net: 0,
+            min_z: 0.0,
+        };
+        let r = gate.evaluate(0, 0, None);
+        assert!(!r.passed);
+        assert_eq!(r.z, 0.0);
+        assert!(r.reason.contains("no stable transitions"));
+    }
+
+    #[test]
+    fn paired_gate_refuses_below_min_net() {
+        // f = 1, b = 1 -> net 0 < min_net 1 (z is 0 too).
+        let gate = PairedGate {
+            min_net: 1,
+            min_z: 0.0,
+        };
+        let r = gate.evaluate(1, 1, None);
+        assert!(!r.passed);
+        assert_eq!(r.net, 0);
+        assert!(r.reason.contains("net 0 < min_net 1"));
+    }
+
+    #[test]
+    fn paired_gate_refuses_below_min_z() {
+        // f = 2, b = 1 -> net 1 (passes min_net) but z = 1/sqrt(3) ~ 0.577.
+        let gate = PairedGate {
+            min_net: 1,
+            min_z: 1.0,
+        };
+        let r = gate.evaluate(2, 1, None);
+        assert!(!r.passed);
+        assert_eq!(r.net, 1);
+        assert!((r.z - 1.0 / 3.0_f64.sqrt()).abs() < 1e-12);
+        assert!(r.reason.contains("z 0.5774 < min_z 1"));
+    }
+
+    #[test]
+    fn paired_gate_accepts_when_net_and_z_clear() {
+        // f = 4, b = 1 -> net 3 >= 1 and z = 3/sqrt(5) ~ 1.342 >= 1.
+        let gate = PairedGate {
+            min_net: 1,
+            min_z: 1.0,
+        };
+        let r = gate.evaluate(4, 1, Some(0.05));
+        assert!(r.passed);
+        assert_eq!(r.net, 3);
+        assert_eq!(r.resolution_2sigma, Some(0.05));
+        assert!(r.reason.contains("paired gate passed"));
+    }
+
+    #[test]
+    fn resolution_report_matches_the_sample_size_formula() {
+        // n = 154, rho = 0.10 -> sigma = sqrt(0.10/154) ~ 0.02548,
+        // 2 sigma ~ 0.05096; for delta = 0.05, min_n = ceil(4*0.10/0.0025) = 160.
+        let r = ResolutionReport::compute(154, 0.10, 0.05);
+        assert!((r.sigma - (0.10_f64 / 154.0).sqrt()).abs() < 1e-12);
+        assert!((r.resolution_2sigma - 2.0 * r.sigma).abs() < 1e-12);
+        assert_eq!(r.min_n, 160);
+        assert!(!r.resolved());
+        // The same split with more questions resolves it.
+        assert!(ResolutionReport::compute(160, 0.10, 0.05).resolved());
+        // A zero effect size is never resolvable, and an empty split has
+        // an infinite band rather than a panic.
+        assert_eq!(ResolutionReport::compute(10, 0.1, 0.0).min_n, usize::MAX);
+        assert!(ResolutionReport::compute(0, 0.1, 0.05)
+            .resolution_2sigma
+            .is_infinite());
+    }
+
+    fn cands() -> Vec<CandidateMeasurement> {
+        vec![
+            (
+                "fragile-gain".to_owned(),
+                Some(0.96_f64),
+                Some(100.0),
+                vec![Component::Skill],
+            ),
+            (
+                "stable-gain".to_owned(),
+                Some(0.95_f64),
+                Some(100.0),
+                vec![Component::Skill],
+            ),
+        ]
+    }
+
+    #[test]
+    fn default_config_accepts_a_fragile_only_gain() {
+        // The single-evaluation path has no paired evidence at all: the
+        // fragile candidate's higher S' wins the argmax.
+        let cfg = cfg_with_delta(0.005);
+        assert!(cfg.paired_gate.is_none());
+        assert!(cfg.min_resolution_n.is_none());
+        let (winner, decisions) = select_round(
+            &cands(),
+            0.90,
+            Some(100.0),
+            0.90,
+            0.005,
+            &cfg,
+            &HashMap::new(),
+            |_, _| Vec::new(),
+        );
+        assert_eq!(winner.as_deref(), Some("fragile-gain"));
+        assert!(decisions.iter().all(|d| d.admissible));
+    }
+
+    #[test]
+    fn paired_gate_refuses_a_fragile_only_gain_before_argmax() {
+        // Same candidates, same scores, but the paired evidence says the
+        // fragile candidate has zero stable transitions. The gate turns
+        // it inadmissible before the argmax, so the stable candidate wins.
+        let cfg = SelectionConfig {
+            delta: 0.005,
+            paired_gate: Some(PairedGate {
+                min_net: 1,
+                min_z: 1.0,
+            }),
+            ..SelectionConfig::default()
+        };
+        let mut evidence = HashMap::new();
+        evidence.insert(
+            "fragile-gain".to_owned(),
+            PairedEvidence::from_counts(counts(&[], &[])),
+        );
+        evidence.insert(
+            "stable-gain".to_owned(),
+            PairedEvidence::from_counts(counts(&["q1", "q2"], &[])),
+        );
+        let (winner, decisions, reports) = select_round_with_evidence(
+            &cands(),
+            0.90,
+            Some(100.0),
+            0.90,
+            0.005,
+            &cfg,
+            &HashMap::new(),
+            |_, _| Vec::new(),
+            Some(&evidence),
+        );
+        assert_eq!(winner.as_deref(), Some("stable-gain"));
+        assert!(!decisions[0].admissible);
+        assert!(decisions[0].reason.contains("no stable transitions"));
+        assert!(decisions[1].admissible);
+        assert_eq!(reports[0].as_ref().map(|r| r.passed), Some(false));
+        assert_eq!(reports[1].as_ref().map(|r| r.passed), Some(true));
+    }
+
+    #[test]
+    fn paired_gate_without_evidence_fails_toward_refusal() {
+        let cfg = SelectionConfig {
+            delta: 0.005,
+            paired_gate: Some(PairedGate {
+                min_net: 1,
+                min_z: 1.0,
+            }),
+            ..SelectionConfig::default()
+        };
+        let d = judge(
+            "A",
+            Some(0.96),
+            Some(100.0),
+            0.90,
+            Some(100.0),
+            &[Component::Skill],
+            0.90,
+            0.005,
+            &cfg,
+            &HashMap::new(),
+            &[],
+        );
+        assert!(d.admissible, "the base rule alone accepts it");
+        let (d, report) = judge_with_evidence(
+            "A",
+            Some(0.96),
+            Some(100.0),
+            0.90,
+            Some(100.0),
+            &[Component::Skill],
+            0.90,
+            0.005,
+            &cfg,
+            &HashMap::new(),
+            &[],
+            None,
+        );
+        assert!(!d.admissible);
+        assert!(d.reason.contains("no paired evidence"));
+        assert!(report.is_none());
+    }
+
+    #[test]
+    fn resolution_guard_refuses_a_gain_inside_the_band() {
+        // 154 questions, rho 0.10 -> 2 sigma ~ 0.051. A +0.01 gain is
+        // inside the band, and the split is below the 160-question
+        // minimum, so the step is refused as unresolved.
+        let cfg = SelectionConfig {
+            delta: 0.005,
+            min_resolution_n: Some(160),
+            ..SelectionConfig::default()
+        };
+        let evidence = PairedEvidence::from_counts(counts(&["q1"], &[]))
+            .with_resolution(ResolutionReport::compute(154, 0.10, 0.05));
+        let (d, _report) = judge_with_evidence(
+            "A",
+            Some(0.91),
+            Some(100.0),
+            0.90,
+            Some(100.0),
+            &[Component::Skill],
+            0.90,
+            0.005,
+            &cfg,
+            &HashMap::new(),
+            &[],
+            Some(&evidence),
+        );
+        assert!(!d.admissible);
+        assert!(d.reason.contains("below development-set resolution"));
+        assert!(d.reason.contains("N 154 < N_min 160"));
+
+        // A gain outside the band is evidence even on a small split.
+        let (d, _report) = judge_with_evidence(
+            "A",
+            Some(0.97),
+            Some(100.0),
+            0.90,
+            Some(100.0),
+            &[Component::Skill],
+            0.90,
+            0.005,
+            &cfg,
+            &HashMap::new(),
+            &[],
+            Some(&evidence),
+        );
+        assert!(d.admissible);
     }
 }

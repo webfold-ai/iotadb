@@ -72,14 +72,20 @@ pub use domain::{Domain, DomainError};
 pub use driver::{
     variant_label, EvaluationRequest, Frontier, RoundOutcome, SearchConfig, SearchLoop,
 };
-pub use evaluate::{aggregate, EvalResult, Evaluator, RoundArtifacts, TaskResult};
+pub use evaluate::{
+    aggregate, classify_recorded_outcomes, no_edit_flip_rates, EvalResult, Evaluator, PairedCounts,
+    PairedEvalResult, PairedOutcome, QuestionClass, RoundArtifacts, TaskResult,
+};
 pub use history::{History, Record};
 pub use memory_domain::MemoryHarnessDomain;
 pub use propose::{
     Candidate, DeclaredEdit, DoneReply, EditBuilder, ProposeContext, ProposeError, ProposeOutcome,
 };
 pub use schedule::{budget_table, cosine_budget, edit_budget};
-pub use selection::{cost_rule, judge, select_round, Decision, SelectionConfig};
+pub use selection::{
+    cost_rule, judge, judge_with_evidence, select_round, select_round_with_evidence, Decision,
+    PairedEvidence, PairedGate, PairedGateReport, ResolutionReport, SelectionConfig,
+};
 // selection moved into the auto substrate (it IS the selection side of the
 // search loop, not the verdict decision layer). verdict re-exports the same
 // types via `verdict::rrsi_selection` for downstream callers that want to

@@ -28,14 +28,14 @@ use std::collections::HashMap;
 use crate::memory::auto::rrsi::components::Component;
 use crate::memory::auto::rrsi::critic::{Critic, CriticOutcome};
 use crate::memory::auto::rrsi::domain::Domain;
-use crate::memory::auto::rrsi::evaluate::{Evaluator, TaskResult};
+use crate::memory::auto::rrsi::evaluate::{Evaluator, PairedEvalResult, QuestionClass, TaskResult};
 use crate::memory::auto::rrsi::history::EditTag;
 use crate::memory::auto::rrsi::history::Outcome;
 use crate::memory::auto::rrsi::propose::{
     DeclaredEdit, DoneReply, EditBuilder, ProposeContext, ProposeOutcome,
 };
 use crate::memory::auto::rrsi::schedule::edit_budget;
-use crate::memory::auto::rrsi::selection::{judge, SelectionConfig};
+use crate::memory::auto::rrsi::selection::{judge, PairedEvidence, PairedGate, SelectionConfig};
 use crate::memory::auto::rrsi::History;
 use crate::memory::json_compat::{jbool, jnum, jobj, jstr, to_json, Value};
 
@@ -134,7 +134,10 @@ impl Domain for StubDomain {
         // The generic precheck only knows credentials; task ids are the domain's denylist
         // (the coding-agent adapter's real patterns live in the coding-agent harness). The stub
         // denies the task-id shape so the "hard-coded task id" leakage tests are exercised.
-        vec![(STUB_TASK_ID_PATTERN.to_owned(), "task id hard-coded".to_owned())]
+        vec![(
+            STUB_TASK_ID_PATTERN.to_owned(),
+            "task id hard-coded".to_owned(),
+        )]
     }
 }
 
@@ -441,7 +444,8 @@ fn critic_rejects_task_id_even_when_evaluation_would_pass() {
     // been — the search loop's noise floor is not the gate for
     // leakage; the critic is.
     let witnesses = make_witnesses();
-    let critic: Critic = Critic::new().with_domain_pattern(STUB_TASK_ID_PATTERN, "task id hard-coded");
+    let critic: Critic =
+        Critic::new().with_domain_pattern(STUB_TASK_ID_PATTERN, "task id hard-coded");
     let diff = "+TASK_NAME = 'sample-task-cli-help'\n";
     let outcome = critic.review(diff, &witnesses, 0, ".*");
     match outcome {
@@ -678,4 +682,216 @@ fn history_records_full_audit_trail() {
     assert_eq!(r.delta_S, Some(0.02));
     assert_eq!(r.bundle, 1);
     assert!(r.detail.is_some());
+}
+
+// ---- M1/M2/M3/M4 negative control: a fragile-only gain is refused ----
+
+/// A stub domain whose per-question reward is keyed by `(job, question)`,
+/// so the two evaluations of the same version can disagree per question
+/// exactly as a sampled answerer would make them.
+struct PairedStubDomain {
+    rewards: HashMap<(String, String), f64>,
+}
+
+impl PairedStubDomain {
+    fn new(rewards: &[(&str, &str, f64)]) -> Self {
+        Self {
+            rewards: rewards
+                .iter()
+                .map(|(job, id, r)| (((*job).to_owned(), (*id).to_owned()), *r))
+                .collect(),
+        }
+    }
+}
+
+impl Domain for PairedStubDomain {
+    fn name(&self) -> &str {
+        "paired-stub"
+    }
+    fn harness_path(&self) -> &str {
+        "."
+    }
+    fn evolve_ids(&self) -> Vec<String> {
+        vec![
+            "q1".to_owned(),
+            "q2".to_owned(),
+            "q3".to_owned(),
+            "q4".to_owned(),
+        ]
+    }
+    fn run(
+        &self,
+        _root: &std::path::Path,
+        _runs_dir: &std::path::Path,
+        _job: &str,
+        _ids: &[String],
+        _k: usize,
+    ) {
+    }
+    fn score(
+        &self,
+        _runs_dir: &std::path::Path,
+        job: &str,
+        ids: &[String],
+        k: usize,
+    ) -> (HashMap<String, TaskResult>, HashMap<String, Value>) {
+        let mut per_task = HashMap::new();
+        for id in ids {
+            let reward = self
+                .rewards
+                .get(&(job.to_owned(), id.clone()))
+                .copied()
+                .unwrap_or(0.0);
+            per_task.insert(id.clone(), TaskResult::uniform(k, reward));
+        }
+        (per_task, HashMap::new())
+    }
+}
+
+/// Evaluate one version twice through the real `Evaluator::evaluate_twice`
+/// path and classify it.
+fn classify_twice(
+    stub: &PairedStubDomain,
+    evaluator: &Evaluator,
+    job: &str,
+    parent: Option<&HashMap<String, QuestionClass>>,
+    runs_dir: &std::path::Path,
+) -> PairedEvalResult {
+    let ids = stub.evolve_ids();
+    evaluator.evaluate_twice(
+        job,
+        &ids,
+        1,
+        parent,
+        |job_variant: &str, _ids: &[String], k: usize| {
+            stub.evaluate_candidate(std::path::Path::new("."), runs_dir, job_variant, k)
+        },
+        None::<fn(&str, &str) -> Option<bool>>,
+    )
+}
+
+#[test]
+fn negative_control_fragile_flip_gain_is_refused_by_the_paired_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let cal_path = dir.path().join("calibration.json");
+    let evaluator = StubDomain::write_calibration(&cal_path, 100);
+
+    // The incumbent, evaluated twice with no edit: q1/q2 wrong, q3/q4 right
+    // in BOTH runs, so every class is stable and S_inc = 0.5.
+    let incumbent = PairedStubDomain::new(&[
+        ("inc-first", "q1", 0.0),
+        ("inc-second", "q1", 0.0),
+        ("inc-first", "q2", 0.0),
+        ("inc-second", "q2", 0.0),
+        ("inc-first", "q3", 1.0),
+        ("inc-second", "q3", 1.0),
+        ("inc-first", "q4", 1.0),
+        ("inc-second", "q4", 1.0),
+    ]);
+    let inc = classify_twice(&incumbent, &evaluator, "inc", None, dir.path());
+    assert!((inc.first.S - 0.5).abs() < 1e-9);
+    assert!(inc.classes.values().all(|c| c.is_stable()));
+
+    // The candidate. Its FIRST evaluation looks like a large gain
+    // (q1 and q2 now right, q3 now wrong): S' = 0.75 against S_inc = 0.5.
+    // Its SECOND evaluation is back to 0.5: every one of those three
+    // questions is a Fragile flip, so the stable transitions are 0 repairs
+    // and 0 regressions.
+    let candidate = PairedStubDomain::new(&[
+        ("cand-first", "q1", 1.0),
+        ("cand-second", "q1", 0.0),
+        ("cand-first", "q2", 1.0),
+        ("cand-second", "q2", 0.0),
+        ("cand-first", "q3", 0.0),
+        ("cand-second", "q3", 1.0),
+        ("cand-first", "q4", 1.0),
+        ("cand-second", "q4", 1.0),
+    ]);
+    let cand = classify_twice(
+        &candidate,
+        &evaluator,
+        "cand",
+        Some(&inc.classes),
+        dir.path(),
+    );
+    assert!((cand.first.S - 0.75).abs() < 1e-9);
+    assert!((cand.second.S - 0.5).abs() < 1e-9);
+    assert_eq!(cand.classes["q1"], QuestionClass::Fragile);
+    assert_eq!(cand.classes["q2"], QuestionClass::Fragile);
+    assert_eq!(cand.classes["q3"], QuestionClass::Fragile);
+    assert_eq!(cand.classes["q4"], QuestionClass::StableCorrect);
+    assert_eq!(cand.counts.repairs.len(), 0);
+    assert_eq!(cand.counts.regressions.len(), 0);
+    assert_eq!(cand.counts.net_gain, 0);
+    assert_eq!(cand.counts.fragile_count, 3);
+
+    // The no-edit flip rates are measured, not assumed: one question of the
+    // candidate's two wrong-in-first questions flipped up in each direction.
+    assert!(cand.eps_plus > 0.0);
+    assert!(cand.eps_minus > 0.0);
+
+    let candidates = vec![(
+        "cand".to_owned(),
+        Some(cand.first.S),
+        cand.first.C,
+        vec![Component::Memory],
+    )];
+    let incumbent_counts = HashMap::new();
+
+    // (1) Default config: the single-evaluation path accepts the gain.
+    let default_cfg = SelectionConfig {
+        delta: evaluator.delta,
+        ..SelectionConfig::default()
+    };
+    let (winner, decisions) = crate::memory::auto::rrsi::selection::select_round(
+        &candidates,
+        0.5,
+        Some(100.0),
+        0.5,
+        default_cfg.delta,
+        &default_cfg,
+        &incumbent_counts,
+        |_, _| Vec::new(),
+    );
+    assert_eq!(
+        winner.as_deref(),
+        Some("cand"),
+        "the single-evaluation path must accept the fragile-only gain"
+    );
+    assert!(decisions[0].admissible);
+
+    // (2) Paired gate on: the same candidate is refused, because it has no
+    // stable transition at all.
+    let gated_cfg = SelectionConfig {
+        delta: evaluator.delta,
+        paired_gate: Some(PairedGate {
+            min_net: 1,
+            min_z: 1.0,
+        }),
+        ..SelectionConfig::default()
+    };
+    let mut evidence = HashMap::new();
+    evidence.insert(
+        "cand".to_owned(),
+        PairedEvidence::from_counts(cand.counts.clone()),
+    );
+    let (winner, decisions, reports) =
+        crate::memory::auto::rrsi::selection::select_round_with_evidence(
+            &candidates,
+            0.5,
+            Some(100.0),
+            0.5,
+            gated_cfg.delta,
+            &gated_cfg,
+            &incumbent_counts,
+            |_, _| Vec::new(),
+            Some(&evidence),
+        );
+    assert_eq!(
+        winner, None,
+        "the paired gate must refuse a gain with zero stable transitions"
+    );
+    assert!(!decisions[0].admissible);
+    assert!(decisions[0].reason.contains("no stable transitions"));
+    assert_eq!(reports[0].as_ref().map(|r| r.passed), Some(false));
 }
