@@ -56,6 +56,10 @@ mod tests;
 pub mod store;
 pub use store::ArtifactRef;
 
+/// A run report: the metrics table and the query that produced it, as an artifact record.
+pub mod report;
+pub use report::{MetricRow, RunReport, REPORT_MEDIA_TYPE, REPORT_ROLE, REPORT_SCHEMA};
+
 pub use schema::{
     AnnotationRecord, ArtifactRecord, AttemptRecord, Fingerprint, Identity, MetricRecord, Record, RecordKind,
     RunRecord, ShardRecord, SCHEMA_VERSION, UNKNOWN,

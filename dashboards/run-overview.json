@@ -1,0 +1,286 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "The experiment record at a glance: what has been folded into iotadb's read surface, how it scores, and the metrics table behind the numbers. The panels read iotadb's HTTP surface (GET /<table> NDJSON, and GET /<table>/chart.svg for the rendered chart); see README.md for the datasource.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "infinity",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "columns": [
+            {
+              "selector": "value",
+              "text": "value",
+              "type": "number"
+            }
+          ],
+          "format": "table",
+          "refId": "A",
+          "root_selector": "",
+          "source": "url",
+          "type": "json",
+          "url": "${iotadb_url}/runs",
+          "url_options": {
+            "method": "GET"
+          }
+        }
+      ],
+      "title": "score of the latest run",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "infinity",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisLabel": "score",
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "auto"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 6,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "targets": [
+        {
+          "columns": [
+            {
+              "selector": "key",
+              "text": "run",
+              "type": "string"
+            },
+            {
+              "selector": "value",
+              "text": "score",
+              "type": "number"
+            }
+          ],
+          "format": "table",
+          "refId": "A",
+          "root_selector": "",
+          "source": "url",
+          "type": "json",
+          "url": "${iotadb_url}/runs",
+          "url_options": {
+            "method": "GET"
+          }
+        }
+      ],
+      "title": "score by run",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "infinity",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "id": 3,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": true,
+          "enablePagination": false,
+          "fields": "",
+          "reducer": [
+            "count"
+          ],
+          "show": true
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "columns": [
+            {
+              "selector": "key",
+              "text": "metric",
+              "type": "string"
+            },
+            {
+              "selector": "value",
+              "text": "value",
+              "type": "number"
+            }
+          ],
+          "format": "table",
+          "refId": "A",
+          "root_selector": "",
+          "source": "url",
+          "type": "json",
+          "url": "${iotadb_url}/run_metrics",
+          "url_options": {
+            "method": "GET"
+          }
+        }
+      ],
+      "title": "metrics table (GET /run_metrics)",
+      "type": "table"
+    },
+    {
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "id": 4,
+      "options": {
+        "code": {
+          "language": "plaintext",
+          "showLineNumbers": false
+        },
+        "content": "![score by run](${iotadb_url}/runs/chart.svg)\n\nThe same rows the panels read, rendered by iotadb itself: `GET /runs/chart.svg` (hand-written SVG, no Grafana-side charting).",
+        "mode": "markdown"
+      },
+      "targets": [],
+      "title": "the chart iotadb renders (GET /runs/chart.svg)",
+      "type": "text"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "iotadb",
+    "experiments"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "iotadb datasource",
+        "multi": false,
+        "name": "datasource",
+        "options": [],
+        "query": "infinity",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "type": "datasource"
+      },
+      {
+        "current": {
+          "text": "http://127.0.0.1:8080",
+          "value": "http://127.0.0.1:8080"
+        },
+        "hide": 0,
+        "label": "iotadb base URL",
+        "name": "iotadb_url",
+        "options": [
+          {
+            "selected": true,
+            "text": "http://127.0.0.1:8080",
+            "value": "http://127.0.0.1:8080"
+          }
+        ],
+        "query": "http://127.0.0.1:8080",
+        "skipUrlSync": false,
+        "type": "textbox"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "iotadb - run overview",
+  "uid": "iotadb-run-overview",
+  "version": 1,
+  "weekStart": ""
+}

@@ -149,6 +149,10 @@ pub mod validation;
 // schema (run, attempt, shard, artifact, metric) with review records — same store, same
 // faces, no second store (rust-implementation-spec MIG-1/MIG-4).
 pub mod review;
+// Charts from iotadb's own query results: hand-written SVG over the read surface's NDJSON,
+// and the run report artefact's chart (`experiment::report`). One rendering path, no plotting
+// dependency (Orca item 464).
+pub mod viz;
 // The code face: git's tree layer (blob/tree/commit-with-paths) on Lorelake's existing object
 // store, so `checkout <ref> -- <path>`, `blame <path>` and a file tree have something to read.
 // Lorelake carries the graph; this adds the paths and re-implements no history.
