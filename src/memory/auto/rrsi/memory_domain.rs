@@ -12,7 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::memory::auto::rrsi::domain::Domain;
-use crate::memory::auto::rrsi::evaluate::TaskResult;
+use crate::memory::auto::rrsi::evaluate::{
+    aggregate, Evaluator, PairedEvalResult, QuestionClass, TaskResult,
+};
+use crate::memory::auto::rrsi::selection::ResolutionReport;
 use crate::memory::context_pack::{pack_from_records, ContextPackConfig};
 use crate::memory::json_compat::{jbool, jnum, jobj, jstr, parse_json, to_json, TermExt, Value};
 use crate::memory::qa::Verdict;
@@ -123,6 +126,70 @@ impl MemoryHarnessDomain {
         }
 
         (self.base_config.clone(), self.base_fusion.clone())
+    }
+
+    /// Re-answer one question deterministically (M1's replay hook).
+    ///
+    /// The memory harness's answerer is extractive and has no sampling
+    /// temperature, so this reproduces the first run by construction:
+    /// a question both evaluations got wrong stays wrong here, and
+    /// `QuestionClass::ReplayCorrect` is reachable only for a domain
+    /// whose answerer samples. The hook exists so the class is a real
+    /// measurement rather than an assumption.
+    #[must_use]
+    pub fn replay_question(&self, root: &Path, job: &str, id: &str) -> Option<bool> {
+        let (config, fusion) = self.resolve_config(root, job);
+        let case = self
+            .evolve_cases
+            .get(id)
+            .or_else(|| self.heldout_cases.get(id))?;
+        let store = MemoryStore::from_records(case.memories.clone());
+        let hits = store.search(&case.question, case.question_session, self.top_k, &fusion);
+        let packed = pack_from_records(&hits, &case.memories, None, &config);
+        let answer = crate::memory::qa::answer_span_in_passage(&case.question, &packed.text)?;
+        Some(crate::memory::qa::judge(&answer.answer, &case.answer).supported)
+    }
+
+    /// Evaluate one candidate twice and classify every question (M1),
+    /// paired against `parent`'s classes when supplied (M2/M3).
+    ///
+    /// Opt-in: this costs one extra evaluation of the same candidate plus
+    /// one replay per doubly-wrong question, and nothing on the default
+    /// path calls it.
+    #[must_use]
+    pub fn evaluate_candidate_twice(
+        &self,
+        evaluator: &Evaluator,
+        root: &Path,
+        runs_dir: &Path,
+        job: &str,
+        k: usize,
+        parent: Option<&HashMap<String, QuestionClass>>,
+    ) -> PairedEvalResult {
+        let ids = self.evolve_ids();
+        evaluator.evaluate_twice(
+            job,
+            &ids,
+            k,
+            parent,
+            |job_variant: &str, ids: &[String], k: usize| {
+                self.run(root, runs_dir, job_variant, ids, k);
+                let (per_task, extra) = self.score(runs_dir, job_variant, ids, k);
+                aggregate(job_variant, k, per_task, extra)
+            },
+            Some(|job_base: &str, id: &str| self.replay_question(root, job_base, id)),
+        )
+    }
+
+    /// The split's resolution report (M10) from a paired result's
+    /// measured no-edit flip rate.
+    #[must_use]
+    pub fn resolution_report(&self, paired: &PairedEvalResult, delta: f64) -> ResolutionReport {
+        ResolutionReport::compute(
+            paired.outcomes.len(),
+            paired.eps_plus + paired.eps_minus,
+            delta,
+        )
     }
 }
 
@@ -248,7 +315,25 @@ impl Domain for MemoryHarnessDomain {
                             weights: vec![1.0; k],
                             tokens: vec![Some(tokens); k],
                             missing: 0,
-                            extra: HashMap::new(),
+                            extra: [
+                                // M1: the judge's verdict rides on the
+                                // scored task so the paired classifier
+                                // reads the same `Verdict` the run did.
+                                (
+                                    "qa_supported".to_owned(),
+                                    jbool(
+                                        val.get("qa_supported")
+                                            .and_then(|t| t.as_bool())
+                                            .unwrap_or(false),
+                                    ),
+                                ),
+                                (
+                                    "qa_f1".to_owned(),
+                                    jnum(val.get("qa_f1").and_then(|t| t.as_f64()).unwrap_or(0.0)),
+                                ),
+                            ]
+                            .into_iter()
+                            .collect(),
                         },
                     );
                     continue;
