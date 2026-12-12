@@ -108,4 +108,5 @@ jobs:
         with:
           name: promptfoo-experiment-record
           path: evals/promptfoo/.out
+          include-hidden-files: true
           retention-days: 14
