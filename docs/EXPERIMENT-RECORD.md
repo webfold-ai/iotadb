@@ -16,7 +16,7 @@ same way:
 |---|---|---|
 | peregrine-agent `crates/intent/artifacts/` | a directory tree | per-trial `events.jsonl` with a tamper-evident `.chain` digest, `transcript.json`, `patch/`, `result.json`, `stats.db`, `stats-cost.json`; per-run `harness.json` / `eval.json` / `report.json` |
 | caretaker-evidence | a JSONL stream | ED25519-signed events, 15 kinds, plus the QA row shapes (`qa_run`, `qa_visual`, `qa_baseline`, `qa_finding`, `qa_publication`) |
-| agent-evals | one `MetricsReport` | `benchmark_id`, `runner`, `queries*`, phases, tokens, tools, system usage, per-query samples |
+| agent-evals | one `MetricsReport`, or one promptfoo results export | `benchmark_id`, `runner`, `queries*`, phases, tokens, tools, system usage, per-query samples; promptfoo's `evalId`, per-result pass/fail and stats |
 | the experiment binaries | a binary's stdout | a human report: `label: value` lines, and for the evolve bins `→ … [verdict]` candidate lines |
 
 Nobody could ask "did we already run this?" across them, because the identity of a run lived in
@@ -184,6 +184,26 @@ adapter. Their mapping is a separate step and is not claimed here.
 `target` ← `benchmark_id`; `model` ← `runner`; `config_digest` ← `unknown` (the report carries no
 adapter version); `dataset_digest` ← the sha256 of the dataset file when it is still on disk,
 otherwise `unknown`.
+
+### 4.3b promptfoo — one exported eval
+
+The same adapter reads promptfoo's exported results (`promptfoo eval -o results.json`), because
+promptfoo is a harness we call rather than port. It is recognised by `evalId` plus a
+`results.results` array.
+
+| promptfoo | the record |
+|---|---|
+| the eval (`evalId`) | one **run**, id `agent-evals:promptfoo:<evalId>` |
+| one entry of `results.results[]` | one **attempt**: `success` is the reward, `latencyMs` the wall time, `error` a failed terminal |
+| `results.stats` | run metrics: `tests`, `successes`, `failures`, `errors`, `pass_rate`, `duration_ms`, `assertions_total`, `tokens_*`, `cost_usd` |
+| a result's `tokenUsage`, `cost`, `namedScores` | attempt metrics under the same names |
+| the results file | artifact `results` |
+
+**Identity mapping:** `suite` ← `promptfoo`; `target` ← the sidecar's `target`, else the
+provider label (`ai-gateway`); `model` ← the sidecar's `model`, else the model segment of a
+`<provider>:chat:<model>` provider id, else `unknown`; `config_digest` ← sha256 of the exported
+promptfoo config; `dataset_digest` ← the sha256 of `config.tests` (the case set), so the key is
+rebuildable from the results file alone. `evals/promptfoo/` holds the suite and `run.sh`.
 
 ### 4.4 The experiment binaries — a binary's stdout
 

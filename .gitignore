@@ -33,3 +33,6 @@ Cargo.lock
 
 # Python bytecode
 __pycache__/
+
+# promptfoo eval output (run.sh writes here)
+/evals/promptfoo/.out/

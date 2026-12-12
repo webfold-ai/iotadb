@@ -1,0 +1,48 @@
+name: promptfoo evals
+
+on:
+  pull_request:
+    paths:
+      - 'evals/promptfoo/**'
+      - 'src/experiment/**'
+      - '.github/workflows/promptfoo-evals.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PROMPTFOO_DISABLE_TELEMETRY: '1'
+  PROMPTFOO_DISABLE_UPDATE: '1'
+
+jobs:
+  mapping:
+    name: promptfoo results -> experiment record (unit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - run: cargo test -p iotadb --lib experiment::adapters::agent_evals
+
+  suite:
+    name: promptfoo suite against ai-gateway
+    # The gateway endpoint is a deployment fact, not something this repository can
+    # invent: set the AI_GATEWAY_URL variable (with the AI_GATEWAY_PLATFORM_TOKEN
+    # secret, AI_GATEWAY_TENANT and AI_GATEWAY_ROUTE variables) to run the live suite.
+    if: vars.AI_GATEWAY_URL != ''
+    runs-on: ubuntu-latest
+    env:
+      AI_GATEWAY_URL: ${{ vars.AI_GATEWAY_URL }}
+      AI_GATEWAY_PLATFORM_TOKEN: ${{ secrets.AI_GATEWAY_PLATFORM_TOKEN }}
+      AI_GATEWAY_TENANT: ${{ vars.AI_GATEWAY_TENANT }}
+      GATEWAY_ROUTE: ${{ vars.AI_GATEWAY_ROUTE }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: sh evals/promptfoo/run.sh
