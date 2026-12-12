@@ -330,11 +330,35 @@ async fn read_table(state: SharedFold, req: Request) -> Response {
     let Some(name) = table_param(&req) else { return missing_table_name() };
     let tables = state.pin().await;
     let Some(table) = tables.get(&name) else { return no_such_table(&name) };
+    ndjson(StatusCode::OK, table_ndjson(table))
+}
+
+/// One fold table's rows as NDJSON - exactly what `GET /<table>` streams. Shared with the chart
+/// route so a chart renders the read surface's rows rather than reading the store a second way.
+fn table_ndjson(table: &Table<String, i64>) -> String {
     let mut body = String::new();
     for (key, value) in table.iter() {
         body.push_str(&format!("{{\"key\":{},\"value\":{}}}\n", json_escape(key), value));
     }
-    ndjson(StatusCode::OK, body)
+    body
+}
+
+/// `GET /<table>/chart.svg` - the table's read-surface rows as a hand-written SVG bar chart.
+///
+/// `x` and `y` name the fields to plot (default `key` and `value`, the fold face's own column
+/// names); a field that is not on a row is a 400 naming the line, never a silently empty chart.
+async fn chart_table(state: SharedFold, req: Request) -> Response {
+    let Some(name) = table_param(&req) else { return missing_table_name() };
+    let tables = state.pin().await;
+    let Some(table) = tables.get(&name) else { return no_such_table(&name) };
+    let body = table_ndjson(table);
+    let x = query_param(&req, "x").unwrap_or_else(|| "key".to_string());
+    let y = query_param(&req, "y").unwrap_or_else(|| "value".to_string());
+    match crate::viz::series_from_ndjson(&body, &x, &y) {
+        Ok(series) => Response::new(StatusCode::OK, crate::viz::bar_chart_svg(&name, &series))
+            .with_header("content-type", "image/svg+xml"),
+        Err(error) => ndjson(StatusCode::BAD_REQUEST, format!("{{\"error\":{}}}\n", json_escape(&error))),
+    }
 }
 
 /// `POST /<table>/ingest` — fold NDJSON rows (`{"key":"...","value":N}` per line) into the named
@@ -796,6 +820,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/code", codeface_http::router(state.lake.clone()))
         .get("/", bind!(fold, list_tables))
         .get("/:table", bind!(fold, read_table))
+        .get("/:table/chart.svg", bind!(fold, chart_table))
         .post("/:table/ingest", bind!(fold, ingest_table))
         .post("/:table/posting/ingest", bind!(posting, ingest_posting))
         .post("/:table/posting/delete", bind!(posting, delete_posting))
@@ -959,6 +984,37 @@ mod tests {
         assert!(rows_body.contains("\"key\":\"/pricing\",\"value\":7"));
 
         let missing = client.get(format!("{base}/no_such_table")).send().await.unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_chart_renders_from_the_read_surface_rows() {
+        let state = demo_state();
+        let (addr, _server) = test_server(state.clone()).await;
+
+        let base = format!("http://{addr}");
+        let client = Client::new();
+
+        let chart = client.get(format!("{base}/page_views/chart.svg")).send().await.unwrap();
+        assert_eq!(chart.status(), StatusCode::OK);
+        assert_eq!(
+            chart.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("image/svg+xml"),
+            "the chart is served as an SVG, not as NDJSON"
+        );
+        let svg = chart.text().await.unwrap();
+        assert!(svg.starts_with("<svg ") && svg.trim_end().ends_with("</svg>"));
+        // The same rows `GET /page_views` streams: "/" folded to 45 and "/pricing" at 7.
+        assert!(svg.contains("data-label=\"/\" data-value=\"45\""), "the folded row is plotted: {svg}");
+        assert!(svg.contains("data-label=\"/pricing\" data-value=\"7\""));
+
+        // A field the rows do not carry is a 400 naming it, not an empty chart.
+        let bad = client.get(format!("{base}/page_views/chart.svg?y=missing")).send().await.unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+        assert!(bad.text().await.unwrap().contains("no field `missing`"));
+
+        // A table that is not live is the read surface's own 404.
+        let missing = client.get(format!("{base}/no_such_table/chart.svg")).send().await.unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 

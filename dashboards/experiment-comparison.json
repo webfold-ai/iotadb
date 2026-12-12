@@ -1,0 +1,301 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "Two runs side by side: the per-suite metric totals and the fingerprint table that says which run is which experiment. Reads iotadb's HTTP surface (GET /<table> NDJSON); the chart panels read iotadb's own SVG renderer.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "infinity",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "continuous-GrYlRd"
+          },
+          "mappings": [],
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "displayMode": "gradient",
+        "maxVizHeight": 300,
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "namePlacement": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "sizing": "auto",
+        "valueMode": "color"
+      },
+      "targets": [
+        {
+          "columns": [
+            {
+              "selector": "key",
+              "text": "suite",
+              "type": "string"
+            },
+            {
+              "selector": "value",
+              "text": "total",
+              "type": "number"
+            }
+          ],
+          "format": "table",
+          "refId": "A",
+          "root_selector": "",
+          "source": "url",
+          "type": "json",
+          "url": "${iotadb_url}/metric_totals",
+          "url_options": {
+            "method": "GET"
+          }
+        }
+      ],
+      "title": "metric total by suite",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {
+        "type": "infinity",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 16,
+        "x": 8,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "countRows": true,
+          "enablePagination": false,
+          "fields": "",
+          "reducer": [
+            "count"
+          ],
+          "show": true
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "columns": [
+            {
+              "selector": "key",
+              "text": "fingerprint",
+              "type": "string"
+            },
+            {
+              "selector": "value",
+              "text": "runs",
+              "type": "number"
+            }
+          ],
+          "format": "table",
+          "refId": "A",
+          "root_selector": "",
+          "source": "url",
+          "type": "json",
+          "url": "${iotadb_url}/fingerprints",
+          "url_options": {
+            "method": "GET"
+          }
+        }
+      ],
+      "title": "runs per fingerprint (GET /fingerprints)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "infinity",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisLabel": "loss",
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "pointSize": 5,
+            "showPoints": "auto"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 10
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "columns": [
+            {
+              "selector": "key",
+              "text": "step",
+              "type": "string"
+            },
+            {
+              "selector": "value",
+              "text": "loss",
+              "type": "number"
+            }
+          ],
+          "format": "table",
+          "refId": "A",
+          "root_selector": "",
+          "source": "url",
+          "type": "json",
+          "url": "${iotadb_url}/loss",
+          "url_options": {
+            "method": "GET"
+          }
+        }
+      ],
+      "title": "loss by step (GET /loss)",
+      "type": "timeseries"
+    },
+    {
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 10
+      },
+      "id": 4,
+      "options": {
+        "code": {
+          "language": "plaintext",
+          "showLineNumbers": false
+        },
+        "content": "![metric total by suite](${iotadb_url}/metric_totals/chart.svg)\n\n`GET /metric_totals/chart.svg` - the same table the bar gauge reads, drawn by iotadb's own SVG writer.",
+        "mode": "markdown"
+      },
+      "targets": [],
+      "title": "the chart iotadb renders (GET /metric_totals/chart.svg)",
+      "type": "text"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "iotadb",
+    "experiments",
+    "comparison"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "iotadb datasource",
+        "multi": false,
+        "name": "datasource",
+        "options": [],
+        "query": "infinity",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "type": "datasource"
+      },
+      {
+        "current": {
+          "text": "http://127.0.0.1:8080",
+          "value": "http://127.0.0.1:8080"
+        },
+        "hide": 0,
+        "label": "iotadb base URL",
+        "name": "iotadb_url",
+        "options": [
+          {
+            "selected": true,
+            "text": "http://127.0.0.1:8080",
+            "value": "http://127.0.0.1:8080"
+          }
+        ],
+        "query": "http://127.0.0.1:8080",
+        "skipUrlSync": false,
+        "type": "textbox"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "iotadb - experiment comparison",
+  "uid": "iotadb-experiment-comparison",
+  "version": 1,
+  "weekStart": ""
+}

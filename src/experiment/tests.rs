@@ -20,6 +20,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use super::schema::sha256_hex;
+use super::report::{MetricRow, REPORT_MEDIA_TYPE, REPORT_ROLE};
 use super::source::SourceFormat;
 use super::writer::ExperimentRecordWriter;
 
@@ -503,4 +504,72 @@ fn a_real_source_tree_changes_the_fingerprint_key_and_an_unchanged_one_does_not(
     std::fs::write(tree.join("src/lib.rs"), "pub fn answer() -> u32 { 43 }\n").unwrap();
     let changed = key_for(&tree);
     assert_ne!(first, changed, "a changed source tree is a changed key");
+}
+
+/// A run's report is an artifact record of the run: the metrics table and the query that
+/// produced it, content-addressed, durable through a reopen, and idempotent when unchanged.
+#[test]
+fn a_run_report_is_an_artifact_record_of_the_run() {
+    let dir = scratch("report");
+    let fixture = write_fixture(&dir.join("fixtures"));
+    let mut writer = ExperimentRecordWriter::open(&dir).unwrap();
+    writer
+        .absorb(SourceFormat::PeregrineAgent, &fixture)
+        .unwrap();
+    let run_id = writer.all_runs().unwrap()[0].run_id.clone();
+
+    let metrics = vec![
+        MetricRow::new("score", 0.75).with_unit("ratio"),
+        MetricRow::new("cer", 0.12).with_unit("ratio").with_step(2),
+    ];
+    let query = "GET /experiments?kind=metric";
+    let artifact = writer.write_run_report(&run_id, query, metrics.clone()).unwrap();
+    assert_eq!(artifact.owner_id, run_id);
+    assert_eq!(artifact.role, REPORT_ROLE);
+    assert_eq!(artifact.media_type, REPORT_MEDIA_TYPE);
+    assert_eq!(
+        artifact.artifact_id,
+        format!("{run_id}/report#{}", &artifact.digest[..12]),
+        "the id carries the payload's digest"
+    );
+
+    // The payload is content-addressed: the record's digest is the sha256 of the bytes at its
+    // chunk hash, and the record's byte count is those bytes' length.
+    let bytes = writer.artifact_bytes(artifact.chunk_hash.as_deref().unwrap()).unwrap();
+    assert_eq!(artifact.bytes, bytes.len() as u64);
+    assert_eq!(artifact.digest, super::schema::sha256_hex(&bytes));
+    let report = writer.run_report(&artifact).unwrap();
+    assert_eq!(report.run_id, run_id);
+    assert_eq!(report.metrics, metrics);
+    assert_eq!(report.query, query);
+    assert_eq!(
+        report.metrics_table(),
+        vec![("score".to_string(), 0.75), ("cer".to_string(), 0.12)]
+    );
+    assert!(
+        report.chart_svg().contains("data-label=\"score\""),
+        "the report renders as a chart"
+    );
+    assert_eq!(writer.run_reports(&run_id).unwrap(), vec![artifact.clone()]);
+
+    // Re-writing the same report is a no-op; a changed table is a second record.
+    writer.write_run_report(&run_id, query, metrics.clone()).unwrap();
+    assert_eq!(writer.run_reports(&run_id).unwrap().len(), 1, "the same report is one record");
+    writer
+        .write_run_report(&run_id, query, vec![MetricRow::new("score", 0.5)])
+        .unwrap();
+    assert_eq!(writer.run_reports(&run_id).unwrap().len(), 2, "a changed table is a new record");
+
+    // And it survives a reopen: the log is the record, not the process.
+    drop(writer);
+    let writer = ExperimentRecordWriter::open(&dir).unwrap();
+    let reports = writer.run_reports(&run_id).unwrap();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(writer.run_report(&reports[0]).unwrap().metrics, metrics);
+
+    // A run that does not exist is refused, not silently attached to nothing.
+    drop(writer);
+    let mut writer = ExperimentRecordWriter::open(&dir).unwrap();
+    let err = writer.write_run_report("no-such-run", "q", Vec::new()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 }
