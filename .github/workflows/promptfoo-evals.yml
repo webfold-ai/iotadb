@@ -84,6 +84,7 @@ jobs:
             -e PORT=3000 \
             -e API_KEY_SERVER_SECRET \
             -e ECHO_UPSTREAM_KEY \
+            -e ECHO_UPSTREAM_URL \
             -e AI_GATEWAY_PLATFORM_TOKEN \
             -e PROMPTFOO_GATEWAY_KEY_DIGEST \
             -v "$PWD/evals/promptfoo/ci/gateway.yaml:/config/config.yaml:ro" \
