@@ -18,6 +18,7 @@ pub mod claim_book;
 pub mod claims;
 pub mod claims_published;
 pub mod codegraph_index;
+pub mod conflict;
 pub mod context_pack;
 pub mod doctree;
 pub mod git_history;
@@ -611,10 +612,14 @@ impl Default for Methodology {
 pub enum RetrieveResult {
     /// Ranked hits (Bm25, Fused, Pyramid, Context's first half, Memcube fallback).
     Hits(Vec<Hit>),
-    /// Hits + closed-form extractive answer.
+    /// Hits + closed-form extractive answer, and the conflict-aware assembly behind it. The
+    /// `report` is what makes a disagreement visible instead of silently picking one side:
+    /// `answer` is the report's text (the winner's sentence, or an explicit unresolved
+    /// statement naming both sources).
     Qa {
         hits: Vec<Hit>,
         answer: Option<String>,
+        report: conflict::AnswerReport,
     },
     /// Hits + per-anchor context windows (anchor ids and the surrounding records).
     Context {
@@ -735,9 +740,21 @@ impl MemoryStore {
             Methodology::Qa { head } => {
                 let fusion = head.unwrap_or_else(FusionModel::default);
                 let hits = self.search(query, 0, limit, &fusion);
-                // Closed-form extractive answer using the QA module's law.
-                let answer = crate::memory::qa::answer(query, &hits, self);
-                RetrieveResult::Qa { hits, answer }
+                // The conflict-aware assembly: one answer carrying both citations and the
+                // winning rule when the retrieved records disagree, and a reported
+                // `Unresolved` - never a silent pick - when no rule orders them.
+                let report = conflict::assemble_answer(
+                    self,
+                    &hits,
+                    query,
+                    &conflict::ConflictPolicy::default(),
+                );
+                let answer = report.answer_text().map(str::to_string);
+                RetrieveResult::Qa {
+                    hits,
+                    answer,
+                    report,
+                }
             }
             Methodology::Context { radius, head } => {
                 let fusion = head.unwrap_or_else(FusionModel::default);
@@ -778,6 +795,20 @@ impl MemoryStore {
                 RetrieveResult::Hits(Vec::new())
             }
         }
+    }
+
+    /// The conflict-aware answer path: retrieve, assemble one answer per query, and report the
+    /// conflicts with both citations and the winning rule.
+    ///
+    /// This is the assembler the design puts in the lowest layer that holds both sides' record
+    /// ids, citations, metadata, temporal coordinates and the query at once. `Methodology::Qa`
+    /// routes through the same assembly, so a caller reading the answer path can never get the
+    /// silent single-side pick the extractor alone would make.
+    #[must_use]
+    pub fn answer(&self, query: &str, limit: usize) -> conflict::AnswerReport {
+        let fusion = FusionModel::default();
+        let hits = self.search(query, 0, limit, &fusion);
+        conflict::assemble_answer(self, &hits, query, &conflict::ConflictPolicy::default())
     }
 
     /// Heterogeneous memory-agent dispatch. Composes:
