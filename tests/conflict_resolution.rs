@@ -14,7 +14,7 @@ use iotadb::memory::conflict::{
     Answer, ResolutionRule, Verdict, CLAIM_SUBJECT_KEY, CLAIM_VALUE_KEY,
 };
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
-use iotadb::memory::{MemoryOp, MemoryRecord, MemoryStore};
+use iotadb::memory::{MemoryOp, MemoryRecord, MemoryStore, Methodology, RetrieveResult};
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conflict-resolution")
@@ -216,6 +216,24 @@ fn two_documents_that_disagree_return_one_answer_with_both_citations() {
             "the answer comes from the winner, not from whichever sentence ranked first"
         ),
         other => panic!("expected the winner's sentence, got {other:?}"),
+    }
+
+    // The Qa arm routes through the same assembly, so a caller using retrieve() sees the
+    // same conflict record - the mutation this test pins is "the assembly is removed".
+    match store.retrieve(Methodology::Qa { head: None }, &case.query, 10) {
+        RetrieveResult::Qa {
+            report: qa_report,
+            answer,
+            ..
+        } => {
+            assert_eq!(
+                qa_report.conflicts.len(),
+                1,
+                "the Qa arm carries the record"
+            );
+            assert_eq!(answer.as_deref(), qa_report.answer_text());
+        }
+        _ => panic!("Methodology::Qa returns RetrieveResult::Qa"),
     }
 }
 
