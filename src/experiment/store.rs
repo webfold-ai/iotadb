@@ -398,7 +398,7 @@ impl ExperimentStore {
     pub fn list_runs(&self, experiment: Option<&str>) -> Vec<&Run> {
         self.runs
             .iter()
-            .filter(|(_, run)| experiment.map_or(true, |e| run.experiment == e))
+            .filter(|(_, run)| experiment.is_none_or(|e| run.experiment == e))
             .map(|(_, run)| run)
             .collect()
     }

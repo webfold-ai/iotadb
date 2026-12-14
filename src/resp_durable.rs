@@ -30,26 +30,35 @@ const PUT_HASH: u8 = 6;
 /// A row recovered at open: key, value, absolute expiry in unix milliseconds.
 pub type Row<V> = (String, V, Option<u64>);
 
+/// A stored value and its absolute expiry, as replayed into a map.
+type Stored<V> = (V, Option<u64>);
+
+/// The rows of one face, as recovered.
+type FaceRows<V> = Vec<Row<V>>;
+
+/// The rows of one face, as replayed.
+type FaceMap<V> = BTreeMap<String, Stored<V>>;
+
 /// Everything the journal holds that has not expired, per face.
 #[derive(Default, Debug, PartialEq)]
 pub struct Recovered {
-    pub strings: Vec<Row<Vec<u8>>>,
-    pub lists: Vec<Row<Vec<Vec<u8>>>>,
-    pub zsets: Vec<Row<Vec<(Vec<u8>, f64)>>>,
-    pub hashes: Vec<Row<Vec<(Vec<u8>, Vec<u8>)>>>,
+    pub strings: FaceRows<Vec<u8>>,
+    pub lists: FaceRows<Vec<Vec<u8>>>,
+    pub zsets: FaceRows<Vec<(Vec<u8>, f64)>>,
+    pub hashes: FaceRows<Vec<(Vec<u8>, Vec<u8>)>>,
 }
 
 /// The replayed state before expired keys are dropped.
 #[derive(Default)]
 struct Rows {
-    strings: BTreeMap<String, (Vec<u8>, Option<u64>)>,
-    lists: BTreeMap<String, (Vec<Vec<u8>>, Option<u64>)>,
-    zsets: BTreeMap<String, (Vec<(Vec<u8>, f64)>, Option<u64>)>,
-    hashes: BTreeMap<String, (Vec<(Vec<u8>, Vec<u8>)>, Option<u64>)>,
+    strings: FaceMap<Vec<u8>>,
+    lists: FaceMap<Vec<Vec<u8>>>,
+    zsets: FaceMap<Vec<(Vec<u8>, f64)>>,
+    hashes: FaceMap<Vec<(Vec<u8>, Vec<u8>)>>,
 }
 
 fn alive(exp: Option<u64>, now: u64) -> bool {
-    exp.map_or(true, |ms| ms > now)
+    exp.is_none_or(|ms| ms > now)
 }
 
 impl Rows {

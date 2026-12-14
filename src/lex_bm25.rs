@@ -101,18 +101,13 @@ impl std::error::Error for Bm25Error {}
 /// * `FieldNorm` — use Lucene's 1-byte fieldnorm quantization, the same 256-bucket lookup
 ///   table tantivy and Lucene apply. With this on, scores match a tantivy `default()` index
 ///   on the same corpus and same `k1=1.2 b=0.75`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ScoringParity {
     /// Use `|d|` directly in the BM25 denominator.
     RawDl,
     /// Use the 1-byte fieldnorm quantization for `|d|`.
+    #[default]
     FieldNorm,
-}
-
-impl Default for ScoringParity {
-    fn default() -> Self {
-        ScoringParity::FieldNorm
-    }
 }
 
 // ── the segment header (the reader/writer agree on this) ─────────────────────────────────────────
@@ -130,7 +125,9 @@ pub struct LexBm25Segment<'a> {
     n_docs: usize,
     total_tokens: u64,
     zone: PartitionStats,
+    #[allow(dead_code)] // the layout bookkeeping the reader seeks with; kept beside its offsets
     dir_len: usize,
+    #[allow(dead_code)] // the layout bookkeeping the reader seeks with; kept beside its offsets
     text_len: usize,
     dl_block_len: usize,
     text_at: usize,
@@ -179,7 +176,7 @@ impl<'a> LexBm25Segment<'a> {
         if text_off[terms] != text_len {
             return None;
         }
-        if n_ids.iter().sum::<usize>() != zone.rows as usize && zone.rows != n_docs {
+        if n_ids.iter().sum::<usize>() != zone.rows && zone.rows != n_docs {
             // n_docs may differ from sum of postings (it does — many terms per doc); the field
             // we trust is `n_docs` and `rows`. Sum-check is the OTHER half: total postings.
         }
@@ -662,12 +659,6 @@ pub enum TopK {
     Hits(usize),
     /// Just the number of matching documents.
     Count,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct SegmentStats {
-    n_docs: usize,
-    total_tokens: u64,
 }
 
 /// One or more `LXS3` segments, scored as one logical index. Holds the global `N` and `avgdl`

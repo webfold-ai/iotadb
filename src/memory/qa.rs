@@ -53,15 +53,7 @@ pub fn judge(produced: &str, gold: &str) -> Verdict {
     Verdict { supported, f1 }
 }
 
-/// Split a record text into sentences on terminal punctuation.
-fn sentences(text: &str) -> Vec<&str> {
-    sentences_with_offsets(text)
-        .into_iter()
-        .map(|(_, sentence)| sentence)
-        .collect()
-}
-
-/// Same split as [`sentences`], but each sentence carries its byte offset into `text`.
+/// Splits a record text into sentences on terminal punctuation; each sentence carries its byte offset into `text`.
 ///
 /// The offset is what lets an answer be *located* rather than merely returned: slicing
 /// `text[range.0..range.1]` yields exactly the sentence. Walks bytes looking for the three
@@ -166,7 +158,7 @@ pub fn answer_span(
                 .filter(|token| sentence_tokens.contains(token))
                 .count() as f32;
             let score = overlap / sentence_tokens.len() as f32;
-            if overlap > 0.0 && best.map_or(true, |(b, _, _, _)| score > b) {
+            if overlap > 0.0 && best.is_none_or(|(b, _, _, _)| score > b) {
                 best = Some((score, offset, sentence, record.id));
             }
         }
@@ -199,7 +191,7 @@ pub fn answer_span_in_passage(question: &str, passage: &str) -> Option<AnswerSpa
             .filter(|token| sentence_tokens.contains(token))
             .count() as f32;
         let score = overlap / sentence_tokens.len() as f32;
-        if overlap > 0.0 && best.map_or(true, |(b, _, _)| score > b) {
+        if overlap > 0.0 && best.is_none_or(|(b, _, _)| score > b) {
             best = Some((score, offset, sentence));
         }
     }

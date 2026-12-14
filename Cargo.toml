@@ -35,6 +35,11 @@ citations = ["reqwest"]
 # vision endpoint for inspection. Off by default; the pipeline's LOGIC — including the refusal
 # a rejected figure produces — is always compiled and always tested.
 vlm = ["reqwest"]
+# Declared so the cfg-gated modules absorbed from memoryfold are check-cfg clean. Neither is
+# enabled by anything: `observability`'s audit sink does not compile against the current iotadb API
+# (see src/memory/mod.rs), and `llm-judge` is an optional arm of the judge.
+observability = []
+llm-judge = []
 
 [dependencies]
 # `crate::memory::journal` and the room store need the .kvlog AOF.

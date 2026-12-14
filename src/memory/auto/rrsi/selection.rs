@@ -469,6 +469,7 @@ pub fn judge(
 ///
 /// Returns `(winner variant or None, all decisions)`. A `None` winner
 /// means no candidate cleared every gate — the incumbent stands.
+#[allow(clippy::too_many_arguments)] // the paper's selection inputs, one parameter each
 pub fn select_round<F>(
     candidates: &[CandidateMeasurement],
     incumbent_S: f64,

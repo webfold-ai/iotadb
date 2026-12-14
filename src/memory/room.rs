@@ -147,6 +147,7 @@ pub mod core {
             }
         }
 
+        #[allow(dead_code)] // the inverse of as_str, for decoding
         fn parse(s: &str) -> Self {
             match s {
                 "pod" => Self::Pod,
@@ -201,6 +202,7 @@ pub mod core {
             }
         }
 
+        #[allow(dead_code)] // the inverse of as_str, for decoding
         fn parse(s: &str) -> Self {
             match s {
                 "succeeded" => Self::Succeeded,
@@ -437,6 +439,7 @@ pub mod core {
             }
         }
 
+        #[allow(dead_code)] // the inverse of as_str, for decoding
         fn parse(s: &str) -> Self {
             match s {
                 "arrived" => Self::Arrived,
@@ -523,6 +526,7 @@ pub mod core {
             }
         }
 
+        #[allow(dead_code)] // the inverse of as_str, for decoding
         fn parse(s: &str) -> Self {
             match s {
                 "refuter" => Self::Refuter,
@@ -1672,6 +1676,7 @@ pub mod core {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::http_stack::Method;
 
         struct TempDir(std::path::PathBuf);
 
@@ -2479,6 +2484,7 @@ pub mod ops {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::http_stack::Method;
         use crate::memory::room::core::{RoomKind, Session, SessionKind};
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2758,7 +2764,7 @@ pub mod ops {
 
         /// The train arrives. The Ship gate may then close for its runs.
         pub fn train_ship(&mut self, train_id: &str, at: u64) -> Result<Train, RoomError> {
-            let (room_id, train) = self.resolve_train(train_id)?;
+            let (room_id, _train) = self.resolve_train(train_id)?;
             let mut room = self.load_room(&room_id)?;
             let mut train = room
                 .trains

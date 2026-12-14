@@ -460,6 +460,7 @@ fn json_str(s: &str) -> String {
     render_surface(&SyntaxTerm::B(Atom::Str(s.to_string())), Surface::Json)
 }
 
+#[allow(clippy::result_large_err)] // the handler's failure IS the HTTP Response it returns
 fn lock_posting(
     state: &SharedPosting,
 ) -> Result<std::sync::MutexGuard<'_, PostingStore>, Response> {

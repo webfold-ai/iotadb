@@ -279,7 +279,7 @@ pub fn recent_transcripts(
         let root = home.join(rel);
         collect_jsonl(&root, &mut files, 0);
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|b| std::cmp::Reverse(b.0));
     files.into_iter().take(limit).map(|(_, p)| p).collect()
 }
 

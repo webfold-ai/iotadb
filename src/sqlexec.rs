@@ -981,7 +981,7 @@ fn where_and_limit(toks: &[Tok], from: usize) -> (Option<&[Tok]>, Option<usize>)
             if kw(t, "LIMIT") {
                 limit = toks
                     .get(i + 1)
-                    .and_then(|t| tok_str(t))
+                    .and_then(tok_str)
                     .and_then(|s| s.parse().ok());
             }
         }
@@ -1008,7 +1008,7 @@ fn where_and_limit(toks: &[Tok], from: usize) -> (Option<&[Tok]>, Option<usize>)
             if kw(t, "LIMIT") {
                 limit = toks
                     .get(i + 1)
-                    .and_then(|t| tok_str(t))
+                    .and_then(tok_str)
                     .and_then(|s| s.parse().ok());
             }
             end = i;
@@ -1176,7 +1176,7 @@ fn pg_catalog_table(db: &Table<String, SqlTable>, name: &str) -> Option<SqlTable
                 "relnamespace".to_string(),
                 "relkind".to_string(),
             ]);
-            for (i, (n, _)) in db.iter().enumerate() {
+            for (n, _) in db.iter() {
                 let oid = i64::from(crate::guard::fnv1a32(n.as_bytes()) | 16384);
                 t.insert(vec![
                     SqlValue::Num(oid),
@@ -1535,11 +1535,8 @@ fn exec_drop_table(db: &mut Table<String, SqlTable>, toks: &[Tok]) -> Result<Exe
     if if_exists {
         i += 2;
     }
-    loop {
-        let name = match toks.get(i) {
-            Some(t) => tok_str(t).ok_or("malformed DROP TABLE")?,
-            None => break,
-        };
+    while let Some(t) = toks.get(i) {
+        let name = tok_str(t).ok_or("malformed DROP TABLE")?;
         if db.remove(&name).is_none() && !if_exists {
             return Err(format!("table \"{name}\" does not exist"));
         }
@@ -1619,7 +1616,7 @@ fn exec_insert(
                     db.insert_with(name.clone(), table, |_o, nn| nn);
                     return Err(bad("column/value count mismatch"));
                 }
-                for (c, v) in cols.iter().zip(row.into_iter()) {
+                for (c, v) in cols.iter().zip(row) {
                     match col_lookup(&table.columns, c) {
                         Some(idx) => full[idx] = v,
                         None => {

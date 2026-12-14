@@ -956,7 +956,7 @@ fn encode_web_packet(p: &WebPacket) -> String {
                 .join("\",\"")
         ));
     }
-    out.push_str("}");
+    out.push('}');
     if let Some(ref q) = p.query {
         out.push_str(",\"query\":{");
         let mut qf = true;
