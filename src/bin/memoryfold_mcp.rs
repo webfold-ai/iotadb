@@ -44,17 +44,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use iotadb::memory::doctree::{render_tree, DocTree, WalkParams};
-use iotadb::memory::transcript::{recent_transcripts, transcript_tree};
-use iotadb::memory::journal::{
-    Journal, JournalEvent, JsonlJournal, KvlogJournal, RecordDecision, KVLOG_COLL,
-};
 use iotadb::memory::claim_book::{ClaimBook, ClaimState};
-use iotadb::memory::claims_published::{keys as pkeys, published_from_metadata};
 use iotadb::memory::claims::{
     is_claim_key, keys as ckeys, parse_log, status_after, triple_from_metadata, Evidence,
     LinkIndex, Status, Triple,
 };
+use iotadb::memory::claims_published::{keys as pkeys, published_from_metadata};
+use iotadb::memory::doctree::{render_tree, DocTree, WalkParams};
+use iotadb::memory::journal::{
+    Journal, JournalEvent, JsonlJournal, KvlogJournal, RecordDecision, KVLOG_COLL,
+};
+use iotadb::memory::transcript::{recent_transcripts, transcript_tree};
 use iotadb::memory::{FusionModel, MemOpsPolicy, MemoryOp, MemoryRecord, MemoryStore};
 use serde_json::{json, Value};
 
@@ -153,7 +153,9 @@ impl Server {
     /// (other processes may have written since we last looked). Must be called under
     /// `journal_lock()` to be race-free.
     fn refresh_and_apply(&mut self) -> Result<(), String> {
-        let Some(j) = self.journal.as_mut() else { return Ok(()) };
+        let Some(j) = self.journal.as_mut() else {
+            return Ok(());
+        };
         let events = j.replay()?;
         self.apply_events(&events)
     }
@@ -172,7 +174,15 @@ impl Server {
 
     fn apply_one(&mut self, ev: JournalEvent) {
         match ev {
-            JournalEvent::Record { id, decision, text, scope, source, session, metadata } => {
+            JournalEvent::Record {
+                id,
+                decision,
+                text,
+                scope,
+                source,
+                session,
+                metadata,
+            } => {
                 // Pad the store so the assigned id matches the journal's id (defends
                 // against a writer that allocated a future id we haven't seen yet — the
                 // journal seq+id monotonically increase, so this is only the case for
@@ -189,8 +199,12 @@ impl Server {
                 }
                 let op = match &decision {
                     RecordDecision::Add => MemoryOp::Add,
-                    RecordDecision::Supersede { supersedes } => MemoryOp::Supersede { supersedes: *supersedes },
-                    RecordDecision::Noop { .. } => MemoryOp::Noop { duplicate_of: id.saturating_sub(1) },
+                    RecordDecision::Supersede { supersedes } => MemoryOp::Supersede {
+                        supersedes: *supersedes,
+                    },
+                    RecordDecision::Noop { .. } => MemoryOp::Noop {
+                        duplicate_of: id.saturating_sub(1),
+                    },
                 };
                 let record = MemoryRecord::from_text(id, session, 0, source.clone(), false, &text)
                     .with_metadata_pairs(metadata.clone());
@@ -210,7 +224,12 @@ impl Server {
                 }
                 self.store.retract(id);
             }
-            JournalEvent::Doc { doc_id, text, path, format } => {
+            JournalEvent::Doc {
+                doc_id,
+                text,
+                path,
+                format,
+            } => {
                 if let Some(text) = text {
                     let tree = build_tree(&text, &format);
                     self.docs.insert(doc_id, (tree, path));
@@ -243,7 +262,9 @@ impl Server {
                     if is_claim_key(k) {
                         return Err(format!("metadata key `{k}` is in the claim namespace and cannot be set through memory_record; use claim_add and claim_evidence"));
                     }
-                    let v = v.as_str().ok_or_else(|| format!("metadata value for `{k}` must be a string"))?;
+                    let v = v
+                        .as_str()
+                        .ok_or_else(|| format!("metadata value for `{k}` must be a string"))?;
                     metadata.push((k.clone(), v.to_string()));
                 }
             }
@@ -260,7 +281,10 @@ impl Server {
             .and_then(Value::as_str)
             .unwrap_or("global")
             .to_string();
-        let source = args.get("source").and_then(Value::as_str).map(str::to_string);
+        let source = args
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let session = today();
 
         // Pull any new events from other processes first so the policy's candidate tail
@@ -273,14 +297,18 @@ impl Server {
         let outcome = match &op {
             MemoryOp::Add => json!({"op": "add", "id": id}),
             MemoryOp::Noop { duplicate_of } => json!({"op": "noop", "duplicate_of": duplicate_of}),
-            MemoryOp::Supersede { supersedes } => json!({"op": "supersede", "id": id, "supersedes": supersedes}),
+            MemoryOp::Supersede { supersedes } => {
+                json!({"op": "supersede", "id": id, "supersedes": supersedes})
+            }
         };
 
         // Durable first; only then change memory. A failed write leaves nothing applied.
         if !matches!(op, MemoryOp::Noop { .. }) {
             let decision = match &op {
                 MemoryOp::Add => RecordDecision::Add,
-                MemoryOp::Supersede { supersedes } => RecordDecision::Supersede { supersedes: *supersedes },
+                MemoryOp::Supersede { supersedes } => RecordDecision::Supersede {
+                    supersedes: *supersedes,
+                },
                 MemoryOp::Noop { .. } => unreachable!(),
             };
             let event = JournalEvent::Record {
@@ -312,7 +340,9 @@ impl Server {
             out["durable"] = json!(self.durable());
             out["seq"] = json!(seq);
             if !self.durable() {
-                out["warning"] = json!("EPHEMERAL store: this memory is NOT saved and is lost when the server exits");
+                out["warning"] = json!(
+                    "EPHEMERAL store: this memory is NOT saved and is lost when the server exits"
+                );
             }
             return Ok(out);
         }
@@ -320,7 +350,9 @@ impl Server {
         let mut out = outcome;
         out["durable"] = json!(self.durable());
         if !self.durable() {
-            out["warning"] = json!("EPHEMERAL store: this memory is NOT saved and is lost when the server exits");
+            out["warning"] = json!(
+                "EPHEMERAL store: this memory is NOT saved and is lost when the server exits"
+            );
         }
         Ok(out)
     }
@@ -342,11 +374,15 @@ impl Server {
         let hits = self.store.search(query, today(), limit * 4, &self.fusion);
         let mut out = Vec::new();
         for hit in hits {
-            let Some((rec_scope, source, retracted)) = self.meta.get(&hit.id) else { continue };
+            let Some((rec_scope, source, retracted)) = self.meta.get(&hit.id) else {
+                continue;
+            };
             if *retracted || scope.is_some_and(|s| s != rec_scope) {
                 continue;
             }
-            let Some(record) = self.store.record(hit.id) else { continue };
+            let Some(record) = self.store.record(hit.id) else {
+                continue;
+            };
             out.push(json!({
                 "id": hit.id, "score": hit.score, "scope": rec_scope, "source": source,
                 "day": record.session, "text": record.text,
@@ -382,8 +418,9 @@ impl Server {
             .to_string();
         let path = args.get("path").and_then(Value::as_str).map(str::to_string);
         let text = match (&path, args.get("text").and_then(Value::as_str)) {
-            (Some(path), _) => fs::read_to_string(path)
-                .map_err(|e| format!("cannot read {path}: {e}"))?,
+            (Some(path), _) => {
+                fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?
+            }
             (None, Some(text)) => text.to_string(),
             (None, None) => return Err("give `path` or `text`".into()),
         };
@@ -412,7 +449,9 @@ impl Server {
             "store_kind": "kvlog",
         });
         if !self.durable() {
-            reply["warning"] = json!("EPHEMERAL store: this document is NOT saved and is lost when the server exits");
+            reply["warning"] = json!(
+                "EPHEMERAL store: this document is NOT saved and is lost when the server exits"
+            );
         }
         Ok(reply)
     }
@@ -448,7 +487,12 @@ impl Server {
                 }));
             }
         }
-        hits.sort_by(|a, b| b["score"].as_f64().partial_cmp(&a["score"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
+        hits.sort_by(|a, b| {
+            b["score"]
+                .as_f64()
+                .partial_cmp(&a["score"].as_f64())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         hits.truncate(params.max_hits);
         let mut reply = json!({
             "hits": hits,
@@ -549,7 +593,12 @@ impl Server {
         match self.meta.get(&id) {
             Some((_, _, false)) => {}
             Some((_, _, true)) => return Err(format!("memory {id} is already retracted")),
-            None => return Err(format!("unknown memory id {id} (store has {} records)", self.store.len())),
+            None => {
+                return Err(format!(
+                    "unknown memory id {id} (store has {} records)",
+                    self.store.len()
+                ))
+            }
         }
         let (seq, _id) = match self.journal.as_mut() {
             Some(j) => j.append(JournalEvent::Forget { id })?,
@@ -657,8 +706,16 @@ impl Server {
             _ => None,
         }
         .ok_or("`valid_time` is required: a non-negative integer such as a year or an epoch day")?;
-        let source_id = args.get("source_id").and_then(Value::as_str).map(str::to_string);
-        let triple = Triple { subject, relation, object, time };
+        let source_id = args
+            .get("source_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let triple = Triple {
+            subject,
+            relation,
+            object,
+            time,
+        };
         let ignored_status = args.get("status").is_some();
 
         self.refresh_and_apply()?;
@@ -690,7 +747,8 @@ impl Server {
             "store_path": self.store_path_for_reply(), "store_kind": "kvlog",
         });
         if ignored_status {
-            out["status_ignored"] = json!("a caller-supplied `status` is ignored; claims are created `suggested`");
+            out["status_ignored"] =
+                json!("a caller-supplied `status` is ignored; claims are created `suggested`");
         }
         Ok(out)
     }
@@ -702,19 +760,38 @@ impl Server {
             .and_then(Value::as_u64)
             .ok_or("`claim_id` is required")? as usize;
         let flag = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
-        let kind = args.get("kind").and_then(Value::as_str).ok_or("`kind` is required")?;
+        let kind = args
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or("`kind` is required")?;
         let ev = match kind {
-            "source" => Evidence::Source { in_context: flag("in_context") },
-            "run" => Evidence::Run { baseline: flag("baseline"), controls: flag("controls") },
+            "source" => Evidence::Source {
+                in_context: flag("in_context"),
+            },
+            "run" => Evidence::Run {
+                baseline: flag("baseline"),
+                controls: flag("controls"),
+            },
             "replication" => Evidence::Replication,
             "contradiction" => Evidence::Contradiction,
             "agent" => Evidence::AgentConclusion,
-            other => return Err(format!("unknown evidence kind `{other}` (source, run, replication, contradiction, agent)")),
+            other => {
+                return Err(format!(
+                    "unknown evidence kind `{other}` (source, run, replication, contradiction, agent)"
+                ));
+            }
         };
         let note = args.get("note").and_then(Value::as_str);
         self.refresh_and_apply()?;
-        let root = self.book.root_of(rid).ok_or_else(|| format!("unknown claim id {rid}"))?;
-        let c = self.book.get(root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let root = self
+            .book
+            .root_of(rid)
+            .ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self
+            .book
+            .get(root)
+            .cloned()
+            .ok_or_else(|| format!("unknown claim id {rid}"))?;
         if c.retracted {
             return Err(format!("claim {root} is retracted"));
         }
@@ -724,12 +801,18 @@ impl Server {
         let new = status_after(&log);
         debug_assert_eq!(new, iotadb::memory::claims::promote(old, ev));
         let id = self.next_id;
-        let mut metadata = Self::claim_metadata(root, Some(c.current), &c.triple, new, &log, Some(ev), note);
+        let mut metadata =
+            Self::claim_metadata(root, Some(c.current), &c.triple, new, &log, Some(ev), note);
         metadata.extend(c.publication_metadata());
         let seq = self.commit(JournalEvent::Record {
             id,
-            decision: RecordDecision::Supersede { supersedes: c.current },
-            text: format!("{} {} {}", c.triple.subject, c.triple.relation, c.triple.object),
+            decision: RecordDecision::Supersede {
+                supersedes: c.current,
+            },
+            text: format!(
+                "{} {} {}",
+                c.triple.subject, c.triple.relation, c.triple.object
+            ),
             scope: "claims".into(),
             source: c.source_id.clone(),
             session: today(),
@@ -747,24 +830,54 @@ impl Server {
     /// Every rule of `claims_published` is checked here, so an invalid approval is refused at write time.
     fn claim_publish(&mut self, args: &Value) -> Result<Value, String> {
         Self::refuse_claim_keys(args)?;
-        let rid = args.get("claim_id").and_then(Value::as_u64).ok_or("`claim_id` is required")? as usize;
+        let rid = args
+            .get("claim_id")
+            .and_then(Value::as_u64)
+            .ok_or("`claim_id` is required")? as usize;
         let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
-        let wording = |k: &str| args.get("approved_wording").and_then(|w| w.get(k)).and_then(Value::as_str).map(str::to_string);
+        let wording = |k: &str| {
+            args.get("approved_wording")
+                .and_then(|w| w.get(k))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
         let triggers = match args.get("recheck_triggers") {
-            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>().join(";"),
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+                .join(";"),
             Some(Value::String(s)) => s.clone(),
             _ => String::new(),
         };
-        if triggers.contains(';') && matches!(args.get("recheck_triggers"), Some(Value::Array(a)) if a.iter().filter_map(Value::as_str).any(|t| t.contains(';'))) {
+        if triggers.contains(';')
+            && matches!(args.get("recheck_triggers"), Some(Value::Array(a)) if a.iter().filter_map(Value::as_str).any(|t| t.contains(';')))
+        {
             return Err("a recheck trigger cannot contain `;`".into());
         }
         self.refresh_and_apply()?;
-        let root = self.book.root_of(rid).ok_or_else(|| format!("unknown claim id {rid}"))?;
-        let c = self.book.get(root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let root = self
+            .book
+            .root_of(rid)
+            .ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self
+            .book
+            .get(root)
+            .cloned()
+            .ok_or_else(|| format!("unknown claim id {rid}"))?;
         if c.retracted {
             return Err(format!("claim {root} is retracted"));
         }
-        let mut metadata = Self::claim_metadata(root, Some(c.current), &c.triple, c.status(), &c.log, None, None);
+        let mut metadata = Self::claim_metadata(
+            root,
+            Some(c.current),
+            &c.triple,
+            c.status(),
+            &c.log,
+            None,
+            None,
+        );
         for (key, val) in [
             (pkeys::CONFIDENCE, text("confidence")),
             (pkeys::LIKELIHOOD, text("likelihood")),
@@ -779,14 +892,24 @@ impl Server {
         }
         match published_from_metadata(&metadata) {
             Ok(Some(_)) => {}
-            Ok(None) => return Err("nothing to publish: give confidence, recheck_triggers and approved_wording".into()),
+            Ok(None) => {
+                return Err(
+                    "nothing to publish: give confidence, recheck_triggers and approved_wording"
+                        .into(),
+                )
+            }
             Err(e) => return Err(format!("not publishable: {e:?}")),
         }
         let id = self.next_id;
         let seq = self.commit(JournalEvent::Record {
             id,
-            decision: RecordDecision::Supersede { supersedes: c.current },
-            text: format!("{} {} {}", c.triple.subject, c.triple.relation, c.triple.object),
+            decision: RecordDecision::Supersede {
+                supersedes: c.current,
+            },
+            text: format!(
+                "{} {} {}",
+                c.triple.subject, c.triple.relation, c.triple.object
+            ),
             scope: "claims".into(),
             source: c.source_id.clone(),
             session: today(),
@@ -802,23 +925,54 @@ impl Server {
     /// afterwards keeps the withdrawal until the claim is published again.
     fn claim_withdraw(&mut self, args: &Value) -> Result<Value, String> {
         Self::refuse_claim_keys(args)?;
-        let rid = args.get("claim_id").and_then(Value::as_u64).ok_or("`claim_id` is required")? as usize;
-        let reason = args.get("reason").and_then(Value::as_str).map(str::trim).filter(|r| !r.is_empty())
+        let rid = args
+            .get("claim_id")
+            .and_then(Value::as_u64)
+            .ok_or("`claim_id` is required")? as usize;
+        let reason = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
             .ok_or("`reason` is required and cannot be blank")?;
         self.refresh_and_apply()?;
-        let root = self.book.root_of(rid).ok_or_else(|| format!("unknown claim id {rid}"))?;
-        let c = self.book.get(root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let root = self
+            .book
+            .root_of(rid)
+            .ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self
+            .book
+            .get(root)
+            .cloned()
+            .ok_or_else(|| format!("unknown claim id {rid}"))?;
         if c.retracted {
             return Err(format!("claim {root} is retracted"));
         }
-        let mut metadata = Self::claim_metadata(root, Some(c.current), &c.triple, c.status(), &c.log, None, None);
-        metadata.extend(c.publication_metadata().into_iter().filter(|(k, _)| k != pkeys::WITHDRAWN));
+        let mut metadata = Self::claim_metadata(
+            root,
+            Some(c.current),
+            &c.triple,
+            c.status(),
+            &c.log,
+            None,
+            None,
+        );
+        metadata.extend(
+            c.publication_metadata()
+                .into_iter()
+                .filter(|(k, _)| k != pkeys::WITHDRAWN),
+        );
         metadata.push((pkeys::WITHDRAWN.to_string(), reason.to_string()));
         let id = self.next_id;
         let seq = self.commit(JournalEvent::Record {
             id,
-            decision: RecordDecision::Supersede { supersedes: c.current },
-            text: format!("{} {} {}", c.triple.subject, c.triple.relation, c.triple.object),
+            decision: RecordDecision::Supersede {
+                supersedes: c.current,
+            },
+            text: format!(
+                "{} {} {}",
+                c.triple.subject, c.triple.relation, c.triple.object
+            ),
             scope: "claims".into(),
             source: c.source_id.clone(),
             session: today(),
@@ -836,8 +990,15 @@ impl Server {
             .and_then(Value::as_u64)
             .ok_or("`claim_id` is required")? as usize;
         self.refresh_and_apply()?;
-        let root = self.book.root_of(rid).ok_or_else(|| format!("unknown claim id {rid}"))?;
-        let c = self.book.get(root).cloned().ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let root = self
+            .book
+            .root_of(rid)
+            .ok_or_else(|| format!("unknown claim id {rid}"))?;
+        let c = self
+            .book
+            .get(root)
+            .cloned()
+            .ok_or_else(|| format!("unknown claim id {rid}"))?;
         let mut s = Status::Suggested;
         let mut history = Vec::new();
         for (i, e) in c.log.iter().enumerate() {
@@ -858,17 +1019,29 @@ impl Server {
 
     fn claim_predict(&mut self, args: &Value) -> Result<Value, String> {
         let text_arg = |k: &str| {
-            args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| format!("`{k}` is required"))
+            args.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("`{k}` is required"))
         };
         let subject = text_arg("subject")?;
         let relation = text_arg("relation")?;
-        let k = args.get("k").and_then(Value::as_u64).unwrap_or(5).clamp(1, 50) as usize;
+        let k = args
+            .get("k")
+            .and_then(Value::as_u64)
+            .unwrap_or(5)
+            .clamp(1, 50) as usize;
         let min = match args.get("min_status").and_then(Value::as_str) {
             Some(s) => Status::parse(s).ok_or_else(|| format!("unknown status `{s}`"))?,
             None => Status::Suggested,
         };
         self.refresh_and_apply()?;
-        let rows: Vec<(usize, ClaimState)> = self.book.iter().map(|(root, c)| (root, c.clone())).collect();
+        let rows: Vec<(usize, ClaimState)> = self
+            .book
+            .iter()
+            .map(|(root, c)| (root, c.clone()))
+            .collect();
         let mut idx = LinkIndex::new();
         let mut n = 0usize;
         for (_, c) in &rows {
@@ -880,7 +1053,15 @@ impl Server {
         let describe = |objs: Vec<String>| -> Vec<Value> {
             objs.into_iter()
                 .map(|o| {
-                    let existing = self.book.by_triple(&Triple { subject: subject.to_string(), relation: relation.to_string(), object: o.clone(), time: 0 }).map(|(r, c)| (r, c.status()));
+                    let existing = self
+                        .book
+                        .by_triple(&Triple {
+                            subject: subject.to_string(),
+                            relation: relation.to_string(),
+                            object: o.clone(),
+                            time: 0,
+                        })
+                        .map(|(r, c)| (r, c.status()));
                     json!({
                         "object": o,
                         "existing_claim": existing.map(|(r, _)| r),
@@ -1073,8 +1254,14 @@ fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
         "tools/call" => {
-            let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
-            let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+            let name = msg
+                .pointer("/params/name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let args = msg
+                .pointer("/params/arguments")
+                .cloned()
+                .unwrap_or(json!({}));
             let outcome = match name {
                 "memory_record" => server.record(&args),
                 "memory_recall" => server.recall(&args),
@@ -1092,7 +1279,9 @@ fn handle(server: &mut Server, msg: &Value) -> Option<Value> {
                 other => Err(format!("unknown tool `{other}`")),
             };
             Ok(match outcome {
-                Ok(value) => json!({"content": [{"type": "text", "text": value.to_string()}], "structuredContent": value}),
+                Ok(value) => {
+                    json!({"content": [{"type": "text", "text": value.to_string()}], "structuredContent": value})
+                }
                 Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
             })
         }
@@ -1120,7 +1309,10 @@ fn main() -> ExitCode {
         }
         return match run_import_orphans(dry_run, &extra) {
             Ok(report) => {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -1162,7 +1354,9 @@ fn main() -> ExitCode {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(msg) => handle(&mut server, &msg),
-            Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}})),
+            Err(e) => Some(
+                json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}),
+            ),
         };
         if let Some(reply) = reply {
             let _ = writeln!(stdout, "{reply}");
@@ -1211,7 +1405,8 @@ fn run_import_orphans(dry_run: bool, extra_kvlog: &[PathBuf]) -> Result<Value, S
                 match iotadb::memory::journal::LegacyKvlogJournal::probe(&path) {
                     iotadb::memory::journal::LegacyKind::Records => {
                         if dry_run {
-                            let importer = iotadb::memory::journal::LegacyKvlogJournal::open(&path)?;
+                            let importer =
+                                iotadb::memory::journal::LegacyKvlogJournal::open(&path)?;
                             json!({
                                 "kind": "kvlog-legacy",
                                 "path": path.to_string_lossy(),
@@ -1222,7 +1417,8 @@ fn run_import_orphans(dry_run: bool, extra_kvlog: &[PathBuf]) -> Result<Value, S
                                 "status": "dry-run",
                             })
                         } else {
-                            let importer = iotadb::memory::journal::LegacyKvlogJournal::open(&path)?;
+                            let importer =
+                                iotadb::memory::journal::LegacyKvlogJournal::open(&path)?;
                             let gold = importer.gold_records;
                             let skipped = importer.skipped_lines;
                             let mut target = KvlogJournal::open(&dir, KVLOG_COLL)?;
@@ -1309,7 +1505,9 @@ fn import_orphans(server: &mut Server, args: &Value) -> Result<Value, String> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if server.journal.is_none() {
-        return Err("import_orphans requires a durable store (start without MEMORYFOLD_EPHEMERAL=1)".into());
+        return Err(
+            "import_orphans requires a durable store (start without MEMORYFOLD_EPHEMERAL=1)".into(),
+        );
     }
     let kvlog_paths: Vec<PathBuf> = args
         .get("kvlog_paths")
@@ -1374,7 +1572,10 @@ mod tests {
             return;
         }
         let err = Server::open(&dir).err().expect("must refuse to start");
-        assert!(err.contains("cannot create store dir") || err.contains("cannot open journal"), "{err}");
+        assert!(
+            err.contains("cannot create store dir") || err.contains("cannot open journal"),
+            "{err}"
+        );
         let mut p = fs::metadata(&dir).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut p, 0o755);
         fs::set_permissions(&dir, p).unwrap();
@@ -1387,17 +1588,36 @@ mod tests {
         let dir = scratch_dir("survive");
         {
             let mut s = Server::open(&dir).unwrap();
-            let a = call(&mut s, "memory_record", json!({"text": "intent fleet supervise refills capacity without a lead turn"}));
+            let a = call(
+                &mut s,
+                "memory_record",
+                json!({"text": "intent fleet supervise refills capacity without a lead turn"}),
+            );
             assert_eq!(a["durable"], true);
-            let _b = call(&mut s, "memory_record", json!({"text": "the Pi gate Override modal hung unattended agents"}));
+            let _b = call(
+                &mut s,
+                "memory_record",
+                json!({"text": "the Pi gate Override modal hung unattended agents"}),
+            );
             let f = call(&mut s, "memory_forget", json!({"id": 1}));
             assert_eq!(f["retracted"], true);
         }
         let mut s = Server::open(&dir).unwrap();
-        let hits = s.recall(&json!({"query": "fleet supervise refills"})).unwrap();
-        assert!(hits["memories"][0]["text"].as_str().unwrap().contains("supervise"));
-        let gone = s.recall(&json!({"query": "Pi gate Override modal"})).unwrap();
-        assert!(gone["memories"].as_array().unwrap().iter().all(|m| m["id"] != 1));
+        let hits = s
+            .recall(&json!({"query": "fleet supervise refills"}))
+            .unwrap();
+        assert!(hits["memories"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("supervise"));
+        let gone = s
+            .recall(&json!({"query": "Pi gate Override modal"}))
+            .unwrap();
+        assert!(gone["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["id"] != 1));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1408,7 +1628,11 @@ mod tests {
         let mut s = Server::open(&dir).unwrap();
         let init = handle(&mut s, &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})).unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "memoryfold");
-        let list = handle(&mut s, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+        let list = handle(
+            &mut s,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        )
+        .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
         // Six memory tools, six claim tools (claim_predict is the thirteenth tool overall) and
         // import_orphans.
@@ -1446,15 +1670,32 @@ mod tests {
         let r = call(&mut s, "doc_index", json!({"doc_id": "ops", "text": doc}));
         assert!(r["nodes"].as_u64().unwrap() >= 5);
         assert_eq!(r["durable"], true);
-        assert!(r["store_path"].as_str().unwrap().contains("memoryfold.kvlog"));
-        let hits = call(&mut s, "doc_search", json!({"query": "how are api keys stored", "max_hits": 3}));
+        assert!(r["store_path"]
+            .as_str()
+            .unwrap()
+            .contains("memoryfold.kvlog"));
+        let hits = call(
+            &mut s,
+            "doc_search",
+            json!({"query": "how are api keys stored", "max_hits": 3}),
+        );
         let top = &hits["hits"][0];
         let title = top["title"].as_str().unwrap();
-        assert!(title == "API keys" || title == "Provisioning", "top hit was {title}");
+        assert!(
+            title == "API keys" || title == "Provisioning",
+            "top hit was {title}"
+        );
         assert!(top["text"].as_str().unwrap().contains("hashed"));
-        let billing = call(&mut s, "doc_search", json!({"query": "idempotency key for usage events", "max_hits": 1}));
+        let billing = call(
+            &mut s,
+            "doc_search",
+            json!({"query": "idempotency key for usage events", "max_hits": 1}),
+        );
         let billing_title = billing["hits"][0]["title"].as_str().unwrap();
-        assert!(billing_title == "OpenMeter" || billing_title == "Billing", "top hit was {billing_title}");
+        assert!(
+            billing_title == "OpenMeter" || billing_title == "Billing",
+            "top hit was {billing_title}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1476,13 +1717,29 @@ mod tests {
     fn two_sessions_share_one_id_space_and_forget_hits_the_named_record() {
         let dir = scratch_dir("twosessions");
         let mut two = Server::open(&dir).unwrap();
-        let a = call(&mut two, "memory_record", json!({"text": "A recorded by session two", "scope": "t"}));
-        let b = call(&mut two, "memory_record", json!({"text": "B recorded by session two", "scope": "t"}));
+        let a = call(
+            &mut two,
+            "memory_record",
+            json!({"text": "A recorded by session two", "scope": "t"}),
+        );
+        let b = call(
+            &mut two,
+            "memory_record",
+            json!({"text": "B recorded by session two", "scope": "t"}),
+        );
         assert_eq!((a["id"].as_u64(), b["id"].as_u64()), (Some(0), Some(1)));
         drop(two);
         let mut one = Server::open(&dir).unwrap();
-        let c = call(&mut one, "memory_record", json!({"text": "C recorded by session one", "scope": "t"}));
-        assert_eq!(c["id"].as_u64(), Some(2), "ids must be global across sessions");
+        let c = call(
+            &mut one,
+            "memory_record",
+            json!({"text": "C recorded by session one", "scope": "t"}),
+        );
+        assert_eq!(
+            c["id"].as_u64(),
+            Some(2),
+            "ids must be global across sessions"
+        );
         let f = call(&mut one, "memory_forget", json!({"id": 2}));
         assert_eq!(f["retracted"], true);
         // A fresh replay sees A and B (C was forgotten).
@@ -1495,12 +1752,27 @@ mod tests {
             .iter()
             .map(|m| m["text"].as_str().unwrap().to_string())
             .collect();
-        assert!(texts.iter().any(|t| t.starts_with("A recorded")), "A must survive: {texts:?}");
-        assert!(texts.iter().any(|t| t.starts_with("B recorded")), "B must survive: {texts:?}");
-        assert!(!texts.iter().any(|t| t.starts_with("C recorded")), "C was forgotten: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.starts_with("A recorded")),
+            "A must survive: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.starts_with("B recorded")),
+            "B must survive: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.starts_with("C recorded")),
+            "C was forgotten: {texts:?}"
+        );
         // Double forget / unknown id is an error.
-        assert!(is_error(&mut one, "memory_forget", json!({"id": 2})), "double forget is an error");
-        assert!(is_error(&mut one, "memory_forget", json!({"id": 99})), "unknown id is an error");
+        assert!(
+            is_error(&mut one, "memory_forget", json!({"id": 2})),
+            "double forget is an error"
+        );
+        assert!(
+            is_error(&mut one, "memory_forget", json!({"id": 99})),
+            "unknown id is an error"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1510,17 +1782,35 @@ mod tests {
     fn an_indexed_document_survives_its_source_file_being_deleted() {
         let dir = scratch_dir("docs");
         let src = dir.join("plan.md");
-        fs::write(&src, "# Plan\n\n## Rollback\n\nRestore the previous generation by manifest.\n").unwrap();
+        fs::write(
+            &src,
+            "# Plan\n\n## Rollback\n\nRestore the previous generation by manifest.\n",
+        )
+        .unwrap();
         {
             let mut s = Server::open(&dir).unwrap();
-            let r = call(&mut s, "doc_index", json!({"doc_id": "plan", "path": src.to_str().unwrap()}));
+            let r = call(
+                &mut s,
+                "doc_index",
+                json!({"doc_id": "plan", "path": src.to_str().unwrap()}),
+            );
             assert_eq!(r["durable"], true);
         }
         fs::remove_file(&src).unwrap();
         let mut s = Server::open(&dir).unwrap();
-        let hits = call(&mut s, "doc_search", json!({"query": "restore previous generation"}));
-        assert!(!hits["hits"].as_array().unwrap().is_empty(), "document must still be searchable");
-        assert!(hits["warnings"].is_null(), "no warning for a v3 document with text: {hits}");
+        let hits = call(
+            &mut s,
+            "doc_search",
+            json!({"query": "restore previous generation"}),
+        );
+        assert!(
+            !hits["hits"].as_array().unwrap().is_empty(),
+            "document must still be searchable"
+        );
+        assert!(
+            hits["warnings"].is_null(),
+            "no warning for a v3 document with text: {hits}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1564,13 +1854,21 @@ mod tests {
             "memory_recall",
             json!({"query": "stopped compiling"}),
         );
-        let forgotten_hits = forgotten["memories"].as_array().cloned().unwrap_or_default();
+        let forgotten_hits = forgotten["memories"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         assert!(
-            !forgotten_hits.iter().any(|m| m["text"].as_str().unwrap_or("").contains("stopped compiling")),
+            !forgotten_hits.iter().any(|m| m["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("stopped compiling")),
             "the forget must retract the second imported record: {forgotten_hits:?}"
         );
         assert!(
-            forgotten_hits.iter().any(|m| m["text"].as_str().unwrap_or("") == "seed"),
+            forgotten_hits
+                .iter()
+                .any(|m| m["text"].as_str().unwrap_or("") == "seed"),
             "the seed at canonical id 1 must survive: {forgotten_hits:?}"
         );
         let sibling = call(
@@ -1580,16 +1878,25 @@ mod tests {
         );
         let sibling_hits = sibling["memories"].as_array().cloned().unwrap_or_default();
         assert!(
-            sibling_hits.iter().any(|m| m["text"].as_str().unwrap_or("").contains("Override modal")),
+            sibling_hits
+                .iter()
+                .any(|m| m["text"].as_str().unwrap_or("").contains("Override modal")),
             "the sibling imported record must still recall: {sibling_hits:?}"
         );
         // Second ingest: zero new events.
         let importer2 = iotadb::memory::journal::JsonlJournal::open(&jsonl).unwrap();
         let report2 = importer2.ingest_into(&mut target).unwrap();
         assert_eq!(report2.in_count, 4);
-        assert_eq!(report2.out_count, 0, "a re-run of the same import adds zero events");
+        assert_eq!(
+            report2.out_count, 0,
+            "a re-run of the same import adds zero events"
+        );
         let events_after = target.replay().unwrap();
-        assert_eq!(events_after.len(), 5, "store unchanged after the idempotent re-run");
+        assert_eq!(
+            events_after.len(),
+            5,
+            "store unchanged after the idempotent re-run"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1598,7 +1905,11 @@ mod tests {
     #[test]
     fn store_dir_precedence_obeys_the_env_contract() {
         assert_eq!(
-            store_dir_from(Some("/custom/store".into()), Some("/xdg".into()), Some("/home".into())),
+            store_dir_from(
+                Some("/custom/store".into()),
+                Some("/xdg".into()),
+                Some("/home".into())
+            ),
             PathBuf::from("/custom/store"),
             "MEMORYFOLD_STORE overrides everything"
         );
@@ -1627,8 +1938,14 @@ mod tests {
     // ---- claim ledger: the promotion rule cannot be bypassed through the server ----
 
     fn add_claim(s: &mut Server, subj: &str, rel: &str, obj: &str, t: u64) -> u64 {
-        let r = call(s, "claim_add", json!({"subject": subj, "relation": rel, "object": obj, "valid_time": t}));
-        r["claim_id"].as_u64().unwrap_or_else(|| panic!("claim_add failed: {r}"))
+        let r = call(
+            s,
+            "claim_add",
+            json!({"subject": subj, "relation": rel, "object": obj, "valid_time": t}),
+        );
+        r["claim_id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("claim_add failed: {r}"))
     }
 
     fn evidence(s: &mut Server, id: u64, args: Value) -> Value {
@@ -1638,10 +1955,18 @@ mod tests {
     }
 
     fn tested_claim(s: &mut Server) -> u64 {
-        let r = call(s, "claim_add", json!({"subject": "A", "relation": "beats", "object": "B", "valid_time": 2026}));
+        let r = call(
+            s,
+            "claim_add",
+            json!({"subject": "A", "relation": "beats", "object": "B", "valid_time": 2026}),
+        );
         let id = r["claim_id"].as_u64().unwrap();
         evidence(s, id, json!({"kind": "source", "in_context": true}));
-        evidence(s, id, json!({"kind": "run", "baseline": true, "controls": true, "note": "results/run-7.json"}));
+        evidence(
+            s,
+            id,
+            json!({"kind": "run", "baseline": true, "controls": true, "note": "results/run-7.json"}),
+        );
         id
     }
 
@@ -1654,7 +1979,8 @@ mod tests {
     }
 
     #[test]
-    fn publishing_writes_the_approval_without_moving_the_status_and_invalid_approvals_are_refused() {
+    fn publishing_writes_the_approval_without_moving_the_status_and_invalid_approvals_are_refused()
+    {
         let dir = scratch_dir("claim-publish");
         let mut s = Server::open(&dir).unwrap();
         let id = tested_claim(&mut s);
@@ -1670,14 +1996,25 @@ mod tests {
         ] {
             assert!(is_error(&mut s, "claim_publish", bad.clone()), "{bad}");
         }
-        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "tested", "refusals wrote nothing");
+        assert_eq!(
+            call(&mut s, "claim_status", json!({"claim_id": id}))["status"],
+            "tested",
+            "refusals wrote nothing"
+        );
         let r = call(&mut s, "claim_publish", publish_args(id));
-        assert_eq!((r["published"].clone(), r["status"].clone()), (json!(true), json!("tested")), "{r}");
+        assert_eq!(
+            (r["published"].clone(), r["status"].clone()),
+            (json!(true), json!("tested")),
+            "{r}"
+        );
         let c = s.book.get(id as usize).unwrap();
         assert_eq!(c.status(), Status::Tested);
         assert_eq!(c.notes, vec!["results/run-7.json"]);
         let p = published_from_metadata(&c.metadata).unwrap().unwrap();
-        assert_eq!(p.recheck_triggers, vec!["harness revision changes", "new hardware"]);
+        assert_eq!(
+            p.recheck_triggers,
+            vec!["harness revision changes", "new hardware"]
+        );
     }
 
     #[test]
@@ -1689,21 +2026,41 @@ mod tests {
         // replication promotes to established and the approval rides along
         let e = evidence(&mut s, id, json!({"kind": "replication"}));
         assert_eq!(e["new_status"], "established");
-        assert!(published_from_metadata(&s.book.get(id as usize).unwrap().metadata).unwrap().is_some());
+        assert!(
+            published_from_metadata(&s.book.get(id as usize).unwrap().metadata)
+                .unwrap()
+                .is_some()
+        );
         // a withdrawal needs a reason
         assert!(is_error(&mut s, "claim_withdraw", json!({"claim_id": id})));
-        assert!(is_error(&mut s, "claim_withdraw", json!({"claim_id": id, "reason": "   "})));
-        call(&mut s, "claim_withdraw", json!({"claim_id": id, "reason": "the baseline was mislabelled"}));
+        assert!(is_error(
+            &mut s,
+            "claim_withdraw",
+            json!({"claim_id": id, "reason": "   "})
+        ));
+        call(
+            &mut s,
+            "claim_withdraw",
+            json!({"claim_id": id, "reason": "the baseline was mislabelled"}),
+        );
         let md = s.book.get(id as usize).unwrap().metadata.clone();
-        assert_eq!(iotadb::memory::claims_published::withdrawal_reason(&md), Some("the baseline was mislabelled"));
-        assert!(published_from_metadata(&md).unwrap().is_some(), "the wording stays on record");
+        assert_eq!(
+            iotadb::memory::claims_published::withdrawal_reason(&md),
+            Some("the baseline was mislabelled")
+        );
+        assert!(
+            published_from_metadata(&md).unwrap().is_some(),
+            "the wording stays on record"
+        );
         // more evidence does not lift it
         evidence(&mut s, id, json!({"kind": "contradiction"}));
         let md = s.book.get(id as usize).unwrap().metadata.clone();
         assert!(iotadb::memory::claims_published::is_withdrawal(&md));
         // publishing again does
         call(&mut s, "claim_publish", publish_args(id));
-        assert!(!iotadb::memory::claims_published::is_withdrawal(&s.book.get(id as usize).unwrap().metadata));
+        assert!(!iotadb::memory::claims_published::is_withdrawal(
+            &s.book.get(id as usize).unwrap().metadata
+        ));
         // and all of it survives a restart: the state is the journal's
         drop(s);
         let s2 = Server::open(&dir).unwrap();
@@ -1715,14 +2072,22 @@ mod tests {
     fn claims_start_suggested_whatever_the_caller_passes_and_climb_one_step_at_a_time() {
         let dir = scratch_dir("claim-ladder");
         let mut s = Server::open(&dir).unwrap();
-        let r = call(&mut s, "claim_add", json!({
-            "subject": "geneA", "relation": "regulates", "object": "geneB", "valid_time": 2019, "status": "established"
-        }));
+        let r = call(
+            &mut s,
+            "claim_add",
+            json!({
+                "subject": "geneA", "relation": "regulates", "object": "geneB", "valid_time": 2019, "status": "established"
+            }),
+        );
         assert_eq!(r["status"], "suggested");
         assert!(r["status_ignored"].is_string(), "{r}");
         let id = r["claim_id"].as_u64().unwrap();
         // adding the same triple again returns the same claim and writes nothing
-        let again = call(&mut s, "claim_add", json!({"subject": "geneA", "relation": "regulates", "object": "geneB", "valid_time": 2019}));
+        let again = call(
+            &mut s,
+            "claim_add",
+            json!({"subject": "geneA", "relation": "regulates", "object": "geneB", "valid_time": 2019}),
+        );
         assert_eq!(again["claim_id"].as_u64(), Some(id));
         assert_eq!(again["existing"], true);
         // evidence out of order or too weak does nothing
@@ -1733,22 +2098,44 @@ mod tests {
             json!({"kind": "agent"}),
         ] {
             let e = evidence(&mut s, id, weak.clone());
-            assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("suggested"), Some("suggested")), "{weak} {e}");
+            assert_eq!(
+                (e["old_status"].as_str(), e["new_status"].as_str()),
+                (Some("suggested"), Some("suggested")),
+                "{weak} {e}"
+            );
         }
         let e = evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
-        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("suggested"), Some("supported")));
-        let e = evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": false}));
+        assert_eq!(
+            (e["old_status"].as_str(), e["new_status"].as_str()),
+            (Some("suggested"), Some("supported"))
+        );
+        let e = evidence(
+            &mut s,
+            id,
+            json!({"kind": "run", "baseline": true, "controls": false}),
+        );
         assert_eq!(e["new_status"], "supported");
-        let e = evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": true}));
+        let e = evidence(
+            &mut s,
+            id,
+            json!({"kind": "run", "baseline": true, "controls": true}),
+        );
         assert_eq!(e["new_status"], "tested");
         let e = evidence(&mut s, id, json!({"kind": "replication"}));
         assert_eq!(e["new_status"], "established");
         let e = evidence(&mut s, id, json!({"kind": "contradiction"}));
-        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("established"), Some("tested")));
+        assert_eq!(
+            (e["old_status"].as_str(), e["new_status"].as_str()),
+            (Some("established"), Some("tested"))
+        );
         let st = call(&mut s, "claim_status", json!({"claim_id": id}));
         assert_eq!(st["status"], "tested");
         assert_eq!(st["history"].as_array().unwrap().len(), 9);
-        assert_eq!(st["records"].as_array().unwrap().len(), 10, "one creation record plus one superseding record per evidence call");
+        assert_eq!(
+            st["records"].as_array().unwrap().len(),
+            10,
+            "one creation record plus one superseding record per evidence call"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1766,9 +2153,15 @@ mod tests {
         evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
         for _ in 0..3 {
             let e = evidence(&mut s, id, json!({"kind": "agent"}));
-            assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("supported"), Some("supported")));
+            assert_eq!(
+                (e["old_status"].as_str(), e["new_status"].as_str()),
+                (Some("supported"), Some("supported"))
+            );
         }
-        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "supported");
+        assert_eq!(
+            call(&mut s, "claim_status", json!({"claim_id": id}))["status"],
+            "supported"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1778,20 +2171,63 @@ mod tests {
         let mut s = Server::open(&dir).unwrap();
         let before = s.store.len();
         // the generic add, as a top-level key and as metadata
-        assert!(is_error(&mut s, "memory_record", json!({"text": "geneA regulates geneB", "claim.status": "established"})));
-        assert!(is_error(&mut s, "memory_record", json!({"text": "geneA regulates geneB", "metadata": {"claim.status": "established"}})));
-        assert!(is_error(&mut s, "memory_record", json!({"text": "t", "metadata": {"claim.subject": "a", "claim.relation": "r", "claim.object": "o", "claim.valid_time": "1", "claim.root": "0"}})));
+        assert!(is_error(
+            &mut s,
+            "memory_record",
+            json!({"text": "geneA regulates geneB", "claim.status": "established"})
+        ));
+        assert!(is_error(
+            &mut s,
+            "memory_record",
+            json!({"text": "geneA regulates geneB", "metadata": {"claim.status": "established"}})
+        ));
+        assert!(is_error(
+            &mut s,
+            "memory_record",
+            json!({"text": "t", "metadata": {"claim.subject": "a", "claim.relation": "r", "claim.object": "o", "claim.valid_time": "1", "claim.root": "0"}})
+        ));
         // the claim tools
-        assert!(is_error(&mut s, "claim_add", json!({"subject": "a", "relation": "r", "object": "o", "valid_time": 1, "claim.status": "established"})));
-        assert!(is_error(&mut s, "claim_add", json!({"subject": "a", "relation": "r", "object": "o", "valid_time": 1, "metadata": {"claim.status": "tested"}})));
+        assert!(is_error(
+            &mut s,
+            "claim_add",
+            json!({"subject": "a", "relation": "r", "object": "o", "valid_time": 1, "claim.status": "established"})
+        ));
+        assert!(is_error(
+            &mut s,
+            "claim_add",
+            json!({"subject": "a", "relation": "r", "object": "o", "valid_time": 1, "metadata": {"claim.status": "tested"}})
+        ));
         let id = add_claim(&mut s, "a", "r", "o", 1);
-        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": id, "kind": "agent", "claim.status": "established"})));
-        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": id, "kind": "established"})));
-        assert!(is_error(&mut s, "claim_evidence", json!({"claim_id": 999, "kind": "agent"})));
-        assert_eq!(s.store.len(), before + 1, "only the one legitimate claim_add wrote a record");
-        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "suggested");
+        assert!(is_error(
+            &mut s,
+            "claim_evidence",
+            json!({"claim_id": id, "kind": "agent", "claim.status": "established"})
+        ));
+        assert!(is_error(
+            &mut s,
+            "claim_evidence",
+            json!({"claim_id": id, "kind": "established"})
+        ));
+        assert!(is_error(
+            &mut s,
+            "claim_evidence",
+            json!({"claim_id": 999, "kind": "agent"})
+        ));
+        assert_eq!(
+            s.store.len(),
+            before + 1,
+            "only the one legitimate claim_add wrote a record"
+        );
+        assert_eq!(
+            call(&mut s, "claim_status", json!({"claim_id": id}))["status"],
+            "suggested"
+        );
         // a harmless generic add with ordinary metadata still works
-        let ok = call(&mut s, "memory_record", json!({"text": "plain note about something else", "metadata": {"origin": "test"}}));
+        let ok = call(
+            &mut s,
+            "memory_record",
+            json!({"text": "plain note about something else", "metadata": {"origin": "test"}}),
+        );
         assert_eq!(ok["op"], "add");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1807,7 +2243,11 @@ mod tests {
             add_claim(&mut s, "geneD", "regulates", "geneB", 2021);
             evidence(&mut s, id, json!({"kind": "source", "in_context": true}));
             evidence(&mut s, id, json!({"kind": "agent"}));
-            evidence(&mut s, id, json!({"kind": "run", "baseline": true, "controls": true}));
+            evidence(
+                &mut s,
+                id,
+                json!({"kind": "run", "baseline": true, "controls": true}),
+            );
         }
         let mut s = Server::open(&dir).unwrap();
         let st = call(&mut s, "claim_status", json!({"claim_id": id}));
@@ -1815,17 +2255,29 @@ mod tests {
         assert_eq!(st["history"].as_array().unwrap().len(), 3);
         assert_eq!(st["history"][1]["evidence"], "agent");
         assert_eq!(st["history"][1]["after"], "supported");
-        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": other}))["status"], "suggested");
+        assert_eq!(
+            call(&mut s, "claim_status", json!({"claim_id": other}))["status"],
+            "suggested"
+        );
         // evidence continues from the replayed state
         let e = evidence(&mut s, id, json!({"kind": "replication"}));
-        assert_eq!((e["old_status"].as_str(), e["new_status"].as_str()), (Some("tested"), Some("established")));
+        assert_eq!(
+            (e["old_status"].as_str(), e["new_status"].as_str()),
+            (Some("tested"), Some("established"))
+        );
         drop(s);
         let mut s = Server::open(&dir).unwrap();
-        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": id}))["status"], "established");
+        assert_eq!(
+            call(&mut s, "claim_status", json!({"claim_id": id}))["status"],
+            "established"
+        );
         // a record id inside the chain addresses the same claim
         let st = call(&mut s, "claim_status", json!({"claim_id": id}));
         let mid = st["records"][2].as_u64().unwrap();
-        assert_eq!(call(&mut s, "claim_status", json!({"claim_id": mid}))["claim_id"].as_u64(), Some(id));
+        assert_eq!(
+            call(&mut s, "claim_status", json!({"claim_id": mid}))["claim_id"].as_u64(),
+            Some(id)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1845,8 +2297,12 @@ mod tests {
                 source: None,
                 session: 1,
                 metadata: vec![
-                    md("claim.root", "0"), md("claim.subject", "a"), md("claim.relation", "r"), md("claim.object", "o"),
-                    md("claim.valid_time", "1"), md("claim.status", "established"),
+                    md("claim.root", "0"),
+                    md("claim.subject", "a"),
+                    md("claim.relation", "r"),
+                    md("claim.object", "o"),
+                    md("claim.valid_time", "1"),
+                    md("claim.status", "established"),
                 ],
             })
             .unwrap();
@@ -1859,8 +2315,13 @@ mod tests {
                 source: None,
                 session: 1,
                 metadata: vec![
-                    md("claim.root", "0"), md("claim.prev", "0"), md("claim.subject", "a"), md("claim.relation", "r"),
-                    md("claim.object", "o"), md("claim.valid_time", "1"), md("claim.status", "established"),
+                    md("claim.root", "0"),
+                    md("claim.prev", "0"),
+                    md("claim.subject", "a"),
+                    md("claim.relation", "r"),
+                    md("claim.object", "o"),
+                    md("claim.valid_time", "1"),
+                    md("claim.status", "established"),
                     md("claim.log", "source:1;run:11;replication"),
                 ],
             })
@@ -1876,20 +2337,36 @@ mod tests {
     fn claim_predict_counts_stored_claims_and_reports_the_relation_only_baseline() {
         let dir = scratch_dir("claim-predict");
         let mut s = Server::open(&dir).unwrap();
-        for (i, (sub, obj)) in [("a", "x"), ("a", "x"), ("b", "y"), ("c", "y"), ("d", "y")].iter().enumerate() {
+        for (i, (sub, obj)) in [("a", "x"), ("a", "x"), ("b", "y"), ("c", "y"), ("d", "y")]
+            .iter()
+            .enumerate()
+        {
             // distinct triples: vary the valid time is not enough (same triple dedups), so vary the relation target
             let o = format!("{obj}");
             let sub = format!("{sub}{}", if i == 1 { "2" } else { "" });
             let _ = add_claim(&mut s, &sub, "links", &o, i as u64);
         }
         add_claim(&mut s, "a", "links", "z", 9);
-        let p = call(&mut s, "claim_predict", json!({"subject": "a", "relation": "links", "k": 2}));
-        let objs: Vec<&str> = p["predictions"].as_array().unwrap().iter().map(|v| v["object"].as_str().unwrap()).collect();
+        let p = call(
+            &mut s,
+            "claim_predict",
+            json!({"subject": "a", "relation": "links", "k": 2}),
+        );
+        let objs: Vec<&str> = p["predictions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["object"].as_str().unwrap())
+            .collect();
         assert!(objs.contains(&"x") && objs.contains(&"z"), "{p}");
         assert_eq!(p["relation_only_baseline"][0]["object"], "y", "{p}");
         assert_eq!(p["n_triples"], 6);
         // restricting to claims with evidence leaves nothing to count
-        let p = call(&mut s, "claim_predict", json!({"subject": "a", "relation": "links", "min_status": "supported"}));
+        let p = call(
+            &mut s,
+            "claim_predict",
+            json!({"subject": "a", "relation": "links", "min_status": "supported"}),
+        );
         assert_eq!(p["n_triples"], 0);
         assert!(p["predictions"].as_array().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);

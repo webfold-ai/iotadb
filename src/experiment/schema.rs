@@ -142,7 +142,13 @@ impl Fingerprint {
         config_digest: impl AsRef<str>,
         dataset_digest: impl AsRef<str>,
     ) -> Self {
-        let norm = |s: &str| if s.trim().is_empty() { UNKNOWN.to_string() } else { s.trim().to_string() };
+        let norm = |s: &str| {
+            if s.trim().is_empty() {
+                UNKNOWN.to_string()
+            } else {
+                s.trim().to_string()
+            }
+        };
         Fingerprint {
             suite: norm(suite.as_ref()),
             target: norm(target.as_ref()),
@@ -176,7 +182,13 @@ impl Fingerprint {
     #[must_use]
     pub fn key(&self) -> String {
         let mut buf = Vec::new();
-        for field in [&self.suite, &self.target, &self.model, &self.config_digest, &self.dataset_digest] {
+        for field in [
+            &self.suite,
+            &self.target,
+            &self.model,
+            &self.config_digest,
+            &self.dataset_digest,
+        ] {
             buf.extend_from_slice(field.as_bytes());
             buf.push(0);
         }
@@ -256,7 +268,12 @@ pub struct RunRecord {
 impl RunRecord {
     /// A run record with the schema stamped in.
     #[must_use]
-    pub fn new(run_id: String, fingerprint: &Fingerprint, source_format: &str, source_ref: &str) -> Self {
+    pub fn new(
+        run_id: String,
+        fingerprint: &Fingerprint,
+        source_format: &str,
+        source_ref: &str,
+    ) -> Self {
         RunRecord {
             schema: SCHEMA_VERSION.to_string(),
             run_id,
@@ -643,8 +660,14 @@ mod tests {
         assert_ne!(c.key(), d.key());
 
         // An empty field is the sentinel, not a distinct empty key.
-        assert_eq!(Fingerprint::new("s", "t", "m", "", "").config_digest, UNKNOWN);
-        assert_eq!(Fingerprint::new("s", "t", "m", "", "").dataset_digest, UNKNOWN);
+        assert_eq!(
+            Fingerprint::new("s", "t", "m", "", "").config_digest,
+            UNKNOWN
+        );
+        assert_eq!(
+            Fingerprint::new("s", "t", "m", "", "").dataset_digest,
+            UNKNOWN
+        );
         assert_eq!(Fingerprint::new("s", "t", "m", "c", "d").suite, "s");
     }
 
@@ -714,7 +737,12 @@ mod tests {
     #[test]
     fn a_record_round_trips_through_its_canonical_json() {
         let fp = Fingerprint::new("suite", "target", "model", "cfg", "ds");
-        let run = RunRecord::new("peregrine-agent:run-1".into(), &fp, "peregrine-agent", "artifacts/m1-demo");
+        let run = RunRecord::new(
+            "peregrine-agent:run-1".into(),
+            &fp,
+            "peregrine-agent",
+            "artifacts/m1-demo",
+        );
         let record = Record::Run(run.clone());
         let bytes = record.to_json();
         assert_eq!(Record::from_json(&bytes), Some(record));

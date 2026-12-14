@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::experiment::schema::{AttemptRecord, MetricRecord, RunRecord, ShardRecord, sha256_hex};
+use crate::experiment::schema::{sha256_hex, AttemptRecord, MetricRecord, RunRecord, ShardRecord};
 
 /// The five historical formats the record absorbs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,10 +182,18 @@ pub trait SourceAdapter {
 #[must_use]
 pub fn adapter_for(format: SourceFormat) -> Box<dyn SourceAdapter> {
     match format {
-        SourceFormat::PeregrineAgent => Box::new(crate::experiment::adapters::peregrine::PeregrineAdapter),
-        SourceFormat::CaretakerEvidence => Box::new(crate::experiment::adapters::caretaker::CaretakerAdapter),
-        SourceFormat::AgentEvals => Box::new(crate::experiment::adapters::agent_evals::AgentEvalsAdapter),
-        SourceFormat::ExperimentsBin => Box::new(crate::experiment::adapters::experiments_bin::ExperimentsBinAdapter),
+        SourceFormat::PeregrineAgent => {
+            Box::new(crate::experiment::adapters::peregrine::PeregrineAdapter)
+        }
+        SourceFormat::CaretakerEvidence => {
+            Box::new(crate::experiment::adapters::caretaker::CaretakerAdapter)
+        }
+        SourceFormat::AgentEvals => {
+            Box::new(crate::experiment::adapters::agent_evals::AgentEvalsAdapter)
+        }
+        SourceFormat::ExperimentsBin => {
+            Box::new(crate::experiment::adapters::experiments_bin::ExperimentsBinAdapter)
+        }
         SourceFormat::Mlflow => Box::new(crate::experiment::adapters::mlflow::MlflowAdapter),
     }
 }
@@ -193,7 +201,8 @@ pub fn adapter_for(format: SourceFormat) -> Box<dyn SourceAdapter> {
 /// Read a JSON file into a `serde_json::Value`.
 pub(crate) fn read_json(path: &Path) -> Result<serde_json::Value, AdapterError> {
     let bytes = std::fs::read(path)?;
-    serde_json::from_slice(&bytes).map_err(|e| AdapterError::Shape(format!("{}: {e}", path.display())))
+    serde_json::from_slice(&bytes)
+        .map_err(|e| AdapterError::Shape(format!("{}: {e}", path.display())))
 }
 
 /// Parse a `serde_json::Value` as a string, when it is one.
@@ -228,15 +237,28 @@ mod tests {
     #[test]
     fn the_five_formats_have_stable_names() {
         let names: Vec<&str> = SourceFormat::all().iter().map(|f| f.as_str()).collect();
-        assert_eq!(names, vec!["peregrine-agent", "caretaker-evidence", "agent-evals", "experiments-bin", "mlflow"]);
-        assert_eq!(SourceFormat::parse("agent-evals"), Some(SourceFormat::AgentEvals));
+        assert_eq!(
+            names,
+            vec![
+                "peregrine-agent",
+                "caretaker-evidence",
+                "agent-evals",
+                "experiments-bin",
+                "mlflow"
+            ]
+        );
+        assert_eq!(
+            SourceFormat::parse("agent-evals"),
+            Some(SourceFormat::AgentEvals)
+        );
         assert_eq!(SourceFormat::parse("mlflow"), Some(SourceFormat::Mlflow));
         assert_eq!(SourceFormat::parse("nope"), None);
     }
 
     #[test]
     fn an_artifact_carries_its_own_digest_and_may_carry_an_integrity_value() {
-        let a = SourceArtifact::new("events", "application/x-ndjson", b"{}\n".to_vec()).with_integrity("deadbeef");
+        let a = SourceArtifact::new("events", "application/x-ndjson", b"{}\n".to_vec())
+            .with_integrity("deadbeef");
         assert_eq!(a.digest, sha256_hex(b"{}\n"));
         assert_eq!(a.integrity.as_deref(), Some("deadbeef"));
     }

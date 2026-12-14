@@ -18,7 +18,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use iotadb::corpus_ingest::{
-    parse_jsonl_line, IngestConfig, RawRecord, StreamingIngester, WarcFilter, WarcMode, WarcStreamReader,
+    parse_jsonl_line, IngestConfig, RawRecord, StreamingIngester, WarcFilter, WarcMode,
+    WarcStreamReader,
 };
 use iotadb::s3_loop::{Client as S3Client, Stats as S3Stats};
 
@@ -127,10 +128,19 @@ fn publish_corpus(
     region: &str,
     bearer_file: Option<&Path>,
 ) -> Result<S3Stats, String> {
-    let mut client = S3Client::from_endpoint(endpoint, bucket.to_string(), access_key, secret_key, region, 4)
-        .map_err(|e| format!("cannot create the S3 client for {endpoint}: {e}"))?;
+    let mut client = S3Client::from_endpoint(
+        endpoint,
+        bucket.to_string(),
+        access_key,
+        secret_key,
+        region,
+        4,
+    )
+    .map_err(|e| format!("cannot create the S3 client for {endpoint}: {e}"))?;
     if let Some(path) = bearer_file {
-        client.set_bearer_key_file(path).map_err(|_| "cannot read S3 Bearer credential file".to_string())?;
+        client
+            .set_bearer_key_file(path)
+            .map_err(|_| "cannot read S3 Bearer credential file".to_string())?;
     }
     let mut stats = S3Stats::default();
     corpus
@@ -214,7 +224,9 @@ fn read_input(
         if tx.send(InputEvent::Record(rec, filtered)).is_err() {
             budget.release(len);
             false
-        } else { true }
+        } else {
+            true
+        }
     };
     if jsonl {
         let mut reader = BufReader::with_capacity(256 * 1024, reader);
@@ -222,13 +234,17 @@ fn read_input(
         let mut n = 0;
         while n < magic.len() {
             let count = reader.read(&mut magic[n..])?;
-            if count == 0 { break; }
+            if count == 0 {
+                break;
+            }
             n += count;
         }
         let chained = io::Cursor::new(magic[..n].to_vec()).chain(reader);
         let decoded: Box<dyn Read + Send> = if n == 2 && magic == [0x1f, 0x8b] {
             Box::new(flate2::read::MultiGzDecoder::new(chained))
-        } else { Box::new(chained) };
+        } else {
+            Box::new(chained)
+        };
         let mut reader = BufReader::with_capacity(256 * 1024, decoded);
         let mut line = Vec::new();
         loop {
@@ -236,11 +252,19 @@ fn read_input(
             let start = Instant::now();
             let count = reader.read_until(b'\n', &mut line)?;
             stats.ns_read += start.elapsed().as_nanos() as u64;
-            if count == 0 { break; }
+            if count == 0 {
+                break;
+            }
             let line = String::from_utf8_lossy(&line);
-            if line.trim().is_empty() { continue; }
+            if line.trim().is_empty() {
+                continue;
+            }
             match parse_jsonl_line(&line) {
-                Some(rec) => if !send(rec, FilterStats::default()) { break; },
+                Some(rec) => {
+                    if !send(rec, FilterStats::default()) {
+                        break;
+                    }
+                }
                 None => stats.malformed += 1,
             }
         }
@@ -269,7 +293,9 @@ fn read_input(
                         host: reader.host_filtered_early,
                         bytes: reader.bytes_filtered_early,
                     };
-                    if !send(rec, filtered) { break; }
+                    if !send(rec, filtered) {
+                        break;
+                    }
                 }
                 None => break,
             }
@@ -288,7 +314,10 @@ fn read_input(
 /// of worker scheduling. The writer never shares mutable index/LSH state with reader threads.
 /// Drain every stream even after max-docs, so corruption cannot be reported as successful ingest.
 fn ingest_inputs(
-    paths: &[String], format: Option<&str>, workers: usize, ingester: &mut StreamingIngester,
+    paths: &[String],
+    format: Option<&str>,
+    workers: usize,
+    ingester: &mut StreamingIngester,
 ) -> Result<u64, String> {
     use std::sync::mpsc::sync_channel;
     let n_workers = workers.min(paths.len()).max(1);
@@ -301,13 +330,18 @@ fn ingest_inputs(
             let tx = &senders[worker];
             let budget = &budgets[worker];
             let filter = &filter;
-            handles.push(scope.spawn(move || for idx in (worker..paths.len()).step_by(n_workers) {
-                // Always send a terminal result, including a panic; otherwise a receiver whose
-                // sender is retained by the pool could wait forever.
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    read_input(&paths[idx], format, filter.clone(), tx, budget)
-                })).unwrap_or_else(|_| Err(io::Error::other("input worker panicked")));
-                if tx.send(InputEvent::Done(result)).is_err() { break; }
+            handles.push(scope.spawn(move || {
+                for idx in (worker..paths.len()).step_by(n_workers) {
+                    // Always send a terminal result, including a panic; otherwise a receiver whose
+                    // sender is retained by the pool could wait forever.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        read_input(&paths[idx], format, filter.clone(), tx, budget)
+                    }))
+                    .unwrap_or_else(|_| Err(io::Error::other("input worker panicked")));
+                    if tx.send(InputEvent::Done(result)).is_err() {
+                        break;
+                    }
+                }
             }));
         }
         let mut ns_read = 0;
@@ -331,20 +365,32 @@ fn ingest_inputs(
                                 ns_read += s.ns_read;
                                 ingester.stats.warc_records_skipped += s.skipped;
                                 ingester.stats.input_records_malformed += s.malformed;
-                                if !hit_max { s.filtered.apply(&mut ingester.stats); }
+                                if !hit_max {
+                                    s.filtered.apply(&mut ingester.stats);
+                                }
                             }
-                            Err(e) => { error.get_or_insert_with(|| format!("input {path}: {e}")); }
+                            Err(e) => {
+                                error.get_or_insert_with(|| format!("input {path}: {e}"));
+                            }
                         }
                         break;
                     }
-                    Err(e) => { error.get_or_insert_with(|| e.to_string()); break; }
+                    Err(e) => {
+                        error.get_or_insert_with(|| e.to_string());
+                        break;
+                    }
                 }
             }
         }
         for handle in handles {
-            if handle.join().is_err() { error.get_or_insert_with(|| "input worker panicked".into()); }
+            if handle.join().is_err() {
+                error.get_or_insert_with(|| "input worker panicked".into());
+            }
         }
-        match error { Some(e) => Err(e), None => Ok(ns_read) }
+        match error {
+            Some(e) => Err(e),
+            None => Ok(ns_read),
+        }
     })
 }
 
@@ -539,25 +585,31 @@ fn run(args: Vec<String>) -> ExitCode {
     if has_flag(&args, "--compact") {
         let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
         return match iotadb::corpus_ingest::compact_lake_dir(Path::new(&dir)) {
-            Ok(report) => { println!("{}", serde_json::to_string(&report).unwrap()); ExitCode::SUCCESS }
+            Ok(report) => {
+                println!("{}", serde_json::to_string(&report).unwrap());
+                ExitCode::SUCCESS
+            }
             Err(e) => fail(&format!("compaction failed: {e}")),
         };
     }
 
     if has_flag(&args, "--build-termdir") {
         let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
-        let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
+        let shard_prefix =
+            arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
         return build_term_directories(Path::new(&dir), &shard_prefix);
     }
     if has_flag(&args, "--build-postpack") {
         let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
-        let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
+        let shard_prefix =
+            arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
         let tmp = arg(&args, "--tmp-dir").unwrap_or_else(|| format!("{dir}/.postpack-tmp"));
         return build_posting_packs(Path::new(&dir), &shard_prefix, Path::new(&tmp));
     }
     if has_flag(&args, "--build-docindex") {
         let dir = arg(&args, "--out-dir").unwrap_or_else(|| "./lake_data".into());
-        let shard_prefix = arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
+        let shard_prefix =
+            arg(&args, "--shard-prefix").unwrap_or_else(|| "crawl_shard".to_string());
         return build_doc_indexes(Path::new(&dir), &shard_prefix);
     }
     let input_paths = collect_inputs(&args);
@@ -579,7 +631,10 @@ fn run(args: Vec<String>) -> ExitCode {
         .unwrap_or(25_000);
     let max_docs: Option<usize> = arg(&args, "--max-docs").and_then(|s| s.parse().ok());
     let forced_format = arg(&args, "--format");
-    if forced_format.as_deref().is_some_and(|f| !matches!(f, "warc" | "wet" | "jsonl")) {
+    if forced_format
+        .as_deref()
+        .is_some_and(|f| !matches!(f, "warc" | "wet" | "jsonl"))
+    {
         return fail("--format must be warc, wet, or jsonl");
     }
     let parallel_inputs = input_paths.len() > 1 && !input_paths.iter().any(|p| p == "-");
@@ -588,8 +643,11 @@ fn run(args: Vec<String>) -> ExitCode {
             Ok(n @ 1..=16) => n,
             _ => return fail("--workers must be between 1 and 16"),
         },
-        None if parallel_inputs => std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4)
-            .min(input_paths.len().max(1)).clamp(1, 16),
+        None if parallel_inputs => std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(input_paths.len().max(1))
+            .clamp(1, 16),
         None => 1,
     };
     let workers = if parallel_inputs { workers } else { 1 };
@@ -663,7 +721,12 @@ fn run(args: Vec<String>) -> ExitCode {
     let mut ingester = StreamingIngester::new(config, batch_docs, max_docs, existing_lake);
     let t0 = Instant::now();
     println!("  Workers:      {workers}");
-    let ns_read = match ingest_inputs(&input_paths, forced_format.as_deref(), workers, &mut ingester) {
+    let ns_read = match ingest_inputs(
+        &input_paths,
+        forced_format.as_deref(),
+        workers,
+        &mut ingester,
+    ) {
         Ok(ns) => ns,
         Err(e) => return fail(&e),
     };
@@ -699,7 +762,8 @@ fn run(args: Vec<String>) -> ExitCode {
         let region = arg(&args, "--s3-region")
             .or_else(|| std::env::var("IOTADB_S3_REGION").ok())
             .unwrap_or_else(|| "auto".to_string());
-        let key_file = arg(&args, "--s3-key-file").or_else(|| std::env::var("IOTADB_S3_KEY_FILE").ok());
+        let key_file =
+            arg(&args, "--s3-key-file").or_else(|| std::env::var("IOTADB_S3_KEY_FILE").ok());
         let (access_key, secret_key) = match resolve_s3_keys(
             arg(&args, "--s3-access-key").or_else(|| std::env::var("IOTADB_S3_ACCESS_KEY").ok()),
             arg(&args, "--s3-secret-key").or_else(|| std::env::var("IOTADB_S3_SECRET_KEY").ok()),
@@ -712,8 +776,17 @@ fn run(args: Vec<String>) -> ExitCode {
         println!("Publishing to S3 ({endpoint}/{bucket})...");
         // A failed publish is a failed run: the lake is sealed locally, but a caller that checks the exit status
         // (the tier-1 ingest script does, through `set -e`) must not record this input as done.
-        let bearer_file = arg(&args, "--s3-bearer-key-file").or_else(|| std::env::var("IOTADB_S3_BEARER_KEY_FILE").ok());
-        match publish_corpus(&corpus, &endpoint, &bucket, &access_key, &secret_key, &region, bearer_file.as_deref().map(Path::new)) {
+        let bearer_file = arg(&args, "--s3-bearer-key-file")
+            .or_else(|| std::env::var("IOTADB_S3_BEARER_KEY_FILE").ok());
+        match publish_corpus(
+            &corpus,
+            &endpoint,
+            &bucket,
+            &access_key,
+            &secret_key,
+            &region,
+            bearer_file.as_deref().map(Path::new),
+        ) {
             Ok(s3_stats) => {
                 println!("S3 publish complete:");
                 println!("  Bytes uploaded:   {} bytes", s3_stats.bytes_uploaded);
@@ -735,14 +808,32 @@ fn run(args: Vec<String>) -> ExitCode {
     println!("  Docs seen:           {}", corpus.stats.docs_seen);
     println!("  TLD filtered:        {}", corpus.stats.docs_tld_filtered);
     println!("  Host filtered:       {}", corpus.stats.docs_host_filtered);
-    println!("  SimHash duplicates:  {}", corpus.stats.docs_simhash_deduped);
+    println!(
+        "  SimHash duplicates:  {}",
+        corpus.stats.docs_simhash_deduped
+    );
     println!("  Docs indexed:        {}", corpus.stats.docs_indexed);
-    println!("  WARC records skipped:{}", corpus.stats.warc_records_skipped);
-    println!("  Extract panics:      {}", corpus.stats.docs_extract_panicked);
-    println!("  Malformed inputs:    {}", corpus.stats.input_records_malformed);
-    println!("  Raw HTML dropped:    {} bytes (0 bytes stored)", corpus.stats.raw_html_bytes_dropped);
+    println!(
+        "  WARC records skipped:{}",
+        corpus.stats.warc_records_skipped
+    );
+    println!(
+        "  Extract panics:      {}",
+        corpus.stats.docs_extract_panicked
+    );
+    println!(
+        "  Malformed inputs:    {}",
+        corpus.stats.input_records_malformed
+    );
+    println!(
+        "  Raw HTML dropped:    {} bytes (0 bytes stored)",
+        corpus.stats.raw_html_bytes_dropped
+    );
     println!("  LXS3 index bytes:    {} bytes", corpus.stats.lxs3_bytes);
-    println!("  Metadata chunk bytes:{} bytes", corpus.stats.metadata_bytes);
+    println!(
+        "  Metadata chunk bytes:{} bytes",
+        corpus.stats.metadata_bytes
+    );
     println!("  Total time:          {:.6} s", duration.as_secs_f64());
     println!("  Throughput:          {:.3} docs/s", docs_per_sec);
     {
@@ -750,11 +841,26 @@ fn run(args: Vec<String>) -> ExitCode {
         let secs = duration.as_secs_f64().max(1e-9);
         let ms = |ns: u64| ns as f64 / 1e6;
         let filter_dedupe = s.ns_process_total.saturating_sub(s.ns_extract + s.ns_flush);
-        println!("  Records/s (WARC/WET accepted+filtered): {:.3}", s.docs_seen as f64 / secs);
-        println!("  Body bytes (including early skips): {}", s.raw_bytes_processed);
-        println!("  Body MB/s (uncompressed):     {:.3}", s.raw_bytes_processed as f64 / 1e6 / secs);
-        println!("  Query-visible pages/s (including seal/publish): {:.3}", s.docs_indexed as f64 / query_visible_duration.as_secs_f64().max(1e-9));
-        println!("  Query-visible wall seconds: {:.6}", query_visible_duration.as_secs_f64());
+        println!(
+            "  Records/s (WARC/WET accepted+filtered): {:.3}",
+            s.docs_seen as f64 / secs
+        );
+        println!(
+            "  Body bytes (including early skips): {}",
+            s.raw_bytes_processed
+        );
+        println!(
+            "  Body MB/s (uncompressed):     {:.3}",
+            s.raw_bytes_processed as f64 / 1e6 / secs
+        );
+        println!(
+            "  Query-visible pages/s (including seal/publish): {:.3}",
+            s.docs_indexed as f64 / query_visible_duration.as_secs_f64().max(1e-9)
+        );
+        println!(
+            "  Query-visible wall seconds: {:.6}",
+            query_visible_duration.as_secs_f64()
+        );
         println!("  Read time is summed across workers; total time is ingest wall time (excludes seal/publish).");
         println!("  Stage ms: read(gunzip+WARC parse)={:.3} filter+dedupe={:.3} extract+simhash={:.3} index_write(bm25+commit)={:.3} seal+publish={:.3}",
             ms(ns_read), ms(filter_dedupe), ms(s.ns_extract), ms(s.ns_flush), seal_duration.as_secs_f64() * 1e3);
@@ -793,7 +899,9 @@ mod tests {
                             if line == "\r\n" {
                                 break;
                             }
-                            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            if let Some(v) =
+                                line.to_ascii_lowercase().strip_prefix("content-length:")
+                            {
                                 len = v.trim().parse().unwrap_or(0);
                             }
                         }
@@ -852,13 +960,24 @@ mod tests {
             ("c.jsonl", b"{\"url\":\"https://three.au/\",\"text\":\"Quantum superconducting microwave entanglement laboratory\"}\n".to_vec()),
             ("d.jsonl.gz", gzip(b"{\"url\":\"https://four.au/\",\"text\":\"Archaeology ancient pottery excavation historical settlement\"}\n")),
         ];
-        let paths: Vec<_> = inputs.iter().map(|(name, bytes)| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, bytes).unwrap();
-            path.to_str().unwrap().to_string()
-        }).collect();
+        let paths: Vec<_> = inputs
+            .iter()
+            .map(|(name, bytes)| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, bytes).unwrap();
+                path.to_str().unwrap().to_string()
+            })
+            .collect();
         let ingest = |workers| {
-            let mut ing = StreamingIngester::new(IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() }, 2, None, None);
+            let mut ing = StreamingIngester::new(
+                IngestConfig {
+                    tld: Some(".au".into()),
+                    ..IngestConfig::default()
+                },
+                2,
+                None,
+                None,
+            );
             ingest_inputs(&paths, None, workers, &mut ing).unwrap();
             ing.finish()
         };
@@ -875,22 +994,60 @@ mod tests {
             assert_eq!(serial.lake.resolve_ref(r), parallel.lake.resolve_ref(r));
         }
         for query in ["cyclone", "photovoltaic", "quantum", "archaeology"] {
-            let hits = iotadb::corpus_ingest::search_sharded_lake(&parallel.lake, "crawl_shard", query, 10, None).unwrap();
+            let hits = iotadb::corpus_ingest::search_sharded_lake(
+                &parallel.lake,
+                "crawl_shard",
+                query,
+                10,
+                None,
+            )
+            .unwrap();
             assert_eq!(hits.len(), 1, "{query}");
-            assert_eq!(hits, iotadb::corpus_ingest::search_sharded_lake(&serial.lake, "crawl_shard", query, 10, None).unwrap());
+            assert_eq!(
+                hits,
+                iotadb::corpus_ingest::search_sharded_lake(
+                    &serial.lake,
+                    "crawl_shard",
+                    query,
+                    10,
+                    None
+                )
+                .unwrap()
+            );
         }
     }
 
     #[test]
     fn max_docs_counts_only_the_consumed_prefix_but_validates_the_tail() {
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let mut bytes = container_record("conversion", "https://foreign.com/before", "Foreign before");
-        bytes.extend(container_record("conversion", "https://one.au/", "Cyclone emergency warning"));
-        bytes.extend(container_record("conversion", "https://foreign.com/after", "Foreign after"));
-        bytes.extend(container_record("conversion", "https://two.au/", "Quantum entanglement laboratory"));
+        let mut bytes =
+            container_record("conversion", "https://foreign.com/before", "Foreign before");
+        bytes.extend(container_record(
+            "conversion",
+            "https://one.au/",
+            "Cyclone emergency warning",
+        ));
+        bytes.extend(container_record(
+            "conversion",
+            "https://foreign.com/after",
+            "Foreign after",
+        ));
+        bytes.extend(container_record(
+            "conversion",
+            "https://two.au/",
+            "Quantum entanglement laboratory",
+        ));
         let path = dir.path().join("prefix.warc.wet.gz");
         std::fs::write(&path, gzip(&bytes)).unwrap();
-        let mut ing = StreamingIngester::new(IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() }, 10, Some(1), None);
+        let mut ing = StreamingIngester::new(
+            IngestConfig {
+                tld: Some(".au".into()),
+                ..IngestConfig::default()
+            },
+            10,
+            Some(1),
+            None,
+        );
         ingest_inputs(&[path.to_str().unwrap().into()], None, 1, &mut ing).unwrap();
         assert_eq!(ing.stats.docs_indexed, 1);
         assert_eq!(ing.stats.docs_seen, 2);
@@ -902,51 +1059,86 @@ mod tests {
     #[ignore = "requires IOTADB_WET_BENCH_DIR from the real Common Crawl benchmark"]
     fn real_wet_benchmark_search_and_zero_html() {
         let dir = std::env::var("IOTADB_WET_BENCH_DIR").unwrap();
-        let lake = iotadb::load_from_dir(64, 256, 1024, Path::new(&dir)).unwrap().unwrap();
-        let hits = iotadb::corpus_ingest::search_sharded_lake(&lake, "crawl_shard", "australia", 5, None).unwrap();
+        let lake = iotadb::load_from_dir(64, 256, 1024, Path::new(&dir))
+            .unwrap()
+            .unwrap();
+        let hits =
+            iotadb::corpus_ingest::search_sharded_lake(&lake, "crawl_shard", "australia", 5, None)
+                .unwrap();
         assert!(!hits.is_empty());
         for hit in &hits {
             println!("REAL_WET_HIT {} {}", hit.canonical_url, hit.title);
-            assert!(iotadb::corpus_ingest::canonicalize_url(&hit.canonical_url).unwrap().1.ends_with(".au"));
+            assert!(iotadb::corpus_ingest::canonicalize_url(&hit.canonical_url)
+                .unwrap()
+                .1
+                .ends_with(".au"));
             assert!(!hit.warc_record_id.is_empty());
         }
         fn scan(dir: &Path) -> usize {
             let mut count = 0;
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
-                if path.is_dir() { count += scan(&path); }
-                else {
+                if path.is_dir() {
+                    count += scan(&path);
+                } else {
                     let bytes = std::fs::read(&path).unwrap();
                     let text = String::from_utf8_lossy(&bytes);
-                    count += ["<html", "<body", "<script"].iter().map(|p| text.matches(p).count()).sum::<usize>();
+                    count += ["<html", "<body", "<script"]
+                        .iter()
+                        .map(|p| text.matches(p).count())
+                        .sum::<usize>();
                 }
             }
             count
         }
         let html = scan(Path::new(&dir));
-        println!("REAL_WET_SEARCH_HITS={} RAW_HTML_MARKERS={html}", hits.len());
+        println!(
+            "REAL_WET_SEARCH_HITS={} RAW_HTML_MARKERS={html}",
+            hits.len()
+        );
         assert_eq!(html, 0);
     }
 
     #[test]
     fn corrupt_or_truncated_wet_gzip_exits_nonzero_even_after_max_docs() {
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let good = gzip(&container_record("conversion", "https://one.au/", "Cyclone emergency warning"));
+        let good = gzip(&container_record(
+            "conversion",
+            "https://one.au/",
+            "Cyclone emergency warning",
+        ));
         let good_path = dir.path().join("good.warc.wet.gz");
         std::fs::write(&good_path, &good).unwrap();
         for corrupt in [false, true] {
             let mut bad = good.clone();
-            if corrupt { let end = bad.len() - 8; bad[end] ^= 0xff; }
-            else { bad.truncate(bad.len() - 5); }
+            if corrupt {
+                let end = bad.len() - 8;
+                bad[end] ^= 0xff;
+            } else {
+                bad.truncate(bad.len() - 5);
+            }
             let path = dir.path().join("bad.warc.wet.gz");
             std::fs::write(&path, bad).unwrap();
             for workers in [1, 4] {
                 let out = dir.path().join(format!("lake-{corrupt}-{workers}"));
-                let args = vec!["--input".into(), good_path.to_str().unwrap().into(), path.to_str().unwrap().into(),
-                    "--format".into(), "wet".into(), "--workers".into(), workers.to_string(),
-                    "--max-docs".into(), "1".into(), "--out-dir".into(), out.to_str().unwrap().into()];
+                let args = vec![
+                    "--input".into(),
+                    good_path.to_str().unwrap().into(),
+                    path.to_str().unwrap().into(),
+                    "--format".into(),
+                    "wet".into(),
+                    "--workers".into(),
+                    workers.to_string(),
+                    "--max-docs".into(),
+                    "1".into(),
+                    "--out-dir".into(),
+                    out.to_str().unwrap().into(),
+                ];
                 assert_eq!(run(args), ExitCode::from(2));
-                assert!(!out.exists(), "a failed stream must not seal a partial lake");
+                assert!(
+                    !out.exists(),
+                    "a failed stream must not seal a partial lake"
+                );
             }
         }
     }
@@ -968,7 +1160,9 @@ mod tests {
 
     #[test]
     fn the_key_file_is_the_access_key_id_and_the_secret_and_a_bad_file_is_an_error() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("ingest-keytest-{}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("ingest-keytest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("keyfile");
         std::fs::write(&f, "tc_example\n").unwrap();

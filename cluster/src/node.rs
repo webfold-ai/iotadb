@@ -253,19 +253,21 @@ impl Node {
         stream: TcpStream,
         acceptor: Option<Arc<rustls::ServerConfig>>,
     ) -> std::io::Result<()> {
-        let (mut reader, mut writer): (Box<dyn AsyncRead + Unpin + Send>, Box<dyn AsyncWrite + Unpin + Send>) =
-            match &acceptor {
-                None => {
-                    let (r, w) = stream.into_split();
-                    (Box::new(r), Box::new(w))
-                }
-                Some(config) => {
-                    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::clone(config));
-                    let tls = acceptor.accept(stream).await?;
-                    let (r, w) = tokio::io::split(tls);
-                    (Box::new(r), Box::new(w))
-                }
-            };
+        let (mut reader, mut writer): (
+            Box<dyn AsyncRead + Unpin + Send>,
+            Box<dyn AsyncWrite + Unpin + Send>,
+        ) = match &acceptor {
+            None => {
+                let (r, w) = stream.into_split();
+                (Box::new(r), Box::new(w))
+            }
+            Some(config) => {
+                let acceptor = tokio_rustls::TlsAcceptor::from(Arc::clone(config));
+                let tls = acceptor.accept(stream).await?;
+                let (r, w) = tokio::io::split(tls);
+                (Box::new(r), Box::new(w))
+            }
+        };
         let (tx, mut rx) = mpsc::channel::<Envelope>(8);
         // The writer task: everything the node wants to answer goes through here.
         let writer_task = tokio::spawn(async move {
@@ -323,10 +325,7 @@ impl Node {
                     leader: raft.leader_id(),
                 }
             }
-            ClientRequest::Put {
-                ref key,
-                ref value,
-            } => {
+            ClientRequest::Put { ref key, ref value } => {
                 let command = Command::Set {
                     key: key.clone(),
                     value: value.clone(),
@@ -382,10 +381,11 @@ impl Node {
 
 /// Build a TLS server configuration from PEM files.
 fn build_tls(files: &TlsFiles) -> std::io::Result<Arc<rustls::ServerConfig>> {
-    let certs: Vec<rustls::pki_types::CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut std::io::BufReader::new(std::fs::File::open(&files.cert)?))
-            .collect::<Result<_, _>>()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    let certs: Vec<rustls::pki_types::CertificateDer<'static>> = rustls_pemfile::certs(
+        &mut std::io::BufReader::new(std::fs::File::open(&files.cert)?),
+    )
+    .collect::<Result<_, _>>()
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
     let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(std::fs::File::open(
         &files.key,
     )?))
@@ -420,13 +420,7 @@ impl Client {
     pub async fn call(&mut self, request: ClientRequest) -> Result<ClientResponse, String> {
         let id = self.next_id;
         self.next_id += 1;
-        let envelope = Envelope::call(
-            &self.token,
-            ClientCall {
-                id,
-                request,
-            },
-        );
+        let envelope = Envelope::call(&self.token, ClientCall { id, request });
         let mut stream = TcpStream::connect(&self.addr)
             .await
             .map_err(|e| format!("cannot reach {}: {e}", self.addr))?;
@@ -439,7 +433,9 @@ impl Client {
         if !authorized(&reply, &self.token) {
             return Err("the node's answer did not carry the right secret".to_string());
         }
-        reply.reply.ok_or_else(|| "the node's answer was not a reply".to_string())
+        reply
+            .reply
+            .ok_or_else(|| "the node's answer was not a reply".to_string())
     }
 
     /// Write a key. The call returns once the entry is committed.

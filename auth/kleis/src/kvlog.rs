@@ -193,7 +193,11 @@ pub(crate) fn tighten(path: &Path, want: u32) -> io::Result<Option<PermFix>> {
                 format!("could not tighten {} (mode {after:o}); refusing to run with group/other access", path.display()),
             ));
         }
-        Ok(Some(PermFix { path: path.to_path_buf(), from: mode, to: after }))
+        Ok(Some(PermFix {
+            path: path.to_path_buf(),
+            from: mode,
+            to: after,
+        }))
     }
     #[cfg(not(unix))]
     {
@@ -237,7 +241,11 @@ pub fn dir_sync_count() -> u64 {
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        let d = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        let d = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
         File::open(d)?.sync_all()?;
         DIR_SYNCS.with(|c| c.set(c.get() + 1));
     }
@@ -322,7 +330,9 @@ fn parse_record(line: &str, map: &mut BTreeMap<String, String>) -> Result<(), Co
             }
             _ => Err(Corruption::MalformedDelete),
         },
-        other => Err(Corruption::UnknownRecord(printable_tag(other.unwrap_or("")))),
+        other => Err(Corruption::UnknownRecord(printable_tag(
+            other.unwrap_or(""),
+        ))),
     }
 }
 
@@ -413,7 +423,10 @@ impl Kvlog {
     ///
     /// # Errors
     /// As [`Self::open`], minus the torn-tail case.
-    pub fn open_repairing(dir: &Path, coll: &str) -> Result<(Self, Option<RepairReport>), KvlogError> {
+    pub fn open_repairing(
+        dir: &Path,
+        coll: &str,
+    ) -> Result<(Self, Option<RepairReport>), KvlogError> {
         Self::open_inner(dir, coll, true)
     }
 
@@ -444,11 +457,7 @@ impl Kvlog {
         let mut report = None;
         if let Some((offset, len)) = scanned.torn {
             if !repair {
-                return Err(KvlogError::TornTail {
-                    path,
-                    offset,
-                    len,
-                });
+                return Err(KvlogError::TornTail { path, offset, len });
             }
             let dropped = bytes[offset as usize..].to_vec();
             report = Some(Self::repair_tail(&path, offset, dropped).map_err(io_err)?);
@@ -607,7 +616,12 @@ impl Kvlog {
         if let Err(e) = self.handle.write_all(buf) {
             // Take the partial bytes back out so no half-record is left mid-file for later appends
             // to bury; if even that fails the file is in an unknown state — poison.
-            if self.handle.set_len(self.len).and_then(|()| self.handle.sync_data()).is_err() {
+            if self
+                .handle
+                .set_len(self.len)
+                .and_then(|()| self.handle.sync_data())
+                .is_err()
+            {
                 self.poisoned = true;
             }
             return Err(e);
@@ -700,7 +714,8 @@ mod tests {
         kv.set("a", "2").unwrap();
         kv.del("a").unwrap();
         assert_eq!(kv.sync_count(), 3, "one sync_data per set/del");
-        kv.apply(&[Op::Set("x", "1"), Op::Set("y", "2"), Op::Del("x")]).unwrap();
+        kv.apply(&[Op::Set("x", "1"), Op::Set("y", "2"), Op::Del("x")])
+            .unwrap();
         assert_eq!(kv.sync_count(), 4, "a batch is one write and one sync");
         assert_eq!(kv.get("y"), Some("2"));
         assert_eq!(kv.get("x"), None);
@@ -713,10 +728,17 @@ mod tests {
         let before = dir_sync_count();
         let _kv = Kvlog::open(&dir, "c").unwrap();
         // two new directories (each: itself + parent) and the new log file's directory entry
-        assert!(dir_sync_count() >= before + 3, "directory entries must be made durable");
+        assert!(
+            dir_sync_count() >= before + 3,
+            "directory entries must be made durable"
+        );
         let again = dir_sync_count();
         let _kv2 = Kvlog::open(&dir, "c").unwrap();
-        assert_eq!(dir_sync_count(), again, "reopening an existing log creates nothing to sync");
+        assert_eq!(
+            dir_sync_count(),
+            again,
+            "reopening an existing log creates nothing to sync"
+        );
     }
 
     #[test]
@@ -725,7 +747,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = scratch("perm");
         let _kv = Kvlog::open(&dir, "c").unwrap();
-        let mode = std::fs::metadata(log_path(&dir)).unwrap().permissions().mode() & 0o777;
+        let mode = std::fs::metadata(log_path(&dir))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
         let dmode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(dmode, 0o700);
@@ -754,7 +780,9 @@ mod tests {
     fn strict_open_refuses_a_torn_tail_with_file_and_offset() {
         let dir = scratch("torn");
         write_raw(&dir, b"S\ta\t1\nS\tb\t2\nS\tc\t");
-        let err = Kvlog::open(&dir, "c").err().expect("torn tail must be refused");
+        let err = Kvlog::open(&dir, "c")
+            .err()
+            .expect("torn tail must be refused");
         match &err {
             KvlogError::TornTail { path, offset, len } => {
                 assert!(path.ends_with("c.kvlog"));
@@ -764,29 +792,54 @@ mod tests {
             other => panic!("wrong error: {other:?}"),
         }
         let msg = err.to_string();
-        assert!(msg.contains("c.kvlog") && msg.contains("offset 12"), "{msg}");
+        assert!(
+            msg.contains("c.kvlog") && msg.contains("offset 12"),
+            "{msg}"
+        );
         // and the io::Error conversion keeps the typed error reachable
         let ioe: io::Error = err.into();
         assert_eq!(ioe.kind(), io::ErrorKind::InvalidData);
-        assert!(ioe.get_ref().and_then(|e| e.downcast_ref::<KvlogError>()).is_some());
+        assert!(ioe
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<KvlogError>())
+            .is_some());
     }
 
     #[test]
     fn strict_open_refuses_corruption_anywhere() {
         // Each case: (bytes, expected offset of the corrupt record, expected kind)
         let cases: Vec<(&[u8], u64, Corruption)> = vec![
-            (b"S\ta\t1\nS\tonlykey\nS\tb\t2\n", 6, Corruption::MalformedSet),
+            (
+                b"S\ta\t1\nS\tonlykey\nS\tb\t2\n",
+                6,
+                Corruption::MalformedSet,
+            ),
             (b"S\ta\t1\nD\tk\textra\n", 6, Corruption::MalformedDelete),
-            (b"S\ta\t1\nX\tk\tv\n", 6, Corruption::UnknownRecord("X".into())),
-            (b"garbage\nS\ta\t1\n", 0, Corruption::UnknownRecord("garbage".into())),
+            (
+                b"S\ta\t1\nX\tk\tv\n",
+                6,
+                Corruption::UnknownRecord("X".into()),
+            ),
+            (
+                b"garbage\nS\ta\t1\n",
+                0,
+                Corruption::UnknownRecord("garbage".into()),
+            ),
             (b"S\ta\t1\n\n", 6, Corruption::UnknownRecord(String::new())),
             (b"S\ta\t\xff\xfe\n", 0, Corruption::InvalidUtf8),
         ];
         for (i, (bytes, offset, kind)) in cases.into_iter().enumerate() {
             let dir = scratch(&format!("corrupt{i}"));
             write_raw(&dir, bytes);
-            match Kvlog::open(&dir, "c").err().expect("corrupt log must be refused") {
-                KvlogError::Corrupt { path, offset: o, kind: k } => {
+            match Kvlog::open(&dir, "c")
+                .err()
+                .expect("corrupt log must be refused")
+            {
+                KvlogError::Corrupt {
+                    path,
+                    offset: o,
+                    kind: k,
+                } => {
                     assert!(path.ends_with("c.kvlog"));
                     assert_eq!((o, k), (offset, kind), "case {i}");
                 }
@@ -803,13 +856,25 @@ mod tests {
         let report = report.expect("a torn tail was dropped");
         assert_eq!(report.offset, 12);
         assert_eq!(report.dropped, b"S\tsecret-ish\tpart");
-        assert_eq!(report.dropped_sha256, sha256::sha256_hex(b"S\tsecret-ish\tpart"));
+        assert_eq!(
+            report.dropped_sha256,
+            sha256::sha256_hex(b"S\tsecret-ish\tpart")
+        );
         assert!(report.report_path.ends_with("c.kvlog.repair-report"));
         let text = std::fs::read_to_string(&report.report_path).unwrap();
         assert!(text.contains("truncated_at_offset: 12") && text.contains(&report.dropped_sha256));
-        assert!(!text.contains("secret-ish"), "the report must not echo dropped content");
-        assert!(!format!("{report:?}").contains("secret-ish"), "Debug must not echo dropped content");
-        assert_eq!(std::fs::read(log_path(&dir)).unwrap(), b"S\ta\t1\nS\tb\t2\n");
+        assert!(
+            !text.contains("secret-ish"),
+            "the report must not echo dropped content"
+        );
+        assert!(
+            !format!("{report:?}").contains("secret-ish"),
+            "Debug must not echo dropped content"
+        );
+        assert_eq!(
+            std::fs::read(log_path(&dir)).unwrap(),
+            b"S\ta\t1\nS\tb\t2\n"
+        );
         assert_eq!(kv.get("a"), Some("1"));
         // the repaired log is healthy: it appends and reopens strictly
         kv.set("c", "3").unwrap();
@@ -828,7 +893,11 @@ mod tests {
             Kvlog::open_repairing(&dir, "c").err(),
             Some(KvlogError::Corrupt { offset: 6, .. })
         ));
-        assert_eq!(std::fs::read(log_path(&dir)).unwrap(), bytes, "nothing may be truncated");
+        assert_eq!(
+            std::fs::read(log_path(&dir)).unwrap(),
+            bytes,
+            "nothing may be truncated"
+        );
         assert!(!dir.join("c.kvlog.repair-report").exists());
 
         // a complete-but-malformed LAST record is corruption, not a torn tail
@@ -856,9 +925,15 @@ mod tests {
         let dir = scratch("inject");
         let mut kv = Kvlog::open(&dir, "c").unwrap();
         for (k, v) in [("a\nb", "v"), ("a\tb", "v"), ("k", "v\nS\tevil\t1")] {
-            assert_eq!(kv.set(k, v).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                kv.set(k, v).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
         }
-        assert_eq!(kv.del("a\nb").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            kv.del("a\nb").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         kv.set("ok", "fine").unwrap();
         drop(kv);
         let kv = Kvlog::open(&dir, "c").unwrap();
@@ -870,7 +945,10 @@ mod tests {
         let dir = scratch("big");
         let mut kv = Kvlog::open(&dir, "c").unwrap();
         let big = "x".repeat(MAX_RECORD_BYTES);
-        assert_eq!(kv.set("k", &big).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            kv.set("k", &big).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         drop(kv);
         let mut bytes = b"S\tk\t".to_vec();
         bytes.extend(std::iter::repeat_n(b'x', MAX_RECORD_BYTES + 1));
@@ -878,7 +956,10 @@ mod tests {
         write_raw(&dir, &bytes);
         assert!(matches!(
             Kvlog::open(&dir, "c").err(),
-            Some(KvlogError::Corrupt { kind: Corruption::RecordTooLarge, .. })
+            Some(KvlogError::Corrupt {
+                kind: Corruption::RecordTooLarge,
+                ..
+            })
         ));
     }
 
@@ -903,7 +984,10 @@ mod tests {
         kv.set("a", "1").unwrap();
         kv.poisoned = true; // what append() does after a failed sync_data
         let err = kv.set("a", "2").unwrap_err();
-        assert!(err.get_ref().and_then(|e| e.downcast_ref::<KvlogError>()).is_some());
+        assert!(err
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<KvlogError>())
+            .is_some());
         assert_eq!(kv.get("a"), Some("1"));
     }
 }

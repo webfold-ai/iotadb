@@ -52,11 +52,16 @@ impl BaselineKvlog {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok();
         }
-        Self { path: path.to_path_buf() }
+        Self {
+            path: path.to_path_buf(),
+        }
     }
 
     fn set(&self, k: &str, v: &str) -> std::io::Result<()> {
-        let mut f = OpenOptions::new().create(true).append(true).open(&self.path)?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
         writeln!(f, "S\t{k}\t{v}")?;
         Ok(())
     }
@@ -133,8 +138,10 @@ fn mean_spread_ms(runs_ms: &[f64]) -> (f64, f64) {
 #[ignore]
 fn bench_open_new_vs_old() {
     println!("\n=== bench_open_new_vs_old (SYNTHETIC, 3 runs each, release) ===");
-    println!("{:>8} | {:>22} | {:>10} | {:>10} | {:>14}",
-             "n", "label", "mean_ms", "spread_ms", "records/sec");
+    println!(
+        "{:>8} | {:>22} | {:>10} | {:>10} | {:>14}",
+        "n", "label", "mean_ms", "spread_ms", "records/sec"
+    );
     for &n in &[1_000u64, 10_000, 100_000] {
         // --- NEW PATH ---
         let new_path = scratch(&format!("bench_open_new_{n}.kvlog"));
@@ -186,8 +193,10 @@ fn bench_open_new_vs_old() {
 #[ignore]
 fn bench_append_new_vs_old() {
     println!("\n=== bench_append_new_vs_old (SYNTHETIC, 3 runs each, release) ===");
-    println!("{:>8} | {:>22} | {:>14} | {:>14}",
-             "n", "label", "mean_records/sec", "spread_records/sec");
+    println!(
+        "{:>8} | {:>22} | {:>14} | {:>14}",
+        "n", "label", "mean_records/sec", "spread_records/sec"
+    );
     for &n in &[1_000u64, 10_000, 100_000] {
         // --- NEW PATH ---
         let new_path = scratch(&format!("bench_append_new_{n}.kvlog"));
@@ -210,10 +219,7 @@ fn bench_append_new_vs_old() {
             (n as f64 / ((new_mean - new_spread) / 1000.0)) - new_rec_per_sec_mean;
         println!(
             "{:>8} | {:>22} | {:>14.0} | {:>14.0}",
-            n,
-            "NEW:iotadb-log append",
-            new_rec_per_sec_mean,
-            new_rec_per_sec_spread,
+            n, "NEW:iotadb-log append", new_rec_per_sec_mean, new_rec_per_sec_spread,
         );
         let _ = std::fs::remove_file(&new_path);
 
@@ -240,10 +246,7 @@ fn bench_append_new_vs_old() {
             (n as f64 / ((old_mean - old_spread) / 1000.0)) - old_rec_per_sec_mean;
         println!(
             "{:>8} | {:>22} | {:>14.0} | {:>14.0}",
-            n,
-            "BASELINE:kvlog append",
-            old_rec_per_sec_mean,
-            old_rec_per_sec_spread,
+            n, "BASELINE:kvlog append", old_rec_per_sec_mean, old_rec_per_sec_spread,
         );
         let _ = std::fs::remove_file(&old_path);
     }

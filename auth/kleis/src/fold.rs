@@ -41,7 +41,13 @@ mod tests {
         assert!(ratelimit(&mut kv, "ip:1.2.3.4", 100, 3).unwrap());
         assert!(ratelimit(&mut kv, "ip:1.2.3.4", 100, 3).unwrap());
         assert!(ratelimit(&mut kv, "ip:1.2.3.4", 100, 3).unwrap());
-        assert!(!ratelimit(&mut kv, "ip:1.2.3.4", 100, 3).unwrap(), "4th hit in the same window must be blocked");
-        assert!(ratelimit(&mut kv, "ip:1.2.3.4", 101, 3).unwrap(), "a new window resets the count");
+        assert!(
+            !ratelimit(&mut kv, "ip:1.2.3.4", 100, 3).unwrap(),
+            "4th hit in the same window must be blocked"
+        );
+        assert!(
+            ratelimit(&mut kv, "ip:1.2.3.4", 101, 3).unwrap(),
+            "a new window resets the count"
+        );
     }
 }

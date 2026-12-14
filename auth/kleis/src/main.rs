@@ -4,8 +4,8 @@
 //! The clock is read only here at the edge; the library takes `now` as a parameter.
 
 use kleis::wire::{
-    handle_with, read_request, read_secret_file, refuse_legacy_store, IssueGate, IssuePolicy, Request, ResolveGate,
-    ServiceGates, TenantRoots, DEFAULT_RESOLVE_UNKNOWN_PER_MINUTE,
+    handle_with, read_request, read_secret_file, refuse_legacy_store, IssueGate, IssuePolicy,
+    Request, ResolveGate, ServiceGates, TenantRoots, DEFAULT_RESOLVE_UNKNOWN_PER_MINUTE,
 };
 use kleis::{AdminAction, AnchorPolicy, CredentialStore, FileAnchor, StoreOptions};
 #[cfg(feature = "oidc")]
@@ -54,7 +54,11 @@ fn store_options(dir: &str) -> Result<StoreOptions, String> {
     match std::env::var("KLEIS_ANCHOR_POLICY").as_deref() {
         Ok("fail-closed") => o = o.with_anchor_policy(AnchorPolicy::FailClosed),
         Ok("best-effort") | Err(_) => {}
-        Ok(other) => return Err(format!("KLEIS_ANCHOR_POLICY must be best-effort or fail-closed, not {other:?}")),
+        Ok(other) => {
+            return Err(format!(
+                "KLEIS_ANCHOR_POLICY must be best-effort or fail-closed, not {other:?}"
+            ))
+        }
     }
     if env_flag("KLEIS_INIT_ANCHOR") {
         o = o.initialize_anchor();
@@ -63,7 +67,10 @@ fn store_options(dir: &str) -> Result<StoreOptions, String> {
         o = o.repairing();
     }
     if let Ok(v) = std::env::var("KLEIS_ACK_ROLLBACK") {
-        o = o.acknowledge_rollback(v.parse().map_err(|_| "KLEIS_ACK_ROLLBACK must be an epoch number".to_string())?);
+        o = o.acknowledge_rollback(
+            v.parse()
+                .map_err(|_| "KLEIS_ACK_ROLLBACK must be an epoch number".to_string())?,
+        );
     }
     Ok(o)
 }
@@ -84,10 +91,18 @@ fn store_options(dir: &str) -> Result<StoreOptions, String> {
 /// resolve token that is also the issue token, is refused at start).
 fn gates_and_roots() -> Result<(TenantRoots, ServiceGates), String> {
     let reserved: Vec<String> = std::env::var("KLEIS_RESERVED_TENANTS")
-        .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+        .map(|v| {
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default();
     let roots = match std::env::var("KLEIS_ROOTS_FILE") {
-        Ok(path) if path.trim().is_empty() => return Err("KLEIS_ROOTS_FILE is set but empty".into()),
+        Ok(path) if path.trim().is_empty() => {
+            return Err("KLEIS_ROOTS_FILE is set but empty".into())
+        }
         Ok(path) => TenantRoots::from_file(std::path::Path::new(&path), &reserved)?,
         Err(_) => TenantRoots::new().with_reserved(reserved.iter().cloned()),
     };
@@ -98,21 +113,34 @@ fn gates_and_roots() -> Result<(TenantRoots, ServiceGates), String> {
         }
     };
     let resolve = match std::env::var("KLEIS_SERVICE_TOKEN_FILE") {
-        Ok(path) if path.trim().is_empty() => return Err("KLEIS_SERVICE_TOKEN_FILE is set but empty".into()),
+        Ok(path) if path.trim().is_empty() => {
+            return Err("KLEIS_SERVICE_TOKEN_FILE is set but empty".into())
+        }
         Ok(path) => ResolveGate::from_file(
             std::path::Path::new(&path),
-            u32::try_from(num("KLEIS_RESOLVE_UNKNOWN_PER_MINUTE", u64::from(DEFAULT_RESOLVE_UNKNOWN_PER_MINUTE))?)
-                .map_err(|_| "KLEIS_RESOLVE_UNKNOWN_PER_MINUTE is too large".to_string())?,
+            u32::try_from(num(
+                "KLEIS_RESOLVE_UNKNOWN_PER_MINUTE",
+                u64::from(DEFAULT_RESOLVE_UNKNOWN_PER_MINUTE),
+            )?)
+            .map_err(|_| "KLEIS_RESOLVE_UNKNOWN_PER_MINUTE is too large".to_string())?,
         )?,
         Err(_) => ResolveGate::disabled(),
     };
     let issue = match std::env::var("KLEIS_ISSUE_TOKEN_FILE") {
-        Ok(path) if path.trim().is_empty() => return Err("KLEIS_ISSUE_TOKEN_FILE is set but empty".into()),
+        Ok(path) if path.trim().is_empty() => {
+            return Err("KLEIS_ISSUE_TOKEN_FILE is set but empty".into())
+        }
         Ok(path) => {
             let policy = IssuePolicy {
                 reserved_tenants: reserved.clone(),
                 denied_scopes: std::env::var("KLEIS_ISSUE_DENY_SCOPES")
-                    .map(|v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+                    .map(|v| {
+                        v.split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
                     .unwrap_or_default(),
                 max_keys_per_tenant: usize::try_from(num("KLEIS_ISSUE_MAX_KEYS_PER_TENANT", 500)?)
                     .map_err(|_| "KLEIS_ISSUE_MAX_KEYS_PER_TENANT is too large".to_string())?,
@@ -123,13 +151,20 @@ fn gates_and_roots() -> Result<(TenantRoots, ServiceGates), String> {
         }
         Err(_) => IssueGate::disabled(),
     };
-    for (what, d) in [("service (resolve) token", resolve.token_digest()), ("key-administration token", issue.token_digest())] {
+    for (what, d) in [
+        ("service (resolve) token", resolve.token_digest()),
+        ("key-administration token", issue.token_digest()),
+    ] {
         if d.is_some_and(|d| roots.has_digest(&d)) {
-            return Err(format!("the {what} must differ from every tenant root token"));
+            return Err(format!(
+                "the {what} must differ from every tenant root token"
+            ));
         }
     }
     if resolve.token_digest().is_some() && resolve.token_digest() == issue.token_digest() {
-        return Err("the service (resolve) token and the key-administration token must differ".into());
+        return Err(
+            "the service (resolve) token and the key-administration token must differ".into(),
+        );
     }
     Ok((roots, ServiceGates { resolve, issue }))
 }
@@ -152,9 +187,18 @@ fn open_store(dir: &str) -> CredentialStore {
     let opts = store_options(dir).unwrap_or_else(|e| die(&e));
     let store = CredentialStore::open_with(dir, opts).unwrap_or_else(|e| die(&e.to_string()));
     for r in store.repairs() {
-        eprintln!("kleis: repaired torn tail of {} at offset {} (report: {})", r.log.display(), r.offset, r.report_path.display());
+        eprintln!(
+            "kleis: repaired torn tail of {} at offset {} (report: {})",
+            r.log.display(),
+            r.offset,
+            r.report_path.display()
+        );
     }
-    eprintln!("kleis: store epoch {} (platform generation {})", store.epoch(), store.platform_generation());
+    eprintln!(
+        "kleis: store epoch {} (platform generation {})",
+        store.epoch(),
+        store.platform_generation()
+    );
     store
 }
 
@@ -185,7 +229,9 @@ fn main() {
 }
 
 fn serve_credentials(args: &[String]) {
-    let port: u16 = args[2].parse().unwrap_or_else(|_| die("port must be a number"));
+    let port: u16 = args[2]
+        .parse()
+        .unwrap_or_else(|_| die("port must be a number"));
     let dir = args[3].clone();
     let (roots, mut gates) = gates_and_roots().unwrap_or_else(|e| die(&e));
     let mut store = open_store(&dir);
@@ -195,7 +241,8 @@ fn serve_credentials(args: &[String]) {
     if let Some(seed) = unseal_seed().unwrap_or_else(|e| die(&e)) {
         store.unseal(&seed);
     }
-    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| die(&format!("bind: {e}")));
+    let listener =
+        TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| die(&format!("bind: {e}")));
     eprintln!(
         "kleis credential wire on 127.0.0.1:{port} — API keys + Vault, dir={dir}, {} tenant root(s), keys.resolve {}, keys.issue/list/revoke {}",
         roots.len(),
@@ -210,14 +257,23 @@ fn serve_credentials(args: &[String]) {
         let raw = match read_request(&mut sock, 65536) {
             Ok(Some(raw)) => raw,
             Ok(None) => {
-                let _ = sock.write_all(&kleis::wire::Response { status: 400, body: "{\"error\":\"bad request\"}".into() }.write());
+                let _ = sock.write_all(
+                    &kleis::wire::Response {
+                        status: 400,
+                        body: "{\"error\":\"bad request\"}".into(),
+                    }
+                    .write(),
+                );
                 continue;
             }
             Err(_) => continue,
         };
         let resp = match Request::parse(&raw) {
             Some(req) => handle_with(&mut store, &roots, &mut gates, &req, now_secs()),
-            None => kleis::wire::Response { status: 400, body: "{\"error\":\"bad request\"}".into() },
+            None => kleis::wire::Response {
+                status: 400,
+                body: "{\"error\":\"bad request\"}".into(),
+            },
         };
         let _ = sock.write_all(&resp.write());
     }
@@ -230,7 +286,8 @@ fn serve_credentials(args: &[String]) {
 /// needs `KLEIS_UNSEAL_SEED_FILE`. Afterwards ROTATE the legacy root token.
 fn migrate_tenant(args: &[String]) {
     let dir = &args[2];
-    let legacy = read_secret_file(std::path::Path::new(&args[3]), "legacy token").unwrap_or_else(|e| die(&e));
+    let legacy = read_secret_file(std::path::Path::new(&args[3]), "legacy token")
+        .unwrap_or_else(|e| die(&e));
     let to = &args[4];
     let apply = args.iter().skip(5).any(|a| a == "--apply");
     if args.iter().skip(5).any(|a| a != "--apply") {
@@ -246,7 +303,9 @@ fn migrate_tenant(args: &[String]) {
         eprintln!("kleis: dry run; nothing changed. Re-run with --apply (and KLEIS_ADMIN_ACTOR) to migrate.");
         return;
     }
-    let actor = std::env::var("KLEIS_ADMIN_ACTOR").unwrap_or_else(|_| die("--apply needs KLEIS_ADMIN_ACTOR (who is doing this; it is audited)"));
+    let actor = std::env::var("KLEIS_ADMIN_ACTOR").unwrap_or_else(|_| {
+        die("--apply needs KLEIS_ADMIN_ACTOR (who is doing this; it is audited)")
+    });
     if let Some(seed) = unseal_seed().unwrap_or_else(|e| die(&e)) {
         store.unseal(&seed);
     }
@@ -262,9 +321,14 @@ fn migrate_tenant(args: &[String]) {
 
 #[cfg(feature = "oidc")]
 fn serve_oidc(args: &[String]) {
-    let port: u16 = args[3].parse().unwrap_or_else(|_| die("port must be a number"));
+    let port: u16 = args[3]
+        .parse()
+        .unwrap_or_else(|_| die("port must be a number"));
     let dir = args[4].clone();
-    let issuer = args.get(5).cloned().unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+    let issuer = args
+        .get(5)
+        .cloned()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
     let admin_token = args.get(6).cloned().unwrap_or_else(|| {
         eprintln!("WARNING: no admin token (arg 5) — management API gated by 'admin'");
         "admin".into()
@@ -273,7 +337,8 @@ fn serve_oidc(args: &[String]) {
     // The signing key is generated per start for the demo; a persisted key (load PEM) keeps tokens
     // valid across restarts — the one operational TODO for production.
     let ks = kleis::oidc::Keystore::generate();
-    let listener = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| die(&format!("bind: {e}")));
+    let listener =
+        TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| die(&format!("bind: {e}")));
     eprintln!("kleis OIDC provider on 127.0.0.1:{port} — issuer={issuer} (replaces Keycloak/Logto/Kanidm/FreeIPA)");
     for conn in listener.incoming() {
         let Ok(mut sock) = conn else { continue };
@@ -290,7 +355,9 @@ fn serve_oidc(args: &[String]) {
                 // are the accounts the OIDC login flow authenticates against.
                 match kleis::oidc_wire::handle_admin(&mut store, &admin_token, &req, now) {
                     Some(r) => r,
-                    None => kleis::oidc_wire::handle(&mut store, &ks, &issuer, &admin_token, &req, now),
+                    None => {
+                        kleis::oidc_wire::handle(&mut store, &ks, &issuer, &admin_token, &req, now)
+                    }
                 }
             }
             None => kleis::oidc_wire::OidcResponse {
@@ -306,5 +373,8 @@ fn serve_oidc(args: &[String]) {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }

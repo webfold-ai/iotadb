@@ -302,7 +302,10 @@ fn apply_command(map: &mut BTreeMap<String, String>, command: &str) {
 /// Apply a log prefix into a state map — written here, independently of the state machine the
 /// nodes use.
 #[cfg(test)]
-fn apply_prefix(log: &BTreeMap<LogIndex, (Term, String)>, upto: LogIndex) -> BTreeMap<String, String> {
+fn apply_prefix(
+    log: &BTreeMap<LogIndex, (Term, String)>,
+    upto: LogIndex,
+) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for (index, (_, command)) in log {
         if *index > upto {
@@ -349,14 +352,10 @@ mod tests {
     fn a_clean_history_passes() {
         let mut h = History::default();
         h.members = vec![1, 2];
-        h.nodes.insert(
-            1,
-            node(&[(1, 1, "S\tk\tv\n"), (2, 1, "S\tk2\tv2\n")], 2, 2),
-        );
-        h.nodes.insert(
-            2,
-            node(&[(1, 1, "S\tk\tv\n"), (2, 1, "S\tk2\tv2\n")], 2, 2),
-        );
+        h.nodes
+            .insert(1, node(&[(1, 1, "S\tk\tv\n"), (2, 1, "S\tk2\tv2\n")], 2, 2));
+        h.nodes
+            .insert(2, node(&[(1, 1, "S\tk\tv\n"), (2, 1, "S\tk2\tv2\n")], 2, 2));
         h.leaders.push((1, 1));
         let problems = check(&h).err();
         assert!(problems.is_none(), "{problems:?}");
@@ -413,7 +412,8 @@ mod tests {
     fn the_committed_prefix_is_the_agreed_one() {
         let mut h = History::default();
         h.members = vec![1, 2];
-        h.nodes.insert(1, node(&[(1, 1, "A\n"), (2, 1, "B\n")], 2, 2));
+        h.nodes
+            .insert(1, node(&[(1, 1, "A\n"), (2, 1, "B\n")], 2, 2));
         h.nodes.insert(2, node(&[(1, 1, "A\n")], 1, 1));
         let prefix = h.committed_prefix();
         // Index 1 is committed by both; index 2 only by one, so it is not committed.

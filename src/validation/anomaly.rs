@@ -138,28 +138,32 @@ impl Evidence {
     /// Add a measured number.
     #[must_use]
     pub fn number(mut self, key: &str, value: f64) -> Self {
-        self.fields.insert(key.to_string(), EvidenceValue::Number(value));
+        self.fields
+            .insert(key.to_string(), EvidenceValue::Number(value));
         self
     }
 
     /// Add a count.
     #[must_use]
     pub fn count(mut self, key: &str, value: u64) -> Self {
-        self.fields.insert(key.to_string(), EvidenceValue::Count(value));
+        self.fields
+            .insert(key.to_string(), EvidenceValue::Count(value));
         self
     }
 
     /// Add a text field.
     #[must_use]
     pub fn text(mut self, key: &str, value: impl Into<String>) -> Self {
-        self.fields.insert(key.to_string(), EvidenceValue::Text(value.into()));
+        self.fields
+            .insert(key.to_string(), EvidenceValue::Text(value.into()));
         self
     }
 
     /// Add a flag.
     #[must_use]
     pub fn bool(mut self, key: &str, value: bool) -> Self {
-        self.fields.insert(key.to_string(), EvidenceValue::Bool(value));
+        self.fields
+            .insert(key.to_string(), EvidenceValue::Bool(value));
         self
     }
 
@@ -306,14 +310,19 @@ impl TypeCatalogue {
         column: impl Into<String>,
         allowed: impl IntoIterator<Item = ColumnType>,
     ) -> &mut Self {
-        self.tables.entry(table.into()).or_default().insert(column.into(), allowed.into_iter().collect());
+        self.tables
+            .entry(table.into())
+            .or_default()
+            .insert(column.into(), allowed.into_iter().collect());
         self
     }
 
     /// The declared set for one feature, `None` when it is not declared.
     #[must_use]
     pub fn declared(&self, table: &str, column: &str) -> Option<&BTreeSet<ColumnType>> {
-        self.tables.get(table).and_then(|columns| columns.get(column))
+        self.tables
+            .get(table)
+            .and_then(|columns| columns.get(column))
     }
 
     /// Every declared feature of one table, in column order.
@@ -354,7 +363,9 @@ impl TypeCatalogue {
             for (column, allowed) in features {
                 let observed = ColumnType::of(row.get(column));
                 if !allowed.contains(&observed) {
-                    let entry = violations.entry((column.as_str(), observed)).or_insert((0, i));
+                    let entry = violations
+                        .entry((column.as_str(), observed))
+                        .or_insert((0, i));
                     entry.0 += 1;
                 }
             }
@@ -402,7 +413,10 @@ mod tests {
     use super::*;
 
     fn row(pairs: &[(&str, serde_json::Value)]) -> Row {
-        pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
     }
 
     #[test]
@@ -411,17 +425,37 @@ mod tests {
         let mut codes: Vec<&str> = AnomalyReason::ALL.iter().map(|r| r.code()).collect();
         codes.sort_unstable();
         codes.dedup();
-        assert_eq!(codes.len(), AnomalyReason::ALL.len(), "every code is distinct");
+        assert_eq!(
+            codes.len(),
+            AnomalyReason::ALL.len(),
+            "every code is distinct"
+        );
         for reason in AnomalyReason::ALL {
             let json = serde_json::to_string(&reason).expect("a reason serialises");
             let back: AnomalyReason = serde_json::from_str(&json).expect("and reads back");
             assert_eq!(back, reason);
-            assert!(json.contains(reason.code()), "{json} carries {}", reason.code());
+            assert!(
+                json.contains(reason.code()),
+                "{json} carries {}",
+                reason.code()
+            );
         }
-        assert_eq!(AnomalyReason::of_expr("population_stability"), AnomalyReason::DistributionShift);
-        assert_eq!(AnomalyReason::of_expr("rank_ordered_auc"), AnomalyReason::RankingMoved);
-        assert_eq!(AnomalyReason::of_expr("source_present"), AnomalyReason::OneSidedSource);
-        assert_eq!(AnomalyReason::of_expr("column_unique"), AnomalyReason::ExpectationFailed);
+        assert_eq!(
+            AnomalyReason::of_expr("population_stability"),
+            AnomalyReason::DistributionShift
+        );
+        assert_eq!(
+            AnomalyReason::of_expr("rank_ordered_auc"),
+            AnomalyReason::RankingMoved
+        );
+        assert_eq!(
+            AnomalyReason::of_expr("source_present"),
+            AnomalyReason::OneSidedSource
+        );
+        assert_eq!(
+            AnomalyReason::of_expr("column_unique"),
+            AnomalyReason::ExpectationFailed
+        );
     }
 
     #[test]
@@ -436,7 +470,11 @@ mod tests {
             row(&[("age", serde_json::json!("older"))]),
         ];
         let anomalies = catalogue.check_rows("users", &rows);
-        assert_eq!(anomalies.len(), 1, "one record per (column, observed type): {anomalies:?}");
+        assert_eq!(
+            anomalies.len(),
+            1,
+            "one record per (column, observed type): {anomalies:?}"
+        );
         let a = &anomalies[0];
         assert_eq!(a.path, "users.age");
         assert_eq!(a.severity, Severity::Fail);
@@ -445,10 +483,15 @@ mod tests {
         assert_eq!(a.evidence.as_text("observed_type"), Some("string"));
         assert_eq!(a.evidence.as_text("expected_types"), Some("null,number"));
         assert_eq!(a.evidence.as_count("rows"), Some(2), "both strings counted");
-        assert_eq!(a.evidence.as_count("first_row"), Some(1), "the first violating row");
+        assert_eq!(
+            a.evidence.as_count("first_row"),
+            Some(1),
+            "the first violating row"
+        );
         // A column with no declaration is a different reason, and a table with no
         // declarations checks nothing.
-        let undeclared = catalogue.check_rows("users", &[row(&[("nickname", serde_json::json!("bo"))])]);
+        let undeclared =
+            catalogue.check_rows("users", &[row(&[("nickname", serde_json::json!("bo"))])]);
         assert_eq!(undeclared.len(), 1);
         assert_eq!(undeclared[0].reason, AnomalyReason::UndeclaredFeature);
         assert_eq!(undeclared[0].severity, Severity::Warn);
@@ -459,7 +502,10 @@ mod tests {
     fn a_declared_null_only_column_reports_every_absent_value() {
         let mut catalogue = TypeCatalogue::new();
         catalogue.declare("t", "must_exist", [ColumnType::String]);
-        let rows = vec![row(&[("other", serde_json::json!(1))]), row(&[("other", serde_json::json!(2))])];
+        let rows = vec![
+            row(&[("other", serde_json::json!(1))]),
+            row(&[("other", serde_json::json!(2))]),
+        ];
         let anomalies = catalogue.check_rows("t", &rows);
         let mismatch = anomalies
             .iter()

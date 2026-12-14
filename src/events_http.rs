@@ -15,7 +15,10 @@
 
 use std::time::{Duration, Instant};
 
-use super::{bad_request, json_str, ndjson, query_param, table_param, missing_table_name, Request, Response, StatusCode};
+use super::{
+    bad_request, json_str, missing_table_name, ndjson, query_param, table_param, Request, Response,
+    StatusCode,
+};
 use crate::event_log::{EventStore, NewEvent, MAX_BATCH};
 
 pub type SharedEvents = std::sync::Arc<std::sync::Mutex<EventStore>>;
@@ -26,7 +29,12 @@ const MAX_WAIT_MS: u64 = 30_000;
 const POLL_EVERY: Duration = Duration::from_millis(25);
 
 fn lock(state: &SharedEvents) -> Result<std::sync::MutexGuard<'_, EventStore>, Response> {
-    state.lock().map_err(|_| ndjson(StatusCode::INTERNAL_SERVER_ERROR, "{\"error\":\"the event log is poisoned by an earlier panic\"}\n".to_string()))
+    state.lock().map_err(|_| {
+        ndjson(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{\"error\":\"the event log is poisoned by an earlier panic\"}\n".to_string(),
+        )
+    })
 }
 
 fn failed(e: &std::io::Error) -> Response {
@@ -36,7 +44,10 @@ fn failed(e: &std::io::Error) -> Response {
         InvalidInput => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    ndjson(status, format!("{{\"error\":{}}}\n", json_str(&e.to_string())))
+    ndjson(
+        status,
+        format!("{{\"error\":{}}}\n", json_str(&e.to_string())),
+    )
 }
 
 fn parse_event(line: &str) -> Result<NewEvent, String> {
@@ -49,14 +60,26 @@ fn parse_event(line: &str) -> Result<NewEvent, String> {
     let stream = super::field_string(&fields, "stream")?.ok_or("missing stream")?;
     let id = super::field_string(&fields, "id")?.ok_or("missing id")?;
     let data = super::field_string(&fields, "data")?.unwrap_or_default();
-    Ok(NewEvent { stream, id, data: data.into_bytes() })
+    Ok(NewEvent {
+        stream,
+        id,
+        data: data.into_bytes(),
+    })
 }
 
 pub(super) async fn append(state: SharedEvents, req: Request) -> Response {
-    let Some(table) = table_param(&req) else { return missing_table_name() };
-    let Ok(body) = std::str::from_utf8(req.body()) else { return bad_request("the body is not valid UTF-8") };
+    let Some(table) = table_param(&req) else {
+        return missing_table_name();
+    };
+    let Ok(body) = std::str::from_utf8(req.body()) else {
+        return bad_request("the body is not valid UTF-8");
+    };
     let mut events = Vec::new();
-    for (n, line) in body.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+    for (n, line) in body
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
         match parse_event(line) {
             Ok(e) => events.push(e),
             Err(e) => return bad_request(&format!("line {}: {e}", n + 1)),
@@ -76,7 +99,10 @@ pub(super) async fn append(state: SharedEvents, req: Request) -> Response {
         Ok((out, head)) => {
             let mut text = String::new();
             for a in out {
-                text.push_str(&format!("{{\"rev\":{},\"duplicate\":{}}}\n", a.rev, a.duplicate));
+                text.push_str(&format!(
+                    "{{\"rev\":{},\"duplicate\":{}}}\n",
+                    a.rev, a.duplicate
+                ));
             }
             ndjson(StatusCode::OK, text).with_header("x-head-rev", head.to_string())
         }
@@ -85,7 +111,9 @@ pub(super) async fn append(state: SharedEvents, req: Request) -> Response {
 }
 
 pub(super) async fn read(state: SharedEvents, req: Request) -> Response {
-    let Some(table) = table_param(&req) else { return missing_table_name() };
+    let Some(table) = table_param(&req) else {
+        return missing_table_name();
+    };
     let since = match query_param(&req, "since") {
         None => 0,
         Some(s) => match s.parse::<u64>() {
@@ -139,7 +167,9 @@ pub(super) async fn read(state: SharedEvents, req: Request) -> Response {
 }
 
 pub(super) async fn head(state: SharedEvents, req: Request) -> Response {
-    let Some(table) = table_param(&req) else { return missing_table_name() };
+    let Some(table) = table_param(&req) else {
+        return missing_table_name();
+    };
     let store = match lock(&state) {
         Ok(s) => s,
         Err(r) => return r,

@@ -72,7 +72,9 @@ pub fn get_chunk(host: &str, port: u16, name: &str) -> std::io::Result<Option<Ve
 pub fn get_chunk_verified(host: &str, port: u16, hash: &str) -> std::io::Result<Option<Vec<u8>>> {
     match get_chunk(host, port, hash)? {
         Some(data) if chunk_hash(&data) == hash => Ok(Some(data)),
-        Some(_) => Err(std::io::Error::other(format!("peer chunk hash mismatch for {hash}"))),
+        Some(_) => Err(std::io::Error::other(format!(
+            "peer chunk hash mismatch for {hash}"
+        ))),
         None => Ok(None),
     }
 }
@@ -217,7 +219,11 @@ mod tests {
         let port = spawn_test_server();
         let data = b"a real dataset chunk, over a real TCP socket".to_vec();
         let hash = put_chunk("127.0.0.1", port, &data).expect("put must succeed");
-        assert_eq!(hash, chunk_hash(&data), "put returns the content hash it stored under");
+        assert_eq!(
+            hash,
+            chunk_hash(&data),
+            "put returns the content hash it stored under"
+        );
 
         let fetched = get_chunk_verified("127.0.0.1", port, &hash)
             .expect("get must succeed")
@@ -241,6 +247,9 @@ mod tests {
         // connection, matching the real server's shape, so this needs no special sequencing.
         let a = put_chunk("127.0.0.1", port, b"chunk a").unwrap();
         let idx = list_index("127.0.0.1", port).expect("list must succeed on its own connection");
-        assert!(idx.iter().any(|(n, _)| n == &a), "the committed chunk must be listed: {idx:?}");
+        assert!(
+            idx.iter().any(|(n, _)| n == &a),
+            "the committed chunk must be listed: {idx:?}"
+        );
     }
 }

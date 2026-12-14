@@ -38,7 +38,10 @@ struct ClassBuckets {
 
 impl ClassBuckets {
     fn new() -> Self {
-        Self { buckets: vec![Vec::new(); NPRI], occ: [0u64; NWORDS] }
+        Self {
+            buckets: vec![Vec::new(); NPRI],
+            occ: [0u64; NWORDS],
+        }
     }
     #[inline]
     fn push(&mut self, pri: usize, idx: u32) {
@@ -79,9 +82,9 @@ impl ClassBuckets {
 /// **The strictly-O(1), zero-copy matcher.** Arenas hold the structs; the class buckets hold indices;
 /// the match returns coordinates. No tree, no clone.
 pub struct MatcherO1 {
-    pub tasks: Vec<Task>,       // arena — the GET is `tasks[idx]`, the address IS the value
-    pub pollers: Vec<Poller>,   // arena
-    task_cls: Vec<ClassBuckets>,   // [8] by task class
+    pub tasks: Vec<Task>, // arena — the GET is `tasks[idx]`, the address IS the value
+    pub pollers: Vec<Poller>, // arena
+    task_cls: Vec<ClassBuckets>, // [8] by task class
     poller_cls: Vec<ClassBuckets>, // [8] by poller class (keyed by heap_priority)
 }
 
@@ -150,7 +153,9 @@ impl MatcherO1 {
     pub fn find_match(&self, allow_forwarding: bool) -> Option<(u32, u32)> {
         let mut best: Option<(i64, u64, u32, u32)> = None; // (task_pri, task_seq, t_idx, p_idx)
         for tcls in 0..8usize {
-            let Some(tpri) = self.task_cls[tcls].best() else { continue };
+            let Some(tpri) = self.task_cls[tcls].best() else {
+                continue;
+            };
             // representative best task of this class (lowest priority; first in the bucket = FIFO)
             let t_idx = self.task_cls[tcls].buckets[tpri][0];
             let task = &self.tasks[t_idx as usize];
@@ -208,14 +213,27 @@ impl MatcherO1 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::{Forwarder, Matcher};
+    use super::*;
 
     fn ntask(p: i64, s: u64) -> Task {
-        Task { eff_priority: p, seq: s, is_query: false, is_poll_forwarder: false, has_forward_ctx: false }
+        Task {
+            eff_priority: p,
+            seq: s,
+            is_query: false,
+            is_poll_forwarder: false,
+            has_forward_ctx: false,
+        }
     }
     fn npoll(p: i64, s: u64) -> Poller {
-        Poller { heap_priority: p, seq: s, query_only: false, forwarder: Forwarder::None, has_forward_ctx: false, min_priority: 0 }
+        Poller {
+            heap_priority: p,
+            seq: s,
+            query_only: false,
+            forwarder: Forwarder::None,
+            has_forward_ctx: false,
+            min_priority: 0,
+        }
     }
 
     #[test]
@@ -229,7 +247,10 @@ mod tests {
             o.add_task(t);
         }
         // a query-only poller (incompatible with normal tasks) + normal pollers
-        let qp = Poller { query_only: true, ..npoll(2, 999) };
+        let qp = Poller {
+            query_only: true,
+            ..npoll(2, 999)
+        };
         m.add_poller(qp.clone());
         o.add_poller(qp);
         for i in 0..40 {
@@ -248,7 +269,10 @@ mod tests {
     fn o1_no_match() {
         let mut o = MatcherO1::new();
         o.add_task(ntask(0, 1));
-        o.add_poller(Poller { query_only: true, ..npoll(0, 1) });
+        o.add_poller(Poller {
+            query_only: true,
+            ..npoll(0, 1)
+        });
         assert!(o.find_match(true).is_none());
     }
 }

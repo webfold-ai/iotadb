@@ -62,7 +62,9 @@ fn parse_str_field(line: &str, pat: &str) -> Option<String> {
 fn parse_i64_field(line: &str, pat: &str) -> Option<i64> {
     let start = line.find(pat)? + pat.len();
     let rest = line[start..].trim_start();
-    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '-')).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '-'))
+        .unwrap_or(rest.len());
     rest[..end].parse().ok()
 }
 
@@ -70,7 +72,10 @@ fn parse_i64_field(line: &str, pat: &str) -> Option<i64> {
 
 /// Publish a `Table<String, i64>` (a partial fold result) to a gossip topic. Every peer on the topic
 /// receives it and can merge it into their own accumulator via [`collect_kv`].
-pub async fn publish_kv(gossip: &mut GossipLog, partial: &Table<String, i64>) -> Result<(), super::gossip::GossipError> {
+pub async fn publish_kv(
+    gossip: &mut GossipLog,
+    partial: &Table<String, i64>,
+) -> Result<(), super::gossip::GossipError> {
     let bytes = serialize_kv(partial);
     gossip.publish(Bytes::from(bytes)).await
 }
@@ -80,7 +85,8 @@ pub async fn publish_kv(gossip: &mut GossipLog, partial: &Table<String, i64>) ->
 /// merge logic `collect_kv` uses after deserializing gossip payloads.
 pub fn merge_kv_bytes(bytes: &[u8], acc: &mut Table<String, i64>) -> usize {
     let text = String::from_utf8_lossy(bytes);
-    let rows: Vec<(String, i64)> = text.lines()
+    let rows: Vec<(String, i64)> = text
+        .lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(parse_kv_line)
         .collect();
@@ -103,7 +109,8 @@ pub async fn collect_kv(
     let mut count = 0;
     for bytes in &valid {
         let text = String::from_utf8_lossy(bytes);
-        let rows: Vec<(String, i64)> = text.lines()
+        let rows: Vec<(String, i64)> = text
+            .lines()
             .filter(|l| !l.trim().is_empty())
             .filter_map(parse_kv_line)
             .collect();
@@ -124,7 +131,6 @@ fn kv_json_law() -> impl Law<Bytes> {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────────────────────────
-
 
 #[cfg(test)]
 mod tests {

@@ -1782,10 +1782,7 @@ object_types:
             .iter()
             .find(|p| p.name == "id")
             .unwrap();
-        assert!(matches!(
-            id.value_type.base_type,
-            crate::FieldType::Number
-        ));
+        assert!(matches!(id.value_type.base_type, crate::FieldType::Number));
 
         // paths/*/get → ActionType
         let action: ActionType = store.get_row("action_type", "issues_list").unwrap();
@@ -1861,10 +1858,7 @@ object_types:
             .find(|p| p.name == "sku")
             .unwrap();
         assert!(sku.primary_key);
-        assert!(matches!(
-            sku.value_type.base_type,
-            crate::FieldType::String
-        ));
+        assert!(matches!(sku.value_type.base_type, crate::FieldType::String));
     }
 
     #[test]
@@ -1965,10 +1959,7 @@ ex:Person a owl:Class .
             .iter()
             .find(|p| p.property_type_id == "http://ex/age")
             .unwrap();
-        assert!(matches!(
-            age.value_type.base_type,
-            crate::FieldType::Number
-        ));
+        assert!(matches!(age.value_type.base_type, crate::FieldType::Number));
     }
 
     #[test]
@@ -2033,10 +2024,7 @@ ex:Person a owl:Class .
         let mother = store
             .get_row::<LinkType>("link_type", "http://ex/mother")
             .unwrap();
-        assert!(matches!(
-            mother.cardinality,
-            crate::Cardinality::OneToOne
-        ));
+        assert!(matches!(mother.cardinality, crate::Cardinality::OneToOne));
     }
 
     #[test]
@@ -2322,10 +2310,8 @@ sepa:Location a owl:Class .
     /// (names match), the other renames a field, and one requested property is genuinely absent.
     #[test]
     fn project_as_interface_reads_one_row_through_two_independent_interface_shapes() {
-        use crate::{
-            Interface, InterfaceImplementation, PropertyType, ValueType,
-        };
         use crate::FieldType;
+        use crate::{Interface, InterfaceImplementation, PropertyType, ValueType};
 
         fn prop(id: &str, name: &str) -> PropertyType {
             PropertyType {

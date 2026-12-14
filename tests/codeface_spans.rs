@@ -28,9 +28,21 @@ fn column() -> Column {
             style([0xc0, 0xc5, 0xce], [0x2b, 0x30, 0x3b], 0),
         ],
         runs: vec![
-            Run { start: 0, len: 3, style: 0 },
-            Run { start: 3, len: 6, style: 1 },
-            Run { start: 9, len: 3, style: 0 },
+            Run {
+                start: 0,
+                len: 3,
+                style: 0,
+            },
+            Run {
+                start: 3,
+                len: 6,
+                style: 1,
+            },
+            Run {
+                start: 9,
+                len: 3,
+                style: 0,
+            },
         ],
     }
 }
@@ -40,7 +52,11 @@ fn a_column_round_trips_and_is_ten_bytes_per_run() {
     let c = column();
     let bytes = c.encode();
     assert_eq!(&bytes[..7], b"SPANC1\0");
-    assert_eq!(Column::decode(&bytes).unwrap(), c, "decode must return exactly what encode was given");
+    assert_eq!(
+        Column::decode(&bytes).unwrap(),
+        c,
+        "decode must return exactly what encode was given"
+    );
     assert_eq!(
         codeface_spans::encoded_len_for(&c),
         bytes.len(),
@@ -50,7 +66,13 @@ fn a_column_round_trips_and_is_ten_bytes_per_run() {
     // fixture is mostly header. So compare two columns that differ only in run count.
     let mut many = column();
     many.blob_len = 1200;
-    many.runs = (0..100).map(|i| Run { start: i * 12, len: 12, style: (i % 2) as u16 }).collect();
+    many.runs = (0..100)
+        .map(|i| Run {
+            start: i * 12,
+            len: 12,
+            style: (i % 2) as u16,
+        })
+        .collect();
     let mut fewer = many.clone();
     fewer.runs.truncate(1);
     fewer.runs[0].len = 1200;
@@ -72,7 +94,10 @@ fn every_malformed_column_is_refused_by_name() {
     bad[0] = b'X';
     assert_eq!(Column::decode(&bad), Err(ColumnError::NotAColumn));
     // truncated body, and trailing bytes
-    assert_eq!(Column::decode(&good[..good.len() - 1]), Err(ColumnError::Truncated));
+    assert_eq!(
+        Column::decode(&good[..good.len() - 1]),
+        Err(ColumnError::Truncated)
+    );
     let mut trailing = good.clone();
     trailing.push(0);
     assert_eq!(Column::decode(&trailing), Err(ColumnError::Truncated));
@@ -81,14 +106,22 @@ fn every_malformed_column_is_refused_by_name() {
     // which is a different rule (coverage) because it is a different mistake.
     for (start, len) in [(2u32, 1u32), (0, 0), (10, 9)] {
         let mut c = column();
-        c.runs[1] = Run { start, len, style: 1 };
+        c.runs[1] = Run {
+            start,
+            len,
+            style: 1,
+        };
         assert!(
             matches!(Column::decode(&c.encode()), Err(ColumnError::BadRun(_))),
             "run {start}+{len} must be refused"
         );
     }
     let mut gap = column();
-    gap.runs[1] = Run { start: 4, len: 5, style: 1 };
+    gap.runs[1] = Run {
+        start: 4,
+        len: 5,
+        style: 1,
+    };
     assert_eq!(Column::decode(&gap.encode()), Err(ColumnError::NotCovering));
 
     // a style the palette does not have
@@ -104,12 +137,18 @@ fn every_malformed_column_is_refused_by_name() {
     // a blob longer than the highlighter's own bound
     let mut c = column();
     c.blob_len = (MAX_BLOB + 1) as u32;
-    assert!(matches!(Column::decode(&c.encode()), Err(ColumnError::OutOfRange(_))));
+    assert!(matches!(
+        Column::decode(&c.encode()),
+        Err(ColumnError::OutOfRange(_))
+    ));
 
     // a font flag the format does not define
     let mut c = column();
     c.palette[0].font = 0b1000;
-    assert!(matches!(Column::decode(&c.encode()), Err(ColumnError::OutOfRange(_))));
+    assert!(matches!(
+        Column::decode(&c.encode()),
+        Err(ColumnError::OutOfRange(_))
+    ));
 
     // non-canonical: two adjacent runs in the same style are one run, so the bytes are not the column's
     let mut c = column();
@@ -123,12 +162,22 @@ fn a_column_is_stored_once_and_read_back_by_address() {
     let c = column();
     let first = codeface_spans::put_column(&mut lake, &c);
     let again = codeface_spans::put_column(&mut lake, &c);
-    assert_eq!(first, again, "the address is the content, so storing twice stores nothing new");
+    assert_eq!(
+        first, again,
+        "the address is the content, so storing twice stores nothing new"
+    );
     assert_eq!(codeface_spans::read_column(&lake, &first).unwrap(), c);
     let mut other = c.clone();
     other.runs[2].style = 1;
-    assert_ne!(codeface_spans::put_column(&mut lake, &other), first, "different runs, different address");
-    assert!(codeface_spans::read_column(&lake, &"0".repeat(64)).is_err(), "a missing address is an error");
+    assert_ne!(
+        codeface_spans::put_column(&mut lake, &other),
+        first,
+        "different runs, different address"
+    );
+    assert!(
+        codeface_spans::read_column(&lake, &"0".repeat(64)).is_err(),
+        "a missing address is an error"
+    );
 }
 
 #[test]
@@ -139,13 +188,19 @@ fn a_commit_names_the_column_and_a_reader_finds_it_from_the_tree() {
     let mut c = column();
     c.blob_len = bytes.len() as u32;
     c.palette = vec![column().palette[1]];
-    c.runs = vec![Run { start: 0, len: bytes.len() as u32, style: 0 }];
+    c.runs = vec![Run {
+        start: 0,
+        len: bytes.len() as u32,
+        style: 0,
+    }];
     let address = codeface_spans::put_column(&mut lake, &c);
 
     let commit = codeface::commit_changes(
         &mut lake,
         "main",
-        &[Change::put_with_spans("src/a.rs", bytes, 0o100644, &address)],
+        &[Change::put_with_spans(
+            "src/a.rs", bytes, 0o100644, &address,
+        )],
         Note::new("with a column").by("agent").at(1),
     )
     .unwrap()
@@ -169,19 +224,32 @@ fn a_commit_names_the_column_and_a_reader_finds_it_from_the_tree() {
     let again = codeface::commit_changes(
         &mut lake,
         "main",
-        &[Change::put_with_spans("src/a.rs", bytes, 0o100644, &address)],
+        &[Change::put_with_spans(
+            "src/a.rs", bytes, 0o100644, &address,
+        )],
         Note::new("no-op").by("agent").at(2),
     )
     .unwrap();
-    assert!(again.is_none(), "same bytes and same column is not a change");
+    assert!(
+        again.is_none(),
+        "same bytes and same column is not a change"
+    );
 
     // Rewriting the same bytes with a *different* column is a change: the column is what is read back.
     let richer = {
         let mut c2 = column();
         c2.blob_len = bytes.len() as u32;
         c2.runs = vec![
-            Run { start: 0, len: 3, style: 0 },
-            Run { start: 3, len: bytes.len() as u32 - 3, style: 1 },
+            Run {
+                start: 0,
+                len: 3,
+                style: 0,
+            },
+            Run {
+                start: 3,
+                len: bytes.len() as u32 - 3,
+                style: 1,
+            },
         ];
         c2.palette = column().palette;
         codeface_spans::put_column(&mut lake, &c2)
@@ -193,7 +261,10 @@ fn a_commit_names_the_column_and_a_reader_finds_it_from_the_tree() {
         Note::new("recoloured").by("agent").at(3),
     )
     .unwrap();
-    assert!(recoloured.is_some(), "a new column over identical bytes must be committed");
+    assert!(
+        recoloured.is_some(),
+        "a new column over identical bytes must be committed"
+    );
 }
 
 #[test]
@@ -203,7 +274,12 @@ fn a_column_that_is_missing_or_describes_other_bytes_is_refused() {
     let err = codeface::commit_changes(
         &mut lake,
         "main",
-        &[Change::put_with_spans("a.rs", b"abc\n", 0o100644, &"0".repeat(64))],
+        &[Change::put_with_spans(
+            "a.rs",
+            b"abc\n",
+            0o100644,
+            &"0".repeat(64),
+        )],
         Note::new("bad").by("agent").at(1),
     );
     assert!(
@@ -215,7 +291,11 @@ fn a_column_that_is_missing_or_describes_other_bytes_is_refused() {
     let mut c = column();
     c.blob_len = 99;
     c.palette = vec![column().palette[0]];
-    c.runs = vec![Run { start: 0, len: 99, style: 0 }];
+    c.runs = vec![Run {
+        start: 0,
+        len: 99,
+        style: 0,
+    }];
     let wrong = codeface_spans::put_column(&mut lake, &c);
     let err = codeface::commit_changes(
         &mut lake,
@@ -227,7 +307,10 @@ fn a_column_that_is_missing_or_describes_other_bytes_is_refused() {
         matches!(&err, Err(CodeError::BadColumn(m)) if m.contains("different blob length")),
         "{err:?}"
     );
-    assert!(lake.resolve_ref("main").is_none(), "a refused commit must not move the ref");
+    assert!(
+        lake.resolve_ref("main").is_none(),
+        "a refused commit must not move the ref"
+    );
 }
 
 #[test]
@@ -274,7 +357,13 @@ fn every_corrupted_column_is_either_refused_or_still_a_valid_column() {
     // address disagree with the content.
     let good = {
         let mut c = column();
-        c.runs = (0..40).map(|i| Run { start: i * 3, len: 3, style: (i % 2) as u16 }).collect();
+        c.runs = (0..40)
+            .map(|i| Run {
+                start: i * 3,
+                len: 3,
+                style: (i % 2) as u16,
+            })
+            .collect();
         c.blob_len = 120;
         c.encode()
     };
@@ -322,9 +411,16 @@ fn every_corrupted_column_is_either_refused_or_still_a_valid_column() {
                     "round {round}: an accepted column must re-encode to the bytes it came from"
                 );
                 let covered: u64 = decoded.runs.iter().map(|r| u64::from(r.len)).sum();
-                assert_eq!(covered, u64::from(decoded.blob_len), "round {round}: coverage");
+                assert_eq!(
+                    covered,
+                    u64::from(decoded.blob_len),
+                    "round {round}: coverage"
+                );
                 assert!(
-                    decoded.runs.iter().all(|r| (r.style as usize) < decoded.palette.len()),
+                    decoded
+                        .runs
+                        .iter()
+                        .all(|r| (r.style as usize) < decoded.palette.len()),
                     "round {round}: every run names a style that exists"
                 );
                 assert!(
@@ -335,7 +431,10 @@ fn every_corrupted_column_is_either_refused_or_still_a_valid_column() {
         }
     }
     // Both outcomes must actually occur, or the test proves nothing about the accepting path.
-    assert!(refused > 3000, "corruption must mostly be refused: {refused} refused, {accepted} accepted");
+    assert!(
+        refused > 3000,
+        "corruption must mostly be refused: {refused} refused, {accepted} accepted"
+    );
     println!("fuzz: {refused} refused, {accepted} accepted (all canonical)");
 }
 
@@ -347,7 +446,10 @@ fn storing_a_hand_built_column_that_does_not_decode_panics_rather_than_storing_i
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         codeface_spans::put_column(&mut lake, &c);
     }));
-    assert!(caught.is_err(), "put_column must refuse a column it could not read back");
+    assert!(
+        caught.is_err(),
+        "put_column must refuse a column it could not read back"
+    );
 }
 
 #[test]
@@ -370,16 +472,39 @@ fn a_slice_of_a_column_is_a_column() {
     let mut c = column();
     c.blob_len = 12;
     c.runs = vec![
-        Run { start: 0, len: 3, style: 0 },
-        Run { start: 3, len: 6, style: 1 },
-        Run { start: 9, len: 3, style: 0 },
+        Run {
+            start: 0,
+            len: 3,
+            style: 0,
+        },
+        Run {
+            start: 3,
+            len: 6,
+            style: 1,
+        },
+        Run {
+            start: 9,
+            len: 3,
+            style: 0,
+        },
     ];
     // A range inside the middle run: one run, re-based to zero, with only the style it uses.
     let slice = c.slice(4, 9).unwrap();
     assert_eq!(slice.blob_len, 5);
     assert_eq!(slice.runs.len(), 1);
-    assert_eq!(slice.runs[0], Run { start: 0, len: 5, style: 0 });
-    assert_eq!(slice.palette.len(), 1, "a slice keeps only the styles it uses");
+    assert_eq!(
+        slice.runs[0],
+        Run {
+            start: 0,
+            len: 5,
+            style: 0
+        }
+    );
+    assert_eq!(
+        slice.palette.len(),
+        1,
+        "a slice keeps only the styles it uses"
+    );
     // The slice is a column in its own right: it decodes, and it re-encodes to the same bytes.
     let bytes = slice.encode();
     assert_eq!(Column::decode(&bytes).unwrap(), slice);
@@ -387,9 +512,23 @@ fn a_slice_of_a_column_is_a_column() {
     // A range that spans two runs: two runs, and the palette keeps both styles.
     let slice = c.slice(2, 7).unwrap();
     assert_eq!(slice.runs.len(), 2);
-    assert_eq!(slice.runs[0], Run { start: 0, len: 1, style: 0 });
+    assert_eq!(
+        slice.runs[0],
+        Run {
+            start: 0,
+            len: 1,
+            style: 0
+        }
+    );
     // Bytes 2..7: one byte of the first run, then four of the second.
-    assert_eq!(slice.runs[1], Run { start: 1, len: 4, style: 1 });
+    assert_eq!(
+        slice.runs[1],
+        Run {
+            start: 1,
+            len: 4,
+            style: 1
+        }
+    );
     assert_eq!(slice.palette.len(), 2);
     assert_eq!(Column::decode(&slice.encode()).unwrap(), slice);
 

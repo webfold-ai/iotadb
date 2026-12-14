@@ -12,7 +12,11 @@ use iotadb::corpus_ingest::{ingest_records, IngestConfig, RawRecord};
 use iotadb::http_stack::{Client, StatusCode};
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn scratch_lake(tag: &str) -> PathBuf {
@@ -34,7 +38,10 @@ impl Server {
     async fn start(lake_dir: Option<&Path>) -> Server {
         let (http, resp, pg) = (free_port(), free_port(), free_port());
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
-        cmd.env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open");
+        cmd.env(
+            "IOTADB_ALLOW_UNAUTHENTICATED",
+            "i-understand-every-face-is-open",
+        );
         cmd.args([http.to_string(), resp.to_string(), pg.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -64,7 +71,10 @@ impl Server {
                     break;
                 }
             }
-            assert!(Instant::now() < deadline, "iotadb-server did not start in time");
+            assert!(
+                Instant::now() < deadline,
+                "iotadb-server did not start in time"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
@@ -124,8 +134,14 @@ async fn test_lake_search_and_s3_survives_restart() {
     assert_eq!(body_json["collection"], "crawl_shard");
     assert!(body_json["total"].as_u64().unwrap() >= 1);
     let first_hit = &body_json["results"][0];
-    assert_eq!(first_hit["canonical_url"], "https://bom.gov.au/cyclone/forecast");
-    assert!(first_hit["title"].as_str().unwrap().contains("Cyclone Warning"));
+    assert_eq!(
+        first_hit["canonical_url"],
+        "https://bom.gov.au/cyclone/forecast"
+    );
+    assert!(first_hit["title"]
+        .as_str()
+        .unwrap()
+        .contains("Cyclone Warning"));
 
     // Test POST /lake/:collection/search with JSON body
     let post_url = format!("{}/lake/crawl_shard/search", server.base);
@@ -143,7 +159,10 @@ async fn test_lake_search_and_s3_survives_restart() {
     assert_eq!(resp_post.status(), StatusCode::OK);
     let post_json: serde_json::Value = serde_json::from_slice(&resp_post.bytes().await).unwrap();
     assert!(post_json["total"].as_u64().unwrap() >= 1);
-    assert_eq!(post_json["results"][0]["canonical_url"], "https://csiro.au/climate/marine");
+    assert_eq!(
+        post_json["results"][0]["canonical_url"],
+        "https://csiro.au/climate/marine"
+    );
 
     // Test S3 gateway /s3/ (ListBuckets)
     let s3_url = format!("{}/s3/", server.base);
@@ -158,18 +177,30 @@ async fn test_lake_search_and_s3_survives_restart() {
     let search_url_2 = format!("{}/lake/crawl_shard/search?q=cyclone&limit=5", server2.base);
     let resp_after_restart = client.get(&search_url_2).send().await.unwrap();
     assert_eq!(resp_after_restart.status(), StatusCode::OK);
-    let json_after: serde_json::Value = serde_json::from_slice(&resp_after_restart.bytes().await).unwrap();
+    let json_after: serde_json::Value =
+        serde_json::from_slice(&resp_after_restart.bytes().await).unwrap();
     assert_eq!(json_after["total"], body_json["total"]);
-    assert_eq!(json_after["results"][0]["canonical_url"], "https://bom.gov.au/cyclone/forecast");
+    assert_eq!(
+        json_after["results"][0]["canonical_url"],
+        "https://bom.gov.au/cyclone/forecast"
+    );
 
     server2.kill();
 
     // 5. Negative Control: RAM-only ephemeral server with NO IOTADB_LAKE_DIR
     let ephemeral_server = Server::start(None).await;
-    let resp_ephemeral = client.get(format!("{}/lake/crawl_shard/search?q=cyclone", ephemeral_server.base)).send().await.unwrap();
+    let resp_ephemeral = client
+        .get(format!(
+            "{}/lake/crawl_shard/search?q=cyclone",
+            ephemeral_server.base
+        ))
+        .send()
+        .await
+        .unwrap();
     // With no lake mounted, /lake route is either 404 or returns 0 results
     if resp_ephemeral.status() == StatusCode::OK {
-        let ephem_json: serde_json::Value = serde_json::from_slice(&resp_ephemeral.bytes().await).unwrap();
+        let ephem_json: serde_json::Value =
+            serde_json::from_slice(&resp_ephemeral.bytes().await).unwrap();
         assert_eq!(ephem_json["total"].as_u64().unwrap(), 0);
     }
     ephemeral_server.kill();

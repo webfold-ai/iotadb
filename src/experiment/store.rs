@@ -40,9 +40,9 @@
 
 #![allow(missing_docs)]
 
-use wirefold::Table;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use wirefold::Table;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -56,19 +56,31 @@ static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 impl RunId {
     pub fn new(experiment: &str) -> Self {
-        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
         let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
         RunId(format!("{experiment}_{ts}_{seq}"))
     }
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl std::fmt::Display for RunId {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", self.0) }
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RunStatus { Running, Completed, Failed, Killed }
+pub enum RunStatus {
+    Running,
+    Completed,
+    Failed,
+    Killed,
+}
 
 impl std::fmt::Display for RunStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -97,7 +109,11 @@ pub struct Run {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MetricPoint { pub step: u64, pub timestamp_ms: u128, pub value: f64 }
+pub struct MetricPoint {
+    pub step: u64,
+    pub timestamp_ms: u128,
+    pub value: f64,
+}
 
 #[derive(Clone, Debug)]
 pub struct ArtifactRef {
@@ -130,11 +146,15 @@ pub struct AttemptId(pub String);
 
 impl AttemptId {
     /// The attempt's identifier.
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl std::fmt::Display for AttemptId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}", self.0) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 /// One shard of a run — a partition of the work that can be merged back.
@@ -162,11 +182,15 @@ pub struct ShardId(pub String);
 
 impl ShardId {
     /// The shard's identifier.
-    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl std::fmt::Display for ShardId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}", self.0) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 // ─── The store ───────────────────────────────────────────────────────────────
@@ -187,7 +211,9 @@ pub struct ExperimentStore {
 }
 
 impl ExperimentStore {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn create_run(&mut self, experiment: &str) -> RunId {
         let id = RunId::new(experiment);
@@ -197,7 +223,10 @@ impl ExperimentStore {
             status: RunStatus::Running,
             params: Table::new(),
             tags: Table::new(),
-            created_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            created_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
             ended_ms: None,
             parent: None,
             git_sha: None,
@@ -233,12 +262,19 @@ impl ExperimentStore {
 
     pub fn log_metric(&mut self, run_id: &RunId, metric: &str, step: u64, value: f64) {
         let key = (run_id.0.clone(), metric.to_string());
-        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
         if self.metrics.get(&key).is_none() {
             self.metrics.put(key.clone(), Vec::new());
         }
         let series = self.metrics.get_mut(&key).unwrap();
-        series.push(MetricPoint { step, timestamp_ms: ts, value });
+        series.push(MetricPoint {
+            step,
+            timestamp_ms: ts,
+            value,
+        });
     }
 
     pub fn log_artifact(&mut self, run_id: &RunId, artifact: ArtifactRef) {
@@ -252,7 +288,12 @@ impl ExperimentStore {
     pub fn end_run(&mut self, run_id: &RunId, status: RunStatus) {
         if let Some(run) = self.runs.get_mut(&run_id.0.clone()) {
             run.status = status;
-            run.ended_ms = Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis());
+            run.ended_ms = Some(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis(),
+            );
         }
     }
 
@@ -267,7 +308,10 @@ impl ExperimentStore {
             index,
             status: RunStatus::Running,
             params: Table::new(),
-            started_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            started_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
             ended_ms: None,
         };
         self.attempts.put(id.0.clone(), attempt);
@@ -278,13 +322,23 @@ impl ExperimentStore {
     pub fn end_attempt(&mut self, attempt_id: &AttemptId, status: RunStatus) {
         if let Some(attempt) = self.attempts.get_mut(&attempt_id.0.clone()) {
             attempt.status = status;
-            attempt.ended_ms = Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis());
+            attempt.ended_ms = Some(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis(),
+            );
         }
     }
 
     /// The attempts of a run, in the order they were opened.
     pub fn attempts_of(&self, run_id: &RunId) -> Vec<&Attempt> {
-        let mut attempts: Vec<&Attempt> = self.attempts.iter().map(|(_, a)| a).filter(|a| a.run == *run_id).collect();
+        let mut attempts: Vec<&Attempt> = self
+            .attempts
+            .iter()
+            .map(|(_, a)| a)
+            .filter(|a| a.run == *run_id)
+            .collect();
         attempts.sort_by_key(|a| a.index);
         attempts
     }
@@ -301,7 +355,10 @@ impl ExperimentStore {
             total,
             status: RunStatus::Running,
             records: 0,
-            started_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            started_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
             ended_ms: None,
         };
         self.shards.put(id.0.clone(), shard);
@@ -313,28 +370,43 @@ impl ExperimentStore {
         if let Some(shard) = self.shards.get_mut(&shard_id.0.clone()) {
             shard.status = status;
             shard.records = records;
-            shard.ended_ms = Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis());
+            shard.ended_ms = Some(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis(),
+            );
         }
     }
 
     /// The shards of a run, in the order they were opened.
     pub fn shards_of(&self, run_id: &RunId) -> Vec<&Shard> {
-        let mut shards: Vec<&Shard> = self.shards.iter().map(|(_, s)| s).filter(|s| s.run == *run_id).collect();
+        let mut shards: Vec<&Shard> = self
+            .shards
+            .iter()
+            .map(|(_, s)| s)
+            .filter(|s| s.run == *run_id)
+            .collect();
         shards.sort_by_key(|s| s.index);
         shards
     }
 
-    pub fn get_run(&self, run_id: &RunId) -> Option<&Run> { self.runs.get(&run_id.0) }
+    pub fn get_run(&self, run_id: &RunId) -> Option<&Run> {
+        self.runs.get(&run_id.0)
+    }
 
     pub fn list_runs(&self, experiment: Option<&str>) -> Vec<&Run> {
-        self.runs.iter()
+        self.runs
+            .iter()
             .filter(|(_, run)| experiment.map_or(true, |e| run.experiment == e))
             .map(|(_, run)| run)
             .collect()
     }
 
     pub fn get_metric_series(&self, run_id: &RunId, metric: &str) -> Option<&[MetricPoint]> {
-        self.metrics.get(&(run_id.0.clone(), metric.to_string())).map(|v| v.as_slice())
+        self.metrics
+            .get(&(run_id.0.clone(), metric.to_string()))
+            .map(|v| v.as_slice())
     }
 
     pub fn get_artifacts(&self, run_id: &RunId) -> Option<&[ArtifactRef]> {
@@ -352,10 +424,16 @@ impl ExperimentStore {
         let mut series: Vec<(String, Vec<MetricPoint>)> = Vec::new();
         for rid in run_ids {
             let pts = self.get_metric_series(rid, metric).unwrap_or(&[]).to_vec();
-            if let Some(last) = pts.last() { max_step = max_step.max(last.step); }
+            if let Some(last) = pts.last() {
+                max_step = max_step.max(last.step);
+            }
             series.push((rid.0.clone(), pts));
         }
-        CompareResult { metric: metric.to_string(), max_step, series }
+        CompareResult {
+            metric: metric.to_string(),
+            max_step,
+            series,
+        }
     }
 
     /// The best run by a metric at its final step (min or max).
@@ -368,8 +446,14 @@ impl ExperimentStore {
                     match best {
                         None => best = Some((run, last.value)),
                         Some((_, bv)) => {
-                            let better = if maximize { last.value > bv } else { last.value < bv };
-                            if better { best = Some((run, last.value)); }
+                            let better = if maximize {
+                                last.value > bv
+                            } else {
+                                last.value < bv
+                            };
+                            if better {
+                                best = Some((run, last.value));
+                            }
                         }
                     }
                 }
@@ -390,7 +474,8 @@ pub struct CompareResult {
 
 impl CompareResult {
     pub fn final_values(&self) -> Vec<(String, Option<f64>)> {
-        self.series.iter()
+        self.series
+            .iter()
             .map(|(id, pts)| {
                 let val = pts.last().map(|p| p.value);
                 (id.clone(), val)
@@ -413,27 +498,43 @@ pub struct QueryResult {
 /// Build a runs-table QueryResult (the MLflow runs list view).
 pub fn to_query_result_runs(store: &ExperimentStore, experiment: Option<&str>) -> QueryResult {
     let columns = vec![
-        "run_id".into(), "experiment".into(), "status".into(),
-        "created_ms".into(), "duration_ms".into(), "parent".into(),
+        "run_id".into(),
+        "experiment".into(),
+        "status".into(),
+        "created_ms".into(),
+        "duration_ms".into(),
+        "parent".into(),
     ];
-    let rows: Vec<Vec<String>> = store.list_runs(experiment).iter().map(|run| {
-        let dur = run.ended_ms.map(|e| e.saturating_sub(run.created_ms)).unwrap_or(0);
-        vec![
-            run.id.as_str().into(),
-            run.experiment.clone(),
-            run.status.to_string(),
-            run.created_ms.to_string(),
-            dur.to_string(),
-            run.parent.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
-        ]
-    }).collect();
+    let rows: Vec<Vec<String>> = store
+        .list_runs(experiment)
+        .iter()
+        .map(|run| {
+            let dur = run
+                .ended_ms
+                .map(|e| e.saturating_sub(run.created_ms))
+                .unwrap_or(0);
+            vec![
+                run.id.as_str().into(),
+                run.experiment.clone(),
+                run.status.to_string(),
+                run.created_ms.to_string(),
+                dur.to_string(),
+                run.parent.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+            ]
+        })
+        .collect();
     QueryResult { columns, rows }
 }
 
 /// Build a metric-series QueryResult (the W&B/MLflow loss-curve chart).
-pub fn to_query_result_metric(store: &ExperimentStore, run_id: &RunId, metric: &str) -> QueryResult {
+pub fn to_query_result_metric(
+    store: &ExperimentStore,
+    run_id: &RunId,
+    metric: &str,
+) -> QueryResult {
     let columns = vec!["step".into(), metric.to_string()];
-    let rows: Vec<Vec<String>> = store.get_metric_series(run_id, metric)
+    let rows: Vec<Vec<String>> = store
+        .get_metric_series(run_id, metric)
         .unwrap_or(&[])
         .iter()
         .map(|p| vec![p.step.to_string(), format!("{}", p.value)])
@@ -444,7 +545,9 @@ pub fn to_query_result_metric(store: &ExperimentStore, run_id: &RunId, metric: &
 /// Build a comparison QueryResult (multiple runs' metric curves, aligned by step).
 pub fn to_query_result_compare(cmp: &CompareResult) -> QueryResult {
     let mut columns = vec!["step".into()];
-    for (id, _) in &cmp.series { columns.push(id.clone()); }
+    for (id, _) in &cmp.series {
+        columns.push(id.clone());
+    }
     let mut rows: Vec<Vec<String>> = Vec::new();
     for step in 0..=cmp.max_step {
         let mut row = vec![step.to_string()];
@@ -457,7 +560,9 @@ pub fn to_query_result_compare(cmp: &CompareResult) -> QueryResult {
                 row.push(String::new());
             }
         }
-        if has_data { rows.push(row); }
+        if has_data {
+            rows.push(row);
+        }
     }
     QueryResult { columns, rows }
 }
@@ -477,10 +582,15 @@ mod tests {
         store.log_metric(&r1, "loss", 0, 2.5);
         store.log_metric(&r1, "loss", 1, 1.8);
         store.log_metric(&r1, "loss", 2, 1.2);
-        store.log_artifact(&r1, ArtifactRef {
-            name: "model.seed".into(), hash: "abc123".into(),
-            kind: "seed".into(), size_bytes: 4096,
-        });
+        store.log_artifact(
+            &r1,
+            ArtifactRef {
+                name: "model.seed".into(),
+                hash: "abc123".into(),
+                kind: "seed".into(),
+                size_bytes: 4096,
+            },
+        );
         store.end_run(&r1, RunStatus::Completed);
 
         let r2 = store.create_run("exp_a");

@@ -252,13 +252,18 @@ fn lake(args: &[String]) -> Result<(), String> {
     let root = PathBuf::from(args.first().ok_or("lake needs a repository root")?);
     let started = Instant::now();
     let mut lake = iotadb::Lorelake::new(1, 4096, 16384);
-    let version = iotadb_codeindex::commit_repo(&mut lake, &root, &WalkConfig::default(), "refs/heads/main")
-        .map_err(|e| format!("commit: {e}"))?;
+    let version =
+        iotadb_codeindex::commit_repo(&mut lake, &root, &WalkConfig::default(), "refs/heads/main")
+            .map_err(|e| format!("commit: {e}"))?;
     let commit_ms = started.elapsed().as_millis();
     let tree = lake.tree_at(&version).ok_or("not a tree commit")?;
     let seg = lake
         .get_version(&version)
-        .and_then(|v| v.segments(iotadb::IndexKind::Lex).first().map(|(_, s)| s.clone()))
+        .and_then(|v| {
+            v.segments(iotadb::IndexKind::Lex)
+                .first()
+                .map(|(_, s)| s.clone())
+        })
         .ok_or("no lexical segment in the TOC")?;
     let mut buf = Vec::new();
     if !lake.read_chunk_into(&seg.hash, &mut buf) {
@@ -270,7 +275,16 @@ fn lake(args: &[String]) -> Result<(), String> {
         tree.entries().len(),
         lake.chunk_count(),
         human(seg.len as u64),
-        format!("{:.1}% of source", 100.0 * seg.len as f64 / tree.entries().iter().map(|e| e.bytes as f64).sum::<f64>().max(1.0)),
+        format!(
+            "{:.1}% of source",
+            100.0 * seg.len as f64
+                / tree
+                    .entries()
+                    .iter()
+                    .map(|e| e.bytes as f64)
+                    .sum::<f64>()
+                    .max(1.0)
+        ),
         commit_ms
     );
     let queries: Vec<String> = match args.get(1) {
@@ -291,7 +305,10 @@ fn lake(args: &[String]) -> Result<(), String> {
             .filter(|t| !t.is_empty())
             .map(|t| t.to_lowercase())
             .collect();
-        let ids = terms.first().map(|t| index.prefix_ids(t)).unwrap_or_default();
+        let ids = terms
+            .first()
+            .map(|t| index.prefix_ids(t))
+            .unwrap_or_default();
         let verified = ids
             .iter()
             .filter_map(|id| tree.entries().get(*id as usize))
@@ -303,11 +320,20 @@ fn lake(args: &[String]) -> Result<(), String> {
             })
             .count();
         micros.push(t.elapsed().as_micros());
-        println!("{:>6} µs  candidates {:>5}  verified {:>4}  {q}", micros[micros.len() - 1], ids.len(), verified);
+        println!(
+            "{:>6} µs  candidates {:>5}  verified {:>4}  {q}",
+            micros[micros.len() - 1],
+            ids.len(),
+            verified
+        );
     }
     micros.sort_unstable();
     if !micros.is_empty() {
-        println!("segment search p50 {} µs  max {} µs", micros[micros.len() / 2], micros[micros.len() - 1]);
+        println!(
+            "segment search p50 {} µs  max {} µs",
+            micros[micros.len() / 2],
+            micros[micros.len() - 1]
+        );
     }
     Ok(())
 }

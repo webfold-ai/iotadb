@@ -16,7 +16,9 @@ compile_error!("the `mutants` feature is for debug test builds only: it must not
 #[cfg(feature = "mutants")]
 #[must_use]
 pub fn active(name: &str) -> bool {
-    std::env::var("IOTADB_MUTANT").map(|v| v == name).unwrap_or(false)
+    std::env::var("IOTADB_MUTANT")
+        .map(|v| v == name)
+        .unwrap_or(false)
 }
 
 /// Without the `mutants` feature no mutant is ever active.

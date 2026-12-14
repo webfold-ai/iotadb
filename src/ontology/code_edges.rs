@@ -138,7 +138,10 @@ fn lex(text: &str) -> Vec<Token> {
                 i += 1;
             }
             i += 1;
-            out.push(Token { tok: Tok::Lit, line: at });
+            out.push(Token {
+                tok: Tok::Lit,
+                line: at,
+            });
         } else if ch == '\'' {
             // char literal (`'x'`, `'\n'`) vs lifetime (`'a`, `'static`).
             if c.get(i + 1) == Some(&'\\') {
@@ -147,10 +150,16 @@ fn lex(text: &str) -> Vec<Token> {
                     i += 1;
                 }
                 i += 1;
-                out.push(Token { tok: Tok::Lit, line });
+                out.push(Token {
+                    tok: Tok::Lit,
+                    line,
+                });
             } else if c.get(i + 2) == Some(&'\'') {
                 i += 3;
-                out.push(Token { tok: Tok::Lit, line });
+                out.push(Token {
+                    tok: Tok::Lit,
+                    line,
+                });
             } else {
                 i += 1;
                 while i < c.len() && is_ident_char(c[i]) {
@@ -186,7 +195,10 @@ fn lex(text: &str) -> Vec<Token> {
                         }
                         i += 1;
                     }
-                    out.push(Token { tok: Tok::Lit, line: at });
+                    out.push(Token {
+                        tok: Tok::Lit,
+                        line: at,
+                    });
                 } else {
                     // `r#ident` raw identifier.
                     let s2 = i;
@@ -199,15 +211,27 @@ fn lex(text: &str) -> Vec<Token> {
                     });
                 }
             } else {
-                out.push(Token { tok: Tok::Ident(word), line });
+                out.push(Token {
+                    tok: Tok::Ident(word),
+                    line,
+                });
             }
         } else if ch.is_ascii_digit() {
-            while i < c.len() && (is_ident_char(c[i]) || c[i] == '.' && c.get(i + 1).is_some_and(|n| n.is_ascii_digit())) {
+            while i < c.len()
+                && (is_ident_char(c[i])
+                    || c[i] == '.' && c.get(i + 1).is_some_and(|n| n.is_ascii_digit()))
+            {
                 i += 1;
             }
-            out.push(Token { tok: Tok::Lit, line });
+            out.push(Token {
+                tok: Tok::Lit,
+                line,
+            });
         } else {
-            out.push(Token { tok: Tok::Punct(ch), line });
+            out.push(Token {
+                tok: Tok::Punct(ch),
+                line,
+            });
             i += 1;
         }
     }
@@ -338,7 +362,14 @@ impl Parser {
         name
     }
 
-    fn use_tree(&self, mut i: usize, end: usize, prefix: &str, line: u32, out: &mut Vec<SyntaxTerm>) -> usize {
+    fn use_tree(
+        &self,
+        mut i: usize,
+        end: usize,
+        prefix: &str,
+        line: u32,
+        out: &mut Vec<SyntaxTerm>,
+    ) -> usize {
         // Parses one use-tree starting at `i`; returns the index after it.
         let mut path = prefix.to_string();
         loop {
@@ -365,7 +396,9 @@ impl Parser {
                 ]));
                 return i + 1;
             }
-            let Some(seg) = self.ident(i) else { return i + 1 };
+            let Some(seg) = self.ident(i) else {
+                return i + 1;
+            };
             let seg = seg.to_string();
             i += 1;
             if self.punct(i, ':') && self.punct(i + 1, ':') {
@@ -381,7 +414,11 @@ impl Parser {
                 alias = self.ident(i + 1).unwrap_or("").to_string();
                 i += 2;
             }
-            let full = if path.is_empty() { seg.clone() } else { format!("{path}::{seg}") };
+            let full = if path.is_empty() {
+                seg.clone()
+            } else {
+                format!("{path}::{seg}")
+            };
             if seg == "self" {
                 let leaf = path.rsplit("::").next().unwrap_or("").to_string();
                 out.push(SyntaxTerm::Bu(vec![
@@ -434,7 +471,11 @@ impl Parser {
                         i += 1;
                     }
                 }
-                "const" if self.ident(i + 1) == Some("fn") || self.ident(i + 1) == Some("unsafe") || self.ident(i + 1) == Some("async") => {
+                "const"
+                    if self.ident(i + 1) == Some("fn")
+                        || self.ident(i + 1) == Some("unsafe")
+                        || self.ident(i + 1) == Some("async") =>
+                {
                     i += 1;
                 }
                 "fn" => {
@@ -558,7 +599,11 @@ impl Parser {
                     let head_start = j;
                     let mut for_at: Option<usize> = None;
                     let mut depth = 0i32;
-                    while j < end && !self.punct(j, '{') && !self.punct(j, ';') && self.ident(j) != Some("where") {
+                    while j < end
+                        && !self.punct(j, '{')
+                        && !self.punct(j, ';')
+                        && self.ident(j) != Some("where")
+                    {
                         if self.punct(j, '<') {
                             depth += 1;
                         } else if self.punct(j, '>') && !(j > 0 && self.punct(j - 1, '-')) {
@@ -631,10 +676,37 @@ impl Parser {
 fn is_keyword(w: &str) -> bool {
     matches!(
         w,
-        "if" | "while" | "match" | "for" | "loop" | "return" | "in" | "as" | "let" | "else" | "mut"
-            | "ref" | "move" | "break" | "continue" | "where" | "fn" | "impl" | "dyn" | "unsafe"
-            | "async" | "await" | "pub" | "crate" | "use" | "mod" | "struct" | "enum" | "trait"
-            | "type" | "const" | "static"
+        "if" | "while"
+            | "match"
+            | "for"
+            | "loop"
+            | "return"
+            | "in"
+            | "as"
+            | "let"
+            | "else"
+            | "mut"
+            | "ref"
+            | "move"
+            | "break"
+            | "continue"
+            | "where"
+            | "fn"
+            | "impl"
+            | "dyn"
+            | "unsafe"
+            | "async"
+            | "await"
+            | "pub"
+            | "crate"
+            | "use"
+            | "mod"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "type"
+            | "const"
+            | "static"
     )
 }
 
@@ -749,7 +821,14 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn add_def(&mut self, name: &str, fqn: String, dtype: &str, item: &SyntaxTerm, owner: &str) -> usize {
+    fn add_def(
+        &mut self,
+        name: &str,
+        fqn: String,
+        dtype: &str,
+        item: &SyntaxTerm,
+        owner: &str,
+    ) -> usize {
         self.defs.push(DefRec {
             path: self.path.to_string(),
             name: name.to_string(),
@@ -766,7 +845,13 @@ impl Walk<'_> {
         for it in items {
             let kind = fstr(it, "kind");
             let name = fstr(it, "name");
-            let join = |base: &str, leaf: &str| if base.is_empty() { leaf.to_string() } else { format!("{base}::{leaf}") };
+            let join = |base: &str, leaf: &str| {
+                if base.is_empty() {
+                    leaf.to_string()
+                } else {
+                    format!("{base}::{leaf}")
+                }
+            };
             match kind.as_str() {
                 "use" => {
                     self.imports.push(ImportRec {
@@ -784,7 +869,10 @@ impl Walk<'_> {
                     } else if trait_ctx.is_empty() {
                         ("method", join(prefix, &format!("{owner}::{name}")))
                     } else {
-                        ("method", join(prefix, &format!("<{owner} as {trait_ctx}>::{name}")))
+                        (
+                            "method",
+                            join(prefix, &format!("<{owner} as {trait_ctx}>::{name}")),
+                        )
                     };
                     let idx = self.add_def(&name, fqn, dtype, it, owner);
                     self.pending_calls.push((idx, flist(it, "calls").to_vec()));
@@ -801,7 +889,13 @@ impl Walk<'_> {
                     let idx = self.add_def(&name, join(prefix, &name), "trait", it, owner);
                     for sup in flist(it, "supers") {
                         if let SyntaxTerm::B(Atom::Str(sn)) = sup {
-                            self.pending_rel.push((idx, sn.clone(), String::new(), fnum(it, "line"), "extends"));
+                            self.pending_rel.push((
+                                idx,
+                                sn.clone(),
+                                String::new(),
+                                fnum(it, "line"),
+                                "extends",
+                            ));
                         }
                     }
                     self.items(flist(it, "items"), prefix, &name, "");
@@ -810,7 +904,13 @@ impl Walk<'_> {
                     let tr = fstr(it, "trait");
                     if !tr.is_empty() {
                         // resolved later against the type's definition
-                        self.pending_rel.push((usize::MAX, name.clone(), tr.clone(), fnum(it, "line"), "implements"));
+                        self.pending_rel.push((
+                            usize::MAX,
+                            name.clone(),
+                            tr.clone(),
+                            fnum(it, "line"),
+                            "implements",
+                        ));
                     }
                     self.items(flist(it, "items"), prefix, &name, &tr);
                 }
@@ -879,11 +979,17 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
             .find(|f| def >= first_def_of_file[*f] && def < first_def_of_file[*f + 1])
             .unwrap_or(0)
     };
-    let cands = |name: &str| -> Vec<usize> { by_name.get(&name.to_string()).cloned().unwrap_or_default() };
+    let cands =
+        |name: &str| -> Vec<usize> { by_name.get(&name.to_string()).cloned().unwrap_or_default() };
 
     // Edge accumulator keyed by (from, to, relation).
     let mut acc: Table<String, usize> = Table::new();
-    let mut add = |ce: &mut CodeEdges, from: Node, to: Node, relation: &'static str, path: &str, line: u32| {
+    let mut add = |ce: &mut CodeEdges,
+                   from: Node,
+                   to: Node,
+                   relation: &'static str,
+                   path: &str,
+                   line: u32| {
         let key = format!("{from:?}|{to:?}|{relation}");
         match acc.get(&key).copied() {
             Some(ix) => {
@@ -894,7 +1000,13 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
                 }
             }
             None => {
-                ce.edges.push(EdgeRec { from, to, relation, path: path.to_string(), lines: vec![line] });
+                ce.edges.push(EdgeRec {
+                    from,
+                    to,
+                    relation,
+                    path: path.to_string(),
+                    lines: vec![line],
+                });
                 acc.insert_with(key, ce.edges.len() - 1, |new, _old| new);
             }
         }
@@ -903,14 +1015,28 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
     // defines / defines_method
     for (i, d) in ce.defs.clone().iter().enumerate() {
         let fi = file_of(i);
-        add(&mut ce, Node::File(fi), Node::Def(i), "defines", &d.path, d.start_line);
+        add(
+            &mut ce,
+            Node::File(fi),
+            Node::Def(i),
+            "defines",
+            &d.path,
+            d.start_line,
+        );
         if d.definition_type == "method" {
             let owners: Vec<usize> = cands(&d.owner)
                 .into_iter()
                 .filter(|&o| is_type_kind(&ce.defs[o].definition_type) && ce.defs[o].path == d.path)
                 .collect();
             if owners.len() == 1 {
-                add(&mut ce, Node::Def(owners[0]), Node::Def(i), "defines_method", &d.path, d.start_line);
+                add(
+                    &mut ce,
+                    Node::Def(owners[0]),
+                    Node::Def(i),
+                    "defines_method",
+                    &d.path,
+                    d.start_line,
+                );
             }
         }
     }
@@ -918,14 +1044,24 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
     // imports
     for (i, im) in ce.imports.clone().iter().enumerate() {
         let fi = ce.import_file[i];
-        add(&mut ce, Node::File(fi), Node::Import(i), "imports", &im.path, im.line);
+        add(
+            &mut ce,
+            Node::File(fi),
+            Node::Import(i),
+            "imports",
+            &im.path,
+            im.line,
+        );
     }
 
     // extends / implements
     for (fi, src_def, a, b, line, rel) in pending_rel_all {
         let path = ce.files[fi].clone();
         let in_file = |c: &[usize], kinds: fn(&str) -> bool| -> Vec<usize> {
-            c.iter().copied().filter(|&x| kinds(&ce.defs[x].definition_type) && ce.defs[x].path == path).collect()
+            c.iter()
+                .copied()
+                .filter(|&x| kinds(&ce.defs[x].definition_type) && ce.defs[x].path == path)
+                .collect()
         };
         let resolve_target = |ce: &CodeEdges, name: &str| -> Option<Node> {
             let c = cands(name);
@@ -933,13 +1069,20 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
             if local.len() == 1 {
                 return Some(Node::Def(local[0]));
             }
-            let global: Vec<usize> = c.iter().copied().filter(|&x| ce.defs[x].definition_type == "trait").collect();
+            let global: Vec<usize> = c
+                .iter()
+                .copied()
+                .filter(|&x| ce.defs[x].definition_type == "trait")
+                .collect();
             if global.len() == 1 {
                 return Some(Node::Def(global[0]));
             }
             // fall back to an import of that name in this file
             let imp: Vec<usize> = (0..ce.imports.len())
-                .filter(|&k| ce.import_file[k] == fi && (ce.imports[k].name == name || ce.imports[k].alias == name))
+                .filter(|&k| {
+                    ce.import_file[k] == fi
+                        && (ce.imports[k].name == name || ce.imports[k].alias == name)
+                })
                 .collect();
             if imp.len() == 1 {
                 return Some(Node::Import(imp[0]));
@@ -952,7 +1095,14 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
             // implements: `a` is the type, `b` the trait
             let c = cands(&a);
             let local = in_file(&c, |t| is_type_kind(t) && t != "trait");
-            (if local.len() == 1 { Some(Node::Def(local[0])) } else { None }, b.clone())
+            (
+                if local.len() == 1 {
+                    Some(Node::Def(local[0]))
+                } else {
+                    None
+                },
+                b.clone(),
+            )
         };
         match (from, resolve_target(&ce, &target_name)) {
             (Some(f), Some(t)) if f != t => add(&mut ce, f, t, rel, &path, line),
@@ -962,7 +1112,11 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
 
     // calls
     for (caller, calls) in pending_calls {
-        let (cpath, cowner, cfile) = (ce.defs[caller].path.clone(), ce.defs[caller].owner.clone(), file_of(caller));
+        let (cpath, cowner, cfile) = (
+            ce.defs[caller].path.clone(),
+            ce.defs[caller].owner.clone(),
+            file_of(caller),
+        );
         for c in calls {
             let name = fstr(&c, "name");
             let qual = fstr(&c, "qual");
@@ -977,10 +1131,22 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
             if callable.is_empty() {
                 continue; // external or std: no definition to point at, and not "unresolved" noise
             }
-            let pick = |set: Vec<usize>| -> Option<usize> { if set.len() == 1 { Some(set[0]) } else { None } };
+            let pick = |set: Vec<usize>| -> Option<usize> {
+                if set.len() == 1 {
+                    Some(set[0])
+                } else {
+                    None
+                }
+            };
             let mut target: Option<usize> = None;
             if qual == "Self" || (method && !cowner.is_empty()) {
-                target = pick(callable.iter().copied().filter(|&x| ce.defs[x].owner == cowner && ce.defs[x].path == cpath).collect());
+                target = pick(
+                    callable
+                        .iter()
+                        .copied()
+                        .filter(|&x| ce.defs[x].owner == cowner && ce.defs[x].path == cpath)
+                        .collect(),
+                );
             }
             if target.is_none() && !qual.is_empty() && qual != "Self" {
                 // Type::name or module::name
@@ -988,7 +1154,10 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
                     callable
                         .iter()
                         .copied()
-                        .filter(|&x| ce.defs[x].owner == qual || ce.defs[x].fqn.rsplit("::").nth(1) == Some(qual.as_str()))
+                        .filter(|&x| {
+                            ce.defs[x].owner == qual
+                                || ce.defs[x].fqn.rsplit("::").nth(1) == Some(qual.as_str())
+                        })
                         .collect(),
                 );
             }
@@ -998,11 +1167,24 @@ pub fn extract(files: &[(String, String)]) -> CodeEdges {
                     .copied()
                     .filter(|&x| (ce.defs[x].definition_type == "method") == method)
                     .collect();
-                target = pick(same_kind.iter().copied().filter(|&x| ce.defs[x].path == cpath).collect())
-                    .or_else(|| pick(same_kind.clone()));
+                target = pick(
+                    same_kind
+                        .iter()
+                        .copied()
+                        .filter(|&x| ce.defs[x].path == cpath)
+                        .collect(),
+                )
+                .or_else(|| pick(same_kind.clone()));
             }
             match target {
-                Some(t) => add(&mut ce, Node::Def(caller), Node::Def(t), "calls", &cpath, line),
+                Some(t) => add(
+                    &mut ce,
+                    Node::Def(caller),
+                    Node::Def(t),
+                    "calls",
+                    &cpath,
+                    line,
+                ),
                 None => ce.unresolved += 1,
             }
         }
@@ -1048,8 +1230,10 @@ pub struct CodeEdgeReport {
 impl CodeEdges {
     fn file_id(scope: &str, forge: &str, repo: &str, path: &str) -> Result<String, String> {
         // identical to `load_codegraph_instances`, so both loaders hit the same `file` entity
-        let key = canonical_key(&format!("{forge}:{repo}:{path}")).ok_or_else(|| format!("invalid file path: {path}"))?;
-        canonical_subject_id(scope, "file", &key).ok_or_else(|| format!("invalid file identity: {path}"))
+        let key = canonical_key(&format!("{forge}:{repo}:{path}"))
+            .ok_or_else(|| format!("invalid file path: {path}"))?;
+        canonical_subject_id(scope, "file", &key)
+            .ok_or_else(|| format!("invalid file identity: {path}"))
     }
 
     /// Entity ids for every definition. The key is the fqn; the rare residual collision inside
@@ -1064,10 +1248,20 @@ impl CodeEdges {
         self.defs
             .iter()
             .map(|d| {
-                let dup = count.get(&format!("{}|{}", d.path, d.fqn)).copied().unwrap_or(0) > 1;
-                let tail = if dup { format!("{}@{}", d.fqn, d.start_line) } else { d.fqn.clone() };
-                let key = canonical_key(&format!("{forge}:{repo}:{}:{tail}", d.path)).ok_or_else(|| format!("invalid definition: {}", d.fqn))?;
-                canonical_subject_id(scope, "definition", &key).ok_or_else(|| format!("invalid definition identity: {}", d.fqn))
+                let dup = count
+                    .get(&format!("{}|{}", d.path, d.fqn))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1;
+                let tail = if dup {
+                    format!("{}@{}", d.fqn, d.start_line)
+                } else {
+                    d.fqn.clone()
+                };
+                let key = canonical_key(&format!("{forge}:{repo}:{}:{tail}", d.path))
+                    .ok_or_else(|| format!("invalid definition: {}", d.fqn))?;
+                canonical_subject_id(scope, "definition", &key)
+                    .ok_or_else(|| format!("invalid definition identity: {}", d.fqn))
             })
             .collect()
     }
@@ -1076,28 +1270,52 @@ impl CodeEdges {
         self.imports
             .iter()
             .map(|im| {
-                let key = canonical_key(&format!("{forge}:{repo}:{}:{}:{}", im.path, im.import_path, im.line))
-                    .ok_or_else(|| format!("invalid import: {}", im.import_path))?;
-                canonical_subject_id(scope, "imported_symbol", &key).ok_or_else(|| format!("invalid import identity: {}", im.import_path))
+                let key = canonical_key(&format!(
+                    "{forge}:{repo}:{}:{}:{}",
+                    im.path, im.import_path, im.line
+                ))
+                .ok_or_else(|| format!("invalid import: {}", im.import_path))?;
+                canonical_subject_id(scope, "imported_symbol", &key)
+                    .ok_or_else(|| format!("invalid import identity: {}", im.import_path))
             })
             .collect()
     }
 
-    fn ent(scope: &str, kind: &str, id_key: &str, source: String, props: Vec<Property>) -> Result<Entity, String> {
-        Entity::canonical(scope, kind, id_key, kind, source, props, 1.0, "").ok_or_else(|| format!("invalid {kind} identity: {id_key}"))
+    fn ent(
+        scope: &str,
+        kind: &str,
+        id_key: &str,
+        source: String,
+        props: Vec<Property>,
+    ) -> Result<Entity, String> {
+        Entity::canonical(scope, kind, id_key, kind, source, props, 1.0, "")
+            .ok_or_else(|| format!("invalid {kind} identity: {id_key}"))
     }
 
     /// Land the entities and edges in `store`. Idempotent: ids are deterministic and both faces
     /// are set-semantics.
-    pub fn write_to_store(&self, store: &mut OntologyStore, scope: &str, forge: &str, repo: &str) -> Result<CodeEdgeReport, String> {
-        let file_ids: Vec<String> = self.files.iter().map(|p| Self::file_id(scope, forge, repo, p)).collect::<Result<_, _>>()?;
+    pub fn write_to_store(
+        &self,
+        store: &mut OntologyStore,
+        scope: &str,
+        forge: &str,
+        repo: &str,
+    ) -> Result<CodeEdgeReport, String> {
+        let file_ids: Vec<String> = self
+            .files
+            .iter()
+            .map(|p| Self::file_id(scope, forge, repo, p))
+            .collect::<Result<_, _>>()?;
         let def_ids = self.def_ids(scope, forge, repo)?;
         let imp_ids = self.import_ids(scope, forge, repo)?;
 
         for (p, id) in self.files.iter().zip(&file_ids) {
             let key = canonical_key(&format!("{forge}:{repo}:{p}")).ok_or("invalid file key")?;
             let name = p.rsplit('/').next().unwrap_or(p).to_string();
-            let ext = name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default();
+            let ext = name
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_string())
+                .unwrap_or_default();
             let e = Self::ent(
                 scope,
                 "file",
@@ -1122,7 +1340,10 @@ impl CodeEdges {
                 properties: vec![
                     Property::new("name", PropertyValue::String(d.name.clone())),
                     Property::new("fqn", PropertyValue::String(d.fqn.clone())),
-                    Property::new("definition_type", PropertyValue::String(d.definition_type.clone())),
+                    Property::new(
+                        "definition_type",
+                        PropertyValue::String(d.definition_type.clone()),
+                    ),
                     Property::new("file", PropertyValue::String(d.path.clone())),
                     Property::new("start_line", PropertyValue::Number(f64::from(d.start_line))),
                     Property::new("end_line", PropertyValue::Number(f64::from(d.end_line))),
@@ -1136,7 +1357,10 @@ impl CodeEdges {
             let e = Entity {
                 entity_id: id.clone(),
                 schema_id: "imported_symbol".into(),
-                source_id: format!("codegraph:imported_symbol:{forge}:{repo}:{}:{}", im.path, im.import_path),
+                source_id: format!(
+                    "codegraph:imported_symbol:{forge}:{repo}:{}:{}",
+                    im.path, im.import_path
+                ),
                 properties: vec![
                     Property::new("identifier_name", PropertyValue::String(im.name.clone())),
                     Property::new("identifier_alias", PropertyValue::String(im.alias.clone())),
@@ -1172,17 +1396,29 @@ impl CodeEdges {
             }
         }
         for (from, to, es) in &rows {
-            let primary = es.iter().max_by_key(|e| rel_rank(e.relation)).expect("non-empty");
+            let primary = es
+                .iter()
+                .max_by_key(|e| rel_rank(e.relation))
+                .expect("non-empty");
             let mut relations: Vec<&str> = es.iter().map(|e| e.relation).collect();
             relations.sort_unstable();
-            let lines = |e: &EdgeRec| e.lines.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            let lines = |e: &EdgeRec| {
+                e.lines
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
             let mut props = vec![
                 Property::new("file", PropertyValue::String(primary.path.clone())),
                 Property::new("line", PropertyValue::Number(f64::from(primary.lines[0]))),
                 Property::new("lines", PropertyValue::String(lines(primary))),
             ];
             if es.len() > 1 {
-                props.push(Property::new("relations", PropertyValue::String(relations.join(","))));
+                props.push(Property::new(
+                    "relations",
+                    PropertyValue::String(relations.join(",")),
+                ));
             }
             store.put_relationship(Relationship::new(
                 format!("{}:{from}:{to}", primary.relation),
@@ -1203,8 +1439,18 @@ impl CodeEdges {
 
     /// Fill the tuple face: one tuple per relation, `path:line` (first site) as its context. The
     /// subject and object are the same entity ids [`Self::write_to_store`] writes.
-    pub fn write_to_relationships(&self, rel: &mut Relationships, scope: &str, forge: &str, repo: &str) -> Result<usize, String> {
-        let file_ids: Vec<String> = self.files.iter().map(|p| Self::file_id(scope, forge, repo, p)).collect::<Result<_, _>>()?;
+    pub fn write_to_relationships(
+        &self,
+        rel: &mut Relationships,
+        scope: &str,
+        forge: &str,
+        repo: &str,
+    ) -> Result<usize, String> {
+        let file_ids: Vec<String> = self
+            .files
+            .iter()
+            .map(|p| Self::file_id(scope, forge, repo, p))
+            .collect::<Result<_, _>>()?;
         let def_ids = self.def_ids(scope, forge, repo)?;
         let imp_ids = self.import_ids(scope, forge, repo)?;
         for e in &self.edges {
@@ -1213,7 +1459,13 @@ impl CodeEdges {
                 Node::Def(i) => def_ids[i].clone(),
                 Node::Import(i) => imp_ids[i].clone(),
             };
-            rel.relate_with(id(e.from), e.relation, id(e.to), 0, format!("{}:{}", e.path, e.lines[0]));
+            rel.relate_with(
+                id(e.from),
+                e.relation,
+                id(e.to),
+                0,
+                format!("{}:{}", e.path, e.lines[0]),
+            );
         }
         Ok(self.edges.len())
     }
@@ -1283,17 +1535,30 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
     }
 
     fn def<'a>(ce: &'a CodeEdges, fqn: &str) -> usize {
-        ce.defs.iter().position(|d| d.fqn == fqn).unwrap_or_else(|| panic!("no def {fqn}: {:?}", ce.defs.iter().map(|d| &d.fqn).collect::<Vec<_>>()))
+        ce.defs
+            .iter()
+            .position(|d| d.fqn == fqn)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no def {fqn}: {:?}",
+                    ce.defs.iter().map(|d| &d.fqn).collect::<Vec<_>>()
+                )
+            })
     }
     fn has<'a>(ce: &'a CodeEdges, from: Node, rel: &str, to: Node) -> Option<&'a EdgeRec> {
-        ce.edges.iter().find(|e| e.from == from && e.relation == rel && e.to == to)
+        ce.edges
+            .iter()
+            .find(|e| e.from == from && e.relation == rel && e.to == to)
     }
 
     #[test]
     fn lexer_skips_comments_strings_raw_strings_and_never_calls_macros() {
         let ce = extract(&files());
         // nothing from comments/strings/macros resolved to an invented def
-        assert!(ce.defs.iter().all(|d| d.name != "not_a_call" && d.name != "hidden" && d.name != "raw_call"));
+        assert!(ce
+            .defs
+            .iter()
+            .all(|d| d.name != "not_a_call" && d.name != "hidden" && d.name != "raw_call"));
         let run = def(&ce, "run");
         let leaf = def(&ce, "leaf");
         let e = has(&ce, Node::Def(run), "calls", Node::Def(leaf)).expect("run calls leaf");
@@ -1306,11 +1571,15 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
     fn edges_carry_file_line_and_resolve_by_owner() {
         let ce = extract(&files());
         let (circle_new, square_new) = (def(&ce, "Circle::new"), def(&ce, "Square::new"));
-        assert_ne!(circle_new, square_new, "two `fn new` in different impls stay distinct");
+        assert_ne!(
+            circle_new, square_new,
+            "two `fn new` in different impls stay distinct"
+        );
         assert_eq!(ce.defs[circle_new].definition_type, "method");
         let run = def(&ce, "run");
         // Circle::new(...) resolves through the qualifier, not to Square::new
-        let e = has(&ce, Node::Def(run), "calls", Node::Def(circle_new)).expect("run calls Circle::new");
+        let e = has(&ce, Node::Def(run), "calls", Node::Def(circle_new))
+            .expect("run calls Circle::new");
         assert_eq!(e.lines.len(), 1);
         assert!(has(&ce, Node::Def(run), "calls", Node::Def(square_new)).is_none());
         // self.scale() inside Shape-for-Circle::area resolves by owner
@@ -1337,7 +1606,11 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
         assert_eq!(names, vec!["BTreeMap", "helper", "Thing"]);
         assert_eq!(ce.imports[2].alias, "T");
         assert_eq!(ce.imports[2].import_path, "crate::util::Thing");
-        let imports: Vec<_> = ce.edges.iter().filter(|e| e.relation == "imports").collect();
+        let imports: Vec<_> = ce
+            .edges
+            .iter()
+            .filter(|e| e.relation == "imports")
+            .collect();
         assert_eq!(imports.len(), 3);
         assert_eq!(imports[0].lines, vec![2]);
         // unresolved callees (`c.area()` is a method on an unknown receiver but unique -> ok;
@@ -1355,7 +1628,11 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
 
     #[test]
     fn vocabulary_is_complete_and_union_has_zero_collision() {
-        let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ontologies/UNIVERSAL_ONTOLOGY.json")).unwrap();
+        let raw = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/ontologies/UNIVERSAL_ONTOLOGY.json"
+        ))
+        .unwrap();
         let onto = lift_ontology(&parse_surface(Surface::Json, &raw).unwrap()).unwrap();
         assert_eq!(missing_vocabulary(&onto), Vec::<String>::new());
         zero_collision(&[&onto]).expect("zero collision");
@@ -1367,7 +1644,9 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
     fn lands_in_store_with_file_line_and_survives_seal_and_load() {
         let ce = extract(&files());
         let mut store = OntologyStore::with_ontology_defaults();
-        let rep = ce.write_to_store(&mut store, "code:t", "git", "demo").unwrap();
+        let rep = ce
+            .write_to_store(&mut store, "code:t", "git", "demo")
+            .unwrap();
         assert_eq!(rep.files, 1);
         assert_eq!(rep.definitions, ce.defs.len());
         assert_eq!(rep.imported_symbols, 3);
@@ -1382,12 +1661,28 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
         let leaf = ids[def(&ce, "leaf")].clone();
         let file = CodeEdges::file_id("code:t", "git", "demo", "src/shapes.rs").unwrap();
         let calls = store.relationships_from(&run);
-        let to_leaf = calls.iter().find(|r| r.to_entity_id == leaf).expect("run -> leaf edge in store");
+        let to_leaf = calls
+            .iter()
+            .find(|r| r.to_entity_id == leaf)
+            .expect("run -> leaf edge in store");
         assert_eq!(to_leaf.relationship_type, "calls");
-        let prop = |name: &str| to_leaf.properties.iter().find(|p| p.name == name).map(|p| p.value.clone());
-        assert_eq!(prop("file"), Some(PropertyValue::String("src/shapes.rs".into())));
+        let prop = |name: &str| {
+            to_leaf
+                .properties
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| p.value.clone())
+        };
+        assert_eq!(
+            prop("file"),
+            Some(PropertyValue::String("src/shapes.rs".into()))
+        );
         assert!(matches!(prop("line"), Some(PropertyValue::Number(l)) if l > 0.0));
-        let first = store.relationships_from(&file).iter().filter(|r| r.relationship_type == "defines").count();
+        let first = store
+            .relationships_from(&file)
+            .iter()
+            .filter(|r| r.relationship_type == "defines")
+            .count();
         assert_eq!(first, ce.defs.len());
 
         // round trip through the sealed lake
@@ -1397,11 +1692,16 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
             .join(format!("code-edges-rt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         crate::seal_to_dir(&store, &dir).expect("seal");
-        let back = crate::load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &dir).expect("load").expect("some");
+        let back = crate::load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &dir)
+            .expect("load")
+            .expect("some");
         let before = store.relationships_from(&run).len();
         let after: Vec<_> = back.relationships_from(&run);
         assert_eq!(after.len(), before);
-        let e = after.iter().find(|r| r.to_entity_id == leaf).expect("edge survives");
+        let e = after
+            .iter()
+            .find(|r| r.to_entity_id == leaf)
+            .expect("edge survives");
         assert_eq!(e.relationship_type, "calls");
         assert_eq!(e.properties, to_leaf.properties);
         assert_eq!(back.edges.len(), store.edges.len());
@@ -1412,13 +1712,30 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
     fn same_file_entity_as_the_existing_loader() {
         let ce = extract(&files());
         let mut store = OntologyStore::with_ontology_defaults();
-        load_codegraph_instances(&mut store, "code:t", "git", "demo", &[vec!["src/shapes.rs".into(), "fn".into(), "run".into(), "1".into(), "h".into()]]).unwrap();
+        load_codegraph_instances(
+            &mut store,
+            "code:t",
+            "git",
+            "demo",
+            &[vec![
+                "src/shapes.rs".into(),
+                "fn".into(),
+                "run".into(),
+                "1".into(),
+                "h".into(),
+            ]],
+        )
+        .unwrap();
         let rows_before = store.rows.len();
-        ce.write_to_store(&mut store, "code:t", "git", "demo").unwrap();
+        ce.write_to_store(&mut store, "code:t", "git", "demo")
+            .unwrap();
         let file = CodeEdges::file_id("code:t", "git", "demo", "src/shapes.rs").unwrap();
         assert!(store.get_row_term("entity", &file).is_some());
         // file row was overwritten in place, not duplicated: only definition + import rows were added
-        assert_eq!(store.rows.len(), rows_before + ce.defs.len() + ce.imports.len());
+        assert_eq!(
+            store.rows.len(),
+            rows_before + ce.defs.len() + ce.imports.len()
+        );
     }
 
     #[test]
@@ -1427,11 +1744,22 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
         let src = "trait A {}\nstruct B;\nimpl A for B {}\n";
         let mut ce = extract(&[("a.rs".to_string(), src.to_string())]);
         let (a, b) = (def(&ce, "A"), def(&ce, "B"));
-        ce.edges.push(EdgeRec { from: Node::Def(b), to: Node::Def(a), relation: "calls", path: "a.rs".into(), lines: vec![9] });
+        ce.edges.push(EdgeRec {
+            from: Node::Def(b),
+            to: Node::Def(a),
+            relation: "calls",
+            path: "a.rs".into(),
+            lines: vec![9],
+        });
         let mut store = OntologyStore::with_ontology_defaults();
         let r1 = ce.write_to_store(&mut store, "s", "git", "r").unwrap();
         let ids = ce.def_ids("s", "git", "r").unwrap();
-        let e = store.relationships_from(&ids[b]).into_iter().find(|r| r.to_entity_id == ids[a]).unwrap().clone();
+        let e = store
+            .relationships_from(&ids[b])
+            .into_iter()
+            .find(|r| r.to_entity_id == ids[a])
+            .unwrap()
+            .clone();
         assert_eq!(e.relationship_type, "implements");
         let rels = e.properties.iter().find(|p| p.name == "relations").unwrap();
         assert_eq!(rels.value, PropertyValue::String("calls,implements".into()));
@@ -1441,10 +1769,14 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
         assert_eq!(store.edges.len(), before);
 
         let mut tuples = Relationships::new();
-        ce.write_to_relationships(&mut tuples, "s", "git", "r").unwrap();
+        ce.write_to_relationships(&mut tuples, "s", "git", "r")
+            .unwrap();
         // tuple face keeps both relations
         assert!(tuples.tuple(&ids[b], "implements", &ids[a]).is_some());
         assert!(tuples.tuple(&ids[b], "calls", &ids[a]).is_some());
-        assert_eq!(tuples.tuple(&ids[b], "calls", &ids[a]).unwrap().context, "a.rs:9");
+        assert_eq!(
+            tuples.tuple(&ids[b], "calls", &ids[a]).unwrap().context,
+            "a.rs:9"
+        );
     }
 }

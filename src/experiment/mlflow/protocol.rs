@@ -446,7 +446,13 @@ mod tests {
 
     #[test]
     fn an_error_is_the_mlflow_envelope() {
-        let e = ErrorResponse { error_code: error_code::INVALID_PARAMETER_VALUE.into(), message: "bad key".into() };
-        assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"error_code":"INVALID_PARAMETER_VALUE","message":"bad key"}"#);
+        let e = ErrorResponse {
+            error_code: error_code::INVALID_PARAMETER_VALUE.into(),
+            message: "bad key".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"error_code":"INVALID_PARAMETER_VALUE","message":"bad key"}"#
+        );
     }
 }

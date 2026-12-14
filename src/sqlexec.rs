@@ -104,9 +104,25 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
             if !closed {
                 return Err(format!("unterminated quote in: {s}"));
             }
-            toks.push(if quote == '\'' { Tok::L(lit) } else { Tok::I(lit) });
-        } else if c == '(' || c == ')' || c == ',' || c == '*' || c == '=' || c == '<' || c == '>' || c == '!' {
-            let two = if i + 1 < ch.len() { format!("{}{}", ch[i], ch[i + 1]) } else { String::new() };
+            toks.push(if quote == '\'' {
+                Tok::L(lit)
+            } else {
+                Tok::I(lit)
+            });
+        } else if c == '('
+            || c == ')'
+            || c == ','
+            || c == '*'
+            || c == '='
+            || c == '<'
+            || c == '>'
+            || c == '!'
+        {
+            let two = if i + 1 < ch.len() {
+                format!("{}{}", ch[i], ch[i + 1])
+            } else {
+                String::new()
+            };
             if two == "<=" || two == ">=" || two == "<>" || two == "!=" || two == "==" {
                 toks.push(Tok::P(two));
                 i += 2;
@@ -275,10 +291,25 @@ enum CmpOp {
 
 #[derive(Clone, Debug)]
 enum Expr {
-    Cmp { col: String, op: CmpOp, lit: SqlValue },
-    IsNull { col: String, neg: bool },
-    In { col: String, lits: Vec<SqlValue>, neg: bool },
-    Like { col: String, pat: String, neg: bool },
+    Cmp {
+        col: String,
+        op: CmpOp,
+        lit: SqlValue,
+    },
+    IsNull {
+        col: String,
+        neg: bool,
+    },
+    In {
+        col: String,
+        lits: Vec<SqlValue>,
+        neg: bool,
+    },
+    Like {
+        col: String,
+        pat: String,
+        neg: bool,
+    },
     Not(Box<Expr>),
     And(Vec<Expr>),
     Or(Vec<Expr>),
@@ -349,7 +380,11 @@ impl<'a> ExprParser<'a> {
                 _ => return Err("expected string literal after LIKE".to_string()),
             };
             self.i += 1;
-            Ok(Expr::Like { col, pat, neg: false })
+            Ok(Expr::Like {
+                col,
+                pat,
+                neg: false,
+            })
         } else if kw(t, "IN") {
             self.i += 1;
             self.in_list(col, false)
@@ -363,7 +398,11 @@ impl<'a> ExprParser<'a> {
                     _ => return Err("expected string literal after LIKE".to_string()),
                 };
                 self.i += 1;
-                Ok(Expr::Like { col, pat, neg: true })
+                Ok(Expr::Like {
+                    col,
+                    pat,
+                    neg: true,
+                })
             } else if kw(t2, "IN") {
                 self.i += 1;
                 self.in_list(col, true)
@@ -411,7 +450,10 @@ fn parse_expr(toks: &[Tok]) -> Result<Expr, String> {
     let mut p = ExprParser { t: toks, i: 0 };
     let e = p.parse_or()?;
     if p.i < p.t.len() {
-        return Err(format!("unexpected token in WHERE clause at position {}", p.i));
+        return Err(format!(
+            "unexpected token in WHERE clause at position {}",
+            p.i
+        ));
     }
     Ok(e)
 }
@@ -531,13 +573,12 @@ fn eval_expr(e: &Expr, get: &dyn Fn(&str) -> Option<SqlValue>) -> bool {
 
 /// Column lookup: exact, then case-insensitive fallback.
 fn col_lookup(cols: &[String], name: &str) -> Option<usize> {
-    cols.iter().position(|c| c == name).or_else(|| {
-        cols.iter().position(|c| c.eq_ignore_ascii_case(name))
-    })
+    cols.iter()
+        .position(|c| c == name)
+        .or_else(|| cols.iter().position(|c| c.eq_ignore_ascii_case(name)))
 }
 
 // ── dispatch ──
-
 
 // ── INSERT fast path ──
 //
@@ -556,7 +597,10 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn new(s: &'a str) -> Self {
-        Self { s: s.as_bytes(), i: 0 }
+        Self {
+            s: s.as_bytes(),
+            i: 0,
+        }
     }
     fn skip_ws(&mut self) {
         while self.i < self.s.len() && (self.s[self.i] as char).is_whitespace() {
@@ -582,7 +626,14 @@ impl<'a> Cursor<'a> {
         let start = self.i;
         while self.i < self.s.len() {
             let c = self.s[self.i] as char;
-            if c.is_alphanumeric() || c == '_' || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E' {
+            if c.is_alphanumeric()
+                || c == '_'
+                || c == '.'
+                || c == '-'
+                || c == '+'
+                || c == 'e'
+                || c == 'E'
+            {
                 self.i += 1;
             } else {
                 break;
@@ -645,7 +696,10 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn exec_insert_fast(db: &mut Table<String, SqlTable>, stmt: &str) -> Option<Result<ExecOut, String>> {
+fn exec_insert_fast(
+    db: &mut Table<String, SqlTable>,
+    stmt: &str,
+) -> Option<Result<ExecOut, String>> {
     let mut c = Cursor::new(stmt);
     let verb = c.word()?;
     if !verb.eq_ignore_ascii_case("insert") {
@@ -714,13 +768,20 @@ fn exec_stmt(db: &mut Table<String, SqlTable>, stmt: &str) -> Result<ExecOut, St
     match lex(stmt) {
         Ok(toks) => exec_toks(db, &toks, stmt),
         Err(e) => {
-            eprintln!("SQLEXEC lex error ({e}): {}", &stmt.chars().take(120).collect::<String>());
+            eprintln!(
+                "SQLEXEC lex error ({e}): {}",
+                &stmt.chars().take(120).collect::<String>()
+            );
             Err(e)
         }
     }
 }
 
-fn exec_toks(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Result<ExecOut, String> {
+fn exec_toks(
+    db: &mut Table<String, SqlTable>,
+    toks: &[Tok],
+    stmt: &str,
+) -> Result<ExecOut, String> {
     let verb = match toks.first() {
         Some(Tok::W(w)) => w.to_uppercase(),
         _ => return Err(format!("unsupported statement: {stmt}")),
@@ -746,11 +807,13 @@ fn exec_toks(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Resu
         "UPDATE" => exec_update(db, toks, stmt),
         "DELETE" => exec_delete(db, toks, stmt),
         "SET" | "BEGIN" | "START" | "COMMIT" | "END" | "ROLLBACK" | "SAVEPOINT" | "RELEASE"
-        | "GRANT" | "REVOKE" | "NOTIFY" | "LISTEN" | "COMMENT" | "DO" | "LOCK"
-        | "ANALYZE" | "VACUUM" | "REINDEX" | "DISCARD" | "UNLISTEN" | "RESET"
-        | "SECURITY" => Ok(ExecOut::Ok),
+        | "GRANT" | "REVOKE" | "NOTIFY" | "LISTEN" | "COMMENT" | "DO" | "LOCK" | "ANALYZE"
+        | "VACUUM" | "REINDEX" | "DISCARD" | "UNLISTEN" | "RESET" | "SECURITY" => Ok(ExecOut::Ok),
         _ => {
-            eprintln!("SQLEXEC unsupported: {}", &stmt.chars().take(120).collect::<String>());
+            eprintln!(
+                "SQLEXEC unsupported: {}",
+                &stmt.chars().take(120).collect::<String>()
+            );
             Err(format!("unsupported statement: {verb}"))
         }
     }
@@ -758,7 +821,11 @@ fn exec_toks(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Resu
 
 // ── SELECT ──
 
-fn exec_select(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Result<ExecOut, String> {
+fn exec_select(
+    db: &mut Table<String, SqlTable>,
+    toks: &[Tok],
+    stmt: &str,
+) -> Result<ExecOut, String> {
     // EXISTS(SELECT …) — evaluate the subquery, answer one boolean row. Only when the
     // subquery IS the whole statement tail (`SELECT EXISTS (…)`); a longer list
     // (`EXISTS(…), version(), …`) belongs to scalar_select.
@@ -879,8 +946,12 @@ fn find_clause_start(toks: &[Tok], from: usize) -> bool {
             d -= 1;
         }
         if d == 0
-            && (kw(t, "WHERE") || kw(t, "ORDER") || kw(t, "GROUP") || kw(t, "LIMIT")
-                || kw(t, "OFFSET") || kw(t, "RETURNING"))
+            && (kw(t, "WHERE")
+                || kw(t, "ORDER")
+                || kw(t, "GROUP")
+                || kw(t, "LIMIT")
+                || kw(t, "OFFSET")
+                || kw(t, "RETURNING"))
         {
             return true;
         }
@@ -908,7 +979,10 @@ fn where_and_limit(toks: &[Tok], from: usize) -> (Option<&[Tok]>, Option<usize>)
                 break;
             }
             if kw(t, "LIMIT") {
-                limit = toks.get(i + 1).and_then(|t| tok_str(t)).and_then(|s| s.parse().ok());
+                limit = toks
+                    .get(i + 1)
+                    .and_then(|t| tok_str(t))
+                    .and_then(|s| s.parse().ok());
             }
         }
         found
@@ -925,11 +999,17 @@ fn where_and_limit(toks: &[Tok], from: usize) -> (Option<&[Tok]>, Option<usize>)
             d -= 1;
         }
         if d == 0
-            && (kw(t, "ORDER") || kw(t, "GROUP") || kw(t, "LIMIT") || kw(t, "OFFSET")
+            && (kw(t, "ORDER")
+                || kw(t, "GROUP")
+                || kw(t, "LIMIT")
+                || kw(t, "OFFSET")
                 || kw(t, "RETURNING"))
         {
             if kw(t, "LIMIT") {
-                limit = toks.get(i + 1).and_then(|t| tok_str(t)).and_then(|s| s.parse().ok());
+                limit = toks
+                    .get(i + 1)
+                    .and_then(|t| tok_str(t))
+                    .and_then(|s| s.parse().ok());
             }
             end = i;
             break;
@@ -955,7 +1035,9 @@ fn scalar_select(db: &mut Table<String, SqlTable>, items: &[Vec<Tok>]) -> Result
     let mut cols = Vec::new();
     let mut row = Vec::new();
     for orig in items {
-        let alias = if orig.len() >= 2 && matches!(&orig[orig.len() - 2], Tok::W(w) if w.eq_ignore_ascii_case("as")) {
+        let alias = if orig.len() >= 2
+            && matches!(&orig[orig.len() - 2], Tok::W(w) if w.eq_ignore_ascii_case("as"))
+        {
             tok_str(&orig[orig.len() - 1])
         } else {
             None
@@ -1010,7 +1092,9 @@ fn scalar_select(db: &mut Table<String, SqlTable>, items: &[Vec<Tok>]) -> Result
         } else {
             eprintln!(
                 "SQLEXEC scalar expr unsupported: {:?}",
-                &it.iter().map(|t| tok_str(t).unwrap_or_default()).collect::<Vec<_>>()
+                &it.iter()
+                    .map(|t| tok_str(t).unwrap_or_default())
+                    .collect::<Vec<_>>()
             );
             return Err("unsupported scalar expression".to_string());
         }
@@ -1028,7 +1112,10 @@ enum Proj {
 }
 
 /// Resolve a select list into (output names, projections); `*` expands to every column.
-fn project_indices(items: &[Vec<Tok>], cols: &[String]) -> Result<(Vec<String>, Vec<Proj>), String> {
+fn project_indices(
+    items: &[Vec<Tok>],
+    cols: &[String],
+) -> Result<(Vec<String>, Vec<Proj>), String> {
     let mut names = Vec::new();
     let mut idxs = Vec::new();
     for it in items {
@@ -1130,19 +1217,27 @@ fn pg_catalog_table(db: &Table<String, SqlTable>, name: &str) -> Option<SqlTable
                 vec![SqlValue::Num(20), SqlValue::Str("int8".to_string())],
                 vec![SqlValue::Num(16), SqlValue::Str("bool".to_string())],
                 vec![SqlValue::Num(701), SqlValue::Str("float8".to_string())],
-                vec![SqlValue::Num(1184), SqlValue::Str("timestamptz".to_string())],
+                vec![
+                    SqlValue::Num(1184),
+                    SqlValue::Str("timestamptz".to_string()),
+                ],
             ],
         )),
-        "pg_index" => Some(SqlTable::new(vec!["indexrelid".to_string(), "indrelid".to_string()])),
-        "pg_constraint" => Some(SqlTable::new(vec!["oid".to_string(), "conrelid".to_string()])),
+        "pg_index" => Some(SqlTable::new(vec![
+            "indexrelid".to_string(),
+            "indrelid".to_string(),
+        ])),
+        "pg_constraint" => Some(SqlTable::new(vec![
+            "oid".to_string(),
+            "conrelid".to_string(),
+        ])),
         _ => None,
     }
 }
 
 /// Render one row under a projection list.
 fn project_row(row: &[SqlValue], idxs: &[Proj]) -> Vec<String> {
-    idxs
-        .iter()
+    idxs.iter()
         .map(|p| match p {
             Proj::Col(i) => render(&row[*i]),
             Proj::Const(s) => s.clone(),
@@ -1158,7 +1253,9 @@ fn exec_info_schema(
     wh: Option<&[Tok]>,
     limit: Option<usize>,
 ) -> Result<ExecOut, String> {
-    let which = name.strip_prefix("information_schema.").ok_or("bad information_schema name")?;
+    let which = name
+        .strip_prefix("information_schema.")
+        .ok_or("bad information_schema name")?;
     let mut names: Vec<String> = db.iter().map(|(k, _)| k.to_string()).collect();
     names.sort();
     let cols: Vec<String>;
@@ -1225,12 +1322,19 @@ fn exec_info_schema(
     }
     let (names, idxs) = project_indices(items, &cols)?;
     let out = kept.iter().map(|row| project_row(row, &idxs)).collect();
-    Ok(ExecOut::Rows { cols: names, rows: out })
+    Ok(ExecOut::Rows {
+        cols: names,
+        rows: out,
+    })
 }
 
 // ── CREATE TABLE ──
 
-fn exec_create_table(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Result<ExecOut, String> {
+fn exec_create_table(
+    db: &mut Table<String, SqlTable>,
+    toks: &[Tok],
+    stmt: &str,
+) -> Result<ExecOut, String> {
     let bad = || format!("malformed CREATE TABLE: {stmt}");
     let mut i = 2usize;
     let if_not_exists = toks.get(i).is_some_and(|t| kw(t, "IF"))
@@ -1277,13 +1381,17 @@ fn exec_create_table(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str)
 
 // ── ALTER TABLE ──
 
-fn exec_alter(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Result<ExecOut, String> {
+fn exec_alter(
+    db: &mut Table<String, SqlTable>,
+    toks: &[Tok],
+    stmt: &str,
+) -> Result<ExecOut, String> {
     let bad = |m: &str| format!("malformed ALTER TABLE ({m}): {stmt}");
     if !toks.get(1).is_some_and(|t| kw(t, "TABLE")) {
         return Ok(ExecOut::Ok); // ALTER INDEX / ALTER SEQUENCE — chatter
     }
-    let name = tok_str(toks.get(2).ok_or_else(|| bad("no table"))?)
-        .ok_or_else(|| bad("no table"))?;
+    let name =
+        tok_str(toks.get(2).ok_or_else(|| bad("no table"))?).ok_or_else(|| bad("no table"))?;
     let i = 3usize;
     let act = toks.get(i).ok_or_else(|| bad("no action"))?;
     if kw(act, "ALTER") {
@@ -1358,7 +1466,9 @@ fn exec_alter(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Res
                 if if_exists {
                     return Ok(ExecOut::Ok);
                 }
-                return Err(format!("column \"{col}\" of relation \"{name}\" does not exist"));
+                return Err(format!(
+                    "column \"{col}\" of relation \"{name}\" does not exist"
+                ));
             }
         }
         db.insert_with(name, t, |_o, n| n);
@@ -1384,7 +1494,9 @@ fn exec_alter(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Res
                 }
                 None => {
                     db.insert_with(name.clone(), t, |_o, n| n);
-                    return Err(format!("column \"{a}\" of relation \"{name}\" does not exist"));
+                    return Err(format!(
+                        "column \"{a}\" of relation \"{name}\" does not exist"
+                    ));
                 }
             }
             return Ok(ExecOut::Ok);
@@ -1443,12 +1555,17 @@ fn exec_drop_table(db: &mut Table<String, SqlTable>, toks: &[Tok]) -> Result<Exe
 
 // ── INSERT ──
 
-fn exec_insert(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Result<ExecOut, String> {
+fn exec_insert(
+    db: &mut Table<String, SqlTable>,
+    toks: &[Tok],
+    stmt: &str,
+) -> Result<ExecOut, String> {
     let bad = |m: &str| format!("malformed INSERT ({m}): {stmt}");
     if !toks.get(1).is_some_and(|t| kw(t, "INTO")) {
         return Err(bad("expected INTO"));
     }
-    let name = tok_str(toks.get(2).ok_or_else(|| bad("no table"))?).ok_or_else(|| bad("no table"))?;
+    let name =
+        tok_str(toks.get(2).ok_or_else(|| bad("no table"))?).ok_or_else(|| bad("no table"))?;
     let mut i = 3usize;
     let mut columns: Option<Vec<String>> = None;
     if toks.get(i) == Some(&Tok::P("(".to_string())) {
@@ -1507,7 +1624,9 @@ fn exec_insert(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Re
                         Some(idx) => full[idx] = v,
                         None => {
                             db.insert_with(name.clone(), table, |_o, nn| nn);
-                            return Err(format!("column \"{c}\" of relation \"{name}\" does not exist"));
+                            return Err(format!(
+                                "column \"{c}\" of relation \"{name}\" does not exist"
+                            ));
                         }
                     }
                 }
@@ -1528,9 +1647,14 @@ fn exec_insert(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Re
 
 // ── UPDATE / DELETE ──
 
-fn exec_update(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Result<ExecOut, String> {
+fn exec_update(
+    db: &mut Table<String, SqlTable>,
+    toks: &[Tok],
+    stmt: &str,
+) -> Result<ExecOut, String> {
     let bad = |m: &str| format!("malformed UPDATE ({m}): {stmt}");
-    let name = tok_str(toks.get(1).ok_or_else(|| bad("no table"))?).ok_or_else(|| bad("no table"))?;
+    let name =
+        tok_str(toks.get(1).ok_or_else(|| bad("no table"))?).ok_or_else(|| bad("no table"))?;
     if !toks.get(2).is_some_and(|t| kw(t, "SET")) {
         return Err(bad("expected SET"));
     }
@@ -1551,7 +1675,9 @@ fn exec_update(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Re
                 Some(idx) => set.push((idx, v)),
                 None => {
                     db.insert_with(name.clone(), table, |_o, n| n);
-                    return Err(format!("column \"{col}\" of relation \"{name}\" does not exist"));
+                    return Err(format!(
+                        "column \"{col}\" of relation \"{name}\" does not exist"
+                    ));
                 }
             }
         }
@@ -1596,12 +1722,17 @@ fn exec_update(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Re
     Ok(ExecOut::RowCount(as_count(n)))
 }
 
-fn exec_delete(db: &mut Table<String, SqlTable>, toks: &[Tok], stmt: &str) -> Result<ExecOut, String> {
+fn exec_delete(
+    db: &mut Table<String, SqlTable>,
+    toks: &[Tok],
+    stmt: &str,
+) -> Result<ExecOut, String> {
     let bad = |m: &str| format!("malformed DELETE ({m}): {stmt}");
     if !toks.get(1).is_some_and(|t| kw(t, "FROM")) {
         return Err(bad("expected FROM"));
     }
-    let name = tok_str(toks.get(2).ok_or_else(|| bad("no table"))?).ok_or_else(|| bad("no table"))?;
+    let name =
+        tok_str(toks.get(2).ok_or_else(|| bad("no table"))?).ok_or_else(|| bad("no table"))?;
     let e = if toks.get(3).is_some_and(|t| kw(t, "WHERE")) {
         Some(parse_expr(&toks[4..])?)
     } else {
@@ -1657,7 +1788,9 @@ mod tests {
             other => panic!("expected rows, got {other:?}"),
         }
         let out = exec_batch(&mut db, "SELECT name FROM users WHERE name LIKE 'b%'").unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["bob".to_string()]]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["bob".to_string()]])
+        );
     }
 
     #[test]
@@ -1669,15 +1802,21 @@ mod tests {
         let out = exec_batch(&mut db, "INSERT INTO t VALUES (2, DEFAULT, 'y')").unwrap();
         assert_eq!(out[0], ExecOut::RowCount(1));
         let out = exec_batch(&mut db, "SELECT * FROM t").unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows.len() == 2
-            && rows[0] == vec!["1".to_string(), "".to_string(), "x".to_string()]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows.len() == 2
+            && rows[0] == vec!["1".to_string(), "".to_string(), "x".to_string()])
+        );
         assert!(exec_batch(&mut db, "SELECT * FROM nope").is_err());
     }
 
     #[test]
     fn update_where_and_or() {
         let mut db = Table::new();
-        exec_batch(&mut db, "CREATE TABLE u (name TEXT, age INTEGER, city TEXT)").unwrap();
+        exec_batch(
+            &mut db,
+            "CREATE TABLE u (name TEXT, age INTEGER, city TEXT)",
+        )
+        .unwrap();
         exec_batch(
             &mut db,
             "INSERT INTO u VALUES ('ann', 30, 'Paris'), ('bob', 40, 'Lyon'), ('cid', 50, 'Paris'), ('dave', 45, 'Rome')",
@@ -1695,7 +1834,9 @@ mod tests {
             "SELECT age FROM u WHERE name = 'bob' OR name = 'cid'",
         )
         .unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["40".to_string()], vec!["0".to_string()]]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["40".to_string()], vec!["0".to_string()]])
+        );
         let out = exec_batch(&mut db, "UPDATE u SET city = 'Oslo' WHERE age IS NULL").unwrap();
         assert_eq!(out[0], ExecOut::RowCount(0));
     }
@@ -1712,7 +1853,9 @@ mod tests {
         let out = exec_batch(&mut db, "DELETE FROM c WHERE city IN ('Lyon', 'Rome')").unwrap();
         assert_eq!(out[0], ExecOut::RowCount(2));
         let out = exec_batch(&mut db, "SELECT count(*) FROM c").unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["1".to_string()]]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["1".to_string()]])
+        );
         let out = exec_batch(&mut db, "DELETE FROM c").unwrap();
         assert_eq!(out[0], ExecOut::RowCount(1));
     }
@@ -1773,14 +1916,18 @@ mod tests {
             r#"SELECT EXISTS (SELECT 1 FROM "_prisma_migrations")"#,
         )
         .unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["true".to_string()]]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["true".to_string()]])
+        );
         exec_batch(
             &mut db,
             r#"ALTER TABLE "_prisma_migrations" ADD COLUMN "extra" TEXT"#,
         )
         .unwrap();
         let out = exec_batch(&mut db, r#"SELECT count(*) FROM "_prisma_migrations""#).unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["1".to_string()]]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["1".to_string()]])
+        );
     }
 
     #[test]
@@ -1822,16 +1969,22 @@ mod tests {
         assert!(matches!(&out[0], ExecOut::Rows { cols, rows }
             if cols == &vec!["count".to_string()] && rows == &vec![vec!["3".to_string()]]));
         let out = exec_batch(&mut db, "SELECT count(*) FROM t WHERE a > 1").unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["2".to_string()]]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["2".to_string()]])
+        );
     }
 
     #[test]
     fn select_scalar_no_from() {
         let mut db = Table::new();
         let out = exec_batch(&mut db, "SELECT 1").unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["1".to_string()]]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["1".to_string()]])
+        );
         let out = exec_batch(&mut db, "SELECT 'x', 2").unwrap();
-        assert!(matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["x".to_string(), "2".to_string()]]));
+        assert!(
+            matches!(&out[0], ExecOut::Rows { rows, .. } if rows == &vec![vec!["x".to_string(), "2".to_string()]])
+        );
     }
 
     #[test]

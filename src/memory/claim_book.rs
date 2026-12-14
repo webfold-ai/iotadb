@@ -12,7 +12,9 @@
 
 use std::collections::BTreeMap;
 
-use super::claims::{keys, parse_log, status_after, triple_from_metadata, Evidence, Status, Triple};
+use super::claims::{
+    keys, parse_log, status_after, triple_from_metadata, Evidence, Status, Triple,
+};
 use super::claims_published::keys as pkeys;
 use super::journal::{JournalEvent, RecordDecision};
 
@@ -102,7 +104,13 @@ impl ClaimBook {
     /// Apply one journal event. Events that are not claim records are ignored.
     pub fn apply_event(&mut self, ev: &JournalEvent) {
         match ev {
-            JournalEvent::Record { id, decision, metadata, source, .. } => {
+            JournalEvent::Record {
+                id,
+                decision,
+                metadata,
+                source,
+                ..
+            } => {
                 if !matches!(decision, RecordDecision::Noop { .. }) {
                     self.apply_record(*id, metadata, source);
                 }
@@ -113,9 +121,18 @@ impl ClaimBook {
     }
 
     /// Update the chains from one record. A record that breaks the chain rules is ignored.
-    pub fn apply_record(&mut self, id: usize, metadata: &[(String, String)], source: &Option<String>) {
-        let Some(root) = get(metadata, keys::ROOT).and_then(|r| r.parse::<usize>().ok()) else { return };
-        let Some(triple) = triple_from_metadata(metadata) else { return };
+    pub fn apply_record(
+        &mut self,
+        id: usize,
+        metadata: &[(String, String)],
+        source: &Option<String>,
+    ) {
+        let Some(root) = get(metadata, keys::ROOT).and_then(|r| r.parse::<usize>().ok()) else {
+            return;
+        };
+        let Some(triple) = triple_from_metadata(metadata) else {
+            return;
+        };
         let log = parse_log(get(metadata, keys::LOG).unwrap_or(""));
         let note = get(metadata, "claim.note").map(str::to_string);
         if root == id {
@@ -142,7 +159,8 @@ impl ClaimBook {
                 return;
             }
             let evidence_step = log.len() == c.log.len() + 1 && log[..c.log.len()] == c.log[..];
-            let publication_step = log == c.log && metadata.iter().any(|(k, _)| is_publication_key(k));
+            let publication_step =
+                log == c.log && metadata.iter().any(|(k, _)| is_publication_key(k));
             if !(evidence_step || publication_step) {
                 return;
             }
@@ -194,26 +212,42 @@ impl ClaimBook {
 mod tests {
     use super::*;
 
-    fn md(root: usize, prev: Option<usize>, log: &[Evidence], extra: &[(&str, &str)]) -> Vec<(String, String)> {
+    fn md(
+        root: usize,
+        prev: Option<usize>,
+        log: &[Evidence],
+        extra: &[(&str, &str)],
+    ) -> Vec<(String, String)> {
         let mut m = vec![
             (keys::ROOT.to_string(), root.to_string()),
             (keys::SUBJECT.to_string(), "A".into()),
             (keys::RELATION.to_string(), "beats".into()),
             (keys::OBJECT.to_string(), "B".into()),
             (keys::VALID_TIME.to_string(), "2026".into()),
-            (keys::LOG.to_string(), log.iter().map(|e| e.encode()).collect::<Vec<_>>().join(";")),
+            (
+                keys::LOG.to_string(),
+                log.iter().map(|e| e.encode()).collect::<Vec<_>>().join(";"),
+            ),
         ];
         if let Some(p) = prev {
             m.push((keys::PREV.to_string(), p.to_string()));
         }
-        m.extend(extra.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
+        m.extend(
+            extra
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
+        );
         m
     }
 
     fn rec(id: usize, metadata: Vec<(String, String)>) -> JournalEvent {
         JournalEvent::Record {
             id,
-            decision: if id == 0 { RecordDecision::Add } else { RecordDecision::Supersede { supersedes: id - 1 } },
+            decision: if id == 0 {
+                RecordDecision::Add
+            } else {
+                RecordDecision::Supersede { supersedes: id - 1 }
+            },
             text: "A beats B".into(),
             scope: "claims".into(),
             source: None,
@@ -222,14 +256,33 @@ mod tests {
         }
     }
 
-    const RUN: Evidence = Evidence::Run { baseline: true, controls: true };
+    const RUN: Evidence = Evidence::Run {
+        baseline: true,
+        controls: true,
+    };
 
     #[test]
     fn evidence_climbs_and_the_standing_record_is_the_last() {
         let book = ClaimBook::replay(&[
             rec(0, md(0, None, &[], &[])),
-            rec(1, md(0, Some(0), &[Evidence::Source { in_context: true }], &[("claim.note", "p.3")])),
-            rec(2, md(0, Some(1), &[Evidence::Source { in_context: true }, RUN], &[("claim.note", "run-7")])),
+            rec(
+                1,
+                md(
+                    0,
+                    Some(0),
+                    &[Evidence::Source { in_context: true }],
+                    &[("claim.note", "p.3")],
+                ),
+            ),
+            rec(
+                2,
+                md(
+                    0,
+                    Some(1),
+                    &[Evidence::Source { in_context: true }, RUN],
+                    &[("claim.note", "run-7")],
+                ),
+            ),
         ]);
         let c = book.get(0).unwrap();
         assert_eq!((c.current, c.status()), (2, Status::Tested));
@@ -247,7 +300,11 @@ mod tests {
         ]);
         let c = book.get(0).unwrap();
         assert_eq!(c.current, 2);
-        assert_eq!(c.status(), status_after(&[RUN]), "publishing never moves the status");
+        assert_eq!(
+            c.status(),
+            status_after(&[RUN]),
+            "publishing never moves the status"
+        );
         assert_eq!(get(&c.metadata, pkeys::CONFIDENCE), Some("HIGH"));
     }
 
@@ -289,7 +346,10 @@ mod tests {
     fn a_creation_record_cannot_claim_a_status_and_a_duplicate_root_is_ignored() {
         let mut m0 = md(0, None, &[RUN], &[(keys::STATUS, "established")]);
         m0.push(("claim.note".into(), "first".into()));
-        let book = ClaimBook::replay(&[rec(0, m0), rec(5, md(0, None, &[], &[("claim.note", "dup")]))]);
+        let book = ClaimBook::replay(&[
+            rec(0, m0),
+            rec(5, md(0, None, &[], &[("claim.note", "dup")])),
+        ]);
         let c = book.get(0).unwrap();
         assert_eq!(c.status(), Status::Suggested);
         assert_eq!(c.notes, vec!["first"]);
@@ -297,7 +357,10 @@ mod tests {
 
     #[test]
     fn forgetting_the_standing_record_retracts_and_forgetting_an_old_one_does_not() {
-        let mut events = vec![rec(0, md(0, None, &[], &[])), rec(1, md(0, Some(0), &[RUN], &[]))];
+        let mut events = vec![
+            rec(0, md(0, None, &[], &[])),
+            rec(1, md(0, Some(0), &[RUN], &[])),
+        ];
         events.push(JournalEvent::Forget { id: 0 });
         assert!(!ClaimBook::replay(&events).get(0).unwrap().retracted);
         events.push(JournalEvent::Forget { id: 1 });
@@ -318,7 +381,12 @@ mod tests {
         });
         let book = ClaimBook::replay(&events);
         assert_eq!(book.get(0).unwrap().current, 0);
-        let t = Triple { subject: "A".into(), relation: "beats".into(), object: "B".into(), time: 0 };
+        let t = Triple {
+            subject: "A".into(),
+            relation: "beats".into(),
+            object: "B".into(),
+            time: 0,
+        };
         assert_eq!(book.by_triple(&t).map(|(r, _)| r), Some(0));
         assert_eq!(book.iter().count(), 1);
     }

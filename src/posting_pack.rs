@@ -252,7 +252,15 @@ impl PackDirectory {
         for _ in 0..n_pack {
             pack_chunks.push(r.string()?);
         }
-        Some(PackDirectory { head, segments, n_docs, total_tokens, bucket_count, buckets, pack_chunks })
+        Some(PackDirectory {
+            head,
+            segments,
+            n_docs,
+            total_tokens,
+            bucket_count,
+            buckets,
+            pack_chunks,
+        })
     }
 }
 
@@ -302,7 +310,13 @@ impl PackBucket {
             key.copy_from_slice(r.take(PACK_KEY_LEN)?);
             entries.push((
                 key,
-                PackEntry { n: r.u32()?, chunk: r.u32()?, offset: r.u32()?, len: r.u32()?, crc: r.u32()? },
+                PackEntry {
+                    n: r.u32()?,
+                    chunk: r.u32()?,
+                    offset: r.u32()?,
+                    len: r.u32()?,
+                    crc: r.u32()?,
+                },
             ));
         }
         // A binary search is only correct on strictly ascending keys. An unsorted or
@@ -375,8 +389,10 @@ where
         let path = tmp_dir.join(format!("part-{i:05}.bin"));
         spills.push(std::fs::File::create(path).ok()?);
     }
-    let mut writers: Vec<BufWriter<std::fs::File>> =
-        spills.into_iter().map(|f| BufWriter::with_capacity(256 * 1024, f)).collect();
+    let mut writers: Vec<BufWriter<std::fs::File>> = spills
+        .into_iter()
+        .map(|f| BufWriter::with_capacity(256 * 1024, f))
+        .collect();
     let mut record = [0u8; PACK_KEY_LEN + 8 + 4 + 4];
     for (ordinal, (hash, bytes)) in segments.into_iter().enumerate() {
         let segment = LexBm25Segment::open(bytes)?;
@@ -390,7 +406,8 @@ where
                 return None;
             }
             let key = pack_key(term);
-            let bucket = (u32::from_le_bytes([key[0], key[1], key[2], key[3]]) as usize) % bucket_count as usize;
+            let bucket = (u32::from_le_bytes([key[0], key[1], key[2], key[3]]) as usize)
+                % bucket_count as usize;
             let w = writers.get_mut(bucket)?;
             for (doc, tf) in ids.into_iter().zip(tfs) {
                 let dl = lens
@@ -421,7 +438,8 @@ where
     // current pack chunk, and record its address in the bucket.
     let mut pack_chunks: Vec<Vec<u8>> = Vec::new();
     let mut current: Vec<u8> = Vec::new();
-    let mut buckets: Vec<Vec<([u8; PACK_KEY_LEN], PackEntry)>> = vec![Vec::new(); bucket_count as usize];
+    let mut buckets: Vec<Vec<([u8; PACK_KEY_LEN], PackEntry)>> =
+        vec![Vec::new(); bucket_count as usize];
     let mut pack_bytes = 0u64;
     let mut directory_bytes = 0u64;
     let mut distinct_terms = 0u64;
@@ -471,7 +489,13 @@ where
             current.extend_from_slice(&run);
             entries.push((
                 key,
-                PackEntry { n: list.len() as u32, chunk, offset, len, crc },
+                PackEntry {
+                    n: list.len() as u32,
+                    chunk,
+                    offset,
+                    len,
+                    crc,
+                },
             ));
             distinct_terms += 1;
             postings += list.len() as u64;
@@ -538,7 +562,9 @@ impl<'a> Reader<'a> {
     }
     fn string(&mut self) -> Option<String> {
         let len = self.u32()? as usize;
-        std::str::from_utf8(self.take(len)?).ok().map(str::to_string)
+        std::str::from_utf8(self.take(len)?)
+            .ok()
+            .map(str::to_string)
     }
 }
 
@@ -552,7 +578,8 @@ mod tests {
     }
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("iotadb-pack-test-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("iotadb-pack-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -562,8 +589,14 @@ mod tests {
         let pairs = vec![(3u64, 2u32, 40u32), (9, 1, 12), (1_000_000, 7, 3)];
         let bytes = encode_run(&pairs);
         assert_eq!(decode_run(&bytes, 3).expect("decode"), pairs);
-        assert!(decode_run(&bytes, 2).is_none(), "a wrong count must be refused");
-        assert!(decode_run(&bytes[..bytes.len() - 1], 3).is_none(), "a truncated run must be refused");
+        assert!(
+            decode_run(&bytes, 2).is_none(),
+            "a wrong count must be refused"
+        );
+        assert!(
+            decode_run(&bytes[..bytes.len() - 1], 3).is_none(),
+            "a truncated run must be refused"
+        );
     }
 
     #[test]
@@ -581,7 +614,10 @@ mod tests {
         let directory = &built.directory;
         let key = pack_key("climate");
         let bucket = &built.buckets[directory.bucket_of(&key)];
-        let entry = PackBucket::from_bytes(bucket).expect("bucket").lookup(&key).expect("climate");
+        let entry = PackBucket::from_bytes(bucket)
+            .expect("bucket")
+            .lookup(&key)
+            .expect("climate");
         assert_eq!(entry.n, 2, "the run holds both segments' postings");
         let chunk = &built.pack_chunks[entry.chunk as usize];
         let run = &chunk[entry.offset as usize..(entry.offset + entry.len) as usize];
@@ -593,7 +629,8 @@ mod tests {
         );
         // An absent term resolves to nothing at all.
         let absent = pack_key("zzzznotaword");
-        let absent_bucket = PackBucket::from_bytes(&built.buckets[directory.bucket_of(&absent)]).expect("bucket");
+        let absent_bucket =
+            PackBucket::from_bytes(&built.buckets[directory.bucket_of(&absent)]).expect("bucket");
         assert!(absent_bucket.lookup(&absent).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -617,12 +654,24 @@ mod tests {
 
     #[test]
     fn a_bucket_refuses_unsorted_or_duplicate_keys() {
-        let entry = PackEntry { n: 1, chunk: 0, offset: 0, len: 3, crc: 0 };
-        let sorted = PackBucket { entries: vec![([1u8; PACK_KEY_LEN], entry), ([2u8; PACK_KEY_LEN], entry)] };
+        let entry = PackEntry {
+            n: 1,
+            chunk: 0,
+            offset: 0,
+            len: 3,
+            crc: 0,
+        };
+        let sorted = PackBucket {
+            entries: vec![([1u8; PACK_KEY_LEN], entry), ([2u8; PACK_KEY_LEN], entry)],
+        };
         assert!(PackBucket::from_bytes(&sorted.to_bytes()).is_some());
-        let unsorted = PackBucket { entries: vec![([2u8; PACK_KEY_LEN], entry), ([1u8; PACK_KEY_LEN], entry)] };
+        let unsorted = PackBucket {
+            entries: vec![([2u8; PACK_KEY_LEN], entry), ([1u8; PACK_KEY_LEN], entry)],
+        };
         assert!(PackBucket::from_bytes(&unsorted.to_bytes()).is_none());
-        let duplicate = PackBucket { entries: vec![([1u8; PACK_KEY_LEN], entry), ([1u8; PACK_KEY_LEN], entry)] };
+        let duplicate = PackBucket {
+            entries: vec![([1u8; PACK_KEY_LEN], entry), ([1u8; PACK_KEY_LEN], entry)],
+        };
         assert!(PackBucket::from_bytes(&duplicate.to_bytes()).is_none());
     }
 

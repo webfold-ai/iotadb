@@ -35,10 +35,10 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::event_log::{Appended, EventStore, MAX_BATCH, NewEvent};
-use crate::experiment::schema::{Fingerprint, Record, RecordKind, event_id};
-use crate::experiment::source::{NormalizedRun, SourceFormat, adapter_for};
-use crate::{IndexInput, Lorelake, SealReport, load_from_dir, seal_to_dir};
+use crate::event_log::{Appended, EventStore, NewEvent, MAX_BATCH};
+use crate::experiment::schema::{event_id, Fingerprint, Record, RecordKind};
+use crate::experiment::source::{adapter_for, NormalizedRun, SourceFormat};
+use crate::{load_from_dir, seal_to_dir, IndexInput, Lorelake, SealReport};
 
 /// The event-log table the record lives in.
 pub const TABLE: &str = "experiments";
@@ -105,9 +105,14 @@ impl ExperimentRecordWriter {
     pub fn open(data_dir: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(data_dir)?;
         let lake_dir = data_dir.join(LAKE_DIR);
-        let lake = load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &lake_dir)?.unwrap_or_else(Lorelake::with_ontology_defaults);
+        let lake = load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &lake_dir)?
+            .unwrap_or_else(Lorelake::with_ontology_defaults);
         let events = EventStore::open(data_dir)?;
-        let mut writer = ExperimentRecordWriter { lake, events, data_dir: data_dir.to_path_buf() };
+        let mut writer = ExperimentRecordWriter {
+            lake,
+            events,
+            data_dir: data_dir.to_path_buf(),
+        };
         writer.rebuild_projection_if_behind()?;
         Ok(writer)
     }
@@ -134,7 +139,10 @@ impl ExperimentRecordWriter {
         let runs = adapter
             .absorb(path)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        let mut report = AbsorbReport { format: format.as_str().to_string(), ..AbsorbReport::default() };
+        let mut report = AbsorbReport {
+            format: format.as_str().to_string(),
+            ..AbsorbReport::default()
+        };
         for run in runs {
             let written = self.record(run)?;
             report.runs += 1;
@@ -221,7 +229,11 @@ impl ExperimentRecordWriter {
         for chunk in records.chunks(MAX_BATCH) {
             let events: Vec<NewEvent> = chunk
                 .iter()
-                .map(|record| NewEvent { stream: stream.to_string(), id: event_id(record), data: record.to_json() })
+                .map(|record| NewEvent {
+                    stream: stream.to_string(),
+                    id: event_id(record),
+                    data: record.to_json(),
+                })
                 .collect();
             let (appended, _head) = self.events.append(TABLE, events)?;
             for Appended { duplicate, .. } in appended {
@@ -248,7 +260,10 @@ impl ExperimentRecordWriter {
     /// Returns an error when the log cannot be read.
     pub fn records_with_rev(&self) -> io::Result<Vec<(u64, Record)>> {
         let (events, _head) = self.events.read(TABLE, 0, None, 1_000_000)?;
-        Ok(events.into_iter().filter_map(|e| Record::from_json(&e.data).map(|r| (e.rev, r))).collect())
+        Ok(events
+            .into_iter()
+            .filter_map(|e| Record::from_json(&e.data).map(|r| (e.rev, r)))
+            .collect())
     }
 
     /// Write one normalised run: bytes first (sealed), then the record (the acknowledgement),
@@ -285,7 +300,8 @@ impl ExperimentRecordWriter {
 
         // 2. the records.
         let mut metrics: Vec<crate::experiment::schema::MetricRecord> = Vec::new();
-        let mut metric_ids: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+        let mut metric_ids: std::collections::BTreeMap<String, u32> =
+            std::collections::BTreeMap::new();
         for metric in &run.metrics {
             let mut metric = metric.clone();
             let n = metric_ids.entry(metric.metric_id.clone()).or_insert(0);
@@ -342,48 +358,74 @@ impl ExperimentRecordWriter {
             self.apply_to_projection(&records, &run.run.run_id, &run.timeline)?;
         }
 
-        Ok(WrittenRun { run_id, fingerprint, records: written + duplicates, duplicates })
+        Ok(WrittenRun {
+            run_id,
+            fingerprint,
+            records: written + duplicates,
+            duplicates,
+        })
     }
 
     /// Put the records into the lake's faces and commit the run's timeline.
-    fn apply_to_projection(&mut self, records: &[Record], run_id: &str, timeline: &[u64]) -> io::Result<()> {
+    fn apply_to_projection(
+        &mut self,
+        records: &[Record],
+        run_id: &str,
+        timeline: &[u64],
+    ) -> io::Result<()> {
         for record in records {
             let hash = self.lake.chunks.put_chunk(&record.to_json());
-            self.lake.rows.put((record.kind().row_kind().to_string(), record.id().to_string()), hash);
+            self.lake.rows.put(
+                (
+                    record.kind().row_kind().to_string(),
+                    record.id().to_string(),
+                ),
+                hash,
+            );
             match record {
                 Record::Attempt(a) => {
-                    self.lake
-                        .edges
-                        .put((a.run_id.clone(), a.attempt_id.clone()), relationship(&a.run_id, &a.attempt_id, "has_attempt"));
+                    self.lake.edges.put(
+                        (a.run_id.clone(), a.attempt_id.clone()),
+                        relationship(&a.run_id, &a.attempt_id, "has_attempt"),
+                    );
                     if let Some(shard) = &a.shard_id {
-                        self.lake
-                            .edges
-                            .put((shard.clone(), a.attempt_id.clone()), relationship(shard, &a.attempt_id, "has_attempt"));
+                        self.lake.edges.put(
+                            (shard.clone(), a.attempt_id.clone()),
+                            relationship(shard, &a.attempt_id, "has_attempt"),
+                        );
                     }
                 }
                 Record::Shard(s) => {
-                    self.lake
-                        .edges
-                        .put((s.run_id.clone(), s.shard_id.clone()), relationship(&s.run_id, &s.shard_id, "has_shard"));
+                    self.lake.edges.put(
+                        (s.run_id.clone(), s.shard_id.clone()),
+                        relationship(&s.run_id, &s.shard_id, "has_shard"),
+                    );
                 }
                 Record::Artifact(a) => {
-                    self.lake
-                        .edges
-                        .put((a.owner_id.clone(), a.artifact_id.clone()), relationship(&a.owner_id, &a.artifact_id, "has_artifact"));
+                    self.lake.edges.put(
+                        (a.owner_id.clone(), a.artifact_id.clone()),
+                        relationship(&a.owner_id, &a.artifact_id, "has_artifact"),
+                    );
                 }
                 Record::Metric(m) => {
-                    self.lake
-                        .edges
-                        .put((m.owner_id.clone(), m.metric_id.clone()), relationship(&m.owner_id, &m.metric_id, "has_metric"));
+                    self.lake.edges.put(
+                        (m.owner_id.clone(), m.metric_id.clone()),
+                        relationship(&m.owner_id, &m.metric_id, "has_metric"),
+                    );
                 }
                 Record::Annotation(a) => {
-                    self.lake
-                        .edges
-                        .put((a.owner_id.clone(), a.annotation_id.clone()), relationship(&a.owner_id, &a.annotation_id, "has_annotation"));
+                    self.lake.edges.put(
+                        (a.owner_id.clone(), a.annotation_id.clone()),
+                        relationship(&a.owner_id, &a.annotation_id, "has_annotation"),
+                    );
                 }
                 Record::Run(r) => {
-                    self.lake.posting.put(format!("fingerprint:{}", r.fingerprint), r.run_id.clone());
-                    self.lake.posting.put(format!("run:{}", r.run_id), r.run_id.clone());
+                    self.lake
+                        .posting
+                        .put(format!("fingerprint:{}", r.fingerprint), r.run_id.clone());
+                    self.lake
+                        .posting
+                        .put(format!("run:{}", r.run_id), r.run_id.clone());
                 }
             }
         }
@@ -426,7 +468,11 @@ impl ExperimentRecordWriter {
     /// The suite a record's owner belongs to, read back from the row face.
     fn suite_of(&self, owner_id: &str) -> String {
         let run_id = owner_id.split(['#', '@']).next().unwrap_or(owner_id);
-        let Some(hash) = self.lake.rows.get(&("experiment.run".to_string(), run_id.to_string())) else {
+        let Some(hash) = self
+            .lake
+            .rows
+            .get(&("experiment.run".to_string(), run_id.to_string()))
+        else {
             return "unknown".to_string();
         };
         let mut buf = Vec::new();
@@ -451,7 +497,9 @@ impl ExperimentRecordWriter {
         let (events, _head) = self.events.read(TABLE, 0, Some(&key), 100_000)?;
         let mut out = Vec::new();
         for event in events {
-            let Some(Record::Run(run)) = Record::from_json(&event.data) else { continue };
+            let Some(Record::Run(run)) = Record::from_json(&event.data) else {
+                continue;
+            };
             out.push(PriorRun {
                 run_id: run.run_id,
                 source_format: run.source_format,
@@ -473,7 +521,9 @@ impl ExperimentRecordWriter {
         let (events, _head) = self.events.read(TABLE, 0, None, 1_000_000)?;
         let mut out = Vec::new();
         for event in events {
-            let Some(Record::Run(run)) = Record::from_json(&event.data) else { continue };
+            let Some(Record::Run(run)) = Record::from_json(&event.data) else {
+                continue;
+            };
             out.push(PriorRun {
                 run_id: run.run_id,
                 source_format: run.source_format,
@@ -493,13 +543,19 @@ impl ExperimentRecordWriter {
     /// # Errors
     /// Returns an error when the timeline cannot be read.
     pub fn runs_in_window(&self, from: u64, to: u64) -> io::Result<Vec<String>> {
-        let Some(version) = self.lake.resolve_ref(TIMELINE_REF) else { return Ok(Vec::new()) };
+        let Some(version) = self.lake.resolve_ref(TIMELINE_REF) else {
+            return Ok(Vec::new());
+        };
         let mut out = Vec::new();
         for at in self.lake.time_segments(&version, from, to) {
             // The durable read: a segment whose chunk is backed on disk (a lake reloaded from
             // disk) is read from its file, not from RAM.
-            let Some(segment) = self.lake.read_segment_bytes(&version, at) else { continue };
-            let Ok(text) = std::str::from_utf8(&segment) else { continue };
+            let Some(segment) = self.lake.read_segment_bytes(&version, at) else {
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(&segment) else {
+                continue;
+            };
             // The segment's bytes are the run id, a tab, then the timestamps.
             if let Some((run_id, _)) = text.split_once('\t') {
                 out.push(run_id.to_string());
@@ -540,7 +596,10 @@ impl ExperimentRecordWriter {
     /// The lake's row face: `(kind, id)` → the record's JSON.
     #[must_use]
     pub fn row(&self, kind: RecordKind, id: &str) -> Option<String> {
-        let hash = self.lake.rows.get(&(kind.row_kind().to_string(), id.to_string()))?;
+        let hash = self
+            .lake
+            .rows
+            .get(&(kind.row_kind().to_string(), id.to_string()))?;
         let mut buf = Vec::new();
         if !self.lake.chunks.read_chunk_into(hash, &mut buf) {
             return None;
@@ -551,7 +610,10 @@ impl ExperimentRecordWriter {
     /// The lake's count face: the fold accumulator for `(metric, suite)`.
     #[must_use]
     pub fn metric_stat(&self, metric: &str, suite: &str) -> Option<(f64, f64, i64)> {
-        let stat = self.lake.counts.get(&(format!("metric:{metric}"), suite.to_string()))?;
+        let stat = self
+            .lake
+            .counts
+            .get(&(format!("metric:{metric}"), suite.to_string()))?;
         Some((stat.sum, stat.sum_sq, stat.n))
     }
 
@@ -576,7 +638,9 @@ impl ExperimentRecordWriter {
         let mut timeline: Vec<u64> = Vec::new();
         let mut run_id = String::new();
         for event in events {
-            let Some(record) = Record::from_json(&event.data) else { continue };
+            let Some(record) = Record::from_json(&event.data) else {
+                continue;
+            };
             if let Record::Run(run) = &record {
                 run_id = run.run_id.clone();
                 if let Some(ts) = run.started_at {
@@ -629,7 +693,9 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("exp-{tag}-{}", std::process::id()));
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("exp-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
@@ -639,7 +705,10 @@ mod tests {
     fn an_empty_record_answers_nothing() {
         let dir = scratch("empty");
         let w = ExperimentRecordWriter::open(&dir).unwrap();
-        assert!(w.already_ran(&Fingerprint::new("s", "t", "m", "c", "d")).unwrap().is_empty());
+        assert!(w
+            .already_ran(&Fingerprint::new("s", "t", "m", "c", "d"))
+            .unwrap()
+            .is_empty());
         assert_eq!(w.count_records().unwrap(), 0);
     }
 
@@ -651,6 +720,10 @@ mod tests {
             w.seal().unwrap();
         }
         let w = ExperimentRecordWriter::open(&dir).unwrap();
-        assert_eq!(w.count_records().unwrap(), 0, "an empty record reopens empty");
+        assert_eq!(
+            w.count_records().unwrap(),
+            0,
+            "an empty record reopens empty"
+        );
     }
 }

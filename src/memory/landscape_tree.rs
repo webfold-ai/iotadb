@@ -53,11 +53,7 @@ use std::path::{Path, PathBuf};
 /// Path fragments that mark a duplicate or derived checkout. Matched against the path
 /// **components** below the corpus root, so a repo legitimately named `workfold` or
 /// `framefold` is untouched while `telos-worktrees/telos` is not.
-pub const WORKTREE_FRAGMENTS: &[&str] = &[
-    "-worktrees",
-    "worktrees",
-    ".claude/worktrees",
-];
+pub const WORKTREE_FRAGMENTS: &[&str] = &["-worktrees", "worktrees", ".claude/worktrees"];
 
 /// Directory names that are untracked scratch on this corpus, never a home.
 pub const SCRATCH_DIRS: &[&str] = &["scratch", "attic", "output", "cache"];
@@ -123,9 +119,7 @@ impl Default for TreeConfig {
     fn default() -> Self {
         Self {
             root: PathBuf::from("."),
-            memory_dir: Some(PathBuf::from(
-                ".landscape/memory",
-            )),
+            memory_dir: Some(PathBuf::from(".landscape/memory")),
             max_file_bytes: 512 * 1024,
             max_depth: 3,
             max_sections_per_doc: 40,
@@ -234,8 +228,8 @@ const STOPWORDS: &[&str] = &[
     "into", "over", "under", "also", "any", "all", "can", "will", "each", "more", "most", "some",
     "such", "only", "other", "same", "very", "you", "your", "we", "our", "they", "them", "their",
     "there", "here", "when", "where", "what", "which", "who", "how", "why", "up", "out", "off",
-    "about", "after", "before", "between", "through", "during", "down", "again", "further",
-    "once", "because", "while", "until", "against", "both", "few", "nor", "too", "s", "t",
+    "about", "after", "before", "between", "through", "during", "down", "again", "further", "once",
+    "because", "while", "until", "against", "both", "few", "nor", "too", "s", "t",
 ];
 
 fn is_stopword(t: &str) -> bool {
@@ -533,7 +527,8 @@ impl LexIndex {
                         Some(p) if p.ends_with("Cargo.toml") => CardKind::Manifest,
                         _ => CardKind::Section,
                     };
-                    card.crates.push(CrateCard::new(&r.repo, k, id, &node.summary, kind));
+                    card.crates
+                        .push(CrateCard::new(&r.repo, k, id, &node.summary, kind));
                 }
                 None => {
                     card.primary = id;
@@ -580,7 +575,12 @@ impl LexIndex {
                 }
             }
         }
-        Self { cards, df, post_repo, post_crate }
+        Self {
+            cards,
+            df,
+            post_repo,
+            post_crate,
+        }
     }
 
     /// Inverse document frequency over repos. A word only three repos use counts for much
@@ -668,7 +668,9 @@ impl LexIndex {
             .cards
             .iter()
             .enumerate()
-            .filter(|(ri, _)| repos.contains(&(*ri as u32)) || per_repo[*ri].iter().any(|s| *s > 0.0))
+            .filter(|(ri, _)| {
+                repos.contains(&(*ri as u32)) || per_repo[*ri].iter().any(|s| *s > 0.0)
+            })
             .filter_map(|(ri, c)| {
                 let s = coverage_score(
                     &toks,
@@ -1135,9 +1137,15 @@ impl RepoTree {
         crate::memory::json_compat::jobj(vec![
             ("repos", crate::memory::json_compat::num_to_term(s.repos)),
             ("crates", crate::memory::json_compat::num_to_term(s.crates)),
-            ("files_read", crate::memory::json_compat::num_to_term(s.files_read)),
+            (
+                "files_read",
+                crate::memory::json_compat::num_to_term(s.files_read),
+            ),
             ("nodes", crate::memory::json_compat::num_to_term(s.nodes)),
-            ("build_ms", crate::memory::json_compat::num_to_term(s.build_ms)),
+            (
+                "build_ms",
+                crate::memory::json_compat::num_to_term(s.build_ms),
+            ),
             (
                 "worktrees_excluded",
                 crate::memory::json_compat::num_to_term(s.worktrees_excluded),
@@ -1157,7 +1165,10 @@ impl TreeHit {
         use crate::memory::json_compat::{jstr, num_to_term};
         crate::memory::json_compat::jobj(vec![
             ("repo", jstr(&self.repo)),
-            ("crate", crate::memory::json_compat::jopt(self.krate.as_deref().map(jstr))),
+            (
+                "crate",
+                crate::memory::json_compat::jopt(self.krate.as_deref().map(jstr)),
+            ),
             ("path", jstr(&self.path)),
             ("lines", num_to_term(self.lines.0)),
             ("lines_end", num_to_term(self.lines.1)),
@@ -1384,7 +1395,8 @@ impl<'a> Builder<'a> {
                     if self.dir_excluded(&path, &name) {
                         continue;
                     }
-                    if depth > 0 && !DESCEND_NAMES.contains(&name.to_ascii_lowercase().as_str())
+                    if depth > 0
+                        && !DESCEND_NAMES.contains(&name.to_ascii_lowercase().as_str())
                         && !path.join("Cargo.toml").is_file()
                     {
                         continue;
@@ -1539,7 +1551,8 @@ impl<'a> Builder<'a> {
             if self.out_of_budget() {
                 break;
             }
-            self.stats.memory_files += 1;            let Ok(md) = std::fs::metadata(&f) else {
+            self.stats.memory_files += 1;
+            let Ok(md) = std::fs::metadata(&f) else {
                 continue;
             };
             if md.len() > self.config.max_file_bytes {
@@ -1894,15 +1907,17 @@ fn cut_at_sentence_end(t: &str) -> Option<String> {
         let abbrev = matches!(
             last_word.to_ascii_lowercase().as_str(),
             "e.g" | "i.e" | "etc" | "vs" | "cf" | "approx" | "no" | "fig" | "al"
-        ) || last_word.ends_with(|c: char| c.is_ascii_digit())
-            && last_word.len() == 1;
+        ) || last_word.ends_with(|c: char| c.is_ascii_digit()) && last_word.len() == 1;
         if abbrev {
             continue;
         }
         if last_word.chars().count() <= 1 && i > 0 {
             continue;
         }
-        let candidate: String = tail.trim_end().trim_end_matches(['.', '?', '!']).to_string();
+        let candidate: String = tail
+            .trim_end()
+            .trim_end_matches(['.', '?', '!'])
+            .to_string();
         if candidate.chars().count() < 12 {
             continue;
         }
@@ -1926,8 +1941,7 @@ fn line_count(text: &str) -> usize {
 
 /// Line count of a file on disk, 1 if it cannot be read. Used for a container node's span.
 fn line_count_of(doc: &RepoDoc) -> usize {
-    std::fs::read_to_string(&doc.path)
-        .map_or(1, |t| line_count(&t))
+    std::fs::read_to_string(&doc.path).map_or(1, |t| line_count(&t))
 }
 
 /// The line range a `Cargo.toml` crate node points at: the `[package]` table, which is
@@ -2247,7 +2261,11 @@ mod tests {
         let t = corpus();
         let tree = RepoTree::build(&cfg(t.path()));
         let hits = tree.search("zero dependency parquet reader and writer", 3, 8);
-        assert!(!hits.is_empty(), "expected a hit; tree had {} nodes", tree.stats().nodes);
+        assert!(
+            !hits.is_empty(),
+            "expected a hit; tree had {} nodes",
+            tree.stats().nodes
+        );
         assert_eq!(
             hits.first().map(|h| h.repo.as_str()),
             Some("zzz-parquet"),
@@ -2266,10 +2284,19 @@ mod tests {
         let tree = RepoTree::build(&cfg(t.path()));
         let hits = tree.search("parquet columnar format", 3, 8);
         let h = hits.first().expect("a hit");
-        assert!(h.path.ends_with("Cargo.toml") || h.path.ends_with("README.md"), "{h:?}");
+        assert!(
+            h.path.ends_with("Cargo.toml") || h.path.ends_with("README.md"),
+            "{h:?}"
+        );
         assert!(h.lines.0 >= 1 && h.lines.1 >= h.lines.0);
-        assert!(!h.snippet.trim().is_empty(), "a hit must carry its own text");
-        assert!(!h.structure.is_empty(), "a hit must say where it sits in the tree");
+        assert!(
+            !h.snippet.trim().is_empty(),
+            "a hit must carry its own text"
+        );
+        assert!(
+            !h.structure.is_empty(),
+            "a hit must say where it sits in the tree"
+        );
     }
 
     /// NEGATIVE CONTROL — the duplicate-worktree rule. If `WORKTREE_FRAGMENTS` stopped
@@ -2280,7 +2307,12 @@ mod tests {
     fn duplicate_worktree_checkouts_are_excluded() {
         let t = TempDir::new().unwrap();
         let body = "# telos\n\nShared agent completion-loop governance: the gate that decides whether a claim becomes a marked-done event.\n";
-        for dir in ["telos", "telos-worktrees/telos", "worktrees/telos", ".claude/worktrees/telos"] {
+        for dir in [
+            "telos",
+            "telos-worktrees/telos",
+            "worktrees/telos",
+            ".claude/worktrees/telos",
+        ] {
             let d = t.path().join(dir);
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("README.md"), body).unwrap();
@@ -2300,8 +2332,15 @@ mod tests {
             "a worktree copy is reachable: {:?}",
             tree.indexed_paths()
         );
-        let hits = tree.search("agent completion loop governance claim becomes marked done", 3, 8);
-        assert!(hits.iter().all(|h| !h.path.contains("worktrees")), "{hits:?}");
+        let hits = tree.search(
+            "agent completion loop governance claim becomes marked done",
+            3,
+            8,
+        );
+        assert!(
+            hits.iter().all(|h| !h.path.contains("worktrees")),
+            "{hits:?}"
+        );
     }
 
     /// NEGATIVE CONTROL — the untracked-scratch rule, same shape.
@@ -2309,13 +2348,7 @@ mod tests {
     fn untracked_scratch_is_never_a_home() {
         let t = TempDir::new().unwrap();
         let body = "# decoy\n\nA credential plane for API keys and OpenBao secrets.\n";
-        for dir in [
-            ".agent-work",
-            "scratch",
-            ".scratchpad",
-            "_archive",
-            "attic",
-        ] {
+        for dir in [".agent-work", "scratch", ".scratchpad", "_archive", "attic"] {
             let d = t.path().join(dir);
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("README.md"), body).unwrap();
@@ -2338,11 +2371,26 @@ mod tests {
     /// A repo named `framefold` must survive a fragment rule that rejects `worktrees`.
     #[test]
     fn the_worktree_rule_matches_components_not_substrings() {
-        assert!(path_components_match(Path::new("/p/telos-worktrees/telos"), WORKTREE_FRAGMENTS));
-        assert!(path_components_match(Path::new("/p/worktrees/telos"), WORKTREE_FRAGMENTS));
-        assert!(!path_components_match(Path::new("/p/framefold"), WORKTREE_FRAGMENTS));
-        assert!(!path_components_match(Path::new("/p/workfold"), WORKTREE_FRAGMENTS));
-        assert!(!path_components_match(Path::new("/p/telos"), WORKTREE_FRAGMENTS));
+        assert!(path_components_match(
+            Path::new("/p/telos-worktrees/telos"),
+            WORKTREE_FRAGMENTS
+        ));
+        assert!(path_components_match(
+            Path::new("/p/worktrees/telos"),
+            WORKTREE_FRAGMENTS
+        ));
+        assert!(!path_components_match(
+            Path::new("/p/framefold"),
+            WORKTREE_FRAGMENTS
+        ));
+        assert!(!path_components_match(
+            Path::new("/p/workfold"),
+            WORKTREE_FRAGMENTS
+        ));
+        assert!(!path_components_match(
+            Path::new("/p/telos"),
+            WORKTREE_FRAGMENTS
+        ));
     }
 
     /// The summaries must be a pure function of the bytes on disk — no LLM, no clock, no
@@ -2370,11 +2418,17 @@ mod tests {
     #[test]
     fn a_section_summary_is_its_first_sentence_plus_the_crate_description() {
         assert_eq!(
-            section_summary("## Layout\n\nThe crate has three directories. And then some more.", "A parquet reader."),
+            section_summary(
+                "## Layout\n\nThe crate has three directories. And then some more.",
+                "A parquet reader."
+            ),
             "The crate has three directories. A parquet reader."
         );
         // A section that is only headings has no first sentence; the description carries it.
-        assert_eq!(section_summary("## Layout\n\n## Build", "A parquet reader."), "A parquet reader.");
+        assert_eq!(
+            section_summary("## Layout\n\n## Build", "A parquet reader."),
+            "A parquet reader."
+        );
         assert_eq!(section_summary("", ""), "");
     }
 
@@ -2389,7 +2443,10 @@ mod tests {
             "SangSec.lean ported to native Rust, no Lean runtime dependency"
         );
         // A decimal is not a sentence end.
-        assert_eq!(first_sentence("Serves v1.0 of the protocol. Then more."), "Serves v1.0 of the protocol");
+        assert_eq!(
+            first_sentence("Serves v1.0 of the protocol. Then more."),
+            "Serves v1.0 of the protocol"
+        );
     }
 
     #[test]
@@ -2402,8 +2459,16 @@ mod tests {
         let loaded = RepoTree::load_from(&cache, 0).expect("cache miss on a fresh write");
         let q = "zero dependency parquet reader and writer";
         assert_eq!(
-            built.search(q, 3, 8).iter().map(|h| h.path.clone()).collect::<Vec<_>>(),
-            loaded.search(q, 3, 8).iter().map(|h| h.path.clone()).collect::<Vec<_>>(),
+            built
+                .search(q, 3, 8)
+                .iter()
+                .map(|h| h.path.clone())
+                .collect::<Vec<_>>(),
+            loaded
+                .search(q, 3, 8)
+                .iter()
+                .map(|h| h.path.clone())
+                .collect::<Vec<_>>(),
             "a warm tree ranked differently from the cold one"
         );
         let bad = dir.path().join("bad.idx");
@@ -2429,7 +2494,11 @@ mod tests {
         let before = paths.len();
         paths.sort_unstable();
         paths.dedup();
-        assert_eq!(paths.len(), before, "the same file occupied two answer slots");
+        assert_eq!(
+            paths.len(),
+            before,
+            "the same file occupied two answer slots"
+        );
     }
 
     // ── the lexical arm's own negative controls ────────────────────────────────────────────────
@@ -2531,11 +2600,19 @@ mod tests {
             "[workspace]\nmembers = [\"crates/one\"]\n",
         )
         .unwrap();
-        std::fs::write(inner.join("Cargo.toml"), "[package]\nname = \"one\"\nversion = \"0.0.0\"\n").unwrap();
+        std::fs::write(
+            inner.join("Cargo.toml"),
+            "[package]\nname = \"one\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
         let mut readme = String::from("# one\n\nA long document.\n");
-        for (i, part) in ["verifies a worker completion claim", "the worker verifies the claim", "completion is recorded"]
-            .iter()
-            .enumerate()
+        for (i, part) in [
+            "verifies a worker completion claim",
+            "the worker verifies the claim",
+            "completion is recorded",
+        ]
+        .iter()
+        .enumerate()
         {
             readme.push_str(&format!("\n## Part {i}\n\n{part}.\n"));
         }
@@ -2596,7 +2673,9 @@ mod tests {
         );
         // The text is not lost: it is still reachable, once, through the crate's own card.
         assert!(
-            tree.lex_score("quorum ledger")[0..1].iter().any(|(r, s)| r == "aaa-quorum" && *s > 0.0),
+            tree.lex_score("quorum ledger")[0..1]
+                .iter()
+                .any(|(r, s)| r == "aaa-quorum" && *s > 0.0),
             "emptying the lead also emptied the repo from the arm"
         );
     }
@@ -2607,7 +2686,11 @@ mod tests {
         // `lex_score == 0` and this goes red — the wire shape would still look right.
         let t = lex_corpus();
         let tree = RepoTree::build(&cfg(t.path()));
-        let hits = tree.search("verify a worker completion claim with signed evidence", 3, 8);
+        let hits = tree.search(
+            "verify a worker completion claim with signed evidence",
+            3,
+            8,
+        );
         assert!(!hits.is_empty());
         assert!(
             hits[0].lex_score > 0.0,
@@ -2627,7 +2710,11 @@ mod tests {
         let toks = lex_tokens("completion claim reclaim claimed");
         assert_eq!(toks, vec!["completion", "claim", "reclaim", "claimed"]);
         assert_ne!(fnv1a("claim"), fnv1a("reclaim"));
-        assert_eq!(stem_key("claim"), fnv1a("claim"), "short tokens are their own stem");
+        assert_eq!(
+            stem_key("claim"),
+            fnv1a("claim"),
+            "short tokens are their own stem"
+        );
         assert_ne!(stem_key("reclaim"), stem_key("claim"));
     }
 
@@ -2678,7 +2765,11 @@ mod tests {
         let t = corpus();
         let tree = RepoTree::build(&cfg(t.path()));
         for h in tree.search("parquet columnar file format toolkit", 3, 8) {
-            assert!(!h.snippet.is_empty(), "{} came back with no snippet", h.path);
+            assert!(
+                !h.snippet.is_empty(),
+                "{} came back with no snippet",
+                h.path
+            );
         }
     }
 
@@ -2694,9 +2785,14 @@ mod tests {
         let q = "verify a worker completion claim with signed evidence";
         assert_eq!(tree.lex_score(q), warm.lex_score(q));
         assert_eq!(
-            tree.search(q, 3, 8).iter().map(|h| h.repo.clone()).collect::<Vec<_>>(),
-            warm.search(q, 3, 8).iter().map(|h| h.repo.clone()).collect::<Vec<_>>()
+            tree.search(q, 3, 8)
+                .iter()
+                .map(|h| h.repo.clone())
+                .collect::<Vec<_>>(),
+            warm.search(q, 3, 8)
+                .iter()
+                .map(|h| h.repo.clone())
+                .collect::<Vec<_>>()
         );
     }
 }
-

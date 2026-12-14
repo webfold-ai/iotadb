@@ -226,7 +226,10 @@ impl core::fmt::Display for CheckpointError {
             CheckpointError::WrongSize(n) => write!(f, "checkpoint wrong size: {n}"),
             CheckpointError::BadMagic(m) => write!(f, "checkpoint bad magic: {m:#010x}"),
             CheckpointError::CrcMismatch { expected, got } => {
-                write!(f, "checkpoint CRC mismatch: expected {expected:#010x}, got {got:#010x}")
+                write!(
+                    f,
+                    "checkpoint CRC mismatch: expected {expected:#010x}, got {got:#010x}"
+                )
             }
         }
     }
@@ -317,7 +320,10 @@ mod tests {
         bytes[last_payload_start] ^= 0x01;
         std::fs::write(&path, &bytes).unwrap();
         let ok = verify_tail_window(&path, end, 64, 256).unwrap();
-        assert!(!ok, "corrupt last record must fail tail-window verification");
+        assert!(
+            !ok,
+            "corrupt last record must fail tail-window verification"
+        );
         let _ = std::fs::remove_file(&path);
     }
 

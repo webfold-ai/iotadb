@@ -101,23 +101,35 @@ mod tests {
 
     #[test]
     fn the_same_seed_gives_the_same_sequence() {
-        let a: Vec<u64> = (0..16).scan(Rng::new(42), |r, _| Some(r.next_u64())).collect();
-        let b: Vec<u64> = (0..16).scan(Rng::new(42), |r, _| Some(r.next_u64())).collect();
+        let a: Vec<u64> = (0..16)
+            .scan(Rng::new(42), |r, _| Some(r.next_u64()))
+            .collect();
+        let b: Vec<u64> = (0..16)
+            .scan(Rng::new(42), |r, _| Some(r.next_u64()))
+            .collect();
         assert_eq!(a, b);
     }
 
     #[test]
     fn different_seeds_give_different_sequences() {
-        let a: Vec<u64> = (0..16).scan(Rng::new(1), |r, _| Some(r.next_u64())).collect();
-        let b: Vec<u64> = (0..16).scan(Rng::new(2), |r, _| Some(r.next_u64())).collect();
+        let a: Vec<u64> = (0..16)
+            .scan(Rng::new(1), |r, _| Some(r.next_u64()))
+            .collect();
+        let b: Vec<u64> = (0..16)
+            .scan(Rng::new(2), |r, _| Some(r.next_u64()))
+            .collect();
         assert_ne!(a, b);
     }
 
     #[test]
     fn near_seeds_are_not_correlated() {
         // splitmix64's job: seed 1 and seed 2 must not produce neighbouring streams.
-        let a: Vec<u64> = (0..8).scan(Rng::new(1), |r, _| Some(r.next_u64())).collect();
-        let b: Vec<u64> = (0..8).scan(Rng::new(2), |r, _| Some(r.next_u64())).collect();
+        let a: Vec<u64> = (0..8)
+            .scan(Rng::new(1), |r, _| Some(r.next_u64()))
+            .collect();
+        let b: Vec<u64> = (0..8)
+            .scan(Rng::new(2), |r, _| Some(r.next_u64()))
+            .collect();
         let same = a.iter().zip(&b).filter(|(x, y)| x == y).count();
         assert_eq!(same, 0);
     }
@@ -134,7 +146,13 @@ mod tests {
 
     #[test]
     fn a_name_maps_to_a_stable_seed() {
-        assert_eq!(seed_from_name("journal-crash"), seed_from_name("journal-crash"));
-        assert_ne!(seed_from_name("journal-crash"), seed_from_name("journal-enospc"));
+        assert_eq!(
+            seed_from_name("journal-crash"),
+            seed_from_name("journal-crash")
+        );
+        assert_ne!(
+            seed_from_name("journal-crash"),
+            seed_from_name("journal-enospc")
+        );
     }
 }

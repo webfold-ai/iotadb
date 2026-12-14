@@ -118,9 +118,9 @@ pub mod core {
         out
     }
 
+    use kleis::kvlog::Kvlog;
     use wirefold::codec::syntax::{parse_surface, render_surface, AsTerm, Surface, SyntaxError};
     use wirefold::{Table, Term};
-    use kleis::kvlog::Kvlog;
 
     // ── room kinds ────────────────────────────────────────────────────────
 
@@ -678,7 +678,9 @@ pub mod core {
             if !dir.exists() {
                 return Err(RoomError::NotFound(id.to_string()));
             }
-            let kv = Kvlog::open_repairing(&dir, "room").map(|(kv, _report)| kv).map_err(kv_err)?;
+            let kv = Kvlog::open_repairing(&dir, "room")
+                .map(|(kv, _report)| kv)
+                .map_err(kv_err)?;
             match kv.get("head") {
                 Some(json) => parse_surface(Surface::Json, json)
                     .map_err(json_err)
@@ -742,7 +744,9 @@ pub mod core {
                 parent_id: room.parent_id.clone(),
                 stats: room.stats,
             };
-            let mut head_kv = Kvlog::open_repairing(&dir, "room").map(|(kv, _report)| kv).map_err(kv_err)?;
+            let mut head_kv = Kvlog::open_repairing(&dir, "room")
+                .map(|(kv, _report)| kv)
+                .map_err(kv_err)?;
             head_kv
                 .set("head", &render_surface(&head.to_term(), Surface::Json))
                 .map_err(RoomError::Io)?;
@@ -1625,7 +1629,9 @@ pub mod core {
     }
 
     fn load_table<V: AsTerm>(dir: &Path, coll: &str) -> Result<Vec<V>, RoomError> {
-        let kv = Kvlog::open_repairing(dir, coll).map(|(kv, _report)| kv).map_err(kv_err)?;
+        let kv = Kvlog::open_repairing(dir, coll)
+            .map(|(kv, _report)| kv)
+            .map_err(kv_err)?;
         kv.keys()
             .filter_map(|k| kv.get(k))
             .map(|json| {
@@ -1641,7 +1647,9 @@ pub mod core {
         coll: &str,
         current: impl Iterator<Item = (String, &'a V)>,
     ) -> Result<(), RoomError> {
-        let mut kv = Kvlog::open_repairing(dir, coll).map(|(kv, _report)| kv).map_err(kv_err)?;
+        let mut kv = Kvlog::open_repairing(dir, coll)
+            .map(|(kv, _report)| kv)
+            .map_err(kv_err)?;
         let existing: Vec<String> = kv.keys().cloned().collect();
         let current: Vec<(String, String)> = current
             .map(|(k, v)| (k, render_surface(&v.to_term(), Surface::Json)))

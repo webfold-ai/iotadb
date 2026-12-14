@@ -220,12 +220,7 @@ impl LandscapeIndex {
         self.search_source(query, k, LandscapeSource::Memory)
     }
 
-    fn search_source(
-        &self,
-        query: &str,
-        k: usize,
-        source: LandscapeSource,
-    ) -> Vec<LandscapeHit> {
+    fn search_source(&self, query: &str, k: usize, source: LandscapeSource) -> Vec<LandscapeHit> {
         if k == 0 || query.trim().is_empty() {
             return Vec::new();
         }
@@ -241,7 +236,11 @@ impl LandscapeIndex {
             b.lexical
                 .partial_cmp(&a.lexical)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| {
+                    b.score
+                        .partial_cmp(&a.score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
         });
         // Over-fetch, then keep `k` of the requested source. The pool is a
         // single BM25 ranking over both corpora, so a source that is
@@ -251,7 +250,9 @@ impl LandscapeIndex {
         let mut out = Vec::new();
         let mut seen_files: Vec<String> = Vec::new();
         for h in hits {
-            let Some(doc) = self.docs.get(h.id) else { continue };
+            let Some(doc) = self.docs.get(h.id) else {
+                continue;
+            };
             let this = if doc.memory {
                 LandscapeSource::Memory
             } else {
@@ -440,7 +441,9 @@ impl<'a> Builder<'a> {
     }
 
     fn ingest_crate_manifest(&mut self, path: &Path, repo: &str, inherited: Option<&str>) {
-        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
         let name = toml_package_field(&text, "name").unwrap_or_else(|| {
             path.parent()
                 .and_then(|p| p.file_name())
@@ -456,7 +459,12 @@ impl<'a> Builder<'a> {
         self.stats.files_read += 1;
         let id = self.next_id();
         self.records.push(crate::memory::MemoryRecord::from_text(
-            id, 0, 0, None, false, body.clone(),
+            id,
+            0,
+            0,
+            None,
+            false,
+            body.clone(),
         ));
         self.docs.push(LandscapeDoc {
             id,
@@ -481,7 +489,9 @@ impl<'a> Builder<'a> {
             self.stats.skipped_oversize += 1;
             return;
         }
-        let Ok(text) = std::fs::read_to_string(path) else { return };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
         self.stats.files_read += 1;
         self.stats.bytes_read += meta.len();
         let path_s = path.display().to_string();
@@ -492,10 +502,7 @@ impl<'a> Builder<'a> {
         for (w, window) in lines.chunks(chunk).enumerate() {
             let start = w * chunk + 1;
             let end = start + window.len().saturating_sub(1);
-            let body: String = window
-                .iter()
-                .map(|l| format!("{l}\n"))
-                .collect::<String>();
+            let body: String = window.iter().map(|l| format!("{l}\n")).collect::<String>();
             let record_text = format!("{header}{body}");
             if record_text.trim().len() <= header.len() {
                 continue;
@@ -562,7 +569,11 @@ impl LandscapeIndex {
                 path: d.path.clone(),
                 lines: d.lines,
                 memory: d.memory,
-                text: self.store.record(d.id).map(|r| r.text.clone()).unwrap_or_default(),
+                text: self
+                    .store
+                    .record(d.id)
+                    .map(|r| r.text.clone())
+                    .unwrap_or_default(),
             })
             .collect()
     }
@@ -580,7 +591,12 @@ impl LandscapeIndex {
                 files.push(r.path.clone());
             }
             mem.push(crate::memory::MemoryRecord::from_text(
-                id, 0, r.lines.0, None, false, r.text.clone(),
+                id,
+                0,
+                r.lines.0,
+                None,
+                false,
+                r.text.clone(),
             ));
             docs.push(LandscapeDoc {
                 id,
@@ -629,10 +645,7 @@ impl LandscapeIndex {
         }
         // Write-then-rename: a half-written cache must never be readable as a
         // valid one.
-        let tmp = path.with_extension(format!(
-            "tmp{}",
-            std::process::id()
-        ));
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         std::fs::write(&tmp, &out)?;
         std::fs::rename(&tmp, path)?;
         Ok(out.len() as u64)
@@ -714,9 +727,13 @@ fn toml_package_field(text: &str, field: &str) -> Option<String> {
         if !in_package {
             continue;
         }
-        let Some(rest) = t.strip_prefix(field) else { continue };
+        let Some(rest) = t.strip_prefix(field) else {
+            continue;
+        };
         let rest = rest.trim_start();
-        let Some(rest) = rest.strip_prefix('=') else { continue };
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
         let v = rest.trim().trim_matches('"').trim();
         if !v.is_empty() {
             return Some(v.to_string());
@@ -827,7 +844,8 @@ mod tests {
         let hits = idx.search("usage metering subscriptions", 5);
         assert!(!hits.is_empty(), "expected a hit for the meteroid crate");
         assert!(
-            hits.iter().any(|h| h.repo == "billing" && h.krate.as_deref() == Some("meteroid")),
+            hits.iter()
+                .any(|h| h.repo == "billing" && h.krate.as_deref() == Some("meteroid")),
             "expected the crate manifest record, got {hits:?}"
         );
     }
@@ -861,8 +879,16 @@ mod tests {
         let repo = t.path().join("billing");
         std::fs::create_dir_all(repo.join("target/debug")).unwrap();
         std::fs::create_dir_all(repo.join("node_modules/x")).unwrap();
-        std::fs::write(repo.join("target/README.md"), "clippy fmt evidence verifier").unwrap();
-        std::fs::write(repo.join("node_modules/x/AGENTS.md"), "clippy fmt evidence verifier").unwrap();
+        std::fs::write(
+            repo.join("target/README.md"),
+            "clippy fmt evidence verifier",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("node_modules/x/AGENTS.md"),
+            "clippy fmt evidence verifier",
+        )
+        .unwrap();
         let cfg = LandscapeConfig {
             root: t.path().to_path_buf(),
             memory_dir: None,
@@ -870,7 +896,9 @@ mod tests {
         };
         let idx = LandscapeIndex::build(&cfg);
         assert!(
-            !idx.docs.iter().any(|d| d.path.contains("target") || d.path.contains("node_modules")),
+            !idx.docs
+                .iter()
+                .any(|d| d.path.contains("target") || d.path.contains("node_modules")),
             "skipped dirs leaked into the index"
         );
     }
@@ -886,7 +914,8 @@ mod tests {
         let idx = LandscapeIndex::build(&cfg);
         let hits = idx.search("billing metering", 3);
         let h = hits.first().unwrap();
-        assert!(!h.repo.is_empty());        assert!(h.path.ends_with(".md") || h.path.ends_with("Cargo.toml"));
+        assert!(!h.repo.is_empty());
+        assert!(h.path.ends_with(".md") || h.path.ends_with("Cargo.toml"));
         assert!(h.lines.0 >= 1 && h.lines.1 >= h.lines.0);
         assert!(!h.snippet.trim().is_empty());
         assert_ne!(h.score, 0.0, "the top hit must carry a BM25 score");
@@ -929,8 +958,16 @@ mod tests {
         let loaded = LandscapeIndex::load_from(&cache, 0).expect("cache miss on a fresh write");
         let q = "usage metering subscriptions";
         assert_eq!(
-            built.search(q, 3).iter().map(|h| h.path.clone()).collect::<Vec<_>>(),
-            loaded.search(q, 3).iter().map(|h| h.path.clone()).collect::<Vec<_>>(),
+            built
+                .search(q, 3)
+                .iter()
+                .map(|h| h.path.clone())
+                .collect::<Vec<_>>(),
+            loaded
+                .search(q, 3)
+                .iter()
+                .map(|h| h.path.clone())
+                .collect::<Vec<_>>(),
             "a warm index ranked differently from the cold one"
         );
         assert_eq!(loaded.stats().records, built.stats().records);
@@ -958,9 +995,17 @@ mod tests {
         std::fs::create_dir_all(repo.join("docs")).unwrap();
         std::fs::write(repo.join("README.md"), "# acme\n\nA capability.\n").unwrap();
         std::fs::write(repo.join("target/README.md"), "# build\n\nA capability.\n").unwrap();
-        std::fs::write(t.path().join(".fastembed_cache/models/README.md"), "# cache\n\nA capability.\n").unwrap();
+        std::fs::write(
+            t.path().join(".fastembed_cache/models/README.md"),
+            "# cache\n\nA capability.\n",
+        )
+        .unwrap();
         std::fs::write(repo.join("corpus.ndjson"), "{\"a\":1}\n").unwrap();
-        std::fs::write(repo.join("data/nested/deep/AGENTS.md"), "# data\n\nA capability.\n").unwrap();
+        std::fs::write(
+            repo.join("data/nested/deep/AGENTS.md"),
+            "# data\n\nA capability.\n",
+        )
+        .unwrap();
         std::fs::write(repo.join("docs/AGENTS.md"), "# docs\n\nA capability.\n").unwrap();
 
         let cfg = LandscapeConfig {
@@ -971,19 +1016,32 @@ mod tests {
         };
         let idx = LandscapeIndex::build(&cfg);
         let paths: Vec<&str> = idx.docs.iter().map(|d| d.path.as_str()).collect();
-        assert!(!paths.iter().any(|p| p.contains("/target/")), "target was indexed");
-        assert!(!paths.iter().any(|p| p.contains("fastembed")), "fastembed cache was indexed");
-        assert!(!paths.iter().any(|p| p.ends_with(".ndjson")), "ndjson was indexed");
+        assert!(
+            !paths.iter().any(|p| p.contains("/target/")),
+            "target was indexed"
+        );
+        assert!(
+            !paths.iter().any(|p| p.contains("fastembed")),
+            "fastembed cache was indexed"
+        );
+        assert!(
+            !paths.iter().any(|p| p.ends_with(".ndjson")),
+            "ndjson was indexed"
+        );
         assert!(
             !paths.iter().any(|p| p.contains("/data/")),
             "a non-docs, non-crate tree was descended into"
         );
-        assert!(paths.iter().any(|p| p.ends_with("docs/AGENTS.md")), "docs tree was pruned");
+        assert!(
+            paths.iter().any(|p| p.ends_with("docs/AGENTS.md")),
+            "docs tree was pruned"
+        );
     }
 
     #[test]
     fn toml_parsers_read_package_table_only() {
-        let m = "[dependencies]\nname = \"wrong\"\n[package]\nname = \"right\"\ndescription = \"d\"\n";
+        let m =
+            "[dependencies]\nname = \"wrong\"\n[package]\nname = \"right\"\ndescription = \"d\"\n";
         assert_eq!(toml_package_field(m, "name").as_deref(), Some("right"));
         assert_eq!(toml_package_field(m, "description").as_deref(), Some("d"));
         assert!(toml_package_field(m, "version").is_none());
@@ -1087,7 +1145,10 @@ mod tests {
                 "{d} leaked into the index"
             );
         }
-        assert!(idx.repos().contains(&"real".to_string()), "the real repo was skipped too");
+        assert!(
+            idx.repos().contains(&"real".to_string()),
+            "the real repo was skipped too"
+        );
     }
 
     /// NEGATIVE CONTROL for the skip list: if `SKIP_DIRS` stopped being applied

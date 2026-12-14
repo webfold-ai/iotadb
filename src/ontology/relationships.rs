@@ -231,7 +231,11 @@ impl Relationships {
     /// that lets an agent find out what it can traverse rather than being told.
     pub fn relations_of(&self, subject: &str) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        for t in self.triples.iter().filter(|t| t.subject == subject && t.holds_now()) {
+        for t in self
+            .triples
+            .iter()
+            .filter(|t| t.subject == subject && t.holds_now())
+        {
             if !out.contains(&t.relation.as_str()) {
                 out.push(&t.relation);
             }
@@ -253,7 +257,8 @@ impl Relationships {
             self.tuples
                 .remove(&relationship_coord(&t.subject, &t.relation, &t.object));
         }
-        self.triples.retain(|t| t.subject != entity && t.object != entity);
+        self.triples
+            .retain(|t| t.subject != entity && t.object != entity);
         before - self.triples.len()
     }
 

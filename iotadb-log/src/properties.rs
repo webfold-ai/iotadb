@@ -12,13 +12,13 @@
 //! **Aeneas-compatible**: integers + `Vec<u8>` only. No closures in the
 //! checkers themselves (function pointers are fine).
 
+use crate::checkpoint::CheckpointError;
 use crate::compact;
 use crate::crc32;
 use crate::frame::{build_record, decode_at, HEADER_LEN};
 use crate::log::{Log, Offset};
 use crate::policy::FsyncPolicy;
 use crate::writer::{FaultyWriter, FileWriter, Writer};
-use crate::checkpoint::CheckpointError;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -303,7 +303,11 @@ fn r2_check(reader: fn(&FaultyWriter, u64) -> Vec<Vec<u8>>) -> Result<(), &'stat
 
     let truth = reader(&w, 0);
     if truth.len() != 10 {
-        println!("R2 debug: truth.len()={} (expected 10), w.committed.len()={}", truth.len(), w.committed.len());
+        println!(
+            "R2 debug: truth.len()={} (expected 10), w.committed.len()={}",
+            truth.len(),
+            w.committed.len()
+        );
         return Err("R2: did not return all 10 records from offset 0");
     }
     let mut j = 0;
@@ -709,12 +713,7 @@ fn r6_real_check(
 /// **Mutant M6a — "no tail-window verify"**. Returns `true` for any non-empty
 /// window without checking any CRCs. The clean-data case still passes; the
 /// corrupt-data case is silently accepted (R6 catches it).
-fn r6_no_tail_verify(
-    _path: &Path,
-    _cp: u64,
-    _k: u32,
-    _max: u64,
-) -> std::io::Result<bool> {
+fn r6_no_tail_verify(_path: &Path, _cp: u64, _k: u32, _max: u64) -> std::io::Result<bool> {
     Ok(true)
 }
 
@@ -722,12 +721,7 @@ fn r6_no_tail_verify(
 /// the length field in the last record header; if the last record's
 /// payload was corrupted and the length was overwritten to a huge value,
 /// this mutant walks past the buffer end and panics or accepts.
-fn r6_no_length_bounds(
-    path: &Path,
-    cp: u64,
-    _k: u32,
-    _max: u64,
-) -> std::io::Result<bool> {
+fn r6_no_length_bounds(path: &Path, cp: u64, _k: u32, _max: u64) -> std::io::Result<bool> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
     f.seek(SeekFrom::Start(0))?;
@@ -839,7 +833,11 @@ const G14_D: u64 = 30;
 
 fn g14_policy() -> FsyncPolicy {
     // Count/byte thresholds out of reach: only the time bound can close a group.
-    FsyncPolicy::GroupCommit { max_records: 1_000_000, max_bytes: u64::MAX, max_delay: Some(G14_D) }
+    FsyncPolicy::GroupCommit {
+        max_records: 1_000_000,
+        max_bytes: u64::MAX,
+        max_delay: Some(G14_D),
+    }
 }
 
 fn g14_open(clock: &ManualClock, m: Mutation) -> Log<FaultyWriter, ManualClock> {
@@ -872,7 +870,9 @@ fn g14_drip(m: Mutation) -> Result<(), &'static str> {
         stamped.push(clock.now());
         let durable = g14_durable(&log);
         if durable < stamped.len() && clock.now() - stamped[durable] >= G14_D {
-            return Err("G14 drip: a record stayed un-synced for >= max_delay under a steady trickle");
+            return Err(
+                "G14 drip: a record stayed un-synced for >= max_delay under a steady trickle",
+            );
         }
         clock.advance(STEP);
         i += 1;
@@ -911,7 +911,9 @@ fn g14_script(m: Mutation) -> Result<(), &'static str> {
     // t = 60: r3 is exactly max_delay old, flush_due makes it durable.
     clock.set(60);
     if !log.flush_due().unwrap() || g14_durable(&log) != 4 || log.writer().sync_count != 2 {
-        return Err("G14 script: flush_due at max_delay must make every acknowledged record durable");
+        return Err(
+            "G14 script: flush_due at max_delay must make every acknowledged record durable",
+        );
     }
 
     // Nothing is pending now: flush_due is a true no-op (no further fsync).
@@ -928,13 +930,8 @@ fn g14_script(m: Mutation) -> Result<(), &'static str> {
     let mut w = log.into_writer();
     w.simulate_crash();
     w.recover();
-    let (log2, rep) = Log::open_with_clock(
-        w,
-        PathBuf::from("(in-memory)"),
-        g14_policy(),
-        clock.clone(),
-    )
-    .unwrap();
+    let (log2, rep) =
+        Log::open_with_clock(w, PathBuf::from("(in-memory)"), g14_policy(), clock.clone()).unwrap();
     let survivors: Vec<Vec<u8>> = log2.read_from(0).map(|r| r.unwrap().payload).collect();
     let want: Vec<Vec<u8>> = vec![
         b"G14-r0".to_vec(),
@@ -1012,7 +1009,11 @@ fn g14_boundary_backwards_clock_and_clock_reads() {
     for p in [
         FsyncPolicy::EveryRecord,
         FsyncPolicy::Manual,
-        FsyncPolicy::GroupCommit { max_records: 8, max_bytes: 1 << 20, max_delay: None },
+        FsyncPolicy::GroupCommit {
+            max_records: 8,
+            max_bytes: 1 << 20,
+            max_delay: None,
+        },
     ] {
         let (mut log, _) = Log::open_with_clock(
             FaultyWriter::new(),
@@ -1066,6 +1067,10 @@ fn g14_failed_sync_keeps_the_group_pending() {
     clock.advance(G14_D);
     log.writer_mut().crashed = true; // every sync now fails
     assert!(log.flush_due().is_err());
-    assert_eq!(log.unsynced_records(), 1, "group not reset by a failed sync");
+    assert_eq!(
+        log.unsynced_records(),
+        1,
+        "group not reset by a failed sync"
+    );
     assert_eq!(log.due_in(), Some(0), "still due");
 }

@@ -46,7 +46,12 @@ impl MetricRow {
     /// A row with just a name and a value.
     #[must_use]
     pub fn new(name: impl Into<String>, value: f64) -> Self {
-        MetricRow { name: name.into(), value, unit: None, step: None }
+        MetricRow {
+            name: name.into(),
+            value,
+            unit: None,
+            step: None,
+        }
     }
 
     /// The row with a unit attached.
@@ -66,7 +71,12 @@ impl MetricRow {
 
 impl From<&crate::experiment::schema::MetricRecord> for MetricRow {
     fn from(m: &crate::experiment::schema::MetricRecord) -> Self {
-        MetricRow { name: m.name.clone(), value: m.value, unit: m.unit.clone(), step: m.step }
+        MetricRow {
+            name: m.name.clone(),
+            value: m.value,
+            unit: m.unit.clone(),
+            step: m.step,
+        }
     }
 }
 
@@ -88,7 +98,12 @@ pub struct RunReport {
 impl RunReport {
     /// A report with the schema stamped in.
     #[must_use]
-    pub fn new(run_id: impl Into<String>, fingerprint: impl Into<String>, query: impl Into<String>, metrics: Vec<MetricRow>) -> Self {
+    pub fn new(
+        run_id: impl Into<String>,
+        fingerprint: impl Into<String>,
+        query: impl Into<String>,
+        metrics: Vec<MetricRow>,
+    ) -> Self {
         RunReport {
             schema: REPORT_SCHEMA.to_string(),
             run_id: run_id.into(),
@@ -113,13 +128,19 @@ impl RunReport {
     /// The metrics table as `(name, value)` pairs - what a chart plots.
     #[must_use]
     pub fn metrics_table(&self) -> Vec<(String, f64)> {
-        self.metrics.iter().map(|m| (m.name.clone(), m.value)).collect()
+        self.metrics
+            .iter()
+            .map(|m| (m.name.clone(), m.value))
+            .collect()
     }
 
     /// The report as a bar chart: one bar per metric, the same SVG the HTTP face serves.
     #[must_use]
     pub fn chart_svg(&self) -> String {
-        bar_chart_svg(&format!("run {} metrics", self.run_id), &self.metrics_table())
+        bar_chart_svg(
+            &format!("run {} metrics", self.run_id),
+            &self.metrics_table(),
+        )
     }
 }
 
@@ -143,15 +164,24 @@ impl ExperimentRecordWriter {
     /// # Errors
     /// Returns [`std::io::ErrorKind::NotFound`] when no run record carries `run_id`, and the
     /// write error when the lake or the event log cannot be written.
-    pub fn write_run_report(&mut self, run_id: &str, query: &str, metrics: Vec<MetricRow>) -> std::io::Result<ArtifactRecord> {
+    pub fn write_run_report(
+        &mut self,
+        run_id: &str,
+        query: &str,
+        metrics: Vec<MetricRow>,
+    ) -> std::io::Result<ArtifactRecord> {
         let run = self.run_record(run_id).ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, format!("no run record for {run_id}"))
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no run record for {run_id}"),
+            )
         })?;
         let report = RunReport::new(run_id, run.fingerprint.clone(), query, metrics);
         let bytes = report.to_json();
         let digest = sha256_hex(&bytes);
         let chunk_hash = self.put_artifact_bytes(&bytes);
-        let mut artifact = ArtifactRecord::new(run_id, REPORT_ROLE, bytes.len() as u64, digest.clone());
+        let mut artifact =
+            ArtifactRecord::new(run_id, REPORT_ROLE, bytes.len() as u64, digest.clone());
         artifact.media_type = REPORT_MEDIA_TYPE.to_string();
         artifact.chunk_hash = Some(chunk_hash);
         // The digest in the id is what makes a changed table a new record and an unchanged one a no-op.

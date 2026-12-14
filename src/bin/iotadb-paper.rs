@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use iotadb::memory::claims::Status;
 use iotadb::memory::claim_book::ClaimBook;
+use iotadb::memory::claims::Status;
 use iotadb::memory::journal::{Journal, KvlogJournal, KVLOG_COLL};
 use iotadb::memory::paper::{compile, records_from_book, Audience, ClaimRecord, Draft};
 

@@ -194,8 +194,17 @@ fn counts(d: &Document) -> (BTreeMap<String, usize>, BTreeMap<String, usize>, us
 /// neighbours; otherwise a sample spread round-robin across entity types (optionally one type).
 /// Edges are the relations whose endpoints are both in the node set. Totals describe the whole
 /// document so the client never derives "N of M" itself.
-fn graph(d: &Document, limit: usize, around: Option<&str>, only_type: Option<&str>) -> Result<Value, String> {
-    let by_id: BTreeMap<&str, &Instance> = d.entities.iter().map(|e| (e.entity.entity_id.as_str(), e)).collect();
+fn graph(
+    d: &Document,
+    limit: usize,
+    around: Option<&str>,
+    only_type: Option<&str>,
+) -> Result<Value, String> {
+    let by_id: BTreeMap<&str, &Instance> = d
+        .entities
+        .iter()
+        .map(|e| (e.entity.entity_id.as_str(), e))
+        .collect();
     let mut ids: Vec<&str> = Vec::new();
     let mut neighbour_total = None;
     if let Some(center) = around {
@@ -205,16 +214,32 @@ fn graph(d: &Document, limit: usize, around: Option<&str>, only_type: Option<&st
         ids.push(center);
         let mut seen: BTreeSet<&str> = BTreeSet::from([center]);
         for r in &d.relations {
-            let other = if r.from_id == center { &r.to_id } else if r.to_id == center { &r.from_id } else { continue };
-            if by_id.contains_key(other.as_str()) && seen.insert(other.as_str()) && ids.len() < limit {
+            let other = if r.from_id == center {
+                &r.to_id
+            } else if r.to_id == center {
+                &r.from_id
+            } else {
+                continue;
+            };
+            if by_id.contains_key(other.as_str())
+                && seen.insert(other.as_str())
+                && ids.len() < limit
+            {
                 ids.push(other.as_str());
             }
         }
         neighbour_total = Some(seen.len() - 1);
     } else {
         let mut lanes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for e in d.entities.iter().filter(|e| only_type.is_none_or(|t| t == e.entity.schema_id)) {
-            lanes.entry(e.entity.schema_id.as_str()).or_default().push(e.entity.entity_id.as_str());
+        for e in d
+            .entities
+            .iter()
+            .filter(|e| only_type.is_none_or(|t| t == e.entity.schema_id))
+        {
+            lanes
+                .entry(e.entity.schema_id.as_str())
+                .or_default()
+                .push(e.entity.entity_id.as_str());
         }
         let mut round = 0;
         while ids.len() < limit && lanes.values().any(|l| round < l.len()) {
@@ -227,12 +252,21 @@ fn graph(d: &Document, limit: usize, around: Option<&str>, only_type: Option<&st
         }
     }
     let keep: BTreeSet<&str> = ids.iter().copied().collect();
-    let nodes: Vec<_> = ids.iter().map(|i| {
-        let e = by_id[i];
-        json!({"id":i,"entity_type":e.entity.schema_id,"label":e.label})
-    }).collect();
-    let edges: Vec<_> = d.relations.iter().filter(|r| keep.contains(r.from_id.as_str()) && keep.contains(r.to_id.as_str())).collect();
-    Ok(json!({"nodes":nodes,"edges":edges,"total_nodes":d.entities.len(),"total_edges":d.relations.len(),"neighbour_total":neighbour_total}))
+    let nodes: Vec<_> = ids
+        .iter()
+        .map(|i| {
+            let e = by_id[i];
+            json!({"id":i,"entity_type":e.entity.schema_id,"label":e.label})
+        })
+        .collect();
+    let edges: Vec<_> = d
+        .relations
+        .iter()
+        .filter(|r| keep.contains(r.from_id.as_str()) && keep.contains(r.to_id.as_str()))
+        .collect();
+    Ok(
+        json!({"nodes":nodes,"edges":edges,"total_nodes":d.entities.len(),"total_edges":d.relations.len(),"neighbour_total":neighbour_total}),
+    )
 }
 fn detail(d: &Document) -> Value {
     let (ec, lc, pc) = counts(d);
@@ -504,7 +538,12 @@ impl OntologyApi {
             if limit == 0 || limit > 500 {
                 return Err("graph limit must be 1 to 500".into());
             }
-            return graph(&d, limit, p.get("around").map(String::as_str), p.get("type").map(String::as_str));
+            return graph(
+                &d,
+                limit,
+                p.get("around").map(String::as_str),
+                p.get("type").map(String::as_str),
+            );
         }
         if action == "relations" {
             let matches: Vec<_> = d

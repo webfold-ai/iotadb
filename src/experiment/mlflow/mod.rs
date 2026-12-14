@@ -23,8 +23,8 @@ pub mod service;
 pub use fingerprint::derive as derive_fingerprint;
 pub use protocol::API_BASE;
 pub use service::{
-    mlflow_router, parse_multipart, principal, run_key, run_stream, MlflowAuth, MlflowError, MlflowResult,
-    MlflowService, MlflowState, Part,
+    mlflow_router, parse_multipart, principal, run_key, run_stream, MlflowAuth, MlflowError,
+    MlflowResult, MlflowService, MlflowState, Part,
 };
 
 #[cfg(test)]

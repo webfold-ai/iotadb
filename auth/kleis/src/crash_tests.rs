@@ -107,7 +107,10 @@ fn revoke_is_never_durable_without_its_epoch_event_and_anchor() {
                 1 => {
                     // the event (with its replayable intent) is durable, the key record is not: the
                     // journaled revocation is recovered FORWARD at open
-                    assert!(revoked, "k=1: the journaled revocation must be replayed at open");
+                    assert!(
+                        revoked,
+                        "k=1: the journaled revocation must be replayed at open"
+                    );
                     saw_event_without_mutation = true;
                 }
                 _ => assert!(revoked, "k={k}"),
@@ -506,13 +509,22 @@ fn assert_enable_cannot_revive(s: &mut CredentialStore, w_session: &str, k: u32)
     let admin = AdminAction::new("ops@x", "drill");
     s.enable_account_unchecked(&admin, "t", "alice").unwrap();
     assert_eq!(s.account_state("t", "alice"), AccountState::Active, "k={k}");
-    assert!(s.verify_session(w_session, 1).is_none(), "k={k}: old session revived");
-    assert!(s.oidc_get_access("at", 1).is_none(), "k={k}: old access token revived");
+    assert!(
+        s.verify_session(w_session, 1).is_none(),
+        "k={k}: old session revived"
+    );
+    assert!(
+        s.oidc_get_access("at", 1).is_none(),
+        "k={k}: old access token revived"
+    );
     assert!(
         s.oidc_take_code("c", 1).is_none(),
         "k={k}: old authorization code revived"
     );
-    assert!(alice_has_no_credentials_left(s), "k={k}: leftover credential records");
+    assert!(
+        alice_has_no_credentials_left(s),
+        "k={k}: leftover credential records"
+    );
     assert!(s.authenticate("t", "alice", "pw").is_some(), "k={k}");
     let fresh = s.open_session("t", "alice", 1000, 1).unwrap();
     assert!(s.verify_session(&fresh, 1).is_some(), "k={k}");
@@ -524,7 +536,13 @@ fn account_disable_resumes_its_purge_on_reopen_from_every_crash_point() {
     let mut saw_marker_without_purge = false;
     let last = every_crash_point(
         |k| disable_setup("reopen", k),
-        |w| w.store.as_mut().unwrap().disable_account("t", "alice").map(|_| ()),
+        |w| {
+            w.store
+                .as_mut()
+                .unwrap()
+                .disable_account("t", "alice")
+                .map(|_| ())
+        },
         |mut w, k, completed| {
             drop(w.store.take());
             let mut s = CredentialStore::open(&w.dir).expect("strict reopen");
@@ -532,33 +550,57 @@ fn account_disable_resumes_its_purge_on_reopen_from_every_crash_point() {
                 AccountState::Disabled => {
                     saw_marker_without_purge |= !completed;
                     // opening the store finished the purge: nothing of alice's is left on disk
-                    assert!(alice_has_no_credentials_left(&s), "k={k}: reopen did not resume the purge");
+                    assert!(
+                        alice_has_no_credentials_left(&s),
+                        "k={k}: reopen did not resume the purge"
+                    );
                 }
                 AccountState::Active => {
                     assert!(!completed, "k={k}");
-                    assert!(s.verify_session(&w.session, 1).is_some(), "k={k}: nothing was half-done");
+                    assert!(
+                        s.verify_session(&w.session, 1).is_some(),
+                        "k={k}: nothing was half-done"
+                    );
                 }
                 other => panic!("k={k}: {other:?}"),
             }
-            assert!(s.disable_account("t", "alice").unwrap(), "k={k}: retry converges");
+            assert!(
+                s.disable_account("t", "alice").unwrap(),
+                "k={k}: retry converges"
+            );
             assert!(alice_has_no_credentials_left(&s), "k={k}");
             assert_enable_cannot_revive(&mut s, &w.session, k);
         },
     );
-    assert!(last >= 3, "event + marker + purge are separate durable steps ({last})");
-    assert!(saw_marker_without_purge, "the interesting window was exercised");
+    assert!(
+        last >= 3,
+        "event + marker + purge are separate durable steps ({last})"
+    );
+    assert!(
+        saw_marker_without_purge,
+        "the interesting window was exercised"
+    );
 }
 
 #[test]
 fn account_disable_retry_without_reopen_finishes_the_purge_from_every_crash_point() {
     every_crash_point(
         |k| disable_setup("retry", k),
-        |w| w.store.as_mut().unwrap().disable_account("t", "alice").map(|_| ()),
+        |w| {
+            w.store
+                .as_mut()
+                .unwrap()
+                .disable_account("t", "alice")
+                .map(|_| ())
+        },
         |mut w, k, _completed| {
             // the process survived the I/O error: the caller simply retries on the same store
             let mut s = w.store.take().unwrap();
             assert!(s.disable_account("t", "alice").unwrap(), "k={k}");
-            assert!(alice_has_no_credentials_left(&s), "k={k}: retry returned early");
+            assert!(
+                alice_has_no_credentials_left(&s),
+                "k={k}: retry returned early"
+            );
             assert_enable_cannot_revive(&mut s, &w.session, k);
         },
     );
@@ -615,7 +657,9 @@ struct JWorld {
 fn j_setup(tag: &str, k: u32) -> JWorld {
     let dir = scratch(&format!("j_{tag}{k}/data"));
     let snap = scratch(&format!("j_{tag}{k}/snap"));
-    let anchor = Arc::new(FileAnchor::new(scratch(&format!("j_{tag}{k}/anchor")).join("anchor")));
+    let anchor = Arc::new(FileAnchor::new(
+        scratch(&format!("j_{tag}{k}/anchor")).join("anchor"),
+    ));
     let mut s = CredentialStore::open_with(&dir, opts(&anchor)).unwrap();
     s.create_account("t", "alice", "pw", "", "").unwrap();
     let nk = s.create("t", "alice", "k", None, 0).unwrap();
@@ -652,7 +696,11 @@ fn every_journaled_mutation_is_recovered_forward_and_then_cannot_be_undone() {
         (
             "revoke",
             |w| w.store.as_mut().unwrap().revoke("t", &w.key_id).map(|_| ()),
-            |s, w| s.list_keys("t", Some("alice")).iter().all(|m| m.id != w.key_id),
+            |s, w| {
+                s.list_keys("t", Some("alice"))
+                    .iter()
+                    .all(|m| m.id != w.key_id)
+            },
         ),
         (
             "close_session",
@@ -661,28 +709,57 @@ fn every_journaled_mutation_is_recovered_forward_and_then_cannot_be_undone() {
         ),
         (
             "monotone rel_write",
-            |w| w.store.as_mut().unwrap().rel_write("t", "revoked", "actor", "a9"),
+            |w| {
+                w.store
+                    .as_mut()
+                    .unwrap()
+                    .rel_write("t", "revoked", "actor", "a9")
+            },
             |s, _| s.rel_check("t", "revoked", "actor", "a9"),
         ),
         (
             "rel_delete",
-            |w| w.store.as_mut().unwrap().rel_delete("t", "doc:1", "viewer", "user:alice"),
+            |w| {
+                w.store
+                    .as_mut()
+                    .unwrap()
+                    .rel_delete("t", "doc:1", "viewer", "user:alice")
+            },
             |s, _| !s.rel_check("t", "doc:1", "viewer", "user:alice"),
         ),
         (
             "oidc_take_code",
-            |w| w.store.as_mut().unwrap().oidc_take_code("c", 1).map(|_| ()).ok_or_else(|| std::io::Error::other("none")),
+            |w| {
+                w.store
+                    .as_mut()
+                    .unwrap()
+                    .oidc_take_code("c", 1)
+                    .map(|_| ())
+                    .ok_or_else(|| std::io::Error::other("none"))
+            },
             |s, _| s.sessions.get("code:c").is_none(),
         ),
         (
             "disable_account",
-            |w| w.store.as_mut().unwrap().disable_account("t", "alice").map(|_| ()),
-            |s, w| s.account_state("t", "alice") == AccountState::Disabled && s.verify_session(&w.session, 1).is_none(),
+            |w| {
+                w.store
+                    .as_mut()
+                    .unwrap()
+                    .disable_account("t", "alice")
+                    .map(|_| ())
+            },
+            |s, w| {
+                s.account_state("t", "alice") == AccountState::Disabled
+                    && s.verify_session(&w.session, 1).is_none()
+            },
         ),
         (
             "delete_account",
             |w| w.store.as_mut().unwrap().delete_account("t", "alice"),
-            |s, _| s.account_state("t", "alice") == AccountState::Deleted && s.list_keys("t", Some("alice")).is_empty(),
+            |s, _| {
+                s.account_state("t", "alice") == AccountState::Deleted
+                    && s.list_keys("t", Some("alice")).is_empty()
+            },
         ),
     ];
     for (label, op, done) in cases {
@@ -697,14 +774,22 @@ fn every_journaled_mutation_is_recovered_forward_and_then_cannot_be_undone() {
                     .unwrap_or_else(|e| panic!("{label} k={k}: strict reopen: {e}"));
                 if s.epoch() > epoch_before_crash {
                     // the event is durable: the mutation is applied by the open, completed or not
-                    assert!(done(&s, &w), "{label} k={k}: journaled mutation not recovered forward");
+                    assert!(
+                        done(&s, &w),
+                        "{label} k={k}: journaled mutation not recovered forward"
+                    );
                     saw_replay |= !completed;
                 } else {
                     assert!(!completed, "{label} k={k}");
                     assert!(!done(&s, &w), "{label} k={k}: nothing was journaled");
                 }
                 drop(s);
-                if completed || done(&CredentialStore::open_with(&w.dir, opts(&w.anchor)).unwrap(), &w) {
+                if completed
+                    || done(
+                        &CredentialStore::open_with(&w.dir, opts(&w.anchor)).unwrap(),
+                        &w,
+                    )
+                {
                     // once the mutation is in place, putting back the pre-mutation snapshot of ANY
                     // single log (metadata and anchor retained) is refused like any other rollback
                     for log in ["keys", "rel", "sessions", "accounts"] {
@@ -726,6 +811,9 @@ fn every_journaled_mutation_is_recovered_forward_and_then_cannot_be_undone() {
             },
         );
         assert!(last >= 2, "{label}: event + mutation ({last})");
-        assert!(saw_replay, "{label}: the window (event durable, mutation not) was exercised");
+        assert!(
+            saw_replay,
+            "{label}: the window (event durable, mutation not) was exercised"
+        );
     }
 }

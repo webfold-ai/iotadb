@@ -21,8 +21,8 @@
 //!
 //! Pilot: user IDs 004, 005 (smallest batches per the upstream README).
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -48,11 +48,16 @@ fn main() {
         std::process::exit(2);
     });
     let batch = arg_value("--batch").unwrap_or_else(|| "all".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
-    let mut m = Metrics { batch, ..Default::default() };
+    let mut m = Metrics {
+        batch,
+        ..Default::default()
+    };
     let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
 
     for (line_no, line) in reader.lines().enumerate() {
@@ -79,13 +84,31 @@ fn main() {
 
     println!("dataset={dataset}");
     println!("batch={}", m.batch);
-    println!("implementation=memoryfold streaming binary; token-F1 judge per EverMemBench protocol");
-    println!("mode={}", if dry_run { "dry-run" } else { "live-judge-free" });
-    println!("users={} qa_pairs={} matched={}", m.users, m.qa_pairs, m.matched_qa_pairs);
+    println!(
+        "implementation=memoryfold streaming binary; token-F1 judge per EverMemBench protocol"
+    );
+    println!(
+        "mode={}",
+        if dry_run {
+            "dry-run"
+        } else {
+            "live-judge-free"
+        }
+    );
+    println!(
+        "users={} qa_pairs={} matched={}",
+        m.users, m.qa_pairs, m.matched_qa_pairs
+    );
     println!("qa_acc={:.6}", acc);
     println!("dim_recall={}/{}", m.dim_recall_correct, m.dim_recall_total);
-    println!("dim_awareness={}/{}", m.dim_awareness_correct, m.dim_awareness_total);
-    println!("dim_profile={}/{}", m.dim_profile_correct, m.dim_profile_total);
+    println!(
+        "dim_awareness={}/{}",
+        m.dim_awareness_correct, m.dim_awareness_total
+    );
+    println!(
+        "dim_profile={}/{}",
+        m.dim_profile_correct, m.dim_profile_total
+    );
     println!("elapsed_s={:.3}", elapsed);
 }
 
@@ -128,7 +151,11 @@ fn process_user(row: &Value, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

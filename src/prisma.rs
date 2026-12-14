@@ -268,10 +268,7 @@ pub trait FromPrismaRow: Sized {
 ///
 /// Returns the successfully mapped values alongside the [`TableParity`] receipt. Rejected rows are
 /// counted, never dropped silently (rule 3).
-pub fn ingest_table<T: FromPrismaRow>(
-    export: &SyntaxTerm,
-    table: &str,
-) -> (Vec<T>, TableParity) {
+pub fn ingest_table<T: FromPrismaRow>(export: &SyntaxTerm, table: &str) -> (Vec<T>, TableParity) {
     let rows = table_rows(export, table);
     let mut out = Vec::with_capacity(rows.len());
     let mut parity = TableParity {
@@ -424,7 +421,10 @@ mod tests {
     fn absent_and_present_but_empty_are_different_tables() {
         let e = export();
         assert!(has_table(&e, "user"));
-        assert!(has_table(&e, "empty"), "declared but empty is still declared");
+        assert!(
+            has_table(&e, "empty"),
+            "declared but empty is still declared"
+        );
         assert!(!has_table(&e, "never_exported"));
         // Both yield no rows — which is exactly why `has_table` has to exist separately.
         assert!(table_rows(&e, "empty").is_empty());
@@ -454,11 +454,23 @@ mod tests {
     fn representation_is_lenient_but_impossibility_rejects() {
         let e = parse_export(r#"{"t":[{"n":"42","f":1.5,"b":true,"bad":"abc"}]}"#).expect("json");
         let row = &table_rows(&e, "t")[0];
-        assert_eq!(coerce_i64(row, "n"), Some(42), "a numeric string is a number");
+        assert_eq!(
+            coerce_i64(row, "n"),
+            Some(42),
+            "a numeric string is a number"
+        );
         assert_eq!(coerce_u8(row, "b"), Some(1), "a bool is 1/0");
         assert_eq!(coerce_f64(row, "f"), Some(1.5));
-        assert_eq!(coerce_i64(row, "f"), Some(2), "a float rounds into an integer field");
-        assert_eq!(coerce_i64(row, "bad"), None, "`abc` cannot be an integer — reject");
+        assert_eq!(
+            coerce_i64(row, "f"),
+            Some(2),
+            "a float rounds into an integer field"
+        );
+        assert_eq!(
+            coerce_i64(row, "bad"),
+            None,
+            "`abc` cannot be an integer — reject"
+        );
     }
 
     /// Prisma's `Json` scalar column lands in a String field as its JSON text (ISA-001 §2).
@@ -467,7 +479,10 @@ mod tests {
     fn a_json_column_lands_as_its_string_form() {
         let e = parse_export(r#"{"t":[{"rel":{"ua":"curl/8.0"},"arr":[1,2]}]}"#).expect("json");
         let row = &table_rows(&e, "t")[0];
-        assert_eq!(coerce_str(row, "rel").as_deref(), Some(r#"{"ua":"curl/8.0"}"#));
+        assert_eq!(
+            coerce_str(row, "rel").as_deref(),
+            Some(r#"{"ua":"curl/8.0"}"#)
+        );
         assert_eq!(coerce_str(row, "arr").as_deref(), Some("[1,2]"));
     }
 
@@ -488,7 +503,12 @@ mod tests {
     }
     // Unqualified, not `crate::from_prisma!`: a `#[macro_export]` macro cannot be named by
     // absolute path inside its own crate. External consumers use `bedrock::from_prisma!`.
-    from_prisma!(User { id, email, email_verified, login_count });
+    from_prisma!(User {
+        id,
+        email,
+        email_verified,
+        login_count
+    });
 
     #[test]
     fn the_macro_maps_a_whole_table_with_a_parity_receipt() {
@@ -548,8 +568,18 @@ mod tests {
     #[test]
     fn a_report_names_only_the_failing_tables() {
         let mut r = ParityReport::default();
-        r.push(TableParity { table: "good".into(), rows_in: 2, rows_written: 2, rows_rejected: 0 });
-        r.push(TableParity { table: "bad".into(), rows_in: 2, rows_written: 1, rows_rejected: 1 });
+        r.push(TableParity {
+            table: "good".into(),
+            rows_in: 2,
+            rows_written: 2,
+            rows_rejected: 0,
+        });
+        r.push(TableParity {
+            table: "bad".into(),
+            rows_in: 2,
+            rows_written: 1,
+            rows_rejected: 1,
+        });
         assert!(!r.ok());
         let f = r.failures();
         assert_eq!(f.len(), 1);

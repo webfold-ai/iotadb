@@ -12,8 +12,8 @@
 //! The basis is fixed between refits, so embeddings from before a refit are not comparable with
 //! embeddings after one. `refit` re-embeds the whole table, so it is a batch operation.
 
-use iotadb::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
 use iotadb::geo_embed::{GeoError, GeoIndex};
+use iotadb::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -38,7 +38,9 @@ fn error_response(status: StatusCode, msg: impl ToString) -> Response {
 }
 
 fn table_param(req: &Request) -> Option<String> {
-    req.extensions().get::<PathParams>().and_then(|p| p.get("table").map(str::to_string))
+    req.extensions()
+        .get::<PathParams>()
+        .and_then(|p| p.get("table").map(str::to_string))
 }
 
 fn query_param(req: &Request, name: &str) -> Option<String> {
@@ -52,11 +54,12 @@ fn query_param(req: &Request, name: &str) -> Option<String> {
 fn usize_param(req: &Request, name: &str, default: usize) -> Result<usize, Response> {
     match query_param(req, name) {
         None => Ok(default),
-        Some(v) => v
-            .parse::<usize>()
-            .ok()
-            .filter(|n| *n > 0)
-            .ok_or_else(|| error_response(StatusCode::BAD_REQUEST, format!("{name} must be a positive integer"))),
+        Some(v) => v.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                format!("{name} must be a positive integer"),
+            )
+        }),
     }
 }
 
@@ -70,10 +73,14 @@ fn missing_table() -> Response {
 
 /// `POST /geo/:table/ingest`
 async fn ingest(state: GeoState, req: Request) -> Response {
-    let Some(name) = table_param(&req) else { return missing_table() };
+    let Some(name) = table_param(&req) else {
+        return missing_table();
+    };
     let body = String::from_utf8_lossy(req.body()).into_owned();
     let mut tables = state.tables.lock().await;
-    let idx = tables.entry(name.clone()).or_insert_with(|| GeoIndex::new(MAX_DIM));
+    let idx = tables
+        .entry(name.clone())
+        .or_insert_with(|| GeoIndex::new(MAX_DIM));
     match idx.ingest(&body) {
         Ok(added) => json_response(
             StatusCode::OK,
@@ -85,7 +92,9 @@ async fn ingest(state: GeoState, req: Request) -> Response {
 
 /// `POST /geo/:table/nearest?k=&coarse=&rerank=`
 async fn nearest(state: GeoState, req: Request) -> Response {
-    let Some(name) = table_param(&req) else { return missing_table() };
+    let Some(name) = table_param(&req) else {
+        return missing_table();
+    };
     let k = match usize_param(&req, "k", 10) {
         Ok(v) => v,
         Err(r) => return r,
@@ -112,12 +121,17 @@ async fn nearest(state: GeoState, req: Request) -> Response {
         .into_iter()
         .map(|h| serde_json::json!({ "id": h.id, "score": h.score }))
         .collect();
-    json_response(StatusCode::OK, &serde_json::json!({ "table": name, "hits": hits }))
+    json_response(
+        StatusCode::OK,
+        &serde_json::json!({ "table": name, "hits": hits }),
+    )
 }
 
 /// `POST /geo/:table/refit`
 async fn refit(state: GeoState, req: Request) -> Response {
-    let Some(name) = table_param(&req) else { return missing_table() };
+    let Some(name) = table_param(&req) else {
+        return missing_table();
+    };
     let mut tables = state.tables.lock().await;
     let Some(idx) = tables.get_mut(&name) else {
         return error_response(StatusCode::NOT_FOUND, format!("no such table: {name}"));
@@ -128,7 +142,9 @@ async fn refit(state: GeoState, req: Request) -> Response {
 
 /// `GET /geo/:table`
 async fn stats(state: GeoState, req: Request) -> Response {
-    let Some(name) = table_param(&req) else { return missing_table() };
+    let Some(name) = table_param(&req) else {
+        return missing_table();
+    };
     let tables = state.tables.lock().await;
     let Some(idx) = tables.get(&name) else {
         return error_response(StatusCode::NOT_FOUND, format!("no such table: {name}"));

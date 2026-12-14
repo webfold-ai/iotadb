@@ -219,7 +219,10 @@ pub fn memory_search(
 ) -> Result<Vec<iotadb::memory::codegraph_index::RetrievalHit>, String> {
     use iotadb::memory::codegraph_index::{MemoryCodeIndex, RepoRef, SearchConfig};
     let index = MemoryCodeIndex::new(SearchConfig::default());
-    index.register(&RepoRef { name: "repo".to_string(), path: root.to_path_buf() })?;
+    index.register(&RepoRef {
+        name: "repo".to_string(),
+        path: root.to_path_buf(),
+    })?;
     index.retrieve("repo", query, k)
 }
 
@@ -882,8 +885,15 @@ pub fn commit_repo_indexed(
     let zone = iotadb::lex_bm25::LexBm25Segment::open(&segment)
         .map(|s| s.zone())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "segment does not reopen"))?;
-    let input = iotadb::IndexInput { kind: iotadb::IndexKind::Lex, bytes: &segment, zone };
-    let parents = lake.resolve_ref(ref_name).into_iter().collect::<Vec<String>>();
+    let input = iotadb::IndexInput {
+        kind: iotadb::IndexKind::Lex,
+        bytes: &segment,
+        zone,
+    };
+    let parents = lake
+        .resolve_ref(ref_name)
+        .into_iter()
+        .collect::<Vec<String>>();
     let commit = lake.commit_tree_indexed(ref_name, &tree, &[input], parents);
     if let Some(t) = &cfg.code_edges {
         // Same bytes the index was built from, in the tree's own (path-sorted) order.

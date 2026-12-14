@@ -33,7 +33,10 @@ use std::sync::Arc;
 
 use iotadb_log::{FileWriter, FsyncPolicy, Log};
 
-use crate::lex_bm25::{lex_bm25_tokenize, Bm25Error, Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
+use crate::lex_bm25::{
+    lex_bm25_tokenize, Bm25Error, Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode,
+    SearchOutput, TopK,
+};
 use crate::resp_durable::{err, push_bytes, refuse_midfile_damage, take, take_bytes, take_u32};
 
 const PUT_DOCS: u8 = 1;
@@ -47,7 +50,10 @@ pub const MAX_DOCS_PER_WRITE: usize = 10_000;
 const COMPACT_CHUNK: usize = 512;
 
 fn corrupt(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("posting journal: {msg}"))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("posting journal: {msg}"),
+    )
 }
 
 /// One document: its id, the text that is tokenised and ranked, and an opaque payload returned with a hit.
@@ -79,7 +85,10 @@ impl Table {
         if let Some(b) = &self.segment {
             return Arc::clone(b);
         }
-        let built = Arc::new(Bm25Index::build(self.docs.iter().map(|(id, (text, _))| (*id, text.as_str()))).segment_bytes());
+        let built = Arc::new(
+            Bm25Index::build(self.docs.iter().map(|(id, (text, _))| (*id, text.as_str())))
+                .segment_bytes(),
+        );
         self.segment = Some(Arc::clone(&built));
         built
     }
@@ -124,12 +133,16 @@ fn take_str(b: &mut &[u8]) -> io::Result<String> {
 }
 
 fn take_id(b: &mut &[u8]) -> io::Result<u64> {
-    Ok(u64::from_le_bytes(take(b, 8)?.try_into().map_err(|_| corrupt("id"))?))
+    Ok(u64::from_le_bytes(
+        take(b, 8)?.try_into().map_err(|_| corrupt("id"))?,
+    ))
 }
 
 fn decode(payload: &[u8]) -> io::Result<Entry> {
     let mut b = payload;
-    let tag = *take(&mut b, 1)?.first().ok_or_else(|| corrupt("empty record"))?;
+    let tag = *take(&mut b, 1)?
+        .first()
+        .ok_or_else(|| corrupt("empty record"))?;
     if !matches!(tag, PUT_DOCS | DEL_DOCS | DROP) {
         return Err(corrupt(&format!("unknown record tag {tag}")));
     }
@@ -186,7 +199,10 @@ impl PostingStore {
     /// A RAM-only store: its contents are lost on exit. Tests and `IOTADB_EPHEMERAL=1` only.
     #[must_use]
     pub fn ephemeral() -> Self {
-        Self { tables: BTreeMap::new(), journal: None }
+        Self {
+            tables: BTreeMap::new(),
+            journal: None,
+        }
     }
 
     /// Open (or create) the journal `posting.log` in `dir`, replay it, and return the store. A damaged record is an
@@ -200,9 +216,15 @@ impl PostingStore {
             drop(log);
             Self::compact(&path, &tables)?;
             let (log, tables, _) = Self::replay(&path)?;
-            return Ok(Self { tables, journal: Some(log) });
+            return Ok(Self {
+                tables,
+                journal: Some(log),
+            });
         }
-        Ok(Self { tables, journal: Some(log) })
+        Ok(Self {
+            tables,
+            journal: Some(log),
+        })
     }
 
     fn replay(path: &Path) -> io::Result<(Log<FileWriter>, BTreeMap<String, Table>, usize)> {
@@ -250,7 +272,11 @@ impl PostingStore {
                 let all: Vec<PostingDoc> = table
                     .docs
                     .iter()
-                    .map(|(id, (text, payload))| PostingDoc { id: *id, text: text.clone(), payload: payload.clone() })
+                    .map(|(id, (text, payload))| PostingDoc {
+                        id: *id,
+                        text: text.clone(),
+                        payload: payload.clone(),
+                    })
                     .collect();
                 for chunk in all.chunks(COMPACT_CHUNK) {
                     log.append(&encode_put(name, chunk)).map_err(err)?;
@@ -292,10 +318,15 @@ impl PostingStore {
     /// Delete `ids` from `table`; ids that are not there are ignored. Returns `(deleted, remaining)`, or `None` for
     /// an unknown table. Nothing is journaled when nothing is deleted.
     pub fn delete(&mut self, table: &str, ids: &[u64]) -> io::Result<Option<(usize, usize)>> {
-        let Some(t) = self.tables.get(table) else { return Ok(None) };
+        let Some(t) = self.tables.get(table) else {
+            return Ok(None);
+        };
         let present: Vec<u64> = {
             let mut seen = std::collections::BTreeSet::new();
-            ids.iter().copied().filter(|id| t.docs.contains_key(id) && seen.insert(*id)).collect()
+            ids.iter()
+                .copied()
+                .filter(|id| t.docs.contains_key(id) && seen.insert(*id))
+                .collect()
         };
         if present.is_empty() {
             return Ok(Some((0, t.docs.len())));
@@ -330,19 +361,36 @@ impl PostingStore {
     /// case-folded, at least two bytes.
     pub fn member(&mut self, table: &str, token: &str) -> Option<Result<Vec<u64>, Bm25Error>> {
         let bytes = self.tables.get_mut(table)?.cached_segment();
-        Some(LexBm25Segment::open(&bytes).map(|s| s.member_ids(token)).ok_or(Bm25Error::Unsupported("the cached segment did not open")))
+        Some(
+            LexBm25Segment::open(&bytes)
+                .map(|s| s.member_ids(token))
+                .ok_or(Bm25Error::Unsupported("the cached segment did not open")),
+        )
     }
 
     /// [`member`](Self::member) for every token that starts with `prefix`, ids ascending and distinct.
-    pub fn member_prefix(&mut self, table: &str, prefix: &str) -> Option<Result<Vec<u64>, Bm25Error>> {
+    pub fn member_prefix(
+        &mut self,
+        table: &str,
+        prefix: &str,
+    ) -> Option<Result<Vec<u64>, Bm25Error>> {
         let bytes = self.tables.get_mut(table)?.cached_segment();
-        Some(LexBm25Segment::open(&bytes).map(|s| s.prefix_ids(prefix)).ok_or(Bm25Error::Unsupported("the cached segment did not open")))
+        Some(
+            LexBm25Segment::open(&bytes)
+                .map(|s| s.prefix_ids(prefix))
+                .ok_or(Bm25Error::Unsupported("the cached segment did not open")),
+        )
     }
 
     /// `(id, text)` of every document in `table`, in id order, or `None` for an unknown table.
     #[must_use]
     pub fn corpus(&self, table: &str) -> Option<Vec<(u64, String)>> {
-        self.tables.get(table).map(|t| t.docs.iter().map(|(id, (text, _))| (*id, text.clone())).collect())
+        self.tables.get(table).map(|t| {
+            t.docs
+                .iter()
+                .map(|(id, (text, _))| (*id, text.clone()))
+                .collect()
+        })
     }
 
     /// Names of the tables, in order.
@@ -365,22 +413,38 @@ impl PostingStore {
         let t = self.tables.get_mut(table)?;
         let bytes = t.cached_segment();
         let Some(seg) = LexBm25Segment::open(&bytes) else {
-            return Some(Err(Bm25Error::Unsupported("the cached segment did not open")));
+            return Some(Err(Bm25Error::Unsupported(
+                "the cached segment did not open",
+            )));
         };
         let searcher = Bm25Searcher::new(vec![seg]);
-        let opts = crate::query_plan::PlanOptions { k, result_type: crate::query_plan::ResultType::Topk, relax_if_short: relax };
+        let opts = crate::query_plan::PlanOptions {
+            k,
+            result_type: crate::query_plan::ResultType::Topk,
+            relax_if_short: relax,
+        };
         let planned = crate::query_plan::search(&searcher, query, default_all, &opts);
         let hits = planned
             .hits
             .into_iter()
-            .map(|(id, q)| Hit { id, score: crate::query_plan::score::to_f64(q) as f32, payload: t.docs.get(&id).map(|(_, p)| p.clone()).unwrap_or_default() })
+            .map(|(id, q)| Hit {
+                id,
+                score: crate::query_plan::score::to_f64(q) as f32,
+                payload: t.docs.get(&id).map(|(_, p)| p.clone()).unwrap_or_default(),
+            })
             .collect();
         Some(Ok((hits, planned.report)))
     }
 
     /// BM25 top-`k` of `query` over `table`: `None` for an unknown table. `all_terms` requires every query term in
     /// a document; otherwise any term matches and scores add. A query with no indexable term matches nothing.
-    pub fn bm25(&mut self, table: &str, query: &str, k: usize, all_terms: bool) -> Option<Result<Vec<Hit>, Bm25Error>> {
+    pub fn bm25(
+        &mut self,
+        table: &str,
+        query: &str,
+        k: usize,
+        all_terms: bool,
+    ) -> Option<Result<Vec<Hit>, Bm25Error>> {
         let t = self.tables.get_mut(table)?;
         let mut terms: Vec<String> = lex_bm25_tokenize(query);
         terms.sort();
@@ -390,17 +454,29 @@ impl PostingStore {
         }
         let bytes = t.cached_segment();
         let Some(seg) = LexBm25Segment::open(&bytes) else {
-            return Some(Err(Bm25Error::Unsupported("the cached segment did not open")));
+            return Some(Err(Bm25Error::Unsupported(
+                "the cached segment did not open",
+            )));
         };
         let searcher = Bm25Searcher::new(vec![seg]);
         let refs: Vec<&str> = terms.iter().map(String::as_str).collect();
-        let mode = if all_terms { SearchMode::Intersection } else { SearchMode::Union };
-        Some(searcher.search(&refs, mode, TopK::Hits(k)).map(|out| match out {
-            SearchOutput::Hits(hits) => hits
-                .into_iter()
-                .map(|(id, score)| Hit { id, score, payload: t.docs.get(&id).map(|(_, p)| p.clone()).unwrap_or_default() })
-                .collect(),
-            SearchOutput::Count(_) => Vec::new(),
+        let mode = if all_terms {
+            SearchMode::Intersection
+        } else {
+            SearchMode::Union
+        };
+        Some(searcher.search(&refs, mode, TopK::Hits(k)).map(|out| {
+            match out {
+                SearchOutput::Hits(hits) => hits
+                    .into_iter()
+                    .map(|(id, score)| Hit {
+                        id,
+                        score,
+                        payload: t.docs.get(&id).map(|(_, p)| p.clone()).unwrap_or_default(),
+                    })
+                    .collect(),
+                SearchOutput::Count(_) => Vec::new(),
+            }
         }))
     }
 }
@@ -410,13 +486,19 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("posting-{tag}-{}", std::process::id()));
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("posting-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
 
     fn doc(id: u64, text: &str, payload: &str) -> PostingDoc {
-        PostingDoc { id, text: text.to_string(), payload: payload.to_string() }
+        PostingDoc {
+            id,
+            text: text.to_string(),
+            payload: payload.to_string(),
+        }
     }
 
     fn ids(h: &[Hit]) -> Vec<u64> {
@@ -433,14 +515,20 @@ mod tests {
 
     #[test]
     fn records_round_trip_and_garbage_is_refused() {
-        let Entry::Put(t, d) = decode(&encode_put("t", &corpus())).unwrap() else { panic!() };
+        let Entry::Put(t, d) = decode(&encode_put("t", &corpus())).unwrap() else {
+            panic!()
+        };
         assert_eq!((t.as_str(), d), ("t", corpus()));
-        let Entry::Del(_, ids) = decode(&encode_del("t", &[7, 9])).unwrap() else { panic!() };
+        let Entry::Del(_, ids) = decode(&encode_del("t", &[7, 9])).unwrap() else {
+            panic!()
+        };
         assert_eq!(ids, vec![7, 9]);
         assert!(matches!(decode(&encode_drop("t")).unwrap(), Entry::Drop(t) if t == "t"));
         // Unicode and quoting survive byte for byte.
         let odd = doc(5, "naïve \"quoted\"\nline", "{\"x\":\"é\\n\"}");
-        let Entry::Put(_, d) = decode(&encode_put("t", &[odd.clone()])).unwrap() else { panic!() };
+        let Entry::Put(_, d) = decode(&encode_put("t", &[odd.clone()])).unwrap() else {
+            panic!()
+        };
         assert_eq!(d, vec![odd]);
 
         let mut huge_count = vec![PUT_DOCS];
@@ -448,7 +536,14 @@ mod tests {
         huge_count.extend_from_slice(&u32::MAX.to_le_bytes());
         let mut trailing = encode_drop("t");
         trailing.push(0);
-        for bad in [&[][..], &[9], &[PUT_DOCS], &[DROP, 5, 0, 0, 0, b'a'], &huge_count[..], &trailing[..]] {
+        for bad in [
+            &[][..],
+            &[9],
+            &[PUT_DOCS],
+            &[DROP, 5, 0, 0, 0, b'a'],
+            &huge_count[..],
+            &trailing[..],
+        ] {
             assert!(decode(bad).is_err(), "{bad:?}");
         }
     }
@@ -457,10 +552,21 @@ mod tests {
     fn upsert_replaces_by_id_and_delete_and_drop_remove() {
         let mut s = PostingStore::ephemeral();
         assert_eq!(s.upsert("t", corpus()).unwrap(), 3);
-        assert_eq!(s.upsert("t", vec![doc(2, "the lazy dog now chases a fox", "p2b")]).unwrap(), 3, "same id replaces");
+        assert_eq!(
+            s.upsert("t", vec![doc(2, "the lazy dog now chases a fox", "p2b")])
+                .unwrap(),
+            3,
+            "same id replaces"
+        );
         let hits = s.bm25("t", "chases", 10, false).unwrap().unwrap();
         assert_eq!((ids(&hits), hits[0].payload.as_str()), (vec![2], "p2b"));
-        assert!(s.bm25("t", "sleeps", 10, false).unwrap().unwrap().is_empty(), "the old text is gone");
+        assert!(
+            s.bm25("t", "sleeps", 10, false)
+                .unwrap()
+                .unwrap()
+                .is_empty(),
+            "the old text is gone"
+        );
         assert_eq!(s.delete("t", &[3, 3, 99]).unwrap(), Some((1, 2)));
         assert_eq!(s.delete("nope", &[1]).unwrap(), None);
         assert!(s.drop_table("t").unwrap());
@@ -475,8 +581,15 @@ mod tests {
         let hits = s.bm25("t", "quick", 10, false).unwrap().unwrap();
         assert_eq!(ids(&hits), vec![3, 1], "doc 3 has quick twice");
         assert!(hits[0].score > hits[1].score);
-        assert_eq!(ids(&s.bm25("t", "quick fox", 10, true).unwrap().unwrap()), vec![1]);
-        assert_eq!(ids(&s.bm25("t", "quick", 1, false).unwrap().unwrap()), vec![3], "k limits");
+        assert_eq!(
+            ids(&s.bm25("t", "quick fox", 10, true).unwrap().unwrap()),
+            vec![1]
+        );
+        assert_eq!(
+            ids(&s.bm25("t", "quick", 1, false).unwrap().unwrap()),
+            vec![3],
+            "k limits"
+        );
         assert!(s.bm25("t", "   ", 10, false).unwrap().unwrap().is_empty());
     }
 
@@ -486,7 +599,11 @@ mod tests {
         let before = {
             let mut s = PostingStore::open(&dir).unwrap();
             s.upsert("t", corpus()).unwrap();
-            s.upsert("t", vec![doc(4, "an entirely different quick document", "p4")]).unwrap();
+            s.upsert(
+                "t",
+                vec![doc(4, "an entirely different quick document", "p4")],
+            )
+            .unwrap();
             s.delete("t", &[2]).unwrap();
             s.upsert("gone", vec![doc(1, "x y z", "")]).unwrap();
             s.drop_table("gone").unwrap();
@@ -496,7 +613,14 @@ mod tests {
         assert!(s.is_durable());
         assert_eq!(s.bm25("t", "quick", 10, false).unwrap().unwrap(), before);
         assert!(!s.has_table("gone"));
-        assert_eq!(s.corpus("t").unwrap().iter().map(|d| d.0).collect::<Vec<_>>(), vec![1, 3, 4]);
+        assert_eq!(
+            s.corpus("t")
+                .unwrap()
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            vec![1, 3, 4]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -526,7 +650,15 @@ mod tests {
         f.set_len(len - 3).unwrap();
         drop(f);
         let s = PostingStore::open(&dir).unwrap();
-        assert_eq!(s.corpus("t").unwrap().iter().map(|d| d.0).collect::<Vec<_>>(), vec![1, 2, 3], "only the torn record is lost");
+        assert_eq!(
+            s.corpus("t")
+                .unwrap()
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "only the torn record is lost"
+        );
         drop(s);
         // A well-framed record that is not one of ours is an error, never an empty store.
         {
@@ -544,7 +676,8 @@ mod tests {
         {
             let mut s = PostingStore::open(&dir).unwrap();
             for i in 0..4u64 {
-                s.upsert("t", vec![doc(i, &format!("document number {i}"), "")]).unwrap();
+                s.upsert("t", vec![doc(i, &format!("document number {i}"), "")])
+                    .unwrap();
             }
         }
         let path = dir.join("posting.log");
@@ -552,9 +685,15 @@ mod tests {
         let at = 12; // inside the first record's payload; three whole records follow it
         bytes[at] ^= 0xFF;
         std::fs::write(&path, &bytes).unwrap();
-        let err = PostingStore::open(&dir).err().expect("mid-file damage must be an error, not a shorter store");
+        let err = PostingStore::open(&dir)
+            .err()
+            .expect("mid-file damage must be an error, not a shorter store");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes, "opening must not truncate or rewrite the damaged journal");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "opening must not truncate or rewrite the damaged journal"
+        );
         // The same flip in the LAST record is a torn tail: dropped, earlier records kept.
         let mut bytes = std::fs::read(&path).unwrap();
         bytes[at] ^= 0xFF; // undo
@@ -562,7 +701,14 @@ mod tests {
         bytes[n - 2] ^= 0xFF;
         std::fs::write(&path, &bytes).unwrap();
         let s = PostingStore::open(&dir).unwrap();
-        assert_eq!(s.corpus("t").unwrap().iter().map(|d| d.0).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            s.corpus("t")
+                .unwrap()
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -572,7 +718,8 @@ mod tests {
         {
             let mut s = PostingStore::open(&dir).unwrap();
             for i in 0..1300 {
-                s.upsert("t", vec![doc(1, &format!("hot version {i}"), "")]).unwrap();
+                s.upsert("t", vec![doc(1, &format!("hot version {i}"), "")])
+                    .unwrap();
             }
             s.upsert("t", vec![doc(2, "keep me", "p2")]).unwrap();
             s.upsert("empty", vec![doc(1, "soon deleted", "")]).unwrap();
@@ -583,9 +730,21 @@ mod tests {
         let mut s = PostingStore::open(&dir).unwrap(); // 1303 records for 2 live docs: compacts
         let after = std::fs::metadata(&path).unwrap().len();
         assert!(after < before / 10, "{before} -> {after}");
-        assert_eq!(s.corpus("t").unwrap(), vec![(1, "hot version 1299".to_string()), (2, "keep me".to_string())]);
-        assert!(s.has_table("empty") && s.corpus("empty").unwrap().is_empty(), "an emptied table still exists");
-        assert_eq!(s.bm25("t", "keep", 5, false).unwrap().unwrap()[0].payload, "p2");
+        assert_eq!(
+            s.corpus("t").unwrap(),
+            vec![
+                (1, "hot version 1299".to_string()),
+                (2, "keep me".to_string())
+            ]
+        );
+        assert!(
+            s.has_table("empty") && s.corpus("empty").unwrap().is_empty(),
+            "an emptied table still exists"
+        );
+        assert_eq!(
+            s.bm25("t", "keep", 5, false).unwrap().unwrap()[0].payload,
+            "p2"
+        );
         drop(s);
         // The compacted file replays to the same thing.
         let s2 = PostingStore::open(&dir).unwrap();

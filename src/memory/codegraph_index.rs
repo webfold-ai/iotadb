@@ -181,7 +181,10 @@ impl MemoryCodeIndex {
 
 /// Stream every file under `root` into records, returning the records and the
 /// source file for each record id (indexes aligned).
-fn scan_files(root: &Path, config: &SearchConfig) -> Result<(Vec<crate::memory::MemoryRecord>, Vec<PathBuf>), String> {
+fn scan_files(
+    root: &Path,
+    config: &SearchConfig,
+) -> Result<(Vec<crate::memory::MemoryRecord>, Vec<PathBuf>), String> {
     let mut records = Vec::new();
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut next_id = 0usize;
@@ -323,14 +326,25 @@ mod tests {
         )
         .unwrap();
         let idx = MemoryCodeIndex::new(SearchConfig::default());
-        idx.register(&RepoRef { name: "t".into(), path: tmp.path().to_path_buf() }).unwrap();
+        idx.register(&RepoRef {
+            name: "t".into(),
+            path: tmp.path().to_path_buf(),
+        })
+        .unwrap();
         let hits = idx.retrieve("t", "alpha", 5).unwrap();
         let h = hits.iter().find(|h| h.snippet.contains("alpha")).expect(
             "no hit carrying the matched source text; retrieve() is not expanding record ids",
         );
-        assert!(h.path.ends_with("widget.rs"), "path was not resolved per record: {}", h.path);
+        assert!(
+            h.path.ends_with("widget.rs"),
+            "path was not resolved per record: {}",
+            h.path
+        );
         let (a, b) = h.lines.expect("lines were not resolved per record");
-        assert!(a >= 1 && b >= a, "line range was not resolved per record: {a}-{b}");
+        assert!(
+            a >= 1 && b >= a,
+            "line range was not resolved per record: {a}-{b}"
+        );
     }
 
     /// A query matching nothing returns no hits — the index filters, it does not
@@ -340,10 +354,15 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("a.rs"), "fn foo() -> i32 { 42 }").unwrap();
         let idx = MemoryCodeIndex::new(SearchConfig::default());
-        idx.register(&RepoRef { name: "t".into(), path: tmp.path().to_path_buf() }).unwrap();
+        idx.register(&RepoRef {
+            name: "t".into(),
+            path: tmp.path().to_path_buf(),
+        })
+        .unwrap();
         let hits = idx.retrieve("t", "zzzznotpresentzzzz", 5).unwrap();
         assert!(
-            hits.iter().all(|h| !h.snippet.contains("zzzznotpresentzzzz")),
+            hits.iter()
+                .all(|h| !h.snippet.contains("zzzznotpresentzzzz")),
             "index echoed a query it never matched"
         );
     }

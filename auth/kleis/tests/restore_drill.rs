@@ -640,7 +640,10 @@ fn prepared(s: &mut CredentialStore) -> Ids {
     let k = s.create("t", "alice", "k", None, 0).unwrap();
     s.rel_write("t", "doc:1", "viewer", "user:alice").unwrap();
     let session = s.open_session("t", "alice", 10_000, 0).unwrap();
-    Ids { key_id: k.id, session }
+    Ids {
+        key_id: k.id,
+        session,
+    }
 }
 
 #[test]
@@ -656,7 +659,10 @@ fn restoring_only_the_mutated_log_from_just_before_each_security_mutation_is_ref
         let epoch = s.epoch();
         assert!(epoch >= 1, "{label}");
         drop(s);
-        assert!(std::fs::read(data.join(file)).unwrap().len() > before.len(), "{label}");
+        assert!(
+            std::fs::read(data.join(file)).unwrap().len() > before.len(),
+            "{label}"
+        );
         // the partial restore: only that one log goes back; metadata and anchor stay current
         std::fs::write(data.join(file), &before).unwrap();
         let e = CredentialStore::open_with(data.path(), anchored(&anchor))

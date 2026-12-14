@@ -59,7 +59,10 @@ impl Proposal {
         let max_rows = n.saturating_mul(11).div_ceil(10);
         expectations.push(Expectation::new(
             Target::table(&profile.table),
-            Expr::RowCountBetween { min: min_rows, max: max_rows },
+            Expr::RowCountBetween {
+                min: min_rows,
+                max: max_rows,
+            },
         ));
         notes.push(format!(
             "row count proposed within 10% of the observed {n}: [{min_rows}, {max_rows}]"
@@ -68,7 +71,10 @@ impl Proposal {
         for column in profile.columns.values() {
             let ty = column.dominant_type();
             if ty == ColumnType::Null {
-                notes.push(format!("column `{}`: all null, nothing proposed", column.column));
+                notes.push(format!(
+                    "column `{}`: all null, nothing proposed",
+                    column.column
+                ));
                 continue;
             }
             let target = Target::column(&profile.table, &column.column);
@@ -84,20 +90,29 @@ impl Proposal {
                         column.min.as_deref().and_then(|s| s.parse::<f64>().ok()),
                         column.max.as_deref().and_then(|s| s.parse::<f64>().ok()),
                     ) {
-                        expectations.push(Expectation::new(target.clone(), Expr::ColumnBetween { min: lo, max: hi }));
+                        expectations.push(Expectation::new(
+                            target.clone(),
+                            Expr::ColumnBetween { min: lo, max: hi },
+                        ));
                     }
-                    if column.moments.n() > 1 && column.distinct.len() as u64 == column.moments.n() {
+                    if column.moments.n() > 1 && column.distinct.len() as u64 == column.moments.n()
+                    {
                         expectations.push(Expectation::new(target.clone(), Expr::ColumnUnique));
                     }
                 }
                 ColumnType::String => {
                     let values: BTreeSet<String> = column.distinct.clone();
                     if values.len() <= 24 {
-                        expectations.push(Expectation::new(target.clone(), Expr::ColumnValuesInSet { values }));
+                        expectations.push(Expectation::new(
+                            target.clone(),
+                            Expr::ColumnValuesInSet { values },
+                        ));
                     } else if !values.is_empty() {
                         expectations.push(Expectation::new(
                             target.clone(),
-                            Expr::ColumnMatchesRegex { pattern: shape_regex(&values) },
+                            Expr::ColumnMatchesRegex {
+                                pattern: shape_regex(&values),
+                            },
                         ));
                     }
                     if column.distinct.len() as u64 == column.count - column.nulls {
@@ -179,7 +194,12 @@ impl AcceptedSuite {
             .map(|e| serde_json::to_string(e).unwrap_or_default())
             .collect();
         lines.sort();
-        lines.push(format!("suite\t{}\t{}\t{}", self.digest(), self.table, self.against));
+        lines.push(format!(
+            "suite\t{}\t{}\t{}",
+            self.digest(),
+            self.table,
+            self.against
+        ));
         seal_face("validation.suite", lines)
     }
 

@@ -95,7 +95,9 @@ fn files(root: &Path) -> Vec<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     let mut out = Vec::new();
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             let p = e.path();
@@ -116,7 +118,10 @@ fn files(root: &Path) -> Vec<PathBuf> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let root = PathBuf::from(args.first().expect("usage: mrl_recall_real <dir> [--dim N] [--queries N]"));
+    let root = PathBuf::from(
+        args.first()
+            .expect("usage: mrl_recall_real <dir> [--dim N] [--queries N]"),
+    );
     let flag = |name: &str, default: usize| -> usize {
         args.iter()
             .position(|a| a == name)
@@ -152,7 +157,10 @@ fn main() {
     let mut first_run = true;
     for (lift_name, lift) in [
         ("hashed_4gram", embed as fn(&str, usize) -> Vec<f32>),
-        ("sigma_cell_hyperbolic", embed_sigma as fn(&str, usize) -> Vec<f32>),
+        (
+            "sigma_cell_hyperbolic",
+            embed_sigma as fn(&str, usize) -> Vec<f32>,
+        ),
     ] {
         let rows: Vec<(u64, Vec<f32>, String)> = chunks
             .iter()
@@ -179,8 +187,12 @@ fn main() {
             if prefix > dim {
                 continue;
             }
-            let idx = MrlIndex::new(rows.clone(), MrlProfile::default_with_dim(prefix), Metric::Cosine)
-                .expect("index");
+            let idx = MrlIndex::new(
+                rows.clone(),
+                MrlProfile::default_with_dim(prefix),
+                Metric::Cosine,
+            )
+            .expect("index");
             let mut found = 0usize;
             let mut total = 0usize;
             for (qi, q) in queries.iter().enumerate() {
@@ -212,7 +224,9 @@ fn main() {
 fn chunk_corpus(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for path in files(root) {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
         let lines: Vec<&str> = text.lines().collect();
         let mut i = 0;
         while i < lines.len() {

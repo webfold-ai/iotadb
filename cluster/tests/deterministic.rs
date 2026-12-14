@@ -59,11 +59,12 @@ fn history(sim: &Sim) -> History {
                 commit_index: node.raft.commit_index(),
                 applied_index: node.raft.applied_index(),
                 machine: node.raft.machine.state().clone(),
-                snapshot: node
-                    .raft
-                    .storage()
-                    .snapshot()
-                    .map(|s| (s.last_included_index, iotadb_cluster::checker::parse_snapshot_data(&s.data))),
+                snapshot: node.raft.storage().snapshot().map(|s| {
+                    (
+                        s.last_included_index,
+                        iotadb_cluster::checker::parse_snapshot_data(&s.data),
+                    )
+                }),
             },
         );
     }
@@ -149,14 +150,24 @@ fn the_leader_fails_over() {
         }
     }
     let new_leader = sim
-        .elect_among(300, &[1, 2, 3].iter().copied().filter(|id| *id != leader).collect::<Vec<_>>())
+        .elect_among(
+            300,
+            &[1, 2, 3]
+                .iter()
+                .copied()
+                .filter(|id| *id != leader)
+                .collect::<Vec<_>>(),
+        )
         .expect("a new leader is elected");
     assert_ne!(new_leader, leader);
     sim.advance(20);
-    sim.propose_on(new_leader, Command::Set {
-        key: "after".into(),
-        value: "2".into(),
-    });
+    sim.propose_on(
+        new_leader,
+        Command::Set {
+            key: "after".into(),
+            value: "2".into(),
+        },
+    );
     sim.advance(30);
     assert_safe(&sim, "after the failover");
     // The new leader's writes are committed by the majority.
@@ -193,10 +204,13 @@ fn a_partition_cannot_make_two_committed_histories() {
     );
 
     // The majority side keeps working.
-    sim.propose_on(leader, Command::Set {
-        key: "majority".into(),
-        value: "yes".into(),
-    });
+    sim.propose_on(
+        leader,
+        Command::Set {
+            key: "majority".into(),
+            value: "yes".into(),
+        },
+    );
     sim.advance(50);
     assert_eq!(
         sim.machine(leader).get("majority"),
@@ -277,10 +291,7 @@ fn a_node_that_rejoins_catches_up() {
 
 #[test]
 fn a_membership_change_takes_effect() {
-    let mut sim = Sim::new(vec![
-        config_with(1, 7, &[1, 2]),
-        config_with(2, 8, &[1, 2]),
-    ]);
+    let mut sim = Sim::new(vec![config_with(1, 7, &[1, 2]), config_with(2, 8, &[1, 2])]);
     let leader = sim.elect(200).expect("a leader");
     sim.advance(20);
     assert_eq!(sim.nodes[&leader].raft.members().len(), 2);
@@ -317,7 +328,11 @@ fn a_snapshot_covers_the_log_and_the_cluster_stays_safe() {
     sim.advance(30);
     assert_safe(&sim, "after the snapshot");
     // The snapshot's data is the machine's state.
-    let snapshot = sim.nodes[&leader].raft.storage().snapshot().expect("a snapshot");
+    let snapshot = sim.nodes[&leader]
+        .raft
+        .storage()
+        .snapshot()
+        .expect("a snapshot");
     assert!(snapshot.last_included_index >= 1);
     assert!(snapshot.data.contains("S\tk0\tv\n"));
 }
@@ -442,11 +457,7 @@ fn a_node_that_restarts_keeps_its_term_and_its_log() {
     let term = raft.term();
     let last = raft.storage().last_log_index();
     // A restart: the same storage, a new core.
-    let raft2 = Raft::new(
-        config(1, 51),
-        Box::new(raft.storage_snapshot()),
-    )
-    .expect("core");
+    let raft2 = Raft::new(config(1, 51), Box::new(raft.storage_snapshot())).expect("core");
     assert_eq!(raft2.term(), term);
     assert_eq!(raft2.storage().last_log_index(), last);
 }
@@ -470,7 +481,10 @@ impl StorageSnapshot for iotadb_cluster::core::Raft {
         let first = self.storage().first_log_index();
         let last = self.storage().last_log_index();
         if last >= first {
-            let entries = self.storage().entries_from(first, usize::MAX).expect("entries");
+            let entries = self
+                .storage()
+                .entries_from(first, usize::MAX)
+                .expect("entries");
             s.append(&entries).expect("append");
         }
         s

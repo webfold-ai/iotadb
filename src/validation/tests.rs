@@ -21,7 +21,10 @@ use crate::ontology_manifest::OntologyManifest;
 use crate::{load_from_dir, seal_to_dir};
 
 fn row(pairs: &[(&str, serde_json::Value)]) -> super::Row {
-    pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), v.clone()))
+        .collect()
 }
 
 fn docs() -> Vec<RawRecord> {
@@ -59,8 +62,24 @@ fn the_profile_is_order_free_and_merges() {
         .map(|i| {
             row(&[
                 ("x", json!(i)),
-                ("label", json!(if i % 3 == 0 { "a" } else if i % 3 == 1 { "b" } else { "c" })),
-                ("maybe", if i % 5 == 0 { json!(null) } else { json!(i * 2) }),
+                (
+                    "label",
+                    json!(if i % 3 == 0 {
+                        "a"
+                    } else if i % 3 == 1 {
+                        "b"
+                    } else {
+                        "c"
+                    }),
+                ),
+                (
+                    "maybe",
+                    if i % 5 == 0 {
+                        json!(null)
+                    } else {
+                        json!(i * 2)
+                    },
+                ),
             ])
         })
         .collect();
@@ -78,7 +97,10 @@ fn the_profile_is_order_free_and_merges() {
         let merged = ab.column(name).expect("every column survives the merge");
         assert_eq!(merged.count, column.count);
         assert_eq!(merged.nulls, column.nulls);
-        assert_eq!(merged.distinct, column.distinct, "distinct is exact and merges by union");
+        assert_eq!(
+            merged.distinct, column.distinct,
+            "distinct is exact and merges by union"
+        );
         assert_eq!(merged.min, column.min);
         assert_eq!(merged.max, column.max);
         assert_eq!(merged.types, column.types);
@@ -96,19 +118,31 @@ fn the_profile_is_order_free_and_merges() {
 
 #[test]
 fn the_drift_distance_is_a_metric_with_a_preregistered_threshold() {
-    let base: Vec<super::Row> = (0..200).map(|i| row(&[("n", json!(i)), ("s", json!(format!("v{}", i % 5)))])).collect();
+    let base: Vec<super::Row> = (0..200)
+        .map(|i| row(&[("n", json!(i)), ("s", json!(format!("v{}", i % 5)))]))
+        .collect();
     let old = TableProfile::from_rows("t", &base, "old");
     let same = profile_diff(&old, &old);
-    assert_eq!(same.max_distance(), 0.0, "a profile has no distance from itself");
+    assert_eq!(
+        same.max_distance(),
+        0.0,
+        "a profile has no distance from itself"
+    );
     assert_eq!(same.verdict, DriftVerdict::Stable);
     assert_eq!(same.threshold, DRIFT_THRESHOLD);
 
     // The same distribution shifted: a numeric column's mass moves.
-    let shifted: Vec<super::Row> = (0..200).map(|i| row(&[("n", json!(i + 1000)), ("s", json!(format!("v{}", i % 5)))])).collect();
+    let shifted: Vec<super::Row> = (0..200)
+        .map(|i| row(&[("n", json!(i + 1000)), ("s", json!(format!("v{}", i % 5)))]))
+        .collect();
     let new = TableProfile::from_rows("t", &shifted, "new");
     let report = profile_diff(&old, &new);
     let n = report.columns.iter().find(|c| c.column == "n").unwrap();
-    assert!(n.distance > 0.9, "a shifted numeric column is far away: {}", n.distance);
+    assert!(
+        n.distance > 0.9,
+        "a shifted numeric column is far away: {}",
+        n.distance
+    );
     assert_eq!(report.verdict, DriftVerdict::Drift);
     assert_eq!(report.drifted().len(), 1, "only `n` moved");
 
@@ -117,29 +151,56 @@ fn the_drift_distance_is_a_metric_with_a_preregistered_threshold() {
     assert!((back.max_distance() - report.max_distance()).abs() < 1e-12);
 
     // A column that disappears is a full distance.
-    let dropped: Vec<super::Row> = base.iter().map(|r| {
-        let mut r = r.clone();
-        r.remove("s");
-        r
-    }).collect();
+    let dropped: Vec<super::Row> = base
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            r.remove("s");
+            r
+        })
+        .collect();
     let missing = profile_diff(&old, &TableProfile::from_rows("t", &dropped, "dropped"));
-    assert_eq!(missing.columns.iter().find(|c| c.column == "s").unwrap().distance, 1.0);
+    assert_eq!(
+        missing
+            .columns
+            .iter()
+            .find(|c| c.column == "s")
+            .unwrap()
+            .distance,
+        1.0
+    );
 
     // The report is a validation run, and the unchanged-from expectation evaluates it.
     let suite = ExpectationSet::new(
         "drift",
         vec![Expectation::new(
             Target::table("t"),
-            Expr::DatasetUnchangedFrom { digest: old.manifest_digest.clone(), max_distance: DRIFT_THRESHOLD },
+            Expr::DatasetUnchangedFrom {
+                digest: old.manifest_digest.clone(),
+                max_distance: DRIFT_THRESHOLD,
+            },
         )],
     );
-    let stable = suite.validate(&Dataset::rows("t", base.clone()).with_digest("new").with_baseline(old.clone()), 1);
+    let stable = suite.validate(
+        &Dataset::rows("t", base.clone())
+            .with_digest("new")
+            .with_baseline(old.clone()),
+        1,
+    );
     assert_eq!(stable.failed(), 0, "the same data is unchanged");
-    let changed = suite.validate(&Dataset::rows("t", shifted.clone()).with_digest("new2").with_baseline(old.clone()), 1);
+    let changed = suite.validate(
+        &Dataset::rows("t", shifted.clone())
+            .with_digest("new2")
+            .with_baseline(old.clone()),
+        1,
+    );
     assert_eq!(changed.failed(), 1, "the shifted data is not");
     let run = report.to_run("t", 1);
     assert_eq!(run.dataset_digest, "new");
-    assert_eq!(run.config_digest, crate::experiment::schema::sha256_hex(b"unchanged from old"));
+    assert_eq!(
+        run.config_digest,
+        crate::experiment::schema::sha256_hex(b"unchanged from old")
+    );
 }
 
 #[test]
@@ -155,8 +216,14 @@ fn a_generated_proposal_catches_a_real_regression() {
         .collect();
     let profile = TableProfile::from_rows("items", &rows, "manifest-v1");
     let proposal = Proposal::from_profile(&profile);
-    assert!(proposal.expectations.iter().any(|e| matches!(e.expr, Expr::RowCountBetween { .. })));
-    assert!(proposal.expectations.iter().any(|e| matches!(e.expr, Expr::ColumnValuesInSet { .. })));
+    assert!(proposal
+        .expectations
+        .iter()
+        .any(|e| matches!(e.expr, Expr::RowCountBetween { .. })));
+    assert!(proposal
+        .expectations
+        .iter()
+        .any(|e| matches!(e.expr, Expr::ColumnValuesInSet { .. })));
     let accepted = proposal.accept();
     let face = accepted.manifest_face();
     assert_eq!(face.face, "validation.suite");
@@ -164,19 +231,45 @@ fn a_generated_proposal_catches_a_real_regression() {
     assert_eq!(face.digest.len(), 64);
 
     let suite = accepted.to_expectation_set("accepted");
-    let clean = suite.validate(&Dataset::rows("items", rows.clone()).with_digest("manifest-v1"), 1);
-    assert_eq!(clean.failed(), 0, "the proposal must pass on the data it was generated from: {:?}", clean.outcomes.iter().filter(|o| !o.passed).collect::<Vec<_>>());
+    let clean = suite.validate(
+        &Dataset::rows("items", rows.clone()).with_digest("manifest-v1"),
+        1,
+    );
+    assert_eq!(
+        clean.failed(),
+        0,
+        "the proposal must pass on the data it was generated from: {:?}",
+        clean
+            .outcomes
+            .iter()
+            .filter(|o| !o.passed)
+            .collect::<Vec<_>>()
+    );
 
     // A regression: a null where there was never one, a status outside the accepted set, and
     // enough extra rows to leave the ±10% row-count band.
     let mut changed = rows;
     for i in 0..10 {
-        changed.push(row(&[("id", json!(1000 + i)), ("status", json!("quarantined"))]));
+        changed.push(row(&[
+            ("id", json!(1000 + i)),
+            ("status", json!("quarantined")),
+        ]));
     }
-    let dirty = suite.validate(&Dataset::rows("items", changed).with_digest("manifest-v2"), 2);
+    let dirty = suite.validate(
+        &Dataset::rows("items", changed).with_digest("manifest-v2"),
+        2,
+    );
     assert!(dirty.failed() > 0, "the accepted set must catch the change");
-    let caught: Vec<&str> = dirty.outcomes.iter().filter(|o| !o.passed).map(|o| o.expr.as_str()).collect();
-    assert!(caught.contains(&"column_values_in_set"), "caught: {caught:?}");
+    let caught: Vec<&str> = dirty
+        .outcomes
+        .iter()
+        .filter(|o| !o.passed)
+        .map(|o| o.expr.as_str())
+        .collect();
+    assert!(
+        caught.contains(&"column_values_in_set"),
+        "caught: {caught:?}"
+    );
     assert!(caught.contains(&"row_count_between"), "caught: {caught:?}");
 }
 
@@ -198,38 +291,85 @@ fn the_index_suite_runs_against_a_real_sealed_index() {
     // A real seal, then a reload: the validation reads the sealed directory, not the writer's memory.
     let lake_dir = tmp.path().join("lake");
     let report = seal_to_dir(&corpus.lake, &lake_dir).unwrap();
-    let sealed = OntologyManifest::decode(&report.ontology.expect("a seal writes a manifest").content).unwrap();
-    let lake = load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &lake_dir).unwrap().expect("reload");
+    let sealed =
+        OntologyManifest::decode(&report.ontology.expect("a seal writes a manifest").content)
+            .unwrap();
+    let lake = load_from_dir(64 * 1024, 256 * 1024, 1024 * 1024, &lake_dir)
+        .unwrap()
+        .expect("reload");
 
     let shard = corpus.shard_refs.first().unwrap();
-    let view = IndexView::from_lake(&lake, shard).expect("index view").with_manifest(sealed.clone());
-    assert!(view.term_df("cyclone").is_some(), "the fixture really indexed the word");
+    let view = IndexView::from_lake(&lake, shard)
+        .expect("index view")
+        .with_manifest(sealed.clone());
+    assert!(
+        view.term_df("cyclone").is_some(),
+        "the fixture really indexed the word"
+    );
     assert!(view.missing_segments() == 0);
     assert_eq!(view.bad_bucket_ordinals(), 0);
-    assert!(view.is_fresh(), "directory and posting pack are bound to the head");
+    assert!(
+        view.is_fresh(),
+        "directory and posting pack are bound to the head"
+    );
 
     let suite = ExpectationSet::new(
         "index",
         vec![
-            Expectation::new(Target::index(shard), Expr::IndexTermExists { term: "cyclone".to_string(), df_min: 1, df_max: None }),
+            Expectation::new(
+                Target::index(shard),
+                Expr::IndexTermExists {
+                    term: "cyclone".to_string(),
+                    df_min: 1,
+                    df_max: None,
+                },
+            ),
             Expectation::new(Target::index(shard), Expr::TermDirectoryDocCountAgrees),
             Expectation::new(Target::index(shard), Expr::PostingCompleteness),
             Expectation::new(Target::index(shard), Expr::ManifestFaceDigestsMatchSealed),
             Expectation::new(Target::index(shard), Expr::IndexFreshness),
         ],
     );
-    let ds = Dataset { name: shard.clone(), index: Some(view), dataset_digest: sealed.state.clone(), ..Dataset::default() };
+    let ds = Dataset {
+        name: shard.clone(),
+        index: Some(view),
+        dataset_digest: sealed.state.clone(),
+        ..Dataset::default()
+    };
     let run = suite.validate(&ds, 1);
-    assert_eq!(run.failed(), 0, "the real index passes: {:?}", run.outcomes.iter().filter(|o| !o.passed).collect::<Vec<_>>());
+    assert_eq!(
+        run.failed(),
+        0,
+        "the real index passes: {:?}",
+        run.outcomes
+            .iter()
+            .filter(|o| !o.passed)
+            .collect::<Vec<_>>()
+    );
 
     // The control: one posting added after the seal, checked against the OLD sealed account.
     let mut tampered = lake.clone();
-    tampered.posting.put("validation-tamper".to_string(), "x".to_string());
-    let view = IndexView::from_lake(&tampered, shard).expect("index view").with_manifest(sealed);
-    let ds = Dataset { name: shard.clone(), index: Some(view), ..Dataset::default() };
+    tampered
+        .posting
+        .put("validation-tamper".to_string(), "x".to_string());
+    let view = IndexView::from_lake(&tampered, shard)
+        .expect("index view")
+        .with_manifest(sealed);
+    let ds = Dataset {
+        name: shard.clone(),
+        index: Some(view),
+        ..Dataset::default()
+    };
     let run = suite.validate(&ds, 2);
-    let manifest = run.outcomes.iter().find(|o| o.expr == "manifest_face_digests_match_sealed").unwrap();
-    assert!(!manifest.passed, "the sealed account no longer matches the faces");
+    let manifest = run
+        .outcomes
+        .iter()
+        .find(|o| o.expr == "manifest_face_digests_match_sealed")
+        .unwrap();
+    assert!(
+        !manifest.passed,
+        "the sealed account no longer matches the faces"
+    );
 }
 
 #[test]
@@ -258,8 +398,14 @@ fn memory_documents_validate_through_the_same_vocabulary() {
     let suite = ExpectationSet::new(
         "memory",
         vec![
-            Expectation::new(Target::table("memoryfold"), Expr::RowCountBetween { min: 1, max: 10 }),
-            Expectation::new(Target::column("memoryfold", "text"), Expr::ColumnNotNullFractionAtLeast { min: 1.0 }),
+            Expectation::new(
+                Target::table("memoryfold"),
+                Expr::RowCountBetween { min: 1, max: 10 },
+            ),
+            Expectation::new(
+                Target::column("memoryfold", "text"),
+                Expr::ColumnNotNullFractionAtLeast { min: 1.0 },
+            ),
             Expectation::new(Target::column("memoryfold", "text"), Expr::ColumnUnique),
             Expectation::new(
                 Target::document("memoryfold"),
@@ -285,15 +431,36 @@ fn memory_documents_validate_through_the_same_vocabulary() {
     let profile = TableProfile::from_rows("memoryfold", &rows, "journal");
     let accepted = Proposal::from_profile(&profile).accept();
     let proposed = accepted.to_expectation_set("proposed");
-    let clean = proposed.validate(&Dataset::rows("memoryfold", rows.clone()).with_digest("journal"), 1);
-    assert_eq!(clean.failed(), 0, "the proposal passes on the table it came from");
+    let clean = proposed.validate(
+        &Dataset::rows("memoryfold", rows.clone()).with_digest("journal"),
+        1,
+    );
+    assert_eq!(
+        clean.failed(),
+        0,
+        "the proposal passes on the table it came from"
+    );
     let mut changed = rows;
-    changed.push(row(&[("kind", json!("record")), ("scope", json!("other")), ("text", json!("delta note"))]));
-    let dirty = proposed.validate(&Dataset::rows("memoryfold", changed).with_digest("journal-2"), 2);
+    changed.push(row(&[
+        ("kind", json!("record")),
+        ("scope", json!("other")),
+        ("text", json!("delta note")),
+    ]));
+    let dirty = proposed.validate(
+        &Dataset::rows("memoryfold", changed).with_digest("journal-2"),
+        2,
+    );
     assert!(
-        dirty.outcomes.iter().any(|o| !o.passed && o.expr == "column_values_in_set"),
+        dirty
+            .outcomes
+            .iter()
+            .any(|o| !o.passed && o.expr == "column_values_in_set"),
         "the proposal catches the new scope: {:?}",
-        dirty.outcomes.iter().filter(|o| !o.passed).collect::<Vec<_>>()
+        dirty
+            .outcomes
+            .iter()
+            .filter(|o| !o.passed)
+            .collect::<Vec<_>>()
     );
 }
 
@@ -348,7 +515,9 @@ fn a_validation_run_is_queryable_as_an_experiment_record() {
         "self",
         vec![Expectation::new(
             Target::column("experiments", "status"),
-            Expr::ColumnValuesInSet { values: ["completed".to_string(), "failed".to_string()].into() },
+            Expr::ColumnValuesInSet {
+                values: ["completed".to_string(), "failed".to_string()].into(),
+            },
         )],
     );
     assert_eq!(self_check.validate(&ds, 1).failed(), 0);
@@ -362,12 +531,20 @@ fn a_profile_is_recorded_as_a_metric_payload() {
     assert_eq!(metric.name, "profile");
     assert_eq!(metric.value, 2.0);
     assert_eq!(metric.unit.as_deref(), Some("rows"));
-    let payload: serde_json::Value =
-        serde_json::from_str(metric.payload.as_deref().expect("a profile carries its payload")).unwrap();
+    let payload: serde_json::Value = serde_json::from_str(
+        metric
+            .payload
+            .as_deref()
+            .expect("a profile carries its payload"),
+    )
+    .unwrap();
     assert_eq!(payload["manifest_digest"], "manifest-v1");
     assert_eq!(payload["columns"][0]["column"], "x");
     let record = crate::experiment::schema::Record::Metric(metric);
-    assert_eq!(crate::experiment::schema::Record::from_json(&record.to_json()), Some(record));
+    assert_eq!(
+        crate::experiment::schema::Record::from_json(&record.to_json()),
+        Some(record)
+    );
 }
 
 #[test]

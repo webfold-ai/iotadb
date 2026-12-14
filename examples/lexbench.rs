@@ -406,9 +406,7 @@ fn main() {
             continue;
         }
         let terms: Vec<&str> = q.terms.iter().map(String::as_str).collect();
-        if let Ok(SearchOutput::Hits(hits)) =
-            searcher.search(&terms, q.mode, TopK::Hits(10))
-        {
+        if let Ok(SearchOutput::Hits(hits)) = searcher.search(&terms, q.mode, TopK::Hits(10)) {
             let mut arr: Vec<serde_json_lite::Value> = Vec::with_capacity(hits.len());
             for (id, _score) in &hits {
                 arr.push(serde_json_lite::Value::Num(*id as i64));
@@ -416,10 +414,7 @@ fn main() {
             top10.insert(q.raw.clone(), serde_json_lite::Value::Arr(arr));
         }
     }
-    table.insert(
-        "top10_doc_ids".into(),
-        serde_json_lite::Value::Obj(top10),
-    );
+    table.insert("top10_doc_ids".into(), serde_json_lite::Value::Obj(top10));
     let json = serde_json_lite::stringify(&serde_json_lite::Value::Obj(table), 2);
     let mut out = io::stdout().lock();
     out.write_all(json.as_bytes()).expect("write json");

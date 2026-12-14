@@ -26,8 +26,8 @@
 //! **Aeneas-extractable core**: only integers and `Vec<u8>`. No closures, no
 //! trait objects, no `f32`/`f64`, no `unsafe`. `BTreeMap`/`Vec` only.
 
-use crate::frame::{build_record, decode_at, HEADER_LEN, MAX_LEN};
 use crate::clock::{Clock, SystemClock};
+use crate::frame::{build_record, decode_at, HEADER_LEN, MAX_LEN};
 use crate::policy::{FsyncPolicy, GroupTracker};
 use crate::writer::WriterError;
 use std::io;
@@ -238,7 +238,11 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
         }
         // Read the clock once, and only if there is a time bound: the
         // no-delay / EveryRecord / Manual paths never touch it.
-        let now = if self.tracker.has_delay_bound() { Some(self.clock.now()) } else { None };
+        let now = if self.tracker.has_delay_bound() {
+            Some(self.clock.now())
+        } else {
+            None
+        };
         if let Some(now) = now {
             if self.tracker.is_due(now) {
                 self.sync_and_reset()?;
@@ -386,7 +390,11 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
     /// `start` must be `< self.end`; callers that want "everything from now"
     /// use `self.end_offset()`.
     pub fn read_from(&self, start: Offset) -> ReadFrom<'_, W, C> {
-        ReadFrom { log: self, pos: start, end: self.end }
+        ReadFrom {
+            log: self,
+            pos: start,
+            end: self.end,
+        }
     }
 
     /// Tail iterator: like [`read_from`] but `end` is re-queried from the
@@ -394,7 +402,10 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
     /// writer in another process fsyncs a record; this reader's `next()`
     /// then sees it.
     pub fn tail(&self, start: Offset) -> Tail<'_, W, C> {
-        Tail { log: self, pos: start }
+        Tail {
+            log: self,
+            pos: start,
+        }
     }
 
     /// Walk the writer's bytes from offset 0; validate each frame; advance
@@ -406,10 +417,7 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
 
     /// Like `replay_into_end`, but starts the scan at `start_offset`. Used
     /// by `open_at` with a caller-supplied checkpoint.
-    pub fn replay_into_end_from(
-        &mut self,
-        start_offset: u64,
-    ) -> Result<RecoveryReport, io::Error> {
+    pub fn replay_into_end_from(&mut self, start_offset: u64) -> Result<RecoveryReport, io::Error> {
         let file_len = self.writer.current_len();
         // The recovery is done in two paths:
         //   - For FileWriter-backed logs, use the buffered ChunkedFileReader
@@ -421,10 +429,7 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
         let valid_bytes = if self.path_is_file() {
             // FileWriter-backed: buffered reader, regardless of start_offset.
             // The reader can seek to start_offset for HOT-path tail scans.
-            let mut reader = match crate::reader::open_chunked_reader_at(
-                &self.path,
-                start_offset,
-            ) {
+            let mut reader = match crate::reader::open_chunked_reader_at(&self.path, start_offset) {
                 Ok(r) => r,
                 Err(e) => return Err(io::Error::other(e)),
             };
@@ -435,7 +440,7 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
                         pos = reader.pos;
                     }
                     Ok(None) => break, // clean EOF
-                    Err(_) => break,    // torn tail / bad frame
+                    Err(_) => break,   // torn tail / bad frame
                 }
             }
             pos
@@ -453,7 +458,10 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
             self.writer.truncate(valid_bytes).map_err(ioerr_writer)?;
         }
 
-        Ok(RecoveryReport { valid_bytes, bytes_dropped })
+        Ok(RecoveryReport {
+            valid_bytes,
+            bytes_dropped,
+        })
     }
 
     /// `true` if the writer is a FileWriter with a real on-disk path.
@@ -471,18 +479,17 @@ impl<W: crate::writer::Writer, C: Clock> Log<W, C> {
     /// Walk the file via the per-record `read_into` path. Used by the
     /// in-memory FaultyWriter (where there is no real file) and by the
     /// HOT path's tail-verification window.
-    fn replay_via_read_into(
-        &self,
-        start_offset: u64,
-        file_len: u64,
-    ) -> Result<u64, io::Error> {
+    fn replay_via_read_into(&self, start_offset: u64, file_len: u64) -> Result<u64, io::Error> {
         let mut pos: u64 = start_offset;
         loop {
             if pos + (HEADER_LEN as u64) > file_len {
                 break;
             }
             let mut header = [0u8; HEADER_LEN];
-            let n = self.writer.read_into(pos, &mut header).map_err(ioerr_writer)?;
+            let n = self
+                .writer
+                .read_into(pos, &mut header)
+                .map_err(ioerr_writer)?;
             if n < HEADER_LEN {
                 break;
             }
@@ -577,7 +584,10 @@ impl core::fmt::Display for FrameReadErr {
             FrameReadErr::Eof => f.write_str("end of segment"),
             FrameReadErr::InvalidLength(n) => write!(f, "invalid length: {n}"),
             FrameReadErr::CrcMismatch { expected, got } => {
-                write!(f, "crc mismatch: expected {expected:#010x}, got {got:#010x}")
+                write!(
+                    f,
+                    "crc mismatch: expected {expected:#010x}, got {got:#010x}"
+                )
             }
             FrameReadErr::Io(s) => write!(f, "io: {s}"),
         }
@@ -632,10 +642,15 @@ fn read_step<W: crate::writer::Writer>(
     match decode_at(&frame, *pos) {
         Ok((rec, used)) => {
             *pos += used as u64;
-            Some(Ok(IterRecord { offset: rec.offset, payload: rec.payload }))
+            Some(Ok(IterRecord {
+                offset: rec.offset,
+                payload: rec.payload,
+            }))
         }
         Err(crate::frame::FrameError::Eof) => Some(Err(FrameReadErr::Eof)),
-        Err(crate::frame::FrameError::InvalidLength(n)) => Some(Err(FrameReadErr::InvalidLength(n))),
+        Err(crate::frame::FrameError::InvalidLength(n)) => {
+            Some(Err(FrameReadErr::InvalidLength(n)))
+        }
         Err(crate::frame::FrameError::CrcMismatch { expected, got }) => {
             Some(Err(FrameReadErr::CrcMismatch { expected, got }))
         }
@@ -686,17 +701,18 @@ mod tests {
         log.append(b"gamma").unwrap();
         // Sync so the FaultyWriter's pending bytes are visible to the reader.
         log.sync().unwrap();
-        let collected: Vec<Vec<u8>> = log
-            .read_from(0)
-            .map(|r| r.unwrap().payload)
-            .collect();
-        assert_eq!(collected, vec![b"alpha".to_vec(), b"beta".to_vec(), b"gamma".to_vec()]);
+        let collected: Vec<Vec<u8>> = log.read_from(0).map(|r| r.unwrap().payload).collect();
+        assert_eq!(
+            collected,
+            vec![b"alpha".to_vec(), b"beta".to_vec(), b"gamma".to_vec()]
+        );
     }
 
     #[test]
     fn every_record_policy_syncs_after_each_append() {
         let w = FaultyWriter::new();
-        let (mut log, _) = Log::open(w, PathBuf::from("(in-memory)"), FsyncPolicy::EveryRecord).unwrap();
+        let (mut log, _) =
+            Log::open(w, PathBuf::from("(in-memory)"), FsyncPolicy::EveryRecord).unwrap();
         log.append(b"x").unwrap();
         log.append(b"y").unwrap();
         log.append(b"z").unwrap();
@@ -718,7 +734,10 @@ mod tests {
         seeded.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04]);
         w.seed_committed(&seeded);
         let (log, rep) = Log::open(w, PathBuf::from("(in-memory)"), FsyncPolicy::Manual).unwrap();
-        assert_eq!(rep.bytes_dropped, 8, "torn tail truncated to the longest valid prefix");
+        assert_eq!(
+            rep.bytes_dropped, 8,
+            "torn tail truncated to the longest valid prefix"
+        );
         assert_eq!(rep.valid_bytes, valid.encode().len() as u64);
         assert_eq!(log.end_offset(), valid.encode().len() as u64);
     }

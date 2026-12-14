@@ -61,7 +61,9 @@ fn cleanup(p: &PathBuf) {
 /// A payload of `n` bytes that differs per `salt` and per position, so a
 /// reader that returns the wrong bytes (not just the wrong count) is caught.
 fn payload(n: usize, salt: u8) -> Vec<u8> {
-    (0..n).map(|i| (i as u8).wrapping_mul(31).wrapping_add(salt)).collect()
+    (0..n)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(salt))
+        .collect()
 }
 
 /// Write `payloads` to a fresh log at `path`, sync (writes the checkpoint), drop.
@@ -89,7 +91,10 @@ fn assert_survives(label: &str, path: &PathBuf, payloads: &[Vec<u8>], file_len: 
         Log::open(w, path.clone(), FsyncPolicy::Manual)
     }
     .unwrap_or_else(|e| panic!("{label}: open failed: {e}"));
-    assert_eq!(rep.bytes_dropped, 0, "{label}: recovery dropped bytes (record treated as torn)");
+    assert_eq!(
+        rep.bytes_dropped, 0,
+        "{label}: recovery dropped bytes (record treated as torn)"
+    );
     assert_eq!(rep.valid_bytes, file_len, "{label}: valid_bytes");
     assert_eq!(log.end_offset(), file_len, "{label}: end_offset");
     assert_eq!(
@@ -99,11 +104,19 @@ fn assert_survives(label: &str, path: &PathBuf, payloads: &[Vec<u8>], file_len: 
     );
     let got: Vec<Vec<u8>> = log
         .read_from(0)
-        .map(|r| r.unwrap_or_else(|e| panic!("{label}: read_from: {e}")).payload)
+        .map(|r| {
+            r.unwrap_or_else(|e| panic!("{label}: read_from: {e}"))
+                .payload
+        })
         .collect();
     assert_eq!(got.len(), payloads.len(), "{label}: record count");
     for (i, (g, w)) in got.iter().zip(payloads).enumerate() {
-        assert!(g == w, "{label}: record {i} differs ({} vs {} bytes)", g.len(), w.len());
+        assert!(
+            g == w,
+            "{label}: record {i} differs ({} vs {} bytes)",
+            g.len(),
+            w.len()
+        );
     }
 }
 
@@ -114,10 +127,16 @@ fn assert_reader_walks(label: &str, path: &PathBuf, start: u64, expect: &[Vec<u8
     for (i, want) in expect.iter().enumerate() {
         match r.next_frame() {
             Ok(Some(f)) => assert!(f.payload == *want, "{label}: reader record {i} differs"),
-            other => panic!("{label}: reader record {i} ({} bytes): {other:?}", want.len()),
+            other => panic!(
+                "{label}: reader record {i} ({} bytes): {other:?}",
+                want.len()
+            ),
         }
     }
-    assert!(matches!(r.next_frame(), Ok(None)), "{label}: expected clean EOF after the last record");
+    assert!(
+        matches!(r.next_frame(), Ok(None)),
+        "{label}: expected clean EOF after the last record"
+    );
     assert!(r.at_eof());
 }
 
@@ -142,7 +161,13 @@ fn each_size_survives_with_small_records_before_and_after() {
     // proves nothing past it was lost either.
     for n in sizes() {
         let path = scratch(&format!("big_sandwich_{n}.log"));
-        let ps = vec![payload(100, 2), payload(n, 3), payload(77, 4), payload(n, 5), payload(9, 6)];
+        let ps = vec![
+            payload(100, 2),
+            payload(n, 3),
+            payload(77, 4),
+            payload(n, 5),
+            payload(9, 6),
+        ];
         let len = write_log(&path, &ps);
         assert_survives(&format!("sandwich {n} cold"), &path, &ps, len, false);
         assert_survives(&format!("sandwich {n} hot"), &path, &ps, len, true);
@@ -154,7 +179,11 @@ fn each_size_survives_with_small_records_before_and_after() {
 #[test]
 fn all_sizes_in_one_log_survive_reopen() {
     let path = scratch("big_mixed.log");
-    let ps: Vec<Vec<u8>> = sizes().into_iter().enumerate().map(|(i, n)| payload(n, i as u8)).collect();
+    let ps: Vec<Vec<u8>> = sizes()
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| payload(n, i as u8))
+        .collect();
     let len = write_log(&path, &ps);
     assert_survives("mixed cold", &path, &ps, len, false);
     assert_survives("mixed hot", &path, &ps, len, true);
@@ -184,7 +213,10 @@ fn a_big_record_that_is_really_torn_is_still_dropped() {
     frame.extend_from_slice(&big[..100 * KIB]);
     {
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         f.write_all(&frame).unwrap();
     }
     let _ = std::fs::remove_file(iotadb_log::checkpoint::checkpoint_path(&path));
@@ -208,7 +240,10 @@ fn a_big_record_with_a_bad_crc_is_a_crc_error_not_eof() {
     bytes[last] ^= 0x01;
     std::fs::write(&path, &bytes).unwrap();
     let mut r = open_chunked_reader(&path).unwrap();
-    assert!(matches!(r.next_frame(), Err(ReaderError::CrcMismatch { .. })));
+    assert!(matches!(
+        r.next_frame(),
+        Err(ReaderError::CrcMismatch { .. })
+    ));
     cleanup(&path);
 }
 

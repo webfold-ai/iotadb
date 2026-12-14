@@ -7,8 +7,8 @@
 //!     webshop --dataset /srv/s3/bench/benchmarks/webshop/<task>.jsonl \
 //!              --limit 5 --dry-run
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -27,7 +27,9 @@ fn main() {
         eprintln!("usage: webshop --dataset <jsonl> [--limit N] [--dry-run]");
         std::process::exit(2);
     });
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
@@ -71,8 +73,14 @@ fn main() {
 
 fn process_task(row: &Value, m: &mut Metrics) {
     m.tasks += 1;
-    let chosen = row.get("chosen_product_id").and_then(Value::as_str).unwrap_or("");
-    let gold = row.get("gold_product_id").and_then(Value::as_str).unwrap_or("");
+    let chosen = row
+        .get("chosen_product_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let gold = row
+        .get("gold_product_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if !gold.is_empty() && chosen == gold {
         m.completed += 1;
     }
@@ -83,7 +91,11 @@ fn process_task(row: &Value, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

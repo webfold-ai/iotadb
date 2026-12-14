@@ -255,7 +255,10 @@ mod tests {
         let v = parse(src).unwrap();
         assert_eq!(v.get("key").unwrap().as_str(), Some("tc_abc"));
         assert_eq!(v.get("ttl").unwrap().as_u64(), Some(3600));
-        assert_eq!(v.get("data").unwrap().get("pw").unwrap().as_str(), Some("hunter2"));
+        assert_eq!(
+            v.get("data").unwrap().get("pw").unwrap().as_str(),
+            Some("hunter2")
+        );
         assert_eq!(v.get("ok"), Some(&Json::Bool(true)));
         // emit preserves integers without a trailing .0
         assert!(Json::Num(3600.0).to_string() == "3600");

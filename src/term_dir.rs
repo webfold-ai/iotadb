@@ -153,7 +153,14 @@ impl TermDirectory {
         for _ in 0..bucket_count {
             buckets.push(r.string()?);
         }
-        Some(TermDirectory { head, segments, n_docs, total_tokens, bucket_count, buckets })
+        Some(TermDirectory {
+            head,
+            segments,
+            n_docs,
+            total_tokens,
+            bucket_count,
+            buckets,
+        })
     }
 }
 
@@ -296,7 +303,12 @@ where
     let mut bucket_bytes = Vec::with_capacity(bucket_count as usize);
     for entries in &mut per_bucket {
         entries.sort_by(|a, b| a.0.as_slice().cmp(b.0.as_slice()));
-        bucket_bytes.push(Bucket { entries: std::mem::take(entries) }.to_bytes());
+        bucket_bytes.push(
+            Bucket {
+                entries: std::mem::take(entries),
+            }
+            .to_bytes(),
+        );
     }
     // The top chunk declares its bucket chunks by their CONTENT HASH — the same blake3 name the
     // store's `put_chunk` uses — so the persisted directory is self-describing and a reader can
@@ -319,7 +331,11 @@ where
         bucket_count,
         buckets: bucket_hashes,
     };
-    Some(BuiltDirectory { top: directory.to_bytes(), buckets: bucket_bytes, directory })
+    Some(BuiltDirectory {
+        top: directory.to_bytes(),
+        buckets: bucket_bytes,
+        directory,
+    })
 }
 
 fn push_str(out: &mut Vec<u8>, s: &str) {
@@ -349,7 +365,9 @@ impl<'a> Reader<'a> {
     }
     fn string(&mut self) -> Option<String> {
         let len = self.u32()? as usize;
-        std::str::from_utf8(self.take(len)?).ok().map(str::to_string)
+        std::str::from_utf8(self.take(len)?)
+            .ok()
+            .map(str::to_string)
     }
 }
 
@@ -366,8 +384,11 @@ mod tests {
     fn a_term_resolves_to_the_segments_that_hold_it() {
         let a = segment(&[(0, "climate change policy"), (1, "cyclone warning")]);
         let b = segment(&[(2, "climate adaptation"), (3, "reef policy")]);
-        let built = build("head", vec![("aa".to_string(), &a[..]), ("bb".to_string(), &b[..])])
-            .expect("directory");
+        let built = build(
+            "head",
+            vec![("aa".to_string(), &a[..]), ("bb".to_string(), &b[..])],
+        )
+        .expect("directory");
         let directory = &built.directory;
         assert_eq!(directory.segments.len(), 2);
         assert_eq!(directory.n_docs, 4);

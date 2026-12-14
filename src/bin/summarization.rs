@@ -4,8 +4,8 @@
 //! Deterministic floor: token F1 between (source, summary) + a sentence-ratio
 //! penalty when the summary is much shorter than the source (or vice versa).
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -23,28 +23,47 @@ fn main() {
         eprintln!("usage: summarization --dataset <jsonl> [--limit N] [--dry-run]");
         std::process::exit(2);
     });
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
     let started = Instant::now();
     let mut m = Metrics::default();
     let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
     for (line_no, line) in reader.lines().enumerate() {
         let line = line.unwrap_or_else(|e| fail(&dataset, e));
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let row: Value = match parse_json::<Value>(&line) {
             Ok(v) => v,
-            Err(e) => { eprintln!("skip line {}: {}", line_no+1, e); continue; }
+            Err(e) => {
+                eprintln!("skip line {}: {}", line_no + 1, e);
+                continue;
+            }
         };
         process_row(&row, &mut m);
-        if limit > 0 && m.cases >= limit { break; }
+        if limit > 0 && m.cases >= limit {
+            break;
+        }
     }
     let elapsed = started.elapsed().as_secs_f64();
     let mean = m.sum_score / m.cases.max(1) as f64;
     println!("dataset={dataset}");
     println!("bench=N157 summarization (DeepEval)");
     println!("implementation=memoryfold streaming binary; token F1 + length ratio");
-    println!("mode={}", if dry_run { "dry-run" } else { "live-judge-free" });
-    println!("cases={} matched={} mean_score={:.6}", m.cases, m.matched, mean);
+    println!(
+        "mode={}",
+        if dry_run {
+            "dry-run"
+        } else {
+            "live-judge-free"
+        }
+    );
+    println!(
+        "cases={} matched={} mean_score={:.6}",
+        m.cases, m.matched, mean
+    );
     println!("elapsed_s={:.3}", elapsed);
 }
 
@@ -53,8 +72,16 @@ fn process_row(row: &Value, m: &mut Metrics) {
     let source = row.get("source").and_then(Value::as_str).unwrap_or("");
     let summary = row.get("summary").and_then(Value::as_str).unwrap_or("");
     let verdict = iotadb::memory::qa::judge(source, summary);
-    let len_ratio = if source.is_empty() { 0.0 } else { summary.len() as f64 / source.len() as f64 };
-    let len_penalty = if len_ratio > 0.05 && len_ratio < 0.95 { 1.0 } else { 0.5 };
+    let len_ratio = if source.is_empty() {
+        0.0
+    } else {
+        summary.len() as f64 / source.len() as f64
+    };
+    let len_penalty = if len_ratio > 0.05 && len_ratio < 0.95 {
+        1.0
+    } else {
+        0.5
+    };
     let score = verdict.f1 * len_penalty;
     m.sum_score += score;
     if score >= 0.3 {
@@ -63,7 +90,11 @@ fn process_row(row: &Value, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

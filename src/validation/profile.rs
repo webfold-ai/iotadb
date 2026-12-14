@@ -71,7 +71,10 @@ impl ColumnProfile {
             self.nulls += 1;
             return;
         };
-        *self.types.entry(ColumnType::of(Some(value)).as_str().to_string()).or_insert(0) += 1;
+        *self
+            .types
+            .entry(ColumnType::of(Some(value)).as_str().to_string())
+            .or_insert(0) += 1;
         let text = render(value);
         let ordered = OrderedValue(text.clone());
         self.min = Some(match self.min.take() {
@@ -183,13 +186,21 @@ impl Ord for OrderedValue {
 
 fn min_ordered(a: Option<String>, b: Option<String>) -> Option<String> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(if OrderedValue(b.clone()) < OrderedValue(a.clone()) { b } else { a }),
+        (Some(a), Some(b)) => Some(if OrderedValue(b.clone()) < OrderedValue(a.clone()) {
+            b
+        } else {
+            a
+        }),
         (a, b) => a.or(b),
     }
 }
 fn max_ordered(a: Option<String>, b: Option<String>) -> Option<String> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(if OrderedValue(b.clone()) > OrderedValue(a.clone()) { b } else { a }),
+        (Some(a), Some(b)) => Some(if OrderedValue(b.clone()) > OrderedValue(a.clone()) {
+            b
+        } else {
+            a
+        }),
         (a, b) => a.or(b),
     }
 }
@@ -211,7 +222,11 @@ pub struct TableProfile {
 impl TableProfile {
     /// Profile rows against a dataset digest.
     #[must_use]
-    pub fn from_rows(table: impl Into<String>, rows: &[Row], manifest_digest: impl Into<String>) -> Self {
+    pub fn from_rows(
+        table: impl Into<String>,
+        rows: &[Row],
+        manifest_digest: impl Into<String>,
+    ) -> Self {
         let table = table.into();
         let manifest_digest = manifest_digest.into();
         // Every column of the table first, so a column that appears late still counts the
@@ -229,7 +244,12 @@ impl TableProfile {
                 profile.push(row.get(name));
             }
         }
-        TableProfile { table, row_count: rows.len() as u64, columns, manifest_digest }
+        TableProfile {
+            table,
+            row_count: rows.len() as u64,
+            columns,
+            manifest_digest,
+        }
     }
 
     /// Merge two profiles of the same table against the same manifest digest.
@@ -267,11 +287,11 @@ impl TableProfile {
     /// The profile as a `metric` record: value = row count, payload = the profile's JSON.
     #[must_use]
     pub fn to_metric(&self, owner_id: &str) -> MetricRecord {
-        let mut metric = MetricRecord::new(owner_id, RecordKind::Run, "profile", self.row_count as f64);
+        let mut metric =
+            MetricRecord::new(owner_id, RecordKind::Run, "profile", self.row_count as f64);
         metric.unit = Some("rows".to_string());
-        metric.payload = Some(
-            serde_json::to_string(&self.to_json()).unwrap_or_else(|_| "{}".to_string()),
-        );
+        metric.payload =
+            Some(serde_json::to_string(&self.to_json()).unwrap_or_else(|_| "{}".to_string()));
         metric
     }
 

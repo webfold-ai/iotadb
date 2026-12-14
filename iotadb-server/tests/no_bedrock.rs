@@ -37,10 +37,17 @@ fn no_forbidden_name_in_manifest_lock_or_sources() {
         let text = String::from_utf8_lossy(&bytes).to_lowercase();
         for (i, line) in text.lines().enumerate() {
             if line.contains(&needle) {
-                hits.push(format!("{}:{}", f.strip_prefix(root).unwrap_or(&f).display(), i + 1));
+                hits.push(format!(
+                    "{}:{}",
+                    f.strip_prefix(root).unwrap_or(&f).display(),
+                    i + 1
+                ));
             }
         }
     }
-    assert!(scanned > 2, "scan found no files; the guard is not looking at the crate");
+    assert!(
+        scanned > 2,
+        "scan found no files; the guard is not looking at the crate"
+    );
     assert!(hits.is_empty(), "forbidden name found at: {hits:?}");
 }

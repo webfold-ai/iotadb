@@ -132,7 +132,12 @@ pub fn export(lake: &Lorelake, ref_name: &str) -> Result<GitExport, CodeError> {
         .get(&head_version)
         .cloned()
         .ok_or_else(|| CodeError::NoSuchVersion(head_version.clone()))?;
-    Ok(GitExport { objects, branch, head, version: head_version })
+    Ok(GitExport {
+        objects,
+        branch,
+        head,
+        version: head_version,
+    })
 }
 
 /// One directory of the path tree, built once per version so emitting a tree is O(paths log paths)
@@ -168,7 +173,8 @@ fn emit_tree(
     objects: &mut BTreeMap<String, GitObject>,
     blob_ids: &mut BTreeMap<String, String>,
 ) -> Result<String, CodeError> {
-    let mut children: Vec<(String, u32, [u8; 20])> = Vec::with_capacity(dir.files.len() + dir.dirs.len());
+    let mut children: Vec<(String, u32, [u8; 20])> =
+        Vec::with_capacity(dir.files.len() + dir.dirs.len());
     for (name, mode, blob) in &dir.files {
         let git_id = match blob_ids.get(*blob) {
             Some(id) => id.clone(),
@@ -180,7 +186,8 @@ fn emit_tree(
                 id
             }
         };
-        let raw = hex_to_raw(&git_id, 20).ok_or(CodeError::Malformed("a blob id is not 32 hex bytes"))?;
+        let raw =
+            hex_to_raw(&git_id, 20).ok_or(CodeError::Malformed("a blob id is not 32 hex bytes"))?;
         children.push(((*name).to_string(), *mode, raw));
     }
     for (name, sub) in &dir.dirs {
@@ -244,8 +251,14 @@ fn make_object(
 ) -> GitObject {
     let mut raw = format!("{} {}\0", kind, content.len()).into_bytes();
     raw.extend_from_slice(&content);
-    let object = GitObject { id: hex(&sha1(&raw)), kind, content };
-    objects.entry(object.id.clone()).or_insert_with(|| object.clone());
+    let object = GitObject {
+        id: hex(&sha1(&raw)),
+        kind,
+        content,
+    };
+    objects
+        .entry(object.id.clone())
+        .or_insert_with(|| object.clone());
     object
 }
 
@@ -255,16 +268,32 @@ fn make_object(
 fn identity(author: &str) -> (String, String) {
     let cleaned: String = author
         .chars()
-        .map(|c| if c == '<' || c == '>' || c == '\n' || c == '\r' { ' ' } else { c })
+        .map(|c| {
+            if c == '<' || c == '>' || c == '\n' || c == '\r' {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let name = cleaned.trim();
     let name = if name.is_empty() { "codeface" } else { name };
     let local: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '.' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '.'
+            }
+        })
         .collect();
     let local = local.trim_matches('.').to_string();
-    let local = if local.is_empty() { "codeface".to_string() } else { local };
+    let local = if local.is_empty() {
+        "codeface".to_string()
+    } else {
+        local
+    };
     (name.to_string(), format!("{local}@iotadb.invalid"))
 }
 
@@ -289,7 +318,13 @@ fn hex_to_raw(s: &str, len: usize) -> Option<[u8; 20]> {
 
 /// SHA-1, FIPS 180-1. ~40 lines, and git's object ids are SHA-1, so this is not a choice.
 fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
     let mut msg = data.to_vec();
     let bits = (data.len() as u64) * 8;
     msg.push(0x80);
@@ -300,7 +335,12 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     for chunk in msg.chunks_exact(64) {
         let mut w = [0u32; 80];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[4 * i], chunk[4 * i + 1], chunk[4 * i + 2], chunk[4 * i + 3]]);
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -377,14 +417,20 @@ mod tests {
     #[test]
     fn sha1_matches_the_published_vectors() {
         assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
-        assert_eq!(hex(&sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            hex(&sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
         assert_eq!(
             hex(&sha1(b"The quick brown fox jumps over the lazy dog")),
             "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12"
         );
         // One million 'a': the length-extension boundary case (padding spans two blocks).
         let million = vec![b'a'; 1_000_000];
-        assert_eq!(hex(&sha1(&million)), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+        assert_eq!(
+            hex(&sha1(&million)),
+            "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+        );
     }
 
     #[test]

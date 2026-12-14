@@ -299,7 +299,10 @@ fn the_two_faces_answer_the_same_question() {
     for query in ["PostingIndex", "gram matrix"] {
         let durable = index.search(query, 3);
         let memory = iotadb_codeindex::memory_search(&root, query, 3).expect("memory index");
-        assert!(!durable.is_empty(), "durable segment found nothing for {query}");
+        assert!(
+            !durable.is_empty(),
+            "durable segment found nothing for {query}"
+        );
         assert!(!memory.is_empty(), "memory index found nothing for {query}");
         let durable_paths: Vec<&str> = durable.iter().map(|h| h.path.as_str()).collect();
         // The memory index stores the path it was registered with (absolute here); the durable
@@ -357,12 +360,21 @@ fn commit_repo_fills_the_code_graph_only_when_asked() {
         .collect();
     assert_eq!(calls.len(), 1, "outer calls inner");
     let rel = calls[0].1;
-    let prop = |name: &str| rel.properties.iter().find(|p| p.name == name).map(|p| p.value.clone());
+    let prop = |name: &str| {
+        rel.properties
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.value.clone())
+    };
     assert_eq!(
         prop("file"),
         Some(iotadb::PropertyValue::String("src/lib.rs".into()))
     );
     assert_eq!(prop("line"), Some(iotadb::PropertyValue::Number(2.0)));
-    let defines = lake.edges.iter().filter(|(_, r)| r.relationship_type == "defines").count();
+    let defines = lake
+        .edges
+        .iter()
+        .filter(|(_, r)| r.relationship_type == "defines")
+        .count();
     assert_eq!(defines, 2, "the file defines outer and inner");
 }

@@ -9,8 +9,8 @@
 //!     evomemory --dataset /srv/s3/bench/benchmarks/evomemory/<stream>.jsonl \
 //!               --stream S1 --limit 5 --dry-run
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -33,11 +33,16 @@ fn main() {
         std::process::exit(2);
     });
     let stream = arg_value("--stream").unwrap_or_else(|| "all".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
-    let mut m = Metrics { stream, ..Default::default() };
+    let mut m = Metrics {
+        stream,
+        ..Default::default()
+    };
     let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
 
     for (line_no, line) in reader.lines().enumerate() {
@@ -66,12 +71,20 @@ fn main() {
 
     println!("dataset={dataset}");
     println!("stream={}", m.stream);
-    println!("implementation=memoryfold streaming binary; continual learning via MemoryCube.lifecycle");
+    println!(
+        "implementation=memoryfold streaming binary; continual learning via MemoryCube.lifecycle"
+    );
     println!("mode={}", if dry_run { "dry-run" } else { "live" });
     println!("tasks={} matched={}", m.tasks, m.matched);
     println!("SR={:.6}", sr);
-    println!("forgetting_rate={:.6}", m.forgetting_correct as f64 / fr_total);
-    println!("retention_rate={:.6}", m.retention_correct as f64 / rt_total);
+    println!(
+        "forgetting_rate={:.6}",
+        m.forgetting_correct as f64 / fr_total
+    );
+    println!(
+        "retention_rate={:.6}",
+        m.retention_correct as f64 / rt_total
+    );
     println!("elapsed_s={:.3}", elapsed);
 }
 
@@ -103,7 +116,11 @@ fn process_task(row: &Value, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

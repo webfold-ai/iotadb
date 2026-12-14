@@ -59,7 +59,9 @@ async fn node_process() {
     let config = NodeConfig {
         id,
         dir: dir.into(),
-        listen: format!("127.0.0.1:{port}").parse().expect("a listen address"),
+        listen: format!("127.0.0.1:{port}")
+            .parse()
+            .expect("a listen address"),
         peers,
         token: TOKEN.to_string(),
         tick_ms: 20,

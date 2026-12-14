@@ -10,11 +10,18 @@ use std::time::{Duration, Instant};
 use iotadb::http_stack::{Client, StatusCode};
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".test-data").join(format!("rel-server-{tag}-{}", std::process::id()));
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(".test-data")
+        .join(format!("rel-server-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     p
 }
@@ -28,11 +35,18 @@ impl Server {
     async fn start(data_dir: Option<&Path>) -> Server {
         let (http, resp, pg) = (free_port(), free_port(), free_port());
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
-        cmd.env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open");
-        cmd.args([http.to_string(), resp.to_string(), pg.to_string()]).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.env(
+            "IOTADB_ALLOW_UNAUTHENTICATED",
+            "i-understand-every-face-is-open",
+        );
+        cmd.args([http.to_string(), resp.to_string(), pg.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         match data_dir {
             Some(d) => cmd.env("IOTADB_DATA_DIR", d).env_remove("IOTADB_EPHEMERAL"),
-            None => cmd.env("IOTADB_EPHEMERAL", "1").env_remove("IOTADB_DATA_DIR"),
+            None => cmd
+                .env("IOTADB_EPHEMERAL", "1")
+                .env_remove("IOTADB_DATA_DIR"),
         };
         let mut child = cmd.spawn().expect("spawn iotadb-server");
         let base = format!("http://127.0.0.1:{http}");
@@ -59,14 +73,36 @@ impl Server {
     }
 }
 
-async fn post(client: &Client, base: &str, path: &str, ns: &str, object: &str, relation: &str, subject: &str) -> (StatusCode, String) {
+async fn post(
+    client: &Client,
+    base: &str,
+    path: &str,
+    ns: &str,
+    object: &str,
+    relation: &str,
+    subject: &str,
+) -> (StatusCode, String) {
     let body = format!("{{\"ns\":\"{ns}\",\"object\":\"{object}\",\"relation\":\"{relation}\",\"subject\":\"{subject}\"}}");
-    let r = client.post(format!("{base}{path}")).body(body).send().await.unwrap();
+    let r = client
+        .post(format!("{base}{path}"))
+        .body(body)
+        .send()
+        .await
+        .unwrap();
     (r.status(), r.text().await.unwrap())
 }
 
 async fn allowed(client: &Client, base: &str, object: &str, relation: &str, subject: &str) -> bool {
-    let (st, body) = post(client, base, "/rel/check", "acme", object, relation, subject).await;
+    let (st, body) = post(
+        client,
+        base,
+        "/rel/check",
+        "acme",
+        object,
+        relation,
+        subject,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     body.contains("\"allowed\":true")
 }
@@ -84,7 +120,16 @@ async fn scenario(data_dir: Option<&Path>) -> (Vec<bool>, Vec<bool>) {
         let (st, body) = post(&client, &a.base, "/rel/write", "acme", o, r, s).await;
         assert_eq!(st, StatusCode::OK, "{body}");
     }
-    let (st, body) = post(&client, &a.base, "/rel/delete", "acme", "doc:1", "viewer", "user:zed").await;
+    let (st, body) = post(
+        &client,
+        &a.base,
+        "/rel/delete",
+        "acme",
+        "doc:1",
+        "viewer",
+        "user:zed",
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     let ask = |base: String| {
         let client = Client::new();
@@ -110,7 +155,10 @@ async fn scenario(data_dir: Option<&Path>) -> (Vec<bool>, Vec<bool>) {
 async fn relations_survive_sigkill_and_a_restart_including_the_deletion() {
     let dir = scratch("durable");
     let (before, after) = scenario(Some(&dir)).await;
-    assert_eq!(after, before, "the same four questions get the same answers after a crash");
+    assert_eq!(
+        after, before,
+        "the same four questions get the same answers after a crash"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -128,7 +176,16 @@ async fn an_invalid_tuple_is_a_400_and_writes_nothing() {
     let dir = scratch("invalid");
     let client = Client::new();
     let a = Server::start(Some(&dir)).await;
-    let (st, _) = post(&client, &a.base, "/rel/write", "acme", "doc:1", "viewer", "").await;
+    let (st, _) = post(
+        &client,
+        &a.base,
+        "/rel/write",
+        "acme",
+        "doc:1",
+        "viewer",
+        "",
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(!allowed(&client, &a.base, "doc:1", "viewer", "").await);
     a.kill();

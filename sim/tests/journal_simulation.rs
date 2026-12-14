@@ -58,8 +58,12 @@ fn a_crash_never_loses_an_acknowledged_record() {
     let dir = tempfile::tempdir().expect("tempdir");
     for seed in 0..40u64 {
         let scenario = Scenario::generate(&spec(seed, 40, Fault::Crash));
-        let outcome = run(&scenario, &dir.path().join(format!("s{seed}")), FsyncPolicy::EveryRecord)
-            .expect("run");
+        let outcome = run(
+            &scenario,
+            &dir.path().join(format!("s{seed}")),
+            FsyncPolicy::EveryRecord,
+        )
+        .expect("run");
         assert!(outcome.fault_fired, "seed {seed}: the fault never fired");
         // Every record was fsynced before the crash, so every record must be back.
         assert_eq!(
@@ -77,8 +81,12 @@ fn a_torn_write_is_truncated_to_the_longest_valid_prefix() {
     let dir = tempfile::tempdir().expect("tempdir");
     for seed in 0..40u64 {
         let scenario = Scenario::generate(&spec(seed, 32, Fault::TornWrite));
-        let outcome =
-            run(&scenario, &dir.path().join(format!("s{seed}")), FsyncPolicy::EveryRecord).expect("run");
+        let outcome = run(
+            &scenario,
+            &dir.path().join(format!("s{seed}")),
+            FsyncPolicy::EveryRecord,
+        )
+        .expect("run");
         assert!(
             outcome.bytes_dropped > 0,
             "seed {seed}: the torn tail was not detected"
@@ -96,10 +104,17 @@ fn enospc_is_reported_and_the_log_stays_readable() {
     let dir = tempfile::tempdir().expect("tempdir");
     for seed in 0..40u64 {
         let scenario = Scenario::generate(&spec(seed, 32, Fault::Enospc));
-        let outcome =
-            run(&scenario, &dir.path().join(format!("s{seed}")), FsyncPolicy::EveryRecord).expect("run");
+        let outcome = run(
+            &scenario,
+            &dir.path().join(format!("s{seed}")),
+            FsyncPolicy::EveryRecord,
+        )
+        .expect("run");
         assert!(outcome.fault_fired, "seed {seed}");
-        let err = outcome.error.as_deref().unwrap_or_else(|| panic!("seed {seed}: no error"));
+        let err = outcome
+            .error
+            .as_deref()
+            .unwrap_or_else(|| panic!("seed {seed}: no error"));
         assert!(
             err.contains("No space left on device"),
             "seed {seed}: unexpected error: {err}"
@@ -159,8 +174,9 @@ fn two_writers_on_one_file_see_each_other() {
     let path = dir.path().join("shared.log");
     let writer_a = SimWriter::open(&path).expect("open a");
     let clock = ManualClock::new(0);
-    let (mut log_a, _) = Log::open_with_clock(writer_a, path.clone(), FsyncPolicy::EveryRecord, clock)
-        .expect("log a");
+    let (mut log_a, _) =
+        Log::open_with_clock(writer_a, path.clone(), FsyncPolicy::EveryRecord, clock)
+            .expect("log a");
     let writer_b = SimWriter::open(&path).expect("open b");
     let clock = ManualClock::new(0);
     let (log_b, _) = Log::open_with_clock(writer_b, path.clone(), FsyncPolicy::EveryRecord, clock)
@@ -176,7 +192,10 @@ fn two_writers_on_one_file_see_each_other() {
         r.expect("record");
         seen += 1;
     }
-    assert_eq!(seen, 1, "the second handle must see the first one's synced record");
+    assert_eq!(
+        seen, 1,
+        "the second handle must see the first one's synced record"
+    );
 }
 
 #[test]

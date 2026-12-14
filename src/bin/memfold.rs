@@ -27,13 +27,13 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+use iotadb::memory::git_history;
+use iotadb::memory::json_compat::{jarr, jbool, jnum, jobj, jstr, to_json};
+use iotadb::memory::room::core::RoomStore;
+use iotadb::memory::{FusionModel, MemoryRecord, MemoryStore, Weights};
+use kleis::kvlog::Kvlog;
 use wirefold::codec::msgpack;
 use wirefold::codec::syntax::{Atom, SyntaxTerm};
-use kleis::kvlog::Kvlog;
-use iotadb::memory::git_history;
-use iotadb::memory::room::core::RoomStore;
-use iotadb::memory::json_compat::{jarr, jbool, jnum, jobj, jstr, to_json};
-use iotadb::memory::{FusionModel, MemoryRecord, MemoryStore, Weights};
 
 const NS: &str = "memory";
 
@@ -61,7 +61,10 @@ struct Row {
 
 fn row_to_term(session: usize, turn: usize, source_id: Option<&str>, text: &str) -> SyntaxTerm {
     SyntaxTerm::Bu(vec![
-        ("session".into(), SyntaxTerm::B(Atom::Num(session.to_string()))),
+        (
+            "session".into(),
+            SyntaxTerm::B(Atom::Num(session.to_string())),
+        ),
         ("turn".into(), SyntaxTerm::B(Atom::Num(turn.to_string()))),
         (
             "source_id".into(),
@@ -105,7 +108,9 @@ fn term_to_row(term: &SyntaxTerm) -> Option<Row> {
 }
 
 fn encode_value(session: usize, turn: usize, source_id: Option<&str>, text: &str) -> String {
-    wirefold::hex::encode(msgpack::encode(&row_to_term(session, turn, source_id, text)))
+    wirefold::hex::encode(msgpack::encode(&row_to_term(
+        session, turn, source_id, text,
+    )))
 }
 
 fn decode_value(hex: &str) -> Option<Row> {
@@ -182,7 +187,10 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
     if !mr.entities.is_empty() {
         let subjects: Vec<String> = mr.entities.iter().map(|e| format!("entity:{e}")).collect();
         // Unique object (rec:{turn}) written once → correct space-joined member list, still O(1).
-        append_line("rel", &format!("S\t{NS}:rec:{turn}#mentions\t{}\n", subjects.join(" ")))?;
+        append_line(
+            "rel",
+            &format!("S\t{NS}:rec:{turn}#mentions\t{}\n", subjects.join(" ")),
+        )?;
     }
     write_count(turn + 1)?;
 
@@ -247,7 +255,14 @@ fn cmd_retrieve(args: &[String]) -> Result<(), String> {
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            MemoryRecord::from_text(i, r.session, r.turn, r.source_id.clone(), false, r.text.clone())
+            MemoryRecord::from_text(
+                i,
+                r.session,
+                r.turn,
+                r.source_id.clone(),
+                false,
+                r.text.clone(),
+            )
         })
         .collect();
     let store = MemoryStore::from_records(records);
@@ -264,11 +279,17 @@ fn cmd_retrieve(args: &[String]) -> Result<(), String> {
                 ("semantic", jnum(h.semantic)),
                 ("entity", jnum(h.entity)),
                 ("temporal", jnum(h.temporal)),
-                ("text", jstr(ordered.get(h.id).map(|r| r.text.as_str()).unwrap_or(""))),
+                (
+                    "text",
+                    jstr(ordered.get(h.id).map(|r| r.text.as_str()).unwrap_or("")),
+                ),
             ])
         })
         .collect();
-    println!("{}", to_json(&jobj(vec![("query", jstr(&query)), ("hits", jarr(out))])));
+    println!(
+        "{}",
+        to_json(&jobj(vec![("query", jstr(&query)), ("hits", jarr(out))]))
+    );
     Ok(())
 }
 
@@ -332,7 +353,8 @@ fn cmd_history(args: &[String]) -> Result<(), String> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--repo" | "--inventory" | "--session" | "--room" | "--repo-id" | "--room-store" | "--from" | "--name" | "--source" | "--root" | "--prompt" => {
+            "--repo" | "--inventory" | "--session" | "--room" | "--repo-id" | "--room-store"
+            | "--from" | "--name" | "--source" | "--root" | "--prompt" => {
                 let option = args[i].as_str();
                 i += 1;
                 let value = args
@@ -452,7 +474,6 @@ fn cmd_history(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("help");
@@ -493,20 +514,42 @@ mod tests {
         let text = "Cloudflare outage cascaded to the AWS edge";
         let value = encode_value(0, 0, None, text);
         append_line(NS, &format!("S\trec:0\t{value}\n")).unwrap();
-        append_line("rel", &format!("S\t{NS}:rec:0#mentions\tentity:Cloudflare entity:AWS\n")).unwrap();
+        append_line(
+            "rel",
+            &format!("S\t{NS}:rec:0#mentions\tentity:Cloudflare entity:AWS\n"),
+        )
+        .unwrap();
 
         // The file is a real iotadb AOF (S-tab lines), readable by kleis::Kvlog (== reference-cli db kv).
         let aof = std::fs::read_to_string(dir.join("memory.kvlog")).unwrap();
-        assert!(aof.starts_with("S\trec:0\t"), "AOF must be S\\t lines: {aof:?}");
+        assert!(
+            aof.starts_with("S\trec:0\t"),
+            "AOF must be S\\t lines: {aof:?}"
+        );
 
         let kv = Kvlog::open(dir.as_path(), NS).unwrap();
         let row = decode_value(kv.get("rec:0").unwrap()).unwrap();
-        assert_eq!(row.text, text, "hashtrinity codec roundtrip through the kleis AOF");
+        assert_eq!(
+            row.text, text,
+            "hashtrinity codec roundtrip through the kleis AOF"
+        );
 
         // The spicedb/authzed graph face resolves.
         let rel = Kvlog::open(dir.as_path(), "rel").unwrap();
-        assert!(kleis::rel::check(&rel, NS, "rec:0", "mentions", "entity:Cloudflare"));
-        assert!(!kleis::rel::check(&rel, NS, "rec:0", "mentions", "entity:Google"));
+        assert!(kleis::rel::check(
+            &rel,
+            NS,
+            "rec:0",
+            "mentions",
+            "entity:Cloudflare"
+        ));
+        assert!(!kleis::rel::check(
+            &rel,
+            NS,
+            "rec:0",
+            "mentions",
+            "entity:Google"
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

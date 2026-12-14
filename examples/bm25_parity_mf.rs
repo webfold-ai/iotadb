@@ -29,7 +29,10 @@ fn files(dir: &str) -> Vec<std::path::PathBuf> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let paths = files(&args[1]);
-    let texts: Vec<String> = paths.iter().map(|p| std::fs::read_to_string(p).expect("read md")).collect();
+    let texts: Vec<String> = paths
+        .iter()
+        .map(|p| std::fs::read_to_string(p).expect("read md"))
+        .collect();
     let queries: Vec<String> = std::fs::read_to_string(&args[2])
         .expect("read queries")
         .lines()
@@ -49,7 +52,11 @@ fn main() {
     }
     let store = MemoryStore::from_records(records);
     let trees: Vec<DocTree> = texts.iter().map(|t| DocTree::from_markdown(t)).collect();
-    eprintln!("mf: {n} store records, {} trees, {} queries", trees.len(), queries.len());
+    eprintln!(
+        "mf: {n} store records, {} trees, {} queries",
+        trees.len(),
+        queries.len()
+    );
     let fusion = FusionModel::default();
     for (qi, q) in queries.iter().enumerate() {
         for (rank, h) in store.search(q, 0, 10, &fusion).iter().enumerate() {
