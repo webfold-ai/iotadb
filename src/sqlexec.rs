@@ -770,7 +770,7 @@ fn exec_stmt(db: &mut Table<String, SqlTable>, stmt: &str) -> Result<ExecOut, St
         Err(e) => {
             eprintln!(
                 "SQLEXEC lex error ({e}): {}",
-                &stmt.chars().take(120).collect::<String>()
+                stmt.chars().take(120).collect::<String>()
             );
             Err(e)
         }
@@ -812,7 +812,7 @@ fn exec_toks(
         _ => {
             eprintln!(
                 "SQLEXEC unsupported: {}",
-                &stmt.chars().take(120).collect::<String>()
+                stmt.chars().take(120).collect::<String>()
             );
             Err(format!("unsupported statement: {verb}"))
         }
@@ -1092,7 +1092,7 @@ fn scalar_select(db: &mut Table<String, SqlTable>, items: &[Vec<Tok>]) -> Result
         } else {
             eprintln!(
                 "SQLEXEC scalar expr unsupported: {:?}",
-                &it.iter()
+                it.iter()
                     .map(|t| tok_str(t).unwrap_or_default())
                     .collect::<Vec<_>>()
             );
