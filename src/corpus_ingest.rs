@@ -301,12 +301,9 @@ impl SimHashFilter {
         // Unique document: record in entries and index in all 4 bands
         let new_idx = self.entries.len() as u32;
         self.entries.push((hash, url.to_string()));
-        for band_idx in 0..4 {
+        for (band_idx, band) in self.bands.iter_mut().enumerate() {
             let band_val = ((hash >> (band_idx * 16)) & 0xFFFF) as u16;
-            self.bands[band_idx]
-                .entry(band_val)
-                .or_default()
-                .push(new_idx);
+            band.entry(band_val).or_default().push(new_idx);
         }
         None
     }
@@ -1082,14 +1079,12 @@ pub fn parse_jsonl_line(line: &str) -> Option<RawRecord> {
 
     let (content, is_html) = if let Some(h) = obj.get("html").and_then(|v| v.as_str()) {
         (h.to_string(), true)
-    } else if let Some(t) = obj
-        .get("text")
-        .or_else(|| obj.get("content"))
-        .and_then(|v| v.as_str())
-    {
-        (t.to_string(), false)
     } else {
-        return None;
+        let t = obj
+            .get("text")
+            .or_else(|| obj.get("content"))
+            .and_then(|v| v.as_str())?;
+        (t.to_string(), false)
     };
 
     let title = obj

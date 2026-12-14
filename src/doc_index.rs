@@ -136,7 +136,7 @@ impl HashVec {
 
     /// Every hash as hex, in order.
     pub fn iter_hex(&self) -> impl Iterator<Item = String> + '_ {
-        self.raw.chunks_exact(32).map(hex32)
+        self.raw.as_chunks::<32>().0.iter().map(|c| hex32(c))
     }
 
     fn push_raw(&mut self, raw: &[u8]) {
