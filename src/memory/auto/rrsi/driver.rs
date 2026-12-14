@@ -52,9 +52,14 @@
 //!
 //! Any of these can be relaxed; the loop does not need them.
 
-use std::collections::HashMap;
+// Paper notation: `T`, `k`, `m`, `b_min`, `b_max`, `w`, `m_draft`,
+// `delta`, `sigma_t`, `b_t`, `S_star`, `S_t`, `S'`, `C'`, `C_t`. The
+// Rust convention is snake_case; the audit trail uses these symbols
+// verbatim so a post-hoc reader can diff the code against the paper.
+#![allow(non_snake_case)]
+
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::memory::auto::rrsi::components::{Component, K};
 use crate::memory::auto::rrsi::critic::Critic;
@@ -63,13 +68,7 @@ use crate::memory::auto::rrsi::evaluate::{EvalResult, Evaluator};
 use crate::memory::auto::rrsi::history::{EditTag, History, Outcome};
 use crate::memory::auto::rrsi::propose::{Candidate, EditBuilder, ProposeContext, ProposeOutcome};
 use crate::memory::auto::rrsi::schedule::edit_budget;
-use crate::memory::auto::rrsi::selection::{judge, select_round, Decision, SelectionConfig};
-
-// Paper notation: `T`, `k`, `m`, `b_min`, `b_max`, `w`, `m_draft`,
-// `delta`, `sigma_t`, `b_t`, `S_star`, `S_t`, `S'`, `C'`, `C_t`. The
-// Rust convention is snake_case; the audit trail uses these symbols
-// verbatim so a post-hoc reader can diff the code against the paper.
-#[allow(non_snake_case)]
+use crate::memory::auto::rrsi::selection::{judge, Decision, SelectionConfig};
 
 /// The hyperparameter surface of one search run, mirroring
 /// `rrsi.config.RRSIConfig` (proposal side + selection side). Domain
@@ -241,12 +240,15 @@ pub struct SearchLoop<D: Domain> {
     /// Calibrated noise band `delta` — split-conformal threshold.
     /// Stored alongside the [`SelectionConfig`]; the selection side
     /// reads from `selection_cfg.delta`.
+    #[allow(dead_code)]
+    // held for the caller-driven evaluate path; the loop reads it through the caller
     evaluator: Evaluator,
     selection_cfg: SelectionConfig,
     config: SearchConfig,
     frontier: Frontier,
     /// The directory under which per-round artifacts are written
     /// (`runs/<domain>/r<t>/`).
+    #[allow(dead_code)] // the artifact writer is the caller's; the path is kept with the run
     runs_root: PathBuf,
     /// The current critic, with domain patterns preloaded.
     critic: Critic,
@@ -286,6 +288,7 @@ impl<D: Domain> SearchLoop<D> {
     /// from a baseline `EvalResult`. The baseline commit is supplied
     /// by the caller (RRSI's `Run.baseline` writes a frontier after
     /// the baseline evaluation; this is the same shape).
+    #[allow(clippy::too_many_arguments)] // one argument per paper-level input of the baseline seed
     pub fn with_baseline(
         domain: D,
         history: History,
@@ -406,11 +409,11 @@ impl<D: Domain> SearchLoop<D> {
             "one EvalResult per EvaluationRequest"
         );
         // Wire the evaluations back into the candidates.
-        let mut candidates: Vec<Candidate> = partial
+        let candidates: Vec<Candidate> = partial
             .requests
             .into_iter()
             .map(|r| r.candidate)
-            .zip(results.into_iter())
+            .zip(results)
             .map(|(mut c, ev)| {
                 c.ev = ev;
                 c
@@ -430,7 +433,7 @@ impl<D: Domain> SearchLoop<D> {
                         .map(|ev| self.domain.guards(incumbent_S, ev.S))
                         .unwrap_or_default();
                 judge(
-                    &format!("{}", variant_label(i)),
+                    &variant_label(i).to_string(),
                     c.ev.as_ref().map(|ev| ev.S),
                     c.ev.as_ref().and_then(|ev| ev.C),
                     incumbent_S,
@@ -537,7 +540,7 @@ impl<D: Domain> SearchLoop<D> {
     /// Run the full T rounds. The propose function is built per round
     /// from the closure; the closure takes `(round, context)` and
     /// returns the `ProposeOutcome` for that candidate.
-    pub fn run<G>(&mut self, mut propose_fn_factory: G) -> Frontier
+    pub fn run<G>(&mut self, propose_fn_factory: G) -> Frontier
     where
         G: FnMut(usize, &ProposeContext, &str) -> ProposeOutcome,
     {
@@ -612,7 +615,7 @@ impl<D: Domain> SearchLoop<D> {
         let candidate = match outcome {
             ProposeOutcome::Drafted(c) => c,
             ProposeOutcome::Refused { reason } => {
-                let stub = Candidate {
+                let _stub = Candidate {
                     variant: variant.to_owned(),
                     edits: Vec::new(),
                     diff: String::new(),
@@ -772,8 +775,8 @@ mod tests {
     use crate::memory::auto::rrsi::components::Component;
     use crate::memory::auto::rrsi::history::EditTag;
     use crate::memory::auto::rrsi::propose::DoneReply;
-
-    use modelfold::auto::Witness;
+    use std::collections::HashMap;
+    use std::path::Path;
 
     /// The test-only stub that lives alongside `domain::Domain` here. The
     /// coding-agent adapter (in the coding-agent harness) is the production
@@ -1143,7 +1146,7 @@ mod tests {
             &baseline_ev,
             dir.path(),
         );
-        let mut partial = driver.round(0, |_ctx, variant| {
+        let partial = driver.round(0, |_ctx, variant| {
             ProposeOutcome::Drafted(crate::memory::auto::rrsi::propose::Candidate {
                 variant: variant.to_owned(),
                 edits: vec![EditTag {
@@ -1172,7 +1175,7 @@ mod tests {
             missing: 0,
             extra: HashMap::new(),
         };
-        partial = driver.finalize_round_with_requests(partial, vec![Some(low_ev)]);
+        driver.finalize_round_with_requests(partial, vec![Some(low_ev)]);
         // No winner → frontier S unchanged (still 0.9), S_star
         // unchanged.
         assert_eq!(driver.frontier().S, 0.9);

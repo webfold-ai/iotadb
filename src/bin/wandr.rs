@@ -21,8 +21,6 @@
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
 use std::env;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::process::Command;
 use std::time::Instant;
 

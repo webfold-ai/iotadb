@@ -619,11 +619,11 @@ pub fn store_to_pageindex_json(store: &TraceStore, session_id: &str) -> SyntaxTe
         wrapper.insert("node_id".into(), SyntaxTerm::B(Atom::Str(n.id.clone())));
         wrapper.insert(
             "start_index".into(),
-            SyntaxTerm::B(Atom::Num((n.temporal_range.0 as i64).to_string())),
+            SyntaxTerm::B(Atom::Num(n.temporal_range.0.to_string())),
         );
         wrapper.insert(
             "end_index".into(),
-            SyntaxTerm::B(Atom::Num((n.temporal_range.1 as i64).to_string())),
+            SyntaxTerm::B(Atom::Num(n.temporal_range.1.to_string())),
         );
         wrapper.insert("body".into(), SyntaxTerm::B(Atom::Str(n.content.clone())));
         let mut children = Vec::new();

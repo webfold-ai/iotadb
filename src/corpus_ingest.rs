@@ -19,7 +19,6 @@
 use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -221,30 +220,30 @@ pub fn compute_simhash(text: &str) -> u64 {
     if words.len() < 3 {
         let single = words.join(" ");
         let h = shingle_hash64(single.as_bytes());
-        for b in 0..64 {
+        for (b, slot) in v.iter_mut().enumerate() {
             if (h >> b) & 1 == 1 {
-                v[b] += 1;
+                *slot += 1;
             } else {
-                v[b] -= 1;
+                *slot -= 1;
             }
         }
     } else {
         for window in words.windows(3) {
             let shingle = format!("{} {} {}", window[0], window[1], window[2]);
             let h = shingle_hash64(shingle.as_bytes());
-            for b in 0..64 {
+            for (b, slot) in v.iter_mut().enumerate() {
                 if (h >> b) & 1 == 1 {
-                    v[b] += 1;
+                    *slot += 1;
                 } else {
-                    v[b] -= 1;
+                    *slot -= 1;
                 }
             }
         }
     }
 
     let mut fingerprint = 0u64;
-    for b in 0..64 {
-        if v[b] > 0 {
+    for (b, &score) in v.iter().enumerate() {
+        if score > 0 {
             fingerprint |= 1u64 << b;
         }
     }
@@ -299,12 +298,9 @@ impl SimHashFilter {
         // Unique document: record in entries and index in all 4 bands
         let new_idx = self.entries.len() as u32;
         self.entries.push((hash, url.to_string()));
-        for band_idx in 0..4 {
+        for (band_idx, band) in self.bands.iter_mut().enumerate() {
             let band_val = ((hash >> (band_idx * 16)) & 0xFFFF) as u16;
-            self.bands[band_idx]
-                .entry(band_val)
-                .or_default()
-                .push(new_idx);
+            band.entry(band_val).or_default().push(new_idx);
         }
         None
     }
@@ -1080,14 +1076,12 @@ pub fn parse_jsonl_line(line: &str) -> Option<RawRecord> {
 
     let (content, is_html) = if let Some(h) = obj.get("html").and_then(|v| v.as_str()) {
         (h.to_string(), true)
-    } else if let Some(t) = obj
-        .get("text")
-        .or_else(|| obj.get("content"))
-        .and_then(|v| v.as_str())
-    {
-        (t.to_string(), false)
     } else {
-        return None;
+        let t = obj
+            .get("text")
+            .or_else(|| obj.get("content"))
+            .and_then(|v| v.as_str())?;
+        (t.to_string(), false)
     };
 
     let title = obj
@@ -2898,7 +2892,7 @@ fn pack_search(
             || toc.len() != 1 + directory.bucket_count as usize + directory.pack_chunks.len()
             || start
                 .checked_add(*len)
-                .map_or(true, |end| end > segment_locations.len())
+                .is_none_or(|end| end > segment_locations.len())
         {
             return Err(FALLBACK_PACK_SEGMENT_TABLE_MISMATCH);
         }
@@ -4255,7 +4249,7 @@ mod tests {
                     bucket.entries.swap(0, 1);
                 } else {
                     // Equal keys are refused too, so a one-term bucket still exercises the check.
-                    let first = bucket.entries[0].clone();
+                    let first = bucket.entries[0];
                     bucket.entries.push(first);
                 }
             },
@@ -4993,7 +4987,7 @@ mod tests {
     #[test]
     fn every_fallback_reason_is_visible() {
         // No directory anywhere.
-        let mut corpus = directory_fixture();
+        let corpus = directory_fixture();
         let mut memory = SearchMemoryStats::default();
         search_sharded_lake_measured(
             &corpus.lake,
@@ -5977,7 +5971,7 @@ mod tests {
             for max in 0..=line.len() + 2 {
                 let mut s = line.clone();
                 truncate_to_char_boundary(&mut s, max);
-                assert!(s.len() <= max.max(0), "{name}: len {} > {max}", s.len());
+                assert!(s.len() <= max, "{name}: len {} > {max}", s.len());
                 assert!(line.starts_with(&s), "{name}: not a prefix at {max}");
                 // Maximal: the next char would not have fit.
                 if let Some(next) = line[s.len()..].chars().next() {
@@ -6112,7 +6106,7 @@ mod tests {
             )
             .as_bytes(),
         );
-        stream.extend(std::iter::repeat(b'x').take(big_len));
+        stream.extend(std::iter::repeat_n(b'x', big_len));
         // 4. A response whose HTTP payload has no header terminator.
         let no_term = b"HTTP/1.1 200 OK\r\nContent-Type: text/html no blank line here";
         stream.extend_from_slice(

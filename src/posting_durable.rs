@@ -526,7 +526,7 @@ mod tests {
         assert!(matches!(decode(&encode_drop("t")).unwrap(), Entry::Drop(t) if t == "t"));
         // Unicode and quoting survive byte for byte.
         let odd = doc(5, "naïve \"quoted\"\nline", "{\"x\":\"é\\n\"}");
-        let Entry::Put(_, d) = decode(&encode_put("t", &[odd.clone()])).unwrap() else {
+        let Entry::Put(_, d) = decode(&encode_put("t", std::slice::from_ref(&odd))).unwrap() else {
             panic!()
         };
         assert_eq!(d, vec![odd]);

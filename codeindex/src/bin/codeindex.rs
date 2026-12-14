@@ -102,7 +102,7 @@ fn build(args: &[String]) -> Result<(), String> {
         *langs.entry(d.lang.clone()).or_insert(0usize) += 1;
     }
     let mut langs: Vec<(String, usize)> = langs.into_iter().collect();
-    langs.sort_by(|a, b| b.1.cmp(&a.1));
+    langs.sort_by_key(|b| std::cmp::Reverse(b.1));
     println!(
         "langs: {}",
         langs
@@ -262,7 +262,7 @@ fn lake(args: &[String]) -> Result<(), String> {
         .and_then(|v| {
             v.segments(iotadb::IndexKind::Lex)
                 .first()
-                .map(|(_, s)| s.clone())
+                .map(|(_, s)| (*s).clone())
         })
         .ok_or("no lexical segment in the TOC")?;
     let mut buf = Vec::new();
@@ -271,20 +271,17 @@ fn lake(args: &[String]) -> Result<(), String> {
     }
     let index = iotadb::lex_bm25::LexBm25Segment::open(&buf).ok_or("segment does not reopen")?;
     println!(
-        "files {}  chunks {}  segment {} ({})  commit {} ms",
+        "files {}  chunks {}  segment {} ({:.1}% of source)  commit {} ms",
         tree.entries().len(),
         lake.chunk_count(),
         human(seg.len as u64),
-        format!(
-            "{:.1}% of source",
-            100.0 * seg.len as f64
-                / tree
-                    .entries()
-                    .iter()
-                    .map(|e| e.bytes as f64)
-                    .sum::<f64>()
-                    .max(1.0)
-        ),
+        100.0 * seg.len as f64
+            / tree
+                .entries()
+                .iter()
+                .map(|e| e.bytes as f64)
+                .sum::<f64>()
+                .max(1.0),
         commit_ms
     );
     let queries: Vec<String> = match args.get(1) {
@@ -314,7 +311,8 @@ fn lake(args: &[String]) -> Result<(), String> {
             .filter_map(|id| tree.entries().get(*id as usize))
             .filter(|e| {
                 let mut body = Vec::new();
-                lake.read_chunk_into(&e.blob, &mut body);
+                // A missing chunk leaves the body as read; the term filter then decides.
+                let _ = lake.read_chunk_into(&e.blob, &mut body);
                 let lower = String::from_utf8_lossy(&body).to_lowercase();
                 terms.iter().all(|t| lower.contains(t.as_str()))
             })

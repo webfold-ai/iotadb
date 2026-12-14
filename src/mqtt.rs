@@ -39,13 +39,19 @@ use tokio::sync::{mpsc, Mutex};
 const CONNECT: u8 = 1;
 const CONNACK: u8 = 2;
 const PUBLISH: u8 = 3;
+#[allow(dead_code)] // part of the control-packet table in the module header
 const PUBACK: u8 = 4;
+#[allow(dead_code)] // part of the control-packet table in the module header
 const PUBREC: u8 = 5;
+#[allow(dead_code)] // part of the control-packet table in the module header
 const PUBREL: u8 = 6;
+#[allow(dead_code)] // part of the control-packet table in the module header
 const PUBCOMP: u8 = 7;
 const SUBSCRIBE: u8 = 8;
 const SUBACK: u8 = 9;
+#[allow(dead_code)] // part of the control-packet table in the module header
 const UNSUBSCRIBE: u8 = 10;
+#[allow(dead_code)] // part of the control-packet table in the module header
 const UNSUBACK: u8 = 11;
 const PINGREQ: u8 = 12;
 const PINGRESP: u8 = 13;
@@ -224,7 +230,7 @@ impl MqttClient {
         client.tx = tx;
 
         // send CONNECT
-        let mut connect_pkt = encode_connect(&opts);
+        let connect_pkt = encode_connect(&opts);
         stream.write_all(&connect_pkt).await?;
         stream.flush().await?;
 
@@ -354,12 +360,11 @@ async fn mqtt_loop(
         }
         rx_buf.extend_from_slice(&readbuf[..n]);
         // frame as many complete packets as the buffer holds
-        loop {
-            let Some(&first) = rx_buf.first() else { break };
+        while let Some(&first) = rx_buf.first() {
             let Some((len, len_bytes)) = decode_remaining_len_opt(&rx_buf[1..]) else {
                 break;
             };
-            let total = 1 + len_bytes + len as usize;
+            let total = 1 + len_bytes + len;
             if rx_buf.len() < total {
                 break; // incomplete — wait for more bytes
             }
@@ -430,6 +435,7 @@ fn encode_remaining_len(n: usize) -> Vec<u8> {
     out
 }
 
+#[allow(dead_code)] // the unit-test helper for the encoder; `_opt` is the runtime path
 fn decode_remaining_len(buf: &[u8]) -> (usize, usize) {
     let mut multiplier = 1usize;
     let mut value = 0usize;
@@ -625,7 +631,7 @@ mod tests {
         let pkt = encode_subscribe("fold/+/telemetry", 0);
         assert_eq!(pkt[0] >> 4, SUBSCRIBE);
         let body = &pkt[2..]; // skip header + remaining len
-        assert_eq!(body.len() >= 3, true);
+        assert!(body.len() >= 3);
     }
 }
 
@@ -649,8 +655,7 @@ mod framing_tests {
         rx_buf.extend_from_slice(first);
         // frame what's complete
         let mut framed = 0;
-        loop {
-            let Some(&h) = rx_buf.first() else { break };
+        while let Some(&h) = rx_buf.first() {
             let Some((len, lb)) = decode_remaining_len_opt(&rx_buf[1..]) else {
                 break;
             };
@@ -669,8 +674,7 @@ mod framing_tests {
         // append the rest
         rx_buf.extend_from_slice(second);
         let mut framed = 0;
-        loop {
-            let Some(&h) = rx_buf.first() else { break };
+        while let Some(&h) = rx_buf.first() {
             let Some((len, lb)) = decode_remaining_len_opt(&rx_buf[1..]) else {
                 break;
             };

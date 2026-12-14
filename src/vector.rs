@@ -117,7 +117,7 @@ use crate::partition::PartitionStats;
 use std::io;
 use std::path::Path;
 use wirefold::codec;
-use wirefold::codec::syntax::{self, AsTerm, Atom, Surface, SyntaxTerm};
+use wirefold::codec::syntax::{self, AsTerm, Surface, SyntaxTerm};
 use wirefold::Table;
 
 /// The metric — one law, the CosineRecall bridge `‖x−y‖² = 2(1−cosθ)`.
@@ -2064,6 +2064,7 @@ impl<P: Clone> VectorCollection<P> {
     /// so it pays where the reader was already going to touch every row. The LSH gather touches
     /// `k.max(8)`, and bounding those from codes to then rerank them exactly would be strictly more
     /// work than scoring them.
+    #[allow(clippy::too_many_arguments)] // one argument per reader knob; the pair shares the shape
     fn scan_all<'a>(
         &'a self,
         query: &[f32],
@@ -2216,6 +2217,7 @@ impl<P: Clone> VectorCollection<P> {
     ///
     /// With no index built there is no approximate reader to run, so the sound one runs and the
     /// report says it escalated — the branch was decided, the machinery just is not there.
+    #[allow(clippy::too_many_arguments)] // one argument per reader knob; the pair shares the shape
     fn scan_approx<'a>(
         &'a self,
         query: &[f32],
@@ -2593,6 +2595,7 @@ impl<P: Clone> VectorCollection<P> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use wirefold::codec::syntax::Atom;
 
     fn v(x: f32, y: f32) -> Vec<f32> {
         vec![x, y]

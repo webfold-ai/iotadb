@@ -45,7 +45,7 @@ fn the_same_seed_produces_the_same_trace() {
 fn a_clean_run_replays_everything() {
     let dir = tempfile::tempdir().expect("tempdir");
     let scenario = Scenario::generate(&Spec::clean(11, 50, 8));
-    let outcome = run(&scenario, &dir.path(), FsyncPolicy::EveryRecord).expect("run");
+    let outcome = run(&scenario, dir.path(), FsyncPolicy::EveryRecord).expect("run");
     assert_eq!(outcome.acknowledged, 50);
     assert_eq!(outcome.replayed, 50);
     assert_eq!(outcome.durable, 50);
@@ -290,7 +290,7 @@ fn the_txtar_scenarios_run_and_hold() {
         let spec = spec_from_txtar(&scenario_file(name));
         let scenario = Scenario::generate(&spec);
         let dir = tempfile::tempdir().expect("tempdir");
-        let outcome = run(&scenario, &dir.path(), FsyncPolicy::EveryRecord)
+        let outcome = run(&scenario, dir.path(), FsyncPolicy::EveryRecord)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(outcome.fault_fired, "{name}: the fault never fired");
         check(&scenario, &outcome).unwrap_or_else(|v| panic!("{name}: {v:?}"));

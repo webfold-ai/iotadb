@@ -320,7 +320,7 @@ pub fn pack_context(
         } else {
             None
         }
-        .or_else(|| {
+        .or({
             if hit.id < turns.len() {
                 Some(hit.id)
             } else {
@@ -684,9 +684,11 @@ mod tests {
             temporal: 0.1,
         }];
 
-        let mut config = ContextPackConfig::default();
-        config.neighbor_radius = 1;
-        config.budget = WindowBudget::new(10000, 900, 100, 50);
+        let config = ContextPackConfig {
+            neighbor_radius: 1,
+            budget: WindowBudget::new(10000, 900, 100, 50),
+            ..ContextPackConfig::default()
+        };
 
         let packed = pack_context(&hits, &turns, None, &config);
 
@@ -746,11 +748,13 @@ mod tests {
         }];
 
         // Extremely tight budget forcing compression of peripheral turns.
-        let mut config = ContextPackConfig::default();
-        config.neighbor_radius = 1;
-        config.chars_per_token = 4;
-        // Budget threshold set to 40 tokens (~160 chars).
-        config.budget = WindowBudget::new(50, 800, 5, 5);
+        let config = ContextPackConfig {
+            neighbor_radius: 1,
+            chars_per_token: 4,
+            // Budget threshold set to 40 tokens (~160 chars).
+            budget: WindowBudget::new(50, 800, 5, 5),
+            ..ContextPackConfig::default()
+        };
 
         let packed = pack_context(&hits, &turns, None, &config);
 
@@ -804,9 +808,11 @@ mod tests {
             temporal: 0.0,
         }];
 
-        let mut config = ContextPackConfig::default();
-        config.neighbor_radius = 0;
-        config.include_ontology_hops = true;
+        let config = ContextPackConfig {
+            neighbor_radius: 0,
+            include_ontology_hops: true,
+            ..ContextPackConfig::default()
+        };
 
         let packed = pack_context(&hits, &turns, Some(&rel), &config);
 
@@ -832,8 +838,10 @@ mod tests {
             temporal: 0.0,
         }];
 
-        let mut config = ContextPackConfig::default();
-        config.annotate_resolved_dates = true;
+        let config = ContextPackConfig {
+            annotate_resolved_dates: true,
+            ..ContextPackConfig::default()
+        };
 
         let packed = pack_context(&hits, &[turn], None, &config);
         assert!(packed.text.contains("[resolved: 2026-11-28T14:00:00Z]"));

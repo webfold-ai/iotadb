@@ -140,6 +140,7 @@ fn free_port() -> u16 {
 }
 
 /// Wait until `check` holds, or give up.
+#[allow(dead_code)] // the boolean form of wait_for_value, kept for the next test that needs it
 fn wait_for(what: &str, mut check: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
@@ -179,6 +180,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 /// The whole cluster, as three processes.
 struct Cluster {
     nodes: Vec<ChildNode>,
+    #[allow(dead_code)] // the scratch dir is owned here so it outlives the child processes
     dir: std::path::PathBuf,
 }
 

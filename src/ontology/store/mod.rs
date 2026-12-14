@@ -493,7 +493,7 @@ impl Lorelake {
         let key = (kind.to_string(), id.to_string());
         let hash = self.rows.get(&key)?;
         let mut buf = Vec::new();
-        self.chunks.read_chunk_into(hash, &mut buf).then(|| ())?;
+        self.chunks.read_chunk_into(hash, &mut buf).then_some(())?;
         let s = std::str::from_utf8(&buf).ok()?;
         parse_surface(Surface::Json, s).ok()
     }

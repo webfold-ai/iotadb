@@ -2,7 +2,6 @@
 //! ground-truth reference (or are entailed by context).
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
-use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};

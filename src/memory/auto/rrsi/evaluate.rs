@@ -247,11 +247,9 @@ pub fn aggregate(
             num += r * w;
             den += w;
         }
-        for t in &tr.tokens {
-            if let Some(x) = t {
-                if *x > 0.0 {
-                    toks.push(*x);
-                }
+        for x in tr.tokens.iter().flatten() {
+            if *x > 0.0 {
+                toks.push(*x);
             }
         }
         missing += tr.missing;
@@ -625,19 +623,19 @@ impl Evaluator {
         })
     }
 
-    /// Webfold rebase of RRSI: `calibrate()` was a thin wrapper around
-    /// `auto_runtime::Guard::build_conformal`, which the auto-runtime crate
-    /// owned. That crate is gone — the Webfold rebase lives in `modelfold`
-    /// (the user's directive: we already ported it). Callers supply
-    /// `delta` directly via [`Self::with_delta`] (or via the
-    /// `calibration_path` JSON file the calibrator writes), and
-    /// `SelectionConfig` reads it. Calibration itself is `modelfold`'s
-    /// responsibility, not RRSI's.
-    ///
-    /// Per ADR-0014: the noise-adjusted floor's exchangeability caveat
-    /// (`OOD inputs fail toward a refused candidate`) is the semantic
-    /// Webfold keeps; the floor's *value* is whatever the modelfold
-    /// calibrator returns.
+    // Webfold rebase of RRSI: `calibrate()` was a thin wrapper around
+    // `auto_runtime::Guard::build_conformal`, which the auto-runtime crate
+    // owned. That crate is gone — the Webfold rebase lives in `modelfold`
+    // (the user's directive: we already ported it). Callers supply
+    // `delta` directly via [`Self::with_delta`] (or via the
+    // `calibration_path` JSON file the calibrator writes), and
+    // `SelectionConfig` reads it. Calibration itself is `modelfold`'s
+    // responsibility, not RRSI's.
+    //
+    // Per ADR-0014: the noise-adjusted floor's exchangeability caveat
+    // (`OOD inputs fail toward a refused candidate`) is the semantic
+    // Webfold keeps; the floor's *value* is whatever the modelfold
+    // calibrator returns.
 
     /// The per-trial correctness check, reused from
     /// [`modelfold::auto::contract::differential_replay`]. The unit
@@ -792,15 +790,6 @@ mod tests {
                 crate::memory::json_compat::jstr("split_conformal"),
             ),
         ]))
-    }
-
-    fn witnesses(n: usize) -> Vec<Witness> {
-        (0..n)
-            .map(|i| Witness {
-                text: format!("text number {i}"),
-                class: 0,
-            })
-            .collect()
     }
 
     #[test]

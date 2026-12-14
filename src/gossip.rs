@@ -61,6 +61,11 @@ impl GossipLog {
         self.log.lock().await.len()
     }
 
+    /// Whether no record has been received on the topic yet.
+    pub async fn is_empty(&self) -> bool {
+        self.len().await == 0
+    }
+
     /// Poll a [`ConsumerGroup`] against this topic's local mirror, splitting valid from poison
     /// records under `law`.
     pub async fn poll(

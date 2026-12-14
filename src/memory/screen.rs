@@ -219,7 +219,6 @@ mod tests {
 
     #[cfg(test)]
     mod bisect {
-        use super::*;
         #[test]
         fn engine() {
             for p in [

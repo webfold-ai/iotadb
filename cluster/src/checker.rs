@@ -106,7 +106,6 @@ impl History {
 pub type CheckResult = Result<(), Vec<String>>;
 
 /// Check a history for the safety properties.
-#[must_use]
 pub fn check(history: &History) -> CheckResult {
     let mut problems: Vec<String> = Vec::new();
 
@@ -350,8 +349,10 @@ mod tests {
 
     #[test]
     fn a_clean_history_passes() {
-        let mut h = History::default();
-        h.members = vec![1, 2];
+        let mut h = History {
+            members: vec![1, 2],
+            ..History::default()
+        };
         h.nodes
             .insert(1, node(&[(1, 1, "S\tk\tv\n"), (2, 1, "S\tk2\tv2\n")], 2, 2));
         h.nodes
@@ -363,8 +364,10 @@ mod tests {
 
     #[test]
     fn two_leaders_in_one_term_is_caught() {
-        let mut h = History::default();
-        h.members = vec![1, 2];
+        let mut h = History {
+            members: vec![1, 2],
+            ..History::default()
+        };
         h.leaders.push((1, 1));
         h.leaders.push((1, 2));
         let problems = check(&h).expect_err("two leaders in one term");
@@ -375,8 +378,10 @@ mod tests {
     fn a_lagging_node_that_leads_later_is_caught() {
         // Node 3 was behind, and then it became a leader in a later term. It must hold every
         // entry that was committed before that term.
-        let mut h = History::default();
-        h.members = vec![1, 2, 3];
+        let mut h = History {
+            members: vec![1, 2, 3],
+            ..History::default()
+        };
         h.nodes.insert(1, node(&[(1, 1, "S\tk\tv\n")], 1, 1));
         h.nodes.insert(2, node(&[(1, 1, "S\tk\tv\n")], 1, 1));
         h.nodes.insert(3, node(&[], 0, 0));
@@ -388,8 +393,10 @@ mod tests {
 
     #[test]
     fn two_nodes_that_committed_different_commands_are_caught() {
-        let mut h = History::default();
-        h.members = vec![1, 2];
+        let mut h = History {
+            members: vec![1, 2],
+            ..History::default()
+        };
         h.nodes.insert(1, node(&[(1, 1, "S\tk\tv\n")], 1, 1));
         h.nodes.insert(2, node(&[(1, 2, "S\tk\tother\n")], 1, 1));
         h.leaders.push((1, 1));
@@ -399,8 +406,10 @@ mod tests {
 
     #[test]
     fn a_state_that_does_not_match_the_log_is_caught() {
-        let mut h = History::default();
-        h.members = vec![1];
+        let mut h = History {
+            members: vec![1],
+            ..History::default()
+        };
         let mut n = node(&[(1, 1, "S\tk\tv\n")], 1, 1);
         n.machine.insert("k".into(), "wrong".into());
         h.nodes.insert(1, n);
@@ -410,8 +419,10 @@ mod tests {
 
     #[test]
     fn the_committed_prefix_is_the_agreed_one() {
-        let mut h = History::default();
-        h.members = vec![1, 2];
+        let mut h = History {
+            members: vec![1, 2],
+            ..History::default()
+        };
         h.nodes
             .insert(1, node(&[(1, 1, "A\n"), (2, 1, "B\n")], 2, 2));
         h.nodes.insert(2, node(&[(1, 1, "A\n")], 1, 1));

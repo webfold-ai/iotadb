@@ -23,7 +23,7 @@
 //! refs under `refs/heads/acme/`; [`ref_for`] is that one function, so a caller that wants a
 //! different convention changes one place and the routes follow.
 
-use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
+use crate::http_stack::{PathParams, Request, Response, Router, StatusCode};
 use crate::s3::SharedLake;
 use crate::{IndexKind, Lorelake, Store};
 
@@ -155,6 +155,7 @@ fn error(status: StatusCode, code: &str, detail: &str) -> Response {
 }
 
 /// `(repo, ref)` → the version hash, or the refusal that says which part was missing.
+#[allow(clippy::result_large_err)] // the handler's failure IS the HTTP Response it returns
 fn resolve(lake: &Lorelake, req: &Request) -> Result<(String, String, String), Response> {
     let Some(repo) = param(req, "repo") else {
         return Err(error(
@@ -403,10 +404,11 @@ async fn search(state: SharedLake, req: Request) -> Response {
             "this version is not a tree commit",
         );
     };
-    let Some(seg) = lake
-        .get_version(&version)
-        .and_then(|v| v.segments(IndexKind::Lex).first().map(|(_, s)| s.clone()))
-    else {
+    let Some(seg) = lake.get_version(&version).and_then(|v| {
+        v.segments(IndexKind::Lex)
+            .first()
+            .map(|(_, s)| (*s).clone())
+    }) else {
         return error(
             StatusCode::NOT_FOUND,
             "no_lex_segment",
@@ -466,7 +468,8 @@ async fn search(state: SharedLake, req: Request) -> Response {
         .filter_map(|id| {
             let entry = tree.entries().get(id as usize)?;
             let mut body = Vec::new();
-            lake.read_chunk_into(&entry.blob, &mut body);
+            // The bool is the chunk-found flag; a missing chunk leaves the body as read (unchanged).
+            let _ = lake.read_chunk_into(&entry.blob, &mut body);
             let text = String::from_utf8_lossy(&body);
             let lower = text.to_lowercase();
             if !terms.iter().all(|t| lower.contains(t.as_str())) {
@@ -505,6 +508,7 @@ pub fn is_tree_commit(lake: &Lorelake, version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_stack::Method;
     use crate::tree::{Mode, Tree, TreeEntry};
     use crate::Versioned;
 

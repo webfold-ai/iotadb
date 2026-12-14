@@ -7,12 +7,12 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use iotadb::blob::{BlobStore, DEFAULT_CHUNK_PARAMS};
+use iotadb::blob::BlobStore;
 use sha2::{Digest, Sha256};
 
 const P: iotadb::blob::ChunkParams = iotadb::blob::ChunkParams {
@@ -170,6 +170,7 @@ fn run_gc_reviewed(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Gc {
 
 struct Server {
     child: Child,
+    #[allow(dead_code)] // the port is used through the helper that builds the URL
     port: u16,
 }
 
@@ -495,14 +496,11 @@ fn the_collector_refuses_a_directory_with_no_blob_store_and_bad_arguments() {
     assert_eq!(run_gc(&dir, &[], &[]).status, Some(1));
     assert_eq!(run_gc(&dir, &["--bogus"], &[]).status, Some(2));
     assert_eq!(run_gc(&dir, &["--throttle-us", "x"], &[]).status, Some(2));
-    assert_eq!(
-        gc_command(&dir, &[], &[])
-            .env_clear()
-            .output()
-            .map(|_| ())
-            .is_ok(),
-        true
-    );
+    assert!(gc_command(&dir, &[], &[])
+        .env_clear()
+        .output()
+        .map(|_| ())
+        .is_ok());
 }
 
 // ── mutants: one defect switched on in the collector, the violation must be OBSERVED ────────────────────────────────────

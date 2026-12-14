@@ -108,6 +108,7 @@ fn process_row(row: &Value, m: &mut Metrics) {
     }
 }
 
+#[allow(clippy::needless_range_loop)] // the DP table is indexed both ways (i, j, i-1, j-1)
 fn edit_distance(a: &str, b: &str) -> usize {
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for i in 0..=a.len() {

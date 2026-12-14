@@ -214,7 +214,7 @@ impl PartitionedColumn {
     #[must_use]
     pub fn matching_partitions(&self, op: Op, lit: u64) -> Vec<usize> {
         (0..self.order.len())
-            .filter(|&i| self.stats_of(i).map_or(true, |s| s.can_match(op, lit)))
+            .filter(|&i| self.stats_of(i).is_none_or(|s| s.can_match(op, lit)))
             .collect()
     }
 

@@ -39,13 +39,9 @@
 //! string (`"model"`, `"provider"`, etc.) and the key (`"claude-opus-4-8"`,
 //! `"anthropic"`, `"/work/pi"`).
 
-use std::collections::BTreeMap;
-use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use wirefold::codec::syntax::Atom;
 
-use wirefold::codec::syntax::{parse_surface, Atom, Surface, SyntaxTerm};
-
-use crate::memory::json_compat::{jnum, jobj, jopt, jstr, parse_json, to_json, Value};
+use crate::memory::json_compat::{parse_json, Value};
 
 /// One parsed usage row — the per-message rollup. Same shape as stats
 /// TS's `messages` table row.
@@ -198,7 +194,7 @@ fn parse_iso8601_secs(s: &str) -> Option<u64> {
     }
     let year: u64 = date[0].parse().ok()?;
     let month: u64 = date[1].parse().ok()?;
-    let day: u64 = date[2].parse().ok()?;
+    let _day: u64 = date[2].parse().ok()?;
     let time: Vec<&str> = parts[1].split(':').collect();
     if time.len() < 3 {
         return None;
@@ -215,12 +211,14 @@ fn parse_iso8601_secs(s: &str) -> Option<u64> {
             .get(month.saturating_sub(1) as usize)
             .copied()
             .unwrap_or(0);
-    let _leap_year = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let _leap_year =
+        (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
     let total_secs = days * 86400 + hour * 3600 + min * 60 + sec;
     Some(total_secs)
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)] // the term_field helpers after the tests are a late addition; moving them is churn
 mod tests {
     use super::*;
 

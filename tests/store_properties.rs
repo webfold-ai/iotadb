@@ -15,8 +15,8 @@
 //! - **R9 — torn tail dropped**: append N events, drop, write a torn tail (no fsync),
 //!   reopen, count == N (torn bytes did not introduce a fake record).
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use iotadb::workflow::replay::{Event, EventType};

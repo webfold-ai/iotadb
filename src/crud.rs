@@ -57,10 +57,11 @@
 //! (`json_get_str` / `json_get_num` in `monolith::http_helpers`). The universal ontology
 //! already has the column names and types registered via `model_onto::register`.
 
-use crate::http_stack::{Method, Request, Response, Router, StatusCode};
+use crate::http_stack::{Request, Response, Router, StatusCode};
 use crate::{sql_exec, SharedSqlDb, SqlExec, SqlValue};
-use std::sync::Arc;
-use tokio::sync::Mutex;
+
+#[cfg(test)]
+use crate::http_stack::Method;
 
 /// JSON-encode a row as `{"col1":<val>, "col2":<val>, ...}` — the column names come from
 /// the SqlExec::Rows.columns vector; values are rendered via [`json_value`].
@@ -583,7 +584,6 @@ fn unescape_json_string(s: &str) -> String {
 
 // Pull in Method/Request/Response/StatusCode/Router/PathParams via crate paths so the macro
 // expansion inside other crates doesn't need an extra `use`.
-use crate::http_stack::PathParams;
 
 #[cfg(test)]
 mod tests {

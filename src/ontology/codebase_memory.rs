@@ -655,7 +655,7 @@ pub fn load_benchmark_instances(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ColumnMeta, ForeignKeyMeta, TableMeta};
+    use crate::{ForeignKeyMeta, TableMeta};
 
     fn table(name: &str) -> TableMeta {
         TableMeta {

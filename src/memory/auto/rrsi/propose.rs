@@ -357,6 +357,7 @@ impl Candidate {
 /// emits `done()`, the candidate is built, the diff is captured, and
 /// the critic + evaluator run in sequence; the [`ProposeOutcome`]
 /// carries the result through that pipeline.
+#[allow(clippy::large_enum_variant)] // one outcome exists at a time, handed off once; boxing would churn every match site
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProposeOutcome {
     /// A clean candidate — cleared the budget + critic gates; ready
