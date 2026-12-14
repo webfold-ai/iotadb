@@ -128,7 +128,6 @@ pub fn residual(rejected: &[(usize, &'static str)]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http_stack::Method;
     use crate::memory::MemoryRecord;
 
     fn rec(text: &str) -> MemoryRecord {
@@ -220,7 +219,6 @@ mod tests {
 
     #[cfg(test)]
     mod bisect {
-        use super::*;
         #[test]
         fn engine() {
             for p in [

@@ -2,7 +2,6 @@
 //! connected and consistent across sentences.
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
-use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -64,7 +63,7 @@ fn process_row(row: &Value, m: &mut Metrics) {
     m.cases += 1;
     let output = row.get("output").and_then(Value::as_str).unwrap_or("");
     let sentences: Vec<&str> = output
-        .split(|c: char| c == '.' || c == '!' || c == '?')
+        .split(['.', '!', '?'])
         .filter(|s| !s.trim().is_empty())
         .collect();
     if sentences.len() < 2 {

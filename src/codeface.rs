@@ -1578,7 +1578,7 @@ mod tests {
             // A format this build cannot read at all. `codeface/2` and `codeface/3` are still readable on
             // purpose: a store upgrade must not make its own history unreachable.
             (
-                format!("{{\"format\":\"codeface/1\",\"files\":[],\"dirs\":[]}}").into_bytes(),
+                b"{\"format\":\"codeface/1\",\"files\":[],\"dirs\":[]}".to_vec(),
                 "bad or missing format header",
             ),
             (

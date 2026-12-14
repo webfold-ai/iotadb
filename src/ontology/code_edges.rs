@@ -1534,7 +1534,7 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
         vec![("src/shapes.rs".to_string(), FIXTURE.to_string())]
     }
 
-    fn def<'a>(ce: &'a CodeEdges, fqn: &str) -> usize {
+    fn def(ce: &CodeEdges, fqn: &str) -> usize {
         ce.defs
             .iter()
             .position(|d| d.fqn == fqn)

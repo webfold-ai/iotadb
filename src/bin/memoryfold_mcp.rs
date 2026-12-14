@@ -46,8 +46,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use iotadb::memory::claim_book::{ClaimBook, ClaimState};
 use iotadb::memory::claims::{
-    is_claim_key, keys as ckeys, parse_log, status_after, triple_from_metadata, Evidence,
-    LinkIndex, Status, Triple,
+    is_claim_key, keys as ckeys, status_after, Evidence, LinkIndex, Status, Triple,
 };
 use iotadb::memory::claims_published::{keys as pkeys, published_from_metadata};
 use iotadb::memory::doctree::{render_tree, DocTree, WalkParams};
@@ -541,8 +540,10 @@ impl Server {
             .clamp(64 * 1024, 64 * 1024 * 1024) as usize;
         let home = PathBuf::from(env::var("HOME").unwrap_or_default());
         let files = recent_transcripts(&home, &providers, limit);
-        let mut params = WalkParams::default();
-        params.max_hits = max_hits;
+        let params = WalkParams {
+            max_hits,
+            ..WalkParams::default()
+        };
         let mut hits: Vec<Value> = Vec::new();
         let mut scanned = 0usize;
         let mut truncated = 0usize;
@@ -2342,7 +2343,7 @@ mod tests {
             .enumerate()
         {
             // distinct triples: vary the valid time is not enough (same triple dedups), so vary the relation target
-            let o = format!("{obj}");
+            let o = obj.to_string();
             let sub = format!("{sub}{}", if i == 1 { "2" } else { "" });
             let _ = add_claim(&mut s, &sub, "links", &o, i as u64);
         }

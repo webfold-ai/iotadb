@@ -145,8 +145,11 @@ fn md(
     m
 }
 
+/// One step after creation: the evidence entries and extra metadata pairs.
+type ClaimStep<'a> = (Vec<Evidence>, Vec<(&'a str, &'a str)>);
+
 /// Writes a claim chain to a real journal and returns the claim id. `steps` are (log, extra metadata) after creation.
-fn write_claim(dir: &Path, steps: &[(Vec<Evidence>, Vec<(&str, &str)>)]) -> usize {
+fn write_claim(dir: &Path, steps: &[ClaimStep<'_>]) -> usize {
     let mut j = KvlogJournal::open(dir, KVLOG_COLL).unwrap();
     let append = |j: &mut KvlogJournal, decision, metadata| {
         let (_, id) = j

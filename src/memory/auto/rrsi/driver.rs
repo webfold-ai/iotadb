@@ -70,9 +70,6 @@ use crate::memory::auto::rrsi::propose::{Candidate, EditBuilder, ProposeContext,
 use crate::memory::auto::rrsi::schedule::edit_budget;
 use crate::memory::auto::rrsi::selection::{judge, Decision, SelectionConfig};
 
-#[cfg(test)]
-use crate::http_stack::Method;
-
 /// The hyperparameter surface of one search run, mirroring
 /// `rrsi.config.RRSIConfig` (proposal side + selection side). Domain
 /// overrides (e.g. `eval_parallel`, `analyst_model`) live on the
@@ -781,8 +778,6 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
-    use modelfold::auto::Witness;
-
     /// The test-only stub that lives alongside `domain::Domain` here. The
     /// coding-agent adapter (in the coding-agent harness) is the production
     /// implementation; tests use this stand-in because it's local to the
@@ -1151,7 +1146,7 @@ mod tests {
             &baseline_ev,
             dir.path(),
         );
-        let mut partial = driver.round(0, |_ctx, variant| {
+        let partial = driver.round(0, |_ctx, variant| {
             ProposeOutcome::Drafted(crate::memory::auto::rrsi::propose::Candidate {
                 variant: variant.to_owned(),
                 edits: vec![EditTag {
@@ -1180,7 +1175,7 @@ mod tests {
             missing: 0,
             extra: HashMap::new(),
         };
-        partial = driver.finalize_round_with_requests(partial, vec![Some(low_ev)]);
+        driver.finalize_round_with_requests(partial, vec![Some(low_ev)]);
         // No winner → frontier S unchanged (still 0.9), S_star
         // unchanged.
         assert_eq!(driver.frontier().S, 0.9);

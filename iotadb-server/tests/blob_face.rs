@@ -11,7 +11,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -559,7 +559,7 @@ fn hostile_names_are_refused_in_every_class_with_zero_side_effects() {
 #[test]
 fn every_route_needs_a_kleis_key_with_the_access_scope() {
     let root = scratch("auth");
-    let mut store = CredentialStore::open(&root.join("kleis")).unwrap();
+    let mut store = CredentialStore::open(root.join("kleis")).unwrap();
     let good = store
         .create_with_meta(
             "acme",
@@ -755,12 +755,12 @@ fn a_flipped_byte_in_a_stored_chunk_is_never_served() {
     let mut bytes = std::fs::read(&file).unwrap();
     bytes[0] ^= 0xff;
     std::fs::write(&file, bytes).unwrap();
-    match try_request(ports.blob, "GET", "/blob/c", &[], b"") {
-        Ok(r) => assert!(
+    // The connection was cut mid-stream: that is the contract for the Err arm.
+    if let Ok(r) = try_request(ports.blob, "GET", "/blob/c", &[], b"") {
+        assert!(
             r.body != body && r.body.len() < body.len(),
             "wrong bytes must never be delivered as a whole object"
-        ),
-        Err(_) => {} // the connection was cut mid-stream: that is the contract
+        );
     }
     srv.kill();
 }

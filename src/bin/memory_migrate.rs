@@ -226,9 +226,14 @@ fn live(dir: &Path) -> Result<BTreeMap<u64, (String, String)>, String> {
 /// Provenance of one content id: the scope and every legacy id that collapsed into it.
 type Merged = BTreeMap<u64, (String, Vec<usize>)>;
 
+/// One live record's stored payload and its scope.
+type LiveRow = (String, String);
+/// The live rows by posting id, plus the merged provenance.
+type LiveFull = (BTreeMap<u64, LiveRow>, Merged);
+
 /// [`live`] plus, for every posting id, the scope and ALL legacy ids of the live records that share it (the last one wins
 /// the stored payload; the others are only recorded here).
-fn live_full(dir: &Path) -> Result<(BTreeMap<u64, (String, String)>, Merged), String> {
+fn live_full(dir: &Path) -> Result<LiveFull, String> {
     let mut dead: BTreeSet<usize> = BTreeSet::new();
     for l in std::fs::read_to_string(dir.join("forgets.jsonl"))
         .map_err(|e| e.to_string())?

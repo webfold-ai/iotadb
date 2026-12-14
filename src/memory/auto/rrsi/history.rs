@@ -799,7 +799,7 @@ mod tests {
         )
         .unwrap();
         let g = h.recent_yield(0, 4);
-        assert!(g.get(&Component::Skill).is_none());
+        assert!(!g.contains_key(&Component::Skill));
     }
 
     #[test]

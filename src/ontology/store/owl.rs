@@ -1000,8 +1000,6 @@ mod owl_write_tests {
     mod civic_fixture {
         use crate::*;
 
-        pub const PII_GOVERNED_OBJECT_TYPES: &[&str] = &["civic.person"];
-
         fn value_type(id: &str, name: &str, base: FieldType) -> ValueType {
             ValueType {
                 value_type_id: id.to_string(),

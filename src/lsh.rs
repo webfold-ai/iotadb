@@ -294,7 +294,7 @@ mod tests {
             let query = gen(trial * 1000 + 999);
             let mut want: Vec<f32> = pts.iter().map(|(v, _)| dist2(&query, v)).collect();
             want.sort_by(|a, b| a.total_cmp(b));
-            let k = 1 + (trial as usize % 5).min(n.saturating_sub(1).max(0));
+            let k = 1 + (trial as usize % 5).min(n.saturating_sub(1));
 
             let idx = LshIndex::build(pts.clone());
             let got: Vec<f32> = idx

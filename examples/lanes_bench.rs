@@ -136,7 +136,7 @@ fn doc_text(i: u64) -> String {
     ];
     let mut s = format!("document {i} about lex{lex} on the topic of australian public data");
     for (k, f) in filler.iter().enumerate() {
-        if (i + k as u64) % 5 == 0 {
+        if (i + k as u64).is_multiple_of(5) {
             s.push(' ');
             s.push_str(f);
         }
@@ -195,7 +195,7 @@ fn relevant(q: u64, rows: u64) -> BTreeSet<u64> {
     out
 }
 
-fn percentile(values: &mut Vec<f64>, p: f64) -> f64 {
+fn percentile(values: &mut [f64], p: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
@@ -299,7 +299,8 @@ fn main() {
         .map(|(i, v)| (i as u64, v.clone(), ()))
         .collect();
 
-    let mut dense_lanes: Vec<(
+    /// One dense lane: dim, codes per doc, postings, and four timings in ms.
+    type DenseLane = (
         usize,
         Vec<Vec<u64>>,
         Vec<Vec<(u64, f32)>>,
@@ -307,7 +308,8 @@ fn main() {
         f64,
         f64,
         f64,
-    )> = Vec::new();
+    );
+    let mut dense_lanes: Vec<DenseLane> = Vec::new();
     let mut dense_bytes = Vec::new();
     for &prefix_dim in &args.truncations {
         if prefix_dim > args.dim {

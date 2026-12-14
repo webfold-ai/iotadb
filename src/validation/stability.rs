@@ -536,6 +536,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)] // the constants ARE the contract this test pins
     fn a_constant_reference_reads_the_cap_not_zero() {
         // The reference has no spread: every quantile edge is the same value, so no bin
         // comparison is defined. A shifted current set must not read 0.0 ("no shift"), and an

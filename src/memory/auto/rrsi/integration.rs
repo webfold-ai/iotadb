@@ -14,14 +14,18 @@
 //!    diff. The critic reuses Webfold's `regex_scope_check`; the
 //!    the coding-agent adapter's pattern catches hard-coded task ids.
 //! 4. Score each candidate through the domain's `evaluate_candidate`
-//!    + the noise floor + the cost rule + the shaped within-band
-//!    rule + the argmax (`select_round`).
+//!    plus the noise floor, the cost rule, the shaped within-band
+//!    rule and the argmax (`select_round`).
 //! 5. Assert: the incumbent fast-forwards ONLY on a real measured
 //!    gain. A candidate that loses by `delta` does not advance; a
 //!    candidate that gains does.
 //!
 //! This test is small and deterministic — it runs in <100ms and
 //! exercises every gate the selection side enforces.
+
+// Paper notation: `S`, `C`, `S_star`, `incumbent_S`, ... are the paper's symbols, kept
+// verbatim so a reader can diff this test against it.
+#![allow(non_snake_case)]
 
 use std::collections::HashMap;
 
@@ -40,9 +44,6 @@ use crate::memory::auto::rrsi::History;
 use crate::memory::json_compat::{jbool, jnum, jobj, jstr, to_json, Value};
 
 use modelfold::auto::Witness;
-
-// The RRSI integration test module: only compiled under cfg(test).
-use crate::http_stack::Method;
 
 /// A tiny stub domain where `run`/`score` are deterministic — the
 /// scores are pre-baked so the integration test can assert exact
@@ -374,7 +375,7 @@ fn full_pipeline_incumbent_advances_only_on_real_measured_gain() {
     // incumbent is fast-forwarded only on a real gain. A's record
     // has `accepted = true`; B's has `accepted = false`.
     let history_path = dir.path().join("history.jsonl");
-    let mut history = History::new(&history_path);
+    let history = History::new(&history_path);
     history
         .append_candidate(
             0,
@@ -546,9 +547,8 @@ fn driver_runs_one_full_round_through_to_fast_forward() {
 
     let dir = tempfile::tempdir().unwrap();
     let history_path = dir.path().join("history.jsonl");
-    let mut history = History::new(&history_path);
+    let history = History::new(&history_path);
 
-    let witnesses = make_witnesses();
     let cal_path = dir.path().join("calibration.json");
     let evaluator = StubDomain::write_calibration(&cal_path, 100);
 
@@ -652,7 +652,7 @@ fn history_records_full_audit_trail() {
     // preserved (the audit trail is the loop's only durable output).
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.jsonl");
-    let mut history = History::new(&path);
+    let history = History::new(&path);
 
     history
         .append_candidate(

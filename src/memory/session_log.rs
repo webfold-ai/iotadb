@@ -218,6 +218,7 @@ fn parse_iso8601_secs(s: &str) -> Option<u64> {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)] // the term_field helpers after the tests are a late addition; moving them is churn
 mod tests {
     use super::*;
 

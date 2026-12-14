@@ -31,8 +31,6 @@ use wirefold::Table;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-#[cfg(test)]
-use crate::http_stack::Method;
 pub use wirefold::Coord;
 
 /// The macro re-export bedrock's own `crate::async_trait` gave every module — kept under the
@@ -2300,21 +2298,6 @@ mod column_fold_tests {
         fn next_f32(&mut self) -> f32 {
             (self.next() % 100_000) as f32 / 1000.0 // 0.000 .. 99.999
         }
-        fn next_word(&mut self) -> &'static str {
-            const WORDS: &[&str] = &[
-                "apple",
-                "banana",
-                "cherry",
-                "date",
-                "elderberry",
-                "fig",
-                "grape",
-                "honeydew",
-                "kiwi",
-                "lemon",
-            ];
-            WORDS[(self.next() as usize) % WORDS.len()]
-        }
     }
 
     /// The removed `PostingIndex` wrote this LXS2 fixture (docs 1, 2, 5; see
@@ -2480,7 +2463,7 @@ mod column_fold_tests {
         // The surviving edge walk (the removed `reachable(&[(u64,u64)])` had no caller but this test).
         let mut g = rel_store::DurableRel::ephemeral();
         for (a, b) in [("1", "2"), ("2", "3"), ("3", "4")] {
-            g.relate("ns", a, "e", b);
+            let _ = g.relate("ns", a, "e", b);
         }
         assert_eq!(
             g.reachable_at_depth("ns", "1", "e", 3),
@@ -4289,7 +4272,7 @@ mod lorelake_core_tests {
         // insertion point and dedup nothing past it; content-defined chunking should only
         // re-cut the chunks actually touching the edit.
         let mut edited = original[..10_000].to_vec();
-        edited.extend(std::iter::repeat(0xABu8).take(37));
+        edited.extend(std::iter::repeat_n(0xABu8, 37));
         edited.extend_from_slice(&original[10_000..]);
 
         let chunks_before = lake.chunk_count();
@@ -8005,7 +7988,6 @@ pub fn history(lake: &Lorelake, ref_name: &str) -> Vec<LogEntry> {
 #[cfg(test)]
 mod lorelake_persist_tests {
     use super::*;
-    use crate::Received;
 
     fn tmpdir(name: &str) -> PathBuf {
         // `/tmp` is tmpfs here — a lake written there is written to RAM. `/var/tmp` is disk,
@@ -8352,9 +8334,8 @@ mod lorelake_persist_tests {
             reloaded.get_version(&b_head).is_some(),
             "B's work is recoverable"
         );
-        assert_eq!(
+        assert!(
             reloaded.merge_base(&a_head, &b_head).is_some(),
-            true,
             "and they share an ancestor, so a three-way merge is possible"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -9672,14 +9653,9 @@ mod iotadb_tests {
     /// A minimal executor for the in-memory (always-ready) futures — a noop waker, no `unsafe`. Real
     /// I/O-driven queries run on the `hashtrinity` `runtime` (tokio-xor).
     fn now<F: std::future::Future>(fut: F) -> F::Output {
-        use std::sync::Arc;
-        use std::task::{Context, Poll, Wake, Waker};
-        struct Noop;
-        impl Wake for Noop {
-            fn wake(self: Arc<Self>) {}
-        }
-        let waker = Waker::from(Arc::new(Noop));
-        let mut cx = Context::from_waker(&waker);
+        use std::task::{Context, Poll, Waker};
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
         let mut fut = Box::pin(fut);
         loop {
             if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
@@ -10252,7 +10228,7 @@ mod iotadb_tests {
         for pad in 0..40usize {
             let mut db = Db::new();
             let mut id = 0u64;
-            let mut add = |db: &mut Db, id: &mut u64, age: i64, city: &str| {
+            let add = |db: &mut Db, id: &mut u64, age: i64, city: &str| {
                 *id += 1;
                 now(db.create(User {
                     id: *id,

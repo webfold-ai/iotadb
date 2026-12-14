@@ -32,7 +32,6 @@ use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::time::Instant;
-use wirefold::Table;
 
 #[derive(Default)]
 struct Metrics {

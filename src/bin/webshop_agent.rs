@@ -2,7 +2,6 @@
 //! with live navigation + cart updates + checkout. Tests shopping flow completion.
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
-use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};

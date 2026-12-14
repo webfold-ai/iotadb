@@ -33,7 +33,7 @@ use std::time::Instant;
 use iotadb::corpus_ingest::synthetic::{document, CorpusParams};
 use iotadb::corpus_ingest::{
     build_shard_posting_pack, build_shard_term_directory, search_sharded_lake_measured,
-    term_dir_ref, validate_lake_dir, IngestConfig, RawRecord, SearchMemoryStats, StreamingIngester,
+    term_dir_ref, validate_lake_dir, IngestConfig, SearchMemoryStats, StreamingIngester,
 };
 
 fn now_ns() -> u128 {
@@ -112,9 +112,11 @@ fn evict_corpus_pages(dir: &Path) -> u64 {
 
 struct QueryResult {
     query: String,
+    #[allow(dead_code)] // kept for a printed breakdown; the summary reads hits and stats
     wall_ms: u128,
     hits: Vec<iotadb::corpus_ingest::ShardedSearchResult>,
     stats: SearchMemoryStats,
+    #[allow(dead_code)] // kept for a printed breakdown; the summary reads hits and stats
     proc_bytes: u64,
 }
 
@@ -256,7 +258,7 @@ fn dump_corpus_stats(lake: &iotadb::Lorelake, queries: &[String]) {
         for q in queries {
             let key = iotadb::term_dir::term_key(q);
             let bucket_ordinal = directory.bucket_of(&key);
-            let Some(bucket_hash) = directory.buckets.get(bucket_ordinal) else {
+            let Some(_bucket_hash) = directory.buckets.get(bucket_ordinal) else {
                 continue;
             };
             let Some(top_bucket) = version

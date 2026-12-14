@@ -4,9 +4,7 @@
 //! The printed support metric is explicitly a retrieval-support proxy; this binary does not run
 //! a generative QA model.
 
-use iotadb::memory::{
-    evaluate, evaluate_memops, evaluate_pyramid, load_cases, study, FusionModel, Weights,
-};
+use iotadb::memory::{evaluate, evaluate_pyramid, load_cases, study, FusionModel, Weights};
 use std::env;
 use std::time::Instant;
 
