@@ -344,12 +344,14 @@ fn commit_repo_fills_the_code_graph_only_when_asked() {
         .expect("commit");
     assert_eq!(plain.edges.len(), 0, "off by default: no graph written");
 
-    let mut cfg = WalkConfig::default();
-    cfg.code_edges = Some(iotadb_codeindex::CodeEdgesTarget {
-        scope: "code:t".into(),
-        forge: "git".into(),
-        repo: "demo".into(),
-    });
+    let cfg = WalkConfig {
+        code_edges: Some(iotadb_codeindex::CodeEdgesTarget {
+            scope: "code:t".into(),
+            forge: "git".into(),
+            repo: "demo".into(),
+        }),
+        ..WalkConfig::default()
+    };
     let mut lake = iotadb::Lorelake::new(1, 1024, 4096);
     iotadb_codeindex::commit_repo(&mut lake, &root, &cfg, "refs/heads/main").expect("commit");
 
