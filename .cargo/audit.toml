@@ -6,3 +6,13 @@
 # database. Check for yanked releases where the network exists, with `cargo audit` on a laptop or in CI.
 [yanked]
 enabled = false
+
+# The unmaintained advisories deny.toml already carries (no patched version exists):
+# chrono, humantime and rustls-pemfile. `cargo audit --deny warnings` treats an
+# unmaintained advisory as fatal, so the same policy exceptions live here too.
+[advisories]
+ignore = [
+    "RUSTSEC-2026-0543", # chrono unmaintained
+    "RUSTSEC-2026-0542", # humantime unmaintained
+    "RUSTSEC-2025-0134", # rustls-pemfile unmaintained
+]
