@@ -41,6 +41,9 @@ use crate::memory::json_compat::{jbool, jnum, jobj, jstr, to_json, Value};
 
 use modelfold::auto::Witness;
 
+// The RRSI integration test module: only compiled under cfg(test).
+use crate::http_stack::Method;
+
 /// A tiny stub domain where `run`/`score` are deterministic — the
 /// scores are pre-baked so the integration test can assert exact
 /// outcomes (real measured gain advances; within-band noise does

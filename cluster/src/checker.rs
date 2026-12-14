@@ -106,7 +106,6 @@ impl History {
 pub type CheckResult = Result<(), Vec<String>>;
 
 /// Check a history for the safety properties.
-#[must_use]
 pub fn check(history: &History) -> CheckResult {
     let mut problems: Vec<String> = Vec::new();
 

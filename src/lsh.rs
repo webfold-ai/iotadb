@@ -88,6 +88,8 @@ pub struct LshIndex<Id> {
     points: Vec<(Vec<f32>, Id)>,
     /// `buckets[table]` maps an LSH code to the point indices that hashed there.
     buckets: Vec<wirefold::CoordMap<u64, Vec<usize>>>,
+    #[allow(dead_code)]
+    // the table count is the shape of `buckets`; kept beside them for introspection
     tables: u32,
     bits: u32,
     dims: usize,

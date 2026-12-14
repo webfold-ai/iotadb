@@ -655,6 +655,7 @@ pub fn load_benchmark_instances(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http_stack::Method;
     use crate::{ColumnMeta, ForeignKeyMeta, TableMeta};
 
     fn table(name: &str) -> TableMeta {

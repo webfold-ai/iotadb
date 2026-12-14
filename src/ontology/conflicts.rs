@@ -123,16 +123,15 @@ pub fn detect_conflicts(assertions: &[(String, Entity)]) -> Vec<Conflict> {
 
     by_property
         .iter()
-        .filter_map(|(key, competing)| {
-            diverges(competing).then(|| {
-                let (entity_id, property_name) = key;
-                Conflict {
-                    entity_id: entity_id.clone(),
-                    property_name: property_name.clone(),
-                    competing: competing.clone(),
-                    detected_by: ConflictKind::ScalarValueDivergence,
-                }
-            })
+        .filter(|&(_, competing)| diverges(competing))
+        .map(|(key, competing)| {
+            let (entity_id, property_name) = key;
+            Conflict {
+                entity_id: entity_id.clone(),
+                property_name: property_name.clone(),
+                competing: competing.clone(),
+                detected_by: ConflictKind::ScalarValueDivergence,
+            }
         })
         .collect()
 }
@@ -154,10 +153,10 @@ pub fn detect_conflicts(assertions: &[(String, Entity)]) -> Vec<Conflict> {
 /// total, so a caller whose `order_key` genuinely distinguishes every episode (as source
 /// priorities do in the Lean file's closing note) never hits a tie; an `order_key` that can tie
 /// is the caller's own choice to make ties order-dependent, not this function's.
-pub fn resolve_by_max<'c, T: Ord>(
-    conflict: &'c Conflict,
+pub fn resolve_by_max<T: Ord>(
+    conflict: &Conflict,
     mut order_key: impl FnMut(&str, &PropertyValue) -> T,
-) -> Option<(&'c str, &'c PropertyValue)> {
+) -> Option<(&str, &PropertyValue)> {
     conflict
         .competing
         .iter()

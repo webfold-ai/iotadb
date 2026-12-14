@@ -243,7 +243,7 @@ fn feature_to_doc(feature: &Value, default_id: u64) -> Result<GeoDoc, GeoError> 
     })
 }
 
-fn lines_of<'a>(geometry_type: &str, c: &'a Value) -> Vec<Vec<[f64; 2]>> {
+fn lines_of(geometry_type: &str, c: &Value) -> Vec<Vec<[f64; 2]>> {
     let mut out = Vec::new();
     if geometry_type == "LineString" {
         let mut pts = Vec::new();
@@ -468,13 +468,18 @@ impl GeoEncoder {
         let mut cov = vec![vec![0.0; RAW_DIM]; RAW_DIM];
         for r in &raws {
             let z: Vec<f64> = (0..RAW_DIM).map(|j| (r[j] - mean[j]) / std[j]).collect();
+            #[allow(clippy::needless_range_loop)]
+            // 2-D index arithmetic over cov/z; an iterator would need split_at_mut
             for i in 0..RAW_DIM {
+                #[allow(clippy::needless_range_loop)]
                 for j in i..RAW_DIM {
                     cov[i][j] += z[i] * z[j] / (n - 1.0);
                 }
             }
         }
+        #[allow(clippy::needless_range_loop)] // the symmetric fill reads the other triangle of cov
         for i in 0..RAW_DIM {
+            #[allow(clippy::needless_range_loop)]
             for j in 0..i {
                 cov[i][j] = cov[j][i];
             }
@@ -488,7 +493,7 @@ impl GeoEncoder {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        let dim = max_dim.min(RAW_DIM).max(1);
+        let dim = max_dim.clamp(1, RAW_DIM);
         let total: f64 = eigvals.iter().map(|v| v.max(0.0)).sum();
         let mut energy = Vec::with_capacity(dim);
         let mut acc = 0.0;
@@ -572,12 +577,16 @@ pub fn jacobi_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
                 let t = if theta == 0.0 { 1.0 } else { t };
                 let c = 1.0 / (t * t + 1.0).sqrt();
                 let s = t * c;
+                #[allow(clippy::needless_range_loop)]
+                // row/column update of the same matrix, indexed both ways
                 for k in 0..n {
                     let akp = a[k][p];
                     let akq = a[k][q];
                     a[k][p] = c * akp - s * akq;
                     a[k][q] = s * akp + c * akq;
                 }
+                #[allow(clippy::needless_range_loop)]
+                // row/column update of the same matrix, indexed both ways
                 for k in 0..n {
                     let apk = a[p][k];
                     let aqk = a[q][k];

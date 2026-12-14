@@ -178,6 +178,7 @@ pub struct BomArtifact {
 
 impl BomArtifact {
     /// Creates and seals a version-one artifact.
+    #[allow(clippy::too_many_arguments)] // the BOM's fields are all caller-supplied, one each
     pub fn new(
         artifact_id: String,
         artifact_kind: ArtifactKind,
@@ -288,6 +289,7 @@ pub struct CorpusLogEntry {
 /// `environment`, `evidence`, and `licenses` are supplied by the caller. The `attestation` trail
 /// is derived directly from the log — one `BomAttestation` per entry, oldest first — which is the
 /// closure of who changed what and when.
+#[allow(clippy::too_many_arguments)] // the log's parts are all caller-supplied, one each
 pub fn bom_from_log(
     dataset_id: String,
     revision_id: String,

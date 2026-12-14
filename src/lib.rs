@@ -28,9 +28,11 @@ use wirefold::codec;
 use wirefold::Table;
 // Re-exported: kleis's `use iotadb::{Coord, Db, Model}` (kleis depends on this crate by path)
 // needs `Coord` reachable at the crate root, not just used internally.
-use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+#[cfg(test)]
+use crate::http_stack::Method;
 pub use wirefold::Coord;
 
 /// The macro re-export bedrock's own `crate::async_trait` gave every module — kept under the
@@ -277,7 +279,7 @@ pub fn fold_group<K: Eq + Coord, A>(
     merge: impl Fn(A, A) -> A + Copy,
 ) {
     for (k, a) in rows {
-        table.insert_with(k, a, |old, new| merge(old, new));
+        table.insert_with(k, a, &merge);
     }
 }
 
@@ -1344,7 +1346,7 @@ pub fn sql_query_rows(table: &SqlTable, q: &SqlQuery) -> (Vec<String>, Vec<Vec<S
             "min" => std::cmp::min,
             _ => |a: i64, b: i64| a + b, // sum, count
         };
-        acc.insert_with(key, val, |old, new| combine(old, new));
+        acc.insert_with(key, val, combine);
     }
 
     match group_idx {
@@ -1360,7 +1362,7 @@ pub fn sql_query_rows(table: &SqlTable, q: &SqlQuery) -> (Vec<String>, Vec<Vec<S
             let mut pairs: Vec<(String, i64)> =
                 acc.iter().map(|(k, v)| (k.to_string(), *v)).collect();
             match q.top {
-                Some(_) => pairs.sort_by(|a, b| b.1.cmp(&a.1)),
+                Some(_) => pairs.sort_by_key(|b| std::cmp::Reverse(b.1)),
                 None => pairs.sort_by(|a, b| a.0.cmp(&b.0)),
             }
             if let Some(n) = q.top {
@@ -1561,8 +1563,11 @@ fn sql_plan_insert(toks: &[String]) -> Option<InsertPlan> {
     })
 }
 
+/// The `(table, assignments, where)` a parsed `UPDATE` carries.
+type SqlUpdatePlan = (String, Vec<(String, String)>, Vec<SqlWhere>);
+
 /// `UPDATE name SET col = v [, col = v]… [WHERE …]`.
-fn sql_plan_update(toks: &[String]) -> Option<(String, Vec<(String, String)>, Vec<SqlWhere>)> {
+fn sql_plan_update(toks: &[String]) -> Option<SqlUpdatePlan> {
     if toks.len() < 4
         || !toks[0].eq_ignore_ascii_case("update")
         || !toks[2].eq_ignore_ascii_case("set")
@@ -1615,11 +1620,12 @@ fn sql_plan_delete(toks: &[String]) -> Option<(String, Vec<SqlWhere>)> {
     Some((table, parse_where_conditions(&where_toks)))
 }
 
+/// The `(table, columns, where, limit)` a parsed row-projection `SELECT` carries.
+type SqlSelectRowsPlan = (String, Vec<String>, Vec<SqlWhere>, Option<usize>);
+
 /// `SELECT (* | col [, col]…) FROM name [WHERE …] [LIMIT n]` — plain row projection, no
 /// aggregation (see this section's header doc for why that's `sql_run`'s job, not this one's).
-fn sql_plan_select_rows(
-    toks: &[String],
-) -> Option<(String, Vec<String>, Vec<SqlWhere>, Option<usize>)> {
+fn sql_plan_select_rows(toks: &[String]) -> Option<SqlSelectRowsPlan> {
     if toks.is_empty() || !toks[0].eq_ignore_ascii_case("select") {
         return None;
     }
@@ -2615,7 +2621,6 @@ mod column_fold_tests {
 // does.
 
 use crate::partition::{Op, PartitionStats};
-use std::future::Future;
 use std::sync::OnceLock;
 use wirefold::crypto::{blake3, to_hex};
 
@@ -3122,9 +3127,9 @@ pub struct MissingChunks {
     pub already_have: usize,
 }
 
-/// The chunk-hash → raw-bytes map backing lorelake — a `wirefold::Table` keyed
-/// by hex BLAKE3 strings, so transport-layer code uses the same `to_hex(blake3(data))` naming
-/// without going through version/reference machinery.
+// The chunk-hash → raw-bytes map backing lorelake — a `wirefold::Table` keyed
+// by hex BLAKE3 strings, so transport-layer code uses the same `to_hex(blake3(data))` naming
+// without going through version/reference machinery.
 
 /// Which chunks a peer claims to have for a given version — the compact response a `peer_fetch`
 /// handshake returns so the caller knows what to ask for next.
@@ -3292,7 +3297,7 @@ impl Lorelake {
             self.posting.put(k.clone(), v.clone());
         }
         for (k, v) in fork.counts.iter() {
-            self.counts.put(k.clone(), v.clone());
+            self.counts.put(k.clone(), *v);
         }
         // Event log — append the fork's events. The parent's log is unchanged for events the
         // fork didn't emit; replaying the merged log gives a faithful history.
@@ -4080,8 +4085,8 @@ impl Lorelake {
     where
         FPeer: Fn(String) -> FutP,
         FExt: Fn(String) -> FutE,
-        FutP: Future<Output = crate::Result<Vec<u8>>>,
-        FutE: Future<Output = crate::Result<Vec<u8>>>,
+        FutP: std::future::Future<Output = crate::Result<Vec<u8>>>,
+        FutE: std::future::Future<Output = crate::Result<Vec<u8>>>,
     {
         let version = self
             .manifests
@@ -6454,6 +6459,7 @@ impl<'a> DatasetStore<'a> {
     /// `evidence`, and `licenses` are caller-supplied; the attestation trail is derived from the
     /// log itself. This is the DVC→BOM bridge: the version graph and its Notes become the bill of
     /// materials.
+    #[allow(clippy::too_many_arguments)] // a builder-shaped public API: every argument is a caller-supplied part of the BOM
     pub fn render_bom(
         &self,
         id: &str,
@@ -6464,7 +6470,7 @@ impl<'a> DatasetStore<'a> {
         evidence: Vec<crate::bom::BomEvidence>,
         licenses: Vec<String>,
     ) -> std::result::Result<crate::bom::BomArtifact, DatasetError> {
-        use crate::bom::{bom_from_log, BomArtifact, CorpusLogEntry};
+        use crate::bom::{bom_from_log, CorpusLogEntry};
         let mut entries: Vec<CorpusLogEntry> = self
             .log(id)?
             .iter()
@@ -7248,7 +7254,6 @@ pub fn seal_to_dir_refs_with<F: durable_fs::FsOps>(
     defect: durable_fs::Defect,
     authoritative_refs: bool,
 ) -> io::Result<SealReport> {
-    use wirefold::codec::syntax::AsTerm as _;
     let mut dirty = std::collections::BTreeSet::new();
     durable_fs::create_dir_all_staged(fs, &dir.join("chunks"), &mut dirty)?;
     let mut report = SealReport::default();
@@ -7775,7 +7780,7 @@ fn load_from_dir_mode(
 
     let mut refs: Store<String, String> = Store::new();
     for (name, hash) in disk_refs {
-        if kept.iter().any(|k| *k == hash) {
+        if kept.contains(&hash) {
             refs.put(name, hash);
         }
     }
@@ -8724,108 +8729,108 @@ fn combine_of_agg(agg: &str) -> fn(i64, i64) -> i64 {
 }
 
 // iotadb — a Toasty-shaped async ORM over iotadb, on the hashtrinity `Table`.
-///
-/// ## The collapse: an ORM is the three faces of one `Table`
-///
-/// iotadb is a columnar store with five faces, and the first three are the trinity — so an ORM over
-/// it is not a SQL engine, it is the one `Table` read several ways:
-///
-/// | ORM verb                            | iotadb face          | trinity | on the `Table`                        |
-/// |--------------------------------------|----------------------|---------|----------------------------------------|
-/// | [`Db::get`] (by primary key)        | STORE / point lookup | **B**   | `Table::get` — O(1) coordinate read     |
-/// | [`Db::filter`] (`WHERE`)            | SELECT               | **NB**  | scan `Table::iter`, keep the matches   |
-/// | [`Db::group_sum`] (`GROUP BY`)      | FOLD                 | **B/U** | the keyed counter (`add`), order-free  |
-/// | [`Db::search`]/[`search_prefix`](Db::search_prefix) | posting/membership | — | `crate::lex_bm25` (inverted index + trie), cached |
-/// | [`Db::nearest`]/[`k_nearest`](Db::k_nearest) | vector/resonance (ANN) | — | `crate::lsh::LshIndex`, cached |
-/// | [`Db::delete`]                       | —                    | —       | `Table::remove` (the bijection face)   |
-///
-/// **Where the Lean is.** Get/filter/group_sum/search below cite
-/// `proof/Runtime/Iotadb.lean`   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
-/// — added in `c6465731`, last touched in `f747948d`, and never on `main`. The port here is real
-/// and tested; the proof it ports is not on the trunk, so the module is named without a path.
-/// `nearest`/`k_nearest` cite a *different* file, now on the trunk, instead —
-/// `Iotadb.lean` has no vector/embedding content at all (checked directly, not assumed from this
-/// citation pattern's own past mistake — see `LshIndex`'s module doc); the real proof is
-/// `proof/Substrate/Algebra/Neural/{CosineRecall,LSHRecall}.lean` on `origin/main` (`a314479`,
-/// 2026-08-07 — `lucas/work-sanguine` fast-forwarded into `main`, checked directly).
-/// Likewise `trinity_ab`, the A/B harness the timings below come from: it was
-/// `iotadb/examples/trinity_ab.rs`   CITATION-EXEMPT: deleted by `d84bda3`, 25 crates → 12
-/// — so the numbers stand as a record and are not re-runnable from this tree.
-///
-/// The primary key is its own coordinate (`Coord`), so `get` is a single probe — the "next face"
-/// iotadb named. `create` is `put`; `delete` is the tombstone `remove`. There is no per-model engine:
-/// a model is a row shape, a query is one of the faces, storage is one `Table` per type.
-///
-/// **Posting/vector are native-target only** (`#[cfg(not(target_arch = "wasm32"))]`): they reuse
-/// `iotadb`'s real `lex_bm25`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
-/// second time in this crate, and `iotadb` pulls in `bedrock`/`tokio`/`std::process::Command` (its HTTP
-/// face and `iota`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
-/// see `Cargo.toml`'s `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` comment. `Db<M>`
-/// has no wasm-bindgen surface of its own to begin with (same reasoning [`seal`]/[`open_seed`]
-/// already state for staying native-only), so this doesn't remove anything the browser build used.
-/// The index is built lazily (first `search`/`nearest` call after a write) and cached on `Db` until
-/// the next [`Db::create`]/[`Db::delete`] on that model invalidates it — repeated queries against an
-/// unchanged table reuse the built structure instead of rescanning every row.
-///
-/// ## Persistence rides the `iota` `.seed` pipeline — natively, no shell-out
-///
-/// On disk the tables are one lossless `.seed`, the same raw archive format `iota clone`/`iota
-/// unclone` (`proof/Runtime/SangClone.lean`'s `cloneEntry`/`uncloneEntry`, tag=0 path) produce and
-/// consume: `[tag=0][varint file_count][per file: varint relpath_len, relpath_utf8, varint size]`
-/// (the manifest) followed by every file's raw bytes concatenated in manifest order. [`seal`]/
-/// [`open_seed`] write/read that exact byte layout directly — no `iota` binary on `PATH`, no Lean
-/// at runtime. (`iota clone`'s `--compress`/`--ctx`/`--encrypt` flags produce other tag values via
-/// RE-PAIR+rANS/context-mixing/OTP; iotadb never calls those, so only the raw tag=0 path is
-/// reimplemented here — the `.seed` files this crate produces are readable by `iota unclone`
-/// unmodified, and vice versa, since the byte format is identical either way.)
-///
-/// ## Async
-///
-/// The query verbs are `async`, matching Toasty's surface; the bodies are in-memory today (they
-/// complete on first poll), so any executor drives them — including the `hashtrinity` `runtime`
-/// (tokio-xor). When a driver does real I/O, that is where it parks.
-///
-/// ## Roadmap — more faces on the SAME `Db`, ported natively, never shelled out to
-///
-/// **iotadb is a Rust client: all logic lives in Rust here, no `iota` subprocess.** An earlier
-/// version of this section (and this crate) called `reference-cli db sql`/`reference-cli db rel` as a subprocess —
-/// corrected: `iotadb`'s query/rel logic (`Iotadb`'s `sqlLex`/`planOfTokens`/
-/// `runQuery`, `relAddSubject`/`relRemoveSubject`/`reach`) is proven once in Lean and PORTED
-/// here logic-for-logic, the same move [`seal`]/[`open_seed`] already made for the `.seed` byte
-/// format — never invoked through a subprocess, which a WASM/browser target can't spawn anyway.
-///
-/// - **rel / Zanzibar** — **landed**: [`rel_store::DurableRel`] (`relate`/`unrelate`/`check`), a faithful port
-///   of `Iotadb:relAddSubject`/`relRemoveSubject`/`reach` (the transitive-closure worklist,
-///   ported node-for-node, not approximated). Cross-validated against the real `iota` binary as
-///   a test oracle (`rel_graph_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs
-///   `IOTA_BIN`): the same grant/check/revoke sequence run through both, asserted identical at
-///   every step — the strongest available proof the port is faithful, not just self-consistent.
-/// - **SQL** — **landed**: [`sql_lex`]/[`sql_plan`] (SQL text → tokens → a `SqlQuery` plan; "no
-///   grammar, the lexer is the lift" — THE FIRST MOVE, not a hand-rolled recursive-descent
-///   parser), faithfully ported from `Iotadb:sqlLex`/`planOfTokens`, PLUS execution:
-///   [`SqlColumns`] is the column-accessor extension to [`Model`] that was the real blocker
-///   (`WHERE`/`GROUP BY` name columns by string; a generic `M: Model` had no field-by-name
-///   lookup) — each `Model` writes `column(&self, name: &str) -> Option<SqlValue>` by hand
-///   (matching how `key()`/`TABLE` are already hand-written, not derived; a
-///   `#[derive(Model)]`-generated version, matching
-///   [KipData/KiteSQL](https://github.com/KipData/KiteSQL)'s own `User::id()`-style column
-///   handles, is a real follow-on, not required for execution to work). [`Db::sql`] runs a
-///   `SELECT` end to end (`WHERE` filter → `GROUP BY` fold → sort → `LIMIT`), cross-validated
-///   against the real `iota` binary as a test oracle
-///   (`sql_execution_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs `IOTA_BIN`): the
-///   same grouped-sum query run through both `reference-cli db sql --tsv` and `Db::sql`, asserted
-///   identical. One deliberate, stated divergence from the on-disk engine: `str`-column
-///   ordering (`<`/`>`/`<=`/`>=` and the no-`LIMIT` group sort) uses real lexicographic order
-///   here, not the on-disk dictionary-insertion-index quirk `Iotadb`'s `Op.test`/
-///   `printGroup` compare against — see [`where_test`]'s doc for why.
-/// - **WASM** — [`WasmTable`] is the SQL surface for a browser: dynamic rows loaded from CSV text, running the
-///   same [`execute_query`] core [`Db::sql`] does. `seal_bytes`/`open_seed_bytes` are the filesystem-free archive
-///   format. The in-memory `RelGraph` that used to carry a `wasm_bindgen` surface was deleted (item 183, one relation
-///   face): this crate declares no `wasm-bindgen` dependency, so that surface was never built here, and its
-///   `to_text` blob format had no other reader. A browser caller adapts `rel_store::DurableRel::ephemeral()`.
-/// - **and so on** — any other face is the same move: port the proven Lean logic once, faithfully
-///   (cite line numbers, cross-validate against the real binary where the face is complete),
-///   never a subprocess and never a parallel *invented* engine.
+//
+// ## The collapse: an ORM is the three faces of one `Table`
+//
+// iotadb is a columnar store with five faces, and the first three are the trinity — so an ORM over
+// it is not a SQL engine, it is the one `Table` read several ways:
+//
+// | ORM verb                            | iotadb face          | trinity | on the `Table`                        |
+// |--------------------------------------|----------------------|---------|----------------------------------------|
+// | [`Db::get`] (by primary key)        | STORE / point lookup | **B**   | `Table::get` — O(1) coordinate read     |
+// | [`Db::filter`] (`WHERE`)            | SELECT               | **NB**  | scan `Table::iter`, keep the matches   |
+// | [`Db::group_sum`] (`GROUP BY`)      | FOLD                 | **B/U** | the keyed counter (`add`), order-free  |
+// | [`Db::search`]/[`search_prefix`](Db::search_prefix) | posting/membership | — | `crate::lex_bm25` (inverted index + trie), cached |
+// | [`Db::nearest`]/[`k_nearest`](Db::k_nearest) | vector/resonance (ANN) | — | `crate::lsh::LshIndex`, cached |
+// | [`Db::delete`]                       | —                    | —       | `Table::remove` (the bijection face)   |
+//
+// **Where the Lean is.** Get/filter/group_sum/search below cite
+// `proof/Runtime/Iotadb.lean`   CITATION-EXEMPT: sanguine's unmerged branch `origin/sang-data`
+// — added in `c6465731`, last touched in `f747948d`, and never on `main`. The port here is real
+// and tested; the proof it ports is not on the trunk, so the module is named without a path.
+// `nearest`/`k_nearest` cite a *different* file, now on the trunk, instead —
+// `Iotadb.lean` has no vector/embedding content at all (checked directly, not assumed from this
+// citation pattern's own past mistake — see `LshIndex`'s module doc); the real proof is
+// `proof/Substrate/Algebra/Neural/{CosineRecall,LSHRecall}.lean` on `origin/main` (`a314479`,
+// 2026-08-07 — `lucas/work-sanguine` fast-forwarded into `main`, checked directly).
+// Likewise `trinity_ab`, the A/B harness the timings below come from: it was
+// `iotadb/examples/trinity_ab.rs`   CITATION-EXEMPT: deleted by `d84bda3`, 25 crates → 12
+// — so the numbers stand as a record and are not re-runnable from this tree.
+//
+// The primary key is its own coordinate (`Coord`), so `get` is a single probe — the "next face"
+// iotadb named. `create` is `put`; `delete` is the tombstone `remove`. There is no per-model engine:
+// a model is a row shape, a query is one of the faces, storage is one `Table` per type.
+//
+// **Posting/vector are native-target only** (`#[cfg(not(target_arch = "wasm32"))]`): they reuse
+// `iotadb`'s real `lex_bm25`/`lsh::LshIndex` rather than re-deriving the same trie/LSH index a
+// second time in this crate, and `iotadb` pulls in `bedrock`/`tokio`/`std::process::Command` (its HTTP
+// face and `iota`-shelling `seal`/`open_seed`), none of which target `wasm32-unknown-unknown` —
+// see `Cargo.toml`'s `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` comment. `Db<M>`
+// has no wasm-bindgen surface of its own to begin with (same reasoning [`seal`]/[`open_seed`]
+// already state for staying native-only), so this doesn't remove anything the browser build used.
+// The index is built lazily (first `search`/`nearest` call after a write) and cached on `Db` until
+// the next [`Db::create`]/[`Db::delete`] on that model invalidates it — repeated queries against an
+// unchanged table reuse the built structure instead of rescanning every row.
+//
+// ## Persistence rides the `iota` `.seed` pipeline — natively, no shell-out
+//
+// On disk the tables are one lossless `.seed`, the same raw archive format `iota clone`/`iota
+// unclone` (`proof/Runtime/SangClone.lean`'s `cloneEntry`/`uncloneEntry`, tag=0 path) produce and
+// consume: `[tag=0][varint file_count][per file: varint relpath_len, relpath_utf8, varint size]`
+// (the manifest) followed by every file's raw bytes concatenated in manifest order. [`seal`]/
+// [`open_seed`] write/read that exact byte layout directly — no `iota` binary on `PATH`, no Lean
+// at runtime. (`iota clone`'s `--compress`/`--ctx`/`--encrypt` flags produce other tag values via
+// RE-PAIR+rANS/context-mixing/OTP; iotadb never calls those, so only the raw tag=0 path is
+// reimplemented here — the `.seed` files this crate produces are readable by `iota unclone`
+// unmodified, and vice versa, since the byte format is identical either way.)
+//
+// ## Async
+//
+// The query verbs are `async`, matching Toasty's surface; the bodies are in-memory today (they
+// complete on first poll), so any executor drives them — including the `hashtrinity` `runtime`
+// (tokio-xor). When a driver does real I/O, that is where it parks.
+//
+// ## Roadmap — more faces on the SAME `Db`, ported natively, never shelled out to
+//
+// **iotadb is a Rust client: all logic lives in Rust here, no `iota` subprocess.** An earlier
+// version of this section (and this crate) called `reference-cli db sql`/`reference-cli db rel` as a subprocess —
+// corrected: `iotadb`'s query/rel logic (`Iotadb`'s `sqlLex`/`planOfTokens`/
+// `runQuery`, `relAddSubject`/`relRemoveSubject`/`reach`) is proven once in Lean and PORTED
+// here logic-for-logic, the same move [`seal`]/[`open_seed`] already made for the `.seed` byte
+// format — never invoked through a subprocess, which a WASM/browser target can't spawn anyway.
+//
+// - **rel / Zanzibar** — **landed**: [`rel_store::DurableRel`] (`relate`/`unrelate`/`check`), a faithful port
+//   of `Iotadb:relAddSubject`/`relRemoveSubject`/`reach` (the transitive-closure worklist,
+//   ported node-for-node, not approximated). Cross-validated against the real `iota` binary as
+//   a test oracle (`rel_graph_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs
+//   `IOTA_BIN`): the same grant/check/revoke sequence run through both, asserted identical at
+//   every step — the strongest available proof the port is faithful, not just self-consistent.
+// - **SQL** — **landed**: [`sql_lex`]/[`sql_plan`] (SQL text → tokens → a `SqlQuery` plan; "no
+//   grammar, the lexer is the lift" — THE FIRST MOVE, not a hand-rolled recursive-descent
+//   parser), faithfully ported from `Iotadb:sqlLex`/`planOfTokens`, PLUS execution:
+//   [`SqlColumns`] is the column-accessor extension to [`Model`] that was the real blocker
+//   (`WHERE`/`GROUP BY` name columns by string; a generic `M: Model` had no field-by-name
+//   lookup) — each `Model` writes `column(&self, name: &str) -> Option<SqlValue>` by hand
+//   (matching how `key()`/`TABLE` are already hand-written, not derived; a
+//   `#[derive(Model)]`-generated version, matching
+//   [KipData/KiteSQL](https://github.com/KipData/KiteSQL)'s own `User::id()`-style column
+//   handles, is a real follow-on, not required for execution to work). [`Db::sql`] runs a
+//   `SELECT` end to end (`WHERE` filter → `GROUP BY` fold → sort → `LIMIT`), cross-validated
+//   against the real `iota` binary as a test oracle
+//   (`sql_execution_matches_the_real_iota_binary_oracle`, `#[ignore]`d, needs `IOTA_BIN`): the
+//   same grouped-sum query run through both `reference-cli db sql --tsv` and `Db::sql`, asserted
+//   identical. One deliberate, stated divergence from the on-disk engine: `str`-column
+//   ordering (`<`/`>`/`<=`/`>=` and the no-`LIMIT` group sort) uses real lexicographic order
+//   here, not the on-disk dictionary-insertion-index quirk `Iotadb`'s `Op.test`/
+//   `printGroup` compare against — see [`where_test`]'s doc for why.
+// - **WASM** — [`WasmTable`] is the SQL surface for a browser: dynamic rows loaded from CSV text, running the
+//   same [`execute_query`] core [`Db::sql`] does. `seal_bytes`/`open_seed_bytes` are the filesystem-free archive
+//   format. The in-memory `RelGraph` that used to carry a `wasm_bindgen` surface was deleted (item 183, one relation
+//   face): this crate declares no `wasm-bindgen` dependency, so that surface was never built here, and its
+//   `to_text` blob format had no other reader. A browser caller adapts `rel_store::DurableRel::ephemeral()`.
+// - **and so on** — any other face is the same move: port the proven Lean logic once, faithfully
+//   (cite line numbers, cross-validate against the real binary where the face is complete),
+//   never a subprocess and never a parallel *invented* engine.
 
 // `pub use`, not a private import: `Model::Key` is bounded by `Coord` (below), a public trait
 // requirement — any downstream crate implementing `Model` (e.g. sauthy's `kleis_store`, another repo) must be
@@ -9304,11 +9309,11 @@ pub fn orm_open_seed(seed: &Path, dir: &Path) -> io::Result<()> {
 // next step, not silently skipped: the lex+plan half is complete and tested; execution is open.
 // ═══════════════════════════════════════════════════════════════════
 
-/// Mirrors `Iotadb`'s `Op` (`ofString?`/`opOfSql`, lines 237-241, 881-886).
+// Mirrors `Iotadb`'s `Op` (`ofString?`/`opOfSql`, lines 237-241, 881-886).
 
-/// Native port of `Iotadb:892-895`'s `readQuote` — consume a `'`-quoted literal, return
+// Native port of `Iotadb:892-895`'s `readQuote` — consume a `'`-quoted literal, return
 
-/// Native port of `Iotadb:922-963`'s `planOfTokens` — fold the token stream by SQL keyword
+// Native port of `Iotadb:922-963`'s `planOfTokens` — fold the token stream by SQL keyword
 // ═══════════════════════════════════════════════════════════════════
 // SQL EXECUTION — the column-accessor extension `sql_lex`/`sql_plan` needed, wired up: run a
 // `SqlQuery` against a typed `Db`. The real blocker was that `WHERE`/`GROUP BY` name columns by

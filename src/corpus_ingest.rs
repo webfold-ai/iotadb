@@ -19,7 +19,6 @@
 use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -29,6 +28,9 @@ use crate::lex_bm25::{lex_bm25_tokenize, Bm25Index, LexBm25Segment};
 use crate::lex_bm25::{Bm25Searcher, ScoringParity, SearchMode, TopK};
 use crate::partition::PartitionStats;
 use crate::{seal_to_dir, IndexInput, IndexKind, Lorelake, SealReport};
+
+#[cfg(test)]
+use crate::http_stack::Method;
 
 /// Truncate `s` to at most `max_bytes` bytes WITHOUT splitting a UTF-8 character.
 ///
@@ -221,30 +223,30 @@ pub fn compute_simhash(text: &str) -> u64 {
     if words.len() < 3 {
         let single = words.join(" ");
         let h = shingle_hash64(single.as_bytes());
-        for b in 0..64 {
+        for (b, slot) in v.iter_mut().enumerate() {
             if (h >> b) & 1 == 1 {
-                v[b] += 1;
+                *slot += 1;
             } else {
-                v[b] -= 1;
+                *slot -= 1;
             }
         }
     } else {
         for window in words.windows(3) {
             let shingle = format!("{} {} {}", window[0], window[1], window[2]);
             let h = shingle_hash64(shingle.as_bytes());
-            for b in 0..64 {
+            for (b, slot) in v.iter_mut().enumerate() {
                 if (h >> b) & 1 == 1 {
-                    v[b] += 1;
+                    *slot += 1;
                 } else {
-                    v[b] -= 1;
+                    *slot -= 1;
                 }
             }
         }
     }
 
     let mut fingerprint = 0u64;
-    for b in 0..64 {
-        if v[b] > 0 {
+    for (b, &score) in v.iter().enumerate() {
+        if score > 0 {
             fingerprint |= 1u64 << b;
         }
     }
@@ -2898,7 +2900,7 @@ fn pack_search(
             || toc.len() != 1 + directory.bucket_count as usize + directory.pack_chunks.len()
             || start
                 .checked_add(*len)
-                .map_or(true, |end| end > segment_locations.len())
+                .is_none_or(|end| end > segment_locations.len())
         {
             return Err(FALLBACK_PACK_SEGMENT_TABLE_MISMATCH);
         }

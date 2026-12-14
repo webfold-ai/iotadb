@@ -450,7 +450,7 @@ where
         let mut file = std::fs::File::open(&path).ok()?;
         file.read_to_end(&mut buf).ok()?;
         let _ = std::fs::remove_file(&path);
-        if buf.len() % record.len() != 0 {
+        if !buf.len().is_multiple_of(record.len()) {
             return None;
         }
         let mut grouped: HashMap<[u8; PACK_KEY_LEN], Vec<(u64, u32, u32)>> = HashMap::new();

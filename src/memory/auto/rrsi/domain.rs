@@ -123,6 +123,7 @@ pub trait Domain {
     /// Provided as a default method so each domain doesn't have to
     /// re-wire `judge(...)`. Returns the
     /// [`crate::memory::auto::rrsi::selection::Decision`].
+    #[allow(clippy::too_many_arguments)] // mirrors the selection-side inputs of the paper's judge
     fn judge_candidate(
         &self,
         candidate_S: Option<f64>,

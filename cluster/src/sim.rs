@@ -126,7 +126,7 @@ impl Sim {
             }
         }
         // Deterministic delivery order: by sender, then by recipient.
-        deliveries.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        deliveries.sort_by_key(|a| (a.0, a.1));
         for (from, to, msg) in deliveries {
             if !self.link_up(from, to) {
                 continue;
