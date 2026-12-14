@@ -50,6 +50,7 @@ fn json_response(status: StatusCode, body: &impl serde::Serialize) -> Response {
     Response::new(status, bytes).with_header("content-type", "application/json")
 }
 
+#[allow(clippy::result_large_err)] // the failure IS the HTTP Response it returns
 async fn read_json<T: serde::de::DeserializeOwned>(req: &Request) -> Result<T, Response> {
     serde_json::from_slice(req.body()).map_err(|e| {
         json_response(
@@ -285,13 +286,12 @@ async fn main() {
         std::process::exit(2);
     });
     fips_status.set_transport(transport);
-    let tls_config = match &tls_files {
-        Some(files) => Some(tls::server_config(files).unwrap_or_else(|e| {
+    let tls_config = tls_files.as_ref().map(|files| {
+        tls::server_config(files).unwrap_or_else(|e| {
             eprintln!("iotadb-server: {e}");
             std::process::exit(2);
-        })),
-        None => None,
-    };
+        })
+    });
     let bind = policy.bind.clone();
     // The credential store is opened once (kleis locks its directory) and shared by the faces' guard and the plan API.
     let (kleis_store, face_guard) = match &policy.auth {
@@ -571,16 +571,15 @@ async fn main() {
     // behind the SAME gate as every other face (kleis key when authentication is on, nothing
     // when IOTADB_ALLOW_UNAUTHENTICATED opted out), and binds the same address (loopback by
     // default). It exists so a separate metrics process is not needed.
-    let metrics_port: Option<u16> = match std::env::var("IOTADB_METRICS_PORT")
+    let metrics_port: Option<u16> = std::env::var("IOTADB_METRICS_PORT")
         .ok()
         .filter(|v| !v.trim().is_empty())
-    {
-        None => None,
-        Some(v) => Some(v.trim().parse().unwrap_or_else(|_| {
-            eprintln!("iotadb-server: invalid IOTADB_METRICS_PORT `{v}`");
-            std::process::exit(2)
-        })),
-    };
+        .map(|v| {
+            v.trim().parse().unwrap_or_else(|_| {
+                eprintln!("iotadb-server: invalid IOTADB_METRICS_PORT `{v}`");
+                std::process::exit(2)
+            })
+        });
     let metrics_face: IoFuture = match metrics_port {
         Some(port) => {
             let mut router = iotadb_server::operations::router(metrics.clone(), role.as_str())
