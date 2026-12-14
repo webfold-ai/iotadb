@@ -71,7 +71,10 @@ impl Rows {
     fn live(self) -> Recovered {
         let now = now_ms();
         fn keep<V>(m: BTreeMap<String, (V, Option<u64>)>, now: u64) -> Vec<Row<V>> {
-            m.into_iter().filter(|(_, (_, e))| alive(*e, now)).map(|(k, (v, e))| (k, v, e)).collect()
+            m.into_iter()
+                .filter(|(_, (_, e))| alive(*e, now))
+                .map(|(k, (v, e))| (k, v, e))
+                .collect()
         }
         Recovered {
             strings: keep(self.strings, now),
@@ -120,13 +123,25 @@ pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan>
     let max_len = max_len.min(iotadb_log::MAX_LEN);
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(JournalScan { valid_end: 0, total: 0, zero_tail: false }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(JournalScan {
+                valid_end: 0,
+                total: 0,
+                zero_tail: false,
+            })
+        }
         Err(e) => return Err(e),
     };
     let total = f.metadata()?.len();
     let mut pos = 0u64;
     let mut header = [0u8; iotadb_log::HEADER_LEN];
-    let torn = |pos: u64| Ok(JournalScan { valid_end: pos, total, zero_tail: false });
+    let torn = |pos: u64| {
+        Ok(JournalScan {
+            valid_end: pos,
+            total,
+            zero_tail: false,
+        })
+    };
     while pos < total {
         let remaining = total - pos;
         if remaining < iotadb_log::HEADER_LEN as u64 {
@@ -136,7 +151,9 @@ pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan>
         f.read_exact(&mut header)?;
         let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
         let crc = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
-        let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("journal {} is damaged at byte {pos} ({what}) with more data after it: refusing to open, because opening would truncate everything from there", path.display()));
+        let bad = |what: &str| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("journal {} is damaged at byte {pos} ({what}) with more data after it: refusing to open, because opening would truncate everything from there", path.display()))
+        };
         if len == 0 {
             // `Log` reads a zero length as torn: that is only honest if nothing but zeros follows (the header's own checksum field
             // included). The header is already consumed, so what is left to read is `remaining - HEADER_LEN`.
@@ -153,7 +170,11 @@ pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan>
                 }
                 left -= n as u64;
             }
-            return Ok(JournalScan { valid_end: pos, total, zero_tail: true });
+            return Ok(JournalScan {
+                valid_end: pos,
+                total,
+                zero_tail: true,
+            });
         }
         if len > max_len {
             return Err(bad("length above the largest record this journal writes"));
@@ -165,11 +186,19 @@ pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan>
         let mut payload = vec![0u8; len as usize];
         f.read_exact(&mut payload)?;
         if iotadb_log::crc32::crc32(&payload) != crc {
-            return if need == remaining { torn(pos) } else { Err(bad("crc mismatch")) };
+            return if need == remaining {
+                torn(pos)
+            } else {
+                Err(bad("crc mismatch"))
+            };
         }
         pos += need;
     }
-    Ok(JournalScan { valid_end: total, total, zero_tail: false })
+    Ok(JournalScan {
+        valid_end: total,
+        total,
+        zero_tail: false,
+    })
 }
 
 fn corrupt(msg: &str) -> io::Error {
@@ -179,7 +208,10 @@ fn corrupt(msg: &str) -> io::Error {
 /// Wall-clock now, unix milliseconds.
 #[must_use]
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// The absolute (unix ms) time an in-memory expiry corresponds to, for the journal.
@@ -239,7 +271,10 @@ fn encode_list(key: &str, items: &[Vec<u8>], exp: Option<u64>) -> Vec<u8> {
 }
 
 fn encode_zset(key: &str, members: &[(Vec<u8>, f64)], exp: Option<u64>) -> Vec<u8> {
-    let scores: Vec<[u8; 8]> = members.iter().map(|(_, s)| s.to_bits().to_le_bytes()).collect();
+    let scores: Vec<[u8; 8]> = members
+        .iter()
+        .map(|(_, s)| s.to_bits().to_le_bytes())
+        .collect();
     let mut fields: Vec<&[u8]> = Vec::with_capacity(members.len() * 2);
     for ((m, _), s) in members.iter().zip(&scores) {
         fields.push(m);
@@ -284,7 +319,9 @@ pub(crate) fn take_bytes(b: &mut &[u8]) -> io::Result<Vec<u8>> {
 fn take_exp(b: &mut &[u8]) -> io::Result<Option<u64>> {
     Ok(match take(b, 1)?[0] {
         0 => None,
-        1 => Some(u64::from_le_bytes(take(b, 8)?.try_into().map_err(|_| corrupt("expiry"))?)),
+        1 => Some(u64::from_le_bytes(
+            take(b, 8)?.try_into().map_err(|_| corrupt("expiry"))?,
+        )),
         _ => return Err(corrupt("bad expiry flag")),
     })
 }
@@ -300,9 +337,15 @@ enum Entry {
 
 fn decode(payload: &[u8]) -> io::Result<Entry> {
     let mut b = payload;
-    let tag = *take(&mut b, 1)?.first().ok_or_else(|| corrupt("empty record"))?;
+    let tag = *take(&mut b, 1)?
+        .first()
+        .ok_or_else(|| corrupt("empty record"))?;
     if tag == FLUSH {
-        return if b.is_empty() { Ok(Entry::Flush) } else { Err(corrupt("trailing bytes after a flush")) };
+        return if b.is_empty() {
+            Ok(Entry::Flush)
+        } else {
+            Err(corrupt("trailing bytes after a flush"))
+        };
     }
     if !matches!(tag, DEL | PUT | PUT_LIST | PUT_ZSET | PUT_HASH) {
         return Err(corrupt(&format!("unknown record tag {tag}")));
@@ -318,7 +361,9 @@ fn decode(payload: &[u8]) -> io::Result<Entry> {
             let n = take_u32(&mut b)?;
             // Every field carries a 4-byte length, so a count beyond that cannot be honest.
             if n > b.len() / 4 {
-                return Err(corrupt("a collection claims more fields than the record holds"));
+                return Err(corrupt(
+                    "a collection claims more fields than the record holds",
+                ));
             }
             let mut fields = Vec::with_capacity(n);
             for _ in 0..n {
@@ -327,16 +372,28 @@ fn decode(payload: &[u8]) -> io::Result<Entry> {
             let exp = take_exp(&mut b)?;
             match tag {
                 PUT_LIST => Entry::List(key, fields, exp),
-                _ if fields.len() % 2 != 0 => return Err(corrupt("a pair collection has an odd number of fields")),
+                _ if fields.len() % 2 != 0 => {
+                    return Err(corrupt("a pair collection has an odd number of fields"))
+                }
                 PUT_ZSET => {
                     let mut members = Vec::with_capacity(n / 2);
                     for pair in fields.chunks(2) {
-                        let bits: [u8; 8] = pair[1].as_slice().try_into().map_err(|_| corrupt("score is not 8 bytes"))?;
+                        let bits: [u8; 8] = pair[1]
+                            .as_slice()
+                            .try_into()
+                            .map_err(|_| corrupt("score is not 8 bytes"))?;
                         members.push((pair[0].clone(), f64::from_bits(u64::from_le_bytes(bits))));
                     }
                     Entry::Zset(key, members, exp)
                 }
-                _ => Entry::Hash(key, fields.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect(), exp),
+                _ => Entry::Hash(
+                    key,
+                    fields
+                        .chunks(2)
+                        .map(|p| (p[0].clone(), p[1].clone()))
+                        .collect(),
+                    exp,
+                ),
             }
         }
     };
@@ -447,12 +504,22 @@ impl RowJournal {
     }
 
     /// Record that sorted set `key` now holds `members` (member, score).
-    pub fn put_zset(&mut self, key: &str, members: &[(Vec<u8>, f64)], exp: Option<u64>) -> io::Result<()> {
+    pub fn put_zset(
+        &mut self,
+        key: &str,
+        members: &[(Vec<u8>, f64)],
+        exp: Option<u64>,
+    ) -> io::Result<()> {
         self.append(&encode_zset(key, members, exp))
     }
 
     /// Record that hash `key` now holds `pairs` (field, value).
-    pub fn put_hash(&mut self, key: &str, pairs: &[(Vec<u8>, Vec<u8>)], exp: Option<u64>) -> io::Result<()> {
+    pub fn put_hash(
+        &mut self,
+        key: &str,
+        pairs: &[(Vec<u8>, Vec<u8>)],
+        exp: Option<u64>,
+    ) -> io::Result<()> {
         self.append(&encode_hash(key, pairs, exp))
     }
 
@@ -472,7 +539,9 @@ mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("rowj-{tag}-{}", std::process::id()));
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("rowj-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -483,15 +552,35 @@ mod tests {
 
     #[test]
     fn records_round_trip_and_garbage_is_refused() {
-        let Entry::Str(k, v, e) = decode(&encode_put("k", b"v", Some(5))).unwrap() else { panic!() };
+        let Entry::Str(k, v, e) = decode(&encode_put("k", b"v", Some(5))).unwrap() else {
+            panic!()
+        };
         assert_eq!((k.as_str(), v.as_slice(), e), ("k", &b"v"[..], Some(5)));
         assert!(matches!(decode(&encode_del("k")).unwrap(), Entry::Del(k) if k == "k"));
         assert!(matches!(decode(&[FLUSH]).unwrap(), Entry::Flush));
-        let Entry::List(_, items, e) = decode(&encode_list("l", &[b"a".to_vec(), b"".to_vec()], None)).unwrap() else { panic!() };
+        let Entry::List(_, items, e) =
+            decode(&encode_list("l", &[b"a".to_vec(), b"".to_vec()], None)).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!((items, e), (vec![b"a".to_vec(), Vec::new()], None));
-        let Entry::Zset(_, m, _) = decode(&encode_zset("z", &[(b"x".to_vec(), -1.5), (b"y".to_vec(), f64::INFINITY)], Some(9))).unwrap() else { panic!() };
-        assert_eq!(m, vec![(b"x".to_vec(), -1.5), (b"y".to_vec(), f64::INFINITY)]);
-        let Entry::Hash(_, p, _) = decode(&encode_hash("h", &[(b"f".to_vec(), b"v".to_vec())], None)).unwrap() else { panic!() };
+        let Entry::Zset(_, m, _) = decode(&encode_zset(
+            "z",
+            &[(b"x".to_vec(), -1.5), (b"y".to_vec(), f64::INFINITY)],
+            Some(9),
+        ))
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            m,
+            vec![(b"x".to_vec(), -1.5), (b"y".to_vec(), f64::INFINITY)]
+        );
+        let Entry::Hash(_, p, _) =
+            decode(&encode_hash("h", &[(b"f".to_vec(), b"v".to_vec())], None)).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(p, vec![(b"f".to_vec(), b"v".to_vec())]);
         let odd = encode_multi(PUT_HASH, "h", &[b"only-a-field"], None);
         let short_score = encode_multi(PUT_ZSET, "z", &[b"m", b"123"], None);
@@ -501,7 +590,17 @@ mod tests {
             b.extend_from_slice(&u32::MAX.to_le_bytes());
             b
         };
-        for bad in [&[][..], &[9], &[PUT], &[PUT, 5, 0, 0, 0, b'a'], &[DEL, 1, 0, 0, 0, b'a', b'x'], &[FLUSH, 0], &odd, &short_score, &huge_count] {
+        for bad in [
+            &[][..],
+            &[9],
+            &[PUT],
+            &[PUT, 5, 0, 0, 0, b'a'],
+            &[DEL, 1, 0, 0, 0, b'a', b'x'],
+            &[FLUSH, 0],
+            &odd,
+            &short_score,
+            &huge_count,
+        ] {
             assert!(decode(bad).is_err(), "{bad:?}");
         }
     }
@@ -531,16 +630,25 @@ mod tests {
         {
             let (mut j, _) = RowJournal::open(&dir).unwrap();
             j.put_list("q", &[b"1".to_vec()], None).unwrap();
-            j.put_list("q", &[b"1".to_vec(), b"2".to_vec()], None).unwrap();
+            j.put_list("q", &[b"1".to_vec(), b"2".to_vec()], None)
+                .unwrap();
             j.put_zset("z", &[(b"m".to_vec(), 2.5)], None).unwrap();
-            j.put_hash("h", &[(b"f".to_vec(), b"v".to_vec())], None).unwrap();
-            j.put_hash("h2", &[(b"f".to_vec(), b"v".to_vec())], Some(1)).unwrap(); // expired
+            j.put_hash("h", &[(b"f".to_vec(), b"v".to_vec())], None)
+                .unwrap();
+            j.put_hash("h2", &[(b"f".to_vec(), b"v".to_vec())], Some(1))
+                .unwrap(); // expired
             j.put_list("dead", &[b"x".to_vec()], None).unwrap();
             j.del("dead").unwrap();
         }
         let (_j, rows) = RowJournal::open(&dir).unwrap();
-        assert_eq!(rows.lists, vec![("q".to_string(), vec![b"1".to_vec(), b"2".to_vec()], None)]);
-        assert_eq!(rows.zsets, vec![("z".to_string(), vec![(b"m".to_vec(), 2.5)], None)]);
+        assert_eq!(
+            rows.lists,
+            vec![("q".to_string(), vec![b"1".to_vec(), b"2".to_vec()], None)]
+        );
+        assert_eq!(
+            rows.zsets,
+            vec![("z".to_string(), vec![(b"m".to_vec(), 2.5)], None)]
+        );
         assert_eq!(keys(&rows.hashes), ["h"]);
         assert!(rows.strings.is_empty());
         let _ = std::fs::remove_dir_all(dir);
@@ -587,8 +695,15 @@ mod tests {
         let mut bytes = std::fs::read(&path).unwrap();
         bytes[12] ^= 0xFF;
         std::fs::write(&path, &bytes).unwrap();
-        assert!(RowJournal::open(&dir).is_err(), "a flipped byte in the first record must not open as a store missing the rest");
-        assert_eq!(std::fs::read(&path).unwrap(), bytes, "and must not truncate the file");
+        assert!(
+            RowJournal::open(&dir).is_err(),
+            "a flipped byte in the first record must not open as a store missing the rest"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "and must not truncate the file"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -603,14 +718,24 @@ mod tests {
             j.put("keep", b"k", None).unwrap();
             j.put_list("l", &[b"a".to_vec()], None).unwrap();
             j.put_zset("z", &[(b"m".to_vec(), 1.0)], None).unwrap();
-            j.put_hash("h", &[(b"f".to_vec(), b"v".to_vec())], None).unwrap();
+            j.put_hash("h", &[(b"f".to_vec(), b"v".to_vec())], None)
+                .unwrap();
         }
         let before = std::fs::metadata(dir.join("rows.log")).unwrap().len();
         let (_j, rows) = RowJournal::open(&dir).unwrap(); // 1304 records for 5 live rows: compacts
         let after = std::fs::metadata(dir.join("rows.log")).unwrap().len();
         assert!(after < before / 10, "{before} -> {after}");
-        assert_eq!(rows.strings.iter().map(|r| (r.0.as_str(), r.1.as_slice())).collect::<Vec<_>>(), [("hot", &b"v1299"[..]), ("keep", &b"k"[..])]);
-        assert_eq!((rows.lists.len(), rows.zsets.len(), rows.hashes.len()), (1, 1, 1));
+        assert_eq!(
+            rows.strings
+                .iter()
+                .map(|r| (r.0.as_str(), r.1.as_slice()))
+                .collect::<Vec<_>>(),
+            [("hot", &b"v1299"[..]), ("keep", &b"k"[..])]
+        );
+        assert_eq!(
+            (rows.lists.len(), rows.zsets.len(), rows.hashes.len()),
+            (1, 1, 1)
+        );
         // And it survives a second open (the compacted file replays to the same thing).
         let (_j2, again) = RowJournal::open(&dir).unwrap();
         assert_eq!(again, rows);

@@ -122,7 +122,10 @@ impl Writer for FileWriter {
         f.set_len(len)?;
         // Re-create our append-mode `file` handle so future writes go to the
         // truncated tail.
-        self.file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+        self.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
         Ok(())
     }
 }
@@ -155,7 +158,12 @@ pub struct FaultyWriter {
 
 impl FaultyWriter {
     pub fn new() -> Self {
-        Self { committed: Vec::new(), pending: Vec::new(), crashed: false, sync_count: 0 }
+        Self {
+            committed: Vec::new(),
+            pending: Vec::new(),
+            crashed: false,
+            sync_count: 0,
+        }
     }
 
     /// Recover after a crash: drop the pending buffer, clear the crashed flag.
@@ -282,7 +290,11 @@ impl<W: Writer> Reader<W> {
     /// handles share one in-memory `FaultyWriter`.
     pub fn new(inner: W) -> Self {
         let file_len = inner.current_len();
-        Self { inner, pos: 0, file_len }
+        Self {
+            inner,
+            pos: 0,
+            file_len,
+        }
     }
 
     /// Open a reader that re-checks the file length on every `refresh_len` call.
@@ -291,7 +303,11 @@ impl<W: Writer> Reader<W> {
     /// has to rediscover the file length.
     pub fn new_tail(inner: W) -> Self {
         let file_len = inner.current_len();
-        Self { inner, pos: 0, file_len }
+        Self {
+            inner,
+            pos: 0,
+            file_len,
+        }
     }
 
     /// Re-read the file length from disk (or from the writer's tracked length

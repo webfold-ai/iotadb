@@ -58,7 +58,10 @@ struct Head {
 
 impl Head {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -68,14 +71,25 @@ enum HeadErr {
     Refuse(u16, &'static str),
 }
 
-async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R, limit: usize) -> Result<Vec<u8>, HeadErr> {
+async fn read_line<R: AsyncBufReadExt + Unpin>(
+    r: &mut R,
+    limit: usize,
+) -> Result<Vec<u8>, HeadErr> {
     let mut buf = Vec::new();
-    let n = (&mut *r).take(limit as u64).read_until(b'\n', &mut buf).await.map_err(|_| HeadErr::Closed)?;
+    let n = (&mut *r)
+        .take(limit as u64)
+        .read_until(b'\n', &mut buf)
+        .await
+        .map_err(|_| HeadErr::Closed)?;
     if n == 0 {
         return Err(HeadErr::Closed);
     }
     if buf.last() != Some(&b'\n') {
-        return Err(if buf.len() >= limit { HeadErr::Refuse(431, "head_too_large") } else { HeadErr::Closed });
+        return Err(if buf.len() >= limit {
+            HeadErr::Refuse(431, "head_too_large")
+        } else {
+            HeadErr::Closed
+        });
     }
     buf.pop();
     if buf.last() == Some(&b'\r') {
@@ -88,7 +102,9 @@ async fn read_head<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Result<Head, HeadEr
     let line = read_line(r, MAX_REQUEST_LINE).await?;
     let line = String::from_utf8(line).map_err(|_| HeadErr::Refuse(400, "bad_request"))?;
     let mut parts = line.split(' ');
-    let (Some(method), Some(target), Some(version), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return Err(HeadErr::Refuse(400, "bad_request"));
     };
     let http10 = match version {
@@ -111,7 +127,9 @@ async fn read_head<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Result<Head, HeadEr
         if l.starts_with(' ') || l.starts_with('\t') {
             return Err(HeadErr::Refuse(400, "bad_request"));
         }
-        let (k, v) = l.split_once(':').ok_or(HeadErr::Refuse(400, "bad_request"))?;
+        let (k, v) = l
+            .split_once(':')
+            .ok_or(HeadErr::Refuse(400, "bad_request"))?;
         if k.is_empty() || k.bytes().any(|b| b <= b' ' || b == 0x7f) {
             return Err(HeadErr::Refuse(400, "bad_request"));
         }
@@ -128,7 +146,12 @@ async fn read_head<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Result<Head, HeadEr
         }
         headers.push((k, v));
     }
-    Ok(Head { method: method.to_string(), target: target.to_string(), http10, headers })
+    Ok(Head {
+        method: method.to_string(),
+        target: target.to_string(),
+        http10,
+        headers,
+    })
 }
 
 fn reason(status: u16) -> &'static str {
@@ -177,10 +200,22 @@ struct Reply {
 
 impl Reply {
     fn json(status: u16, body: String) -> Reply {
-        Reply { status, headers: vec![("content-type", "application/json".into())], body: body.into_bytes(), close: false }
+        Reply {
+            status,
+            headers: vec![("content-type", "application/json".into())],
+            body: body.into_bytes(),
+            close: false,
+        }
     }
     fn error(status: u16, code: &str, message: &str) -> Reply {
-        Reply::json(status, format!("{{\"error\":\"{}\",\"message\":\"{}\"}}", esc(code), esc(message)))
+        Reply::json(
+            status,
+            format!(
+                "{{\"error\":\"{}\",\"message\":\"{}\"}}",
+                esc(code),
+                esc(message)
+            ),
+        )
     }
     fn closing(mut self) -> Reply {
         self.close = true;
@@ -203,7 +238,9 @@ fn blob_error(e: &BlobError) -> Reply {
     };
     // The message names the rule, never the caller's input.
     let message = match e {
-        BlobError::DigestMismatch { expected, actual } => format!("expected sha256 {expected}, the body hashes to {actual}"),
+        BlobError::DigestMismatch { expected, actual } => {
+            format!("expected sha256 {expected}, the body hashes to {actual}")
+        }
         BlobError::Io(_) => "storage error".to_string(),
         other => other.to_string(),
     };
@@ -213,7 +250,11 @@ fn blob_error(e: &BlobError) -> Reply {
     Reply::error(status, e.code(), &message)
 }
 
-async fn write_reply<W: AsyncWrite + Unpin>(w: &mut W, r: &Reply, head_only: bool) -> std::io::Result<()> {
+async fn write_reply<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    r: &Reply,
+    head_only: bool,
+) -> std::io::Result<()> {
     let mut s = format!("HTTP/1.1 {} {}\r\n", r.status, reason(r.status));
     for (k, v) in &r.headers {
         s.push_str(&format!("{k}: {v}\r\n"));
@@ -221,7 +262,10 @@ async fn write_reply<W: AsyncWrite + Unpin>(w: &mut W, r: &Reply, head_only: boo
     if r.status != 204 && !r.headers.iter().any(|(k, _)| *k == "content-length") {
         s.push_str(&format!("content-length: {}\r\n", r.body.len()));
     }
-    s.push_str(&format!("connection: {}\r\n\r\n", if r.close { "close" } else { "keep-alive" }));
+    s.push_str(&format!(
+        "connection: {}\r\n\r\n",
+        if r.close { "close" } else { "keep-alive" }
+    ));
     w.write_all(s.as_bytes()).await?;
     if !head_only && r.status != 204 {
         w.write_all(&r.body).await?;
@@ -238,11 +282,15 @@ enum Range {
 
 fn parse_range(h: Option<&str>, size: u64) -> Range {
     let Some(h) = h else { return Range::Whole };
-    let Some(spec) = h.strip_prefix("bytes=") else { return Range::Whole };
+    let Some(spec) = h.strip_prefix("bytes=") else {
+        return Range::Whole;
+    };
     if spec.contains(',') {
         return Range::Whole;
     }
-    let Some((a, b)) = spec.split_once('-') else { return Range::Whole };
+    let Some((a, b)) = spec.split_once('-') else {
+        return Range::Whole;
+    };
     let (a, b) = (a.trim(), b.trim());
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
     let (start, end) = match (digits(a), digits(b)) {
@@ -268,7 +316,12 @@ fn parse_range(h: Option<&str>, size: u64) -> Range {
 }
 
 /// Serve one connection until it closes.
-pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: S, store: BlobStore, auth: Option<Arc<FaceAuth>>, cfg: BlobHttpConfig) {
+pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    stream: S,
+    store: BlobStore,
+    auth: Option<Arc<FaceAuth>>,
+    cfg: BlobHttpConfig,
+) {
     let mut r = BufReader::with_capacity(64 * 1024, stream);
     loop {
         // Between requests the connection is idle, not slow.
@@ -279,15 +332,27 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'stati
         let head = match tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut r)).await {
             Ok(Ok(h)) => h,
             Ok(Err(HeadErr::Refuse(s, c))) => {
-                let _ = write_reply(&mut r, &Reply::error(s, c, "the request head was refused").closing(), false).await;
+                let _ = write_reply(
+                    &mut r,
+                    &Reply::error(s, c, "the request head was refused").closing(),
+                    false,
+                )
+                .await;
                 break;
             }
             _ => break,
         };
-        let keep_alive = !head.http10 && !head.header("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
+        let keep_alive = !head.http10
+            && !head
+                .header("connection")
+                .is_some_and(|v| v.eq_ignore_ascii_case("close"));
         // Authentication first: before the path is looked at and before any body byte.
         if let Some(a) = &auth {
-            let key = head.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).map(str::trim).filter(|k| !k.is_empty());
+            let key = head
+                .header("authorization")
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .map(str::trim)
+                .filter(|k| !k.is_empty());
             let verdict = match key {
                 Some(k) => a.check(k),
                 None => Err(Refusal::Unauthorized("MISSING")),
@@ -295,8 +360,15 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'stati
             if let Err(refusal) = verdict {
                 eprintln!("iotadb-server: blob face refused a request: {refusal:?}");
                 let reply = match refusal {
-                    Refusal::Unauthorized(_) => Reply::error(401, "unauthorized", "a kleis key with scope iotadb:access is required").with("www-authenticate", "Bearer"),
-                    Refusal::MissingScope => Reply::error(403, "forbidden", "the key lacks scope iotadb:access"),
+                    Refusal::Unauthorized(_) => Reply::error(
+                        401,
+                        "unauthorized",
+                        "a kleis key with scope iotadb:access is required",
+                    )
+                    .with("www-authenticate", "Bearer"),
+                    Refusal::MissingScope => {
+                        Reply::error(403, "forbidden", "the key lacks scope iotadb:access")
+                    }
                 };
                 // The body (if any) was not read: the connection cannot be reused.
                 let _ = write_reply(&mut r, &reply.closing(), head.method == "HEAD").await;
@@ -333,7 +405,12 @@ enum Outcome {
     Abort,
 }
 
-async fn route<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufReader<S>, head: &Head, store: &BlobStore, cfg: BlobHttpConfig) -> Outcome {
+async fn route<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    r: &mut BufReader<S>,
+    head: &Head,
+    store: &BlobStore,
+    cfg: BlobHttpConfig,
+) -> Outcome {
     let (path, query) = match head.target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (head.target.as_str(), None),
@@ -342,17 +419,33 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufRe
     let Some(rest) = path.strip_prefix("/blob/") else {
         return Outcome::Reply(Reply::error(404, "not_found", "no such route").closing());
     };
-    let has_body = head.header("content-length").is_some_and(|v| v != "0") || head.header("transfer-encoding").is_some();
+    let has_body = head.header("content-length").is_some_and(|v| v != "0")
+        || head.header("transfer-encoding").is_some();
     match head.method.as_str() {
         "PUT" => put(r, head, store, cfg, rest, query).await,
-        "GET" | "HEAD" | "DELETE" | "POST" if has_body => Outcome::Reply(Reply::error(400, "bad_request", "this method takes no body").closing()),
-        "GET" | "HEAD" if query.is_some() => Outcome::Reply(Reply::error(400, "bad_request", "no query parameters on this route")),
+        "GET" | "HEAD" | "DELETE" | "POST" if has_body => {
+            Outcome::Reply(Reply::error(400, "bad_request", "this method takes no body").closing())
+        }
+        "GET" | "HEAD" if query.is_some() => Outcome::Reply(Reply::error(
+            400,
+            "bad_request",
+            "no query parameters on this route",
+        )),
         "GET" | "HEAD" => get(r, head, store, rest).await,
-        "DELETE" if query.is_some() => Outcome::Reply(Reply::error(400, "bad_request", "no query parameters on this route")),
+        "DELETE" if query.is_some() => Outcome::Reply(Reply::error(
+            400,
+            "bad_request",
+            "no query parameters on this route",
+        )),
         "DELETE" => {
             let (s, n) = (store.clone(), rest.to_string());
             match tokio::task::spawn_blocking(move || s.delete(&n)).await {
-                Ok(Ok(())) => Outcome::Reply(Reply { status: 204, headers: vec![], body: vec![], close: false }),
+                Ok(Ok(())) => Outcome::Reply(Reply {
+                    status: 204,
+                    headers: vec![],
+                    body: vec![],
+                    close: false,
+                }),
                 Ok(Err(e)) => Outcome::Reply(blob_error(&e)),
                 Err(_) => Outcome::Reply(Reply::error(500, "io", "storage error")),
             }
@@ -363,49 +456,107 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufRe
             };
             let from = query.and_then(|q| q.strip_prefix("from="));
             let Some(from) = from else {
-                return Outcome::Reply(Reply::error(400, "bad_request", "mount needs ?from=<name>"));
+                return Outcome::Reply(Reply::error(
+                    400,
+                    "bad_request",
+                    "mount needs ?from=<name>",
+                ));
             };
             let (s, d, f) = (store.clone(), dst.to_string(), from.to_string());
             match tokio::task::spawn_blocking(move || s.mount(&d, &f)).await {
-                Ok(Ok(info)) => Outcome::Reply(Reply::json(201, format!("{{\"size\":{},\"sha256\":\"{}\",\"chunks\":{},\"copied_bytes\":0}}", info.size, info.sha256, info.chunks))),
+                Ok(Ok(info)) => Outcome::Reply(Reply::json(
+                    201,
+                    format!(
+                        "{{\"size\":{},\"sha256\":\"{}\",\"chunks\":{},\"copied_bytes\":0}}",
+                        info.size, info.sha256, info.chunks
+                    ),
+                )),
                 Ok(Err(e)) => Outcome::Reply(blob_error(&e)),
                 Err(_) => Outcome::Reply(Reply::error(500, "io", "storage error")),
             }
         }
-        _ => Outcome::Reply(Reply::error(405, "method_not_allowed", "PUT, GET, HEAD, DELETE, POST (mount)").with("allow", "PUT, GET, HEAD, DELETE, POST")),
+        _ => Outcome::Reply(
+            Reply::error(
+                405,
+                "method_not_allowed",
+                "PUT, GET, HEAD, DELETE, POST (mount)",
+            )
+            .with("allow", "PUT, GET, HEAD, DELETE, POST"),
+        ),
     }
 }
 
-async fn put<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufReader<S>, head: &Head, store: &BlobStore, cfg: BlobHttpConfig, name: &str, query: Option<&str>) -> Outcome {
+async fn put<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    r: &mut BufReader<S>,
+    head: &Head,
+    store: &BlobStore,
+    cfg: BlobHttpConfig,
+    name: &str,
+    query: Option<&str>,
+) -> Outcome {
     // Every refusal before the body is read closes the connection: the unread body cannot be skipped.
     let refuse = |rep: Reply| Outcome::Reply(rep.closing());
     if query.is_some() {
-        return refuse(Reply::error(400, "bad_request", "no query parameters on this route"));
+        return refuse(Reply::error(
+            400,
+            "bad_request",
+            "no query parameters on this route",
+        ));
     }
     if head.header("transfer-encoding").is_some() {
-        return refuse(Reply::error(411, "length_required", "a PUT needs Content-Length; chunked request bodies are not supported"));
+        return refuse(Reply::error(
+            411,
+            "length_required",
+            "a PUT needs Content-Length; chunked request bodies are not supported",
+        ));
     }
     let Some(len) = head.header("content-length") else {
-        return refuse(Reply::error(411, "length_required", "a PUT needs Content-Length"));
+        return refuse(Reply::error(
+            411,
+            "length_required",
+            "a PUT needs Content-Length",
+        ));
     };
-    let Some(len) = Some(len).filter(|l| strict_len(l)).and_then(|l| l.parse::<u64>().ok()) else {
-        return refuse(Reply::error(400, "bad_request", "Content-Length is not a number"));
+    let Some(len) = Some(len)
+        .filter(|l| strict_len(l))
+        .and_then(|l| l.parse::<u64>().ok())
+    else {
+        return refuse(Reply::error(
+            400,
+            "bad_request",
+            "Content-Length is not a number",
+        ));
     };
     let Some(expected) = head.header("x-content-sha256") else {
-        return refuse(Reply::error(428, "digest_required", "send the expected SHA-256 of the body in X-Content-Sha256"));
+        return refuse(Reply::error(
+            428,
+            "digest_required",
+            "send the expected SHA-256 of the body in X-Content-Sha256",
+        ));
     };
     if let Err(e) = parse_sha256(expected) {
         return refuse(blob_error(&e));
     }
     if len > cfg.max_bytes {
-        return refuse(Reply::error(413, "too_large", &format!("Content-Length {len} exceeds the {} byte limit", cfg.max_bytes)));
+        return refuse(Reply::error(
+            413,
+            "too_large",
+            &format!(
+                "Content-Length {len} exceeds the {} byte limit",
+                cfg.max_bytes
+            ),
+        ));
     }
     // The name is validated here, before the body: `begin_upload` checks it.
     let mut upload = match store.begin_upload(name, expected) {
         Ok(u) => u,
         Err(e) => return refuse(blob_error(&e)),
     };
-    if head.header("expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue")) && r.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err() {
+    if head
+        .header("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+        && r.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await.is_err()
+    {
         return Outcome::Abort;
     }
     let mut remaining = len;
@@ -434,14 +585,26 @@ async fn put<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufRead
     }
     match tokio::task::spawn_blocking(move || upload.finish()).await {
         Ok(Ok(info)) => Outcome::Reply(
-            Reply::json(201, format!("{{\"size\":{},\"sha256\":\"{}\",\"chunks\":{}}}", info.size, info.sha256, info.chunks)).with("etag", format!("\"{}\"", info.sha256)),
+            Reply::json(
+                201,
+                format!(
+                    "{{\"size\":{},\"sha256\":\"{}\",\"chunks\":{}}}",
+                    info.size, info.sha256, info.chunks
+                ),
+            )
+            .with("etag", format!("\"{}\"", info.sha256)),
         ),
         Ok(Err(e)) => Outcome::Reply(blob_error(&e)),
         Err(_) => Outcome::Reply(Reply::error(500, "io", "storage error")),
     }
 }
 
-async fn get<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufReader<S>, head: &Head, store: &BlobStore, name: &str) -> Outcome {
+async fn get<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    r: &mut BufReader<S>,
+    head: &Head,
+    store: &BlobStore,
+    name: &str,
+) -> Outcome {
     let head_only = head.method == "HEAD";
     let (s, n) = (store.clone(), name.to_string());
     let info = match tokio::task::spawn_blocking(move || s.stat(&n)).await {
@@ -450,22 +613,40 @@ async fn get<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufRead
         Err(_) => return Outcome::Reply(Reply::error(500, "io", "storage error")),
     };
     let common = |status: u16, len: u64| {
-        Reply { status, headers: vec![("content-type", "application/octet-stream".into()), ("content-length", len.to_string())], body: vec![], close: false }
-            .with("accept-ranges", "bytes")
-            .with("x-content-sha256", info.sha256.clone())
-            .with("etag", format!("\"{}\"", info.sha256))
+        Reply {
+            status,
+            headers: vec![
+                ("content-type", "application/octet-stream".into()),
+                ("content-length", len.to_string()),
+            ],
+            body: vec![],
+            close: false,
+        }
+        .with("accept-ranges", "bytes")
+        .with("x-content-sha256", info.sha256.clone())
+        .with("etag", format!("\"{}\"", info.sha256))
     };
     let (status, start, end) = match parse_range(head.header("range"), info.size) {
         Range::Whole => (200, 0, info.size.saturating_sub(1)),
         Range::Part(a, b) => (206, a, b),
         Range::Unsatisfiable => {
-            return Outcome::Reply(Reply::error(416, "range_not_satisfiable", "the range is outside the blob").with("content-range", format!("bytes */{}", info.size)));
+            return Outcome::Reply(
+                Reply::error(
+                    416,
+                    "range_not_satisfiable",
+                    "the range is outside the blob",
+                )
+                .with("content-range", format!("bytes */{}", info.size)),
+            );
         }
     };
     let len = if info.size == 0 { 0 } else { end - start + 1 };
     let mut reply = common(status, len);
     if status == 206 {
-        reply = reply.with("content-range", format!("bytes {start}-{end}/{}", info.size));
+        reply = reply.with(
+            "content-range",
+            format!("bytes {start}-{end}/{}", info.size),
+        );
     }
     if head_only || len == 0 {
         return Outcome::Reply(reply);
@@ -477,7 +658,11 @@ async fn get<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(r: &mut BufRead
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, ()>>(1);
     let (s, n) = (store.clone(), name.to_string());
     let reader = tokio::task::spawn_blocking(move || {
-        let res = s.read_range(&n, start, end, &mut |b| tx.blocking_send(Ok(b.to_vec())).map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client went away")));
+        let res = s.read_range(&n, start, end, &mut |b| {
+            tx.blocking_send(Ok(b.to_vec())).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "client went away")
+            })
+        });
         if res.is_err() {
             let _ = tx.blocking_send(Err(()));
         }
@@ -570,6 +755,9 @@ pub async fn serve(
         }
     }
     drop(listener);
-    let _ = tokio::time::timeout(timeout, async { while connections.join_next().await.is_some() {} }).await;
+    let _ = tokio::time::timeout(timeout, async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
     Ok(())
 }

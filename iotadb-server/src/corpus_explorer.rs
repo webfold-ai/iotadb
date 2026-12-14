@@ -783,20 +783,32 @@ impl Explorer {
             // Term-directory health: whether the addressed search path is live right now. A
             // shard whose directory is missing or stale has every search on it walking every
             // segment again — correct, but the latency the deployment exists to avoid.
-            let dir_health = iotadb::corpus_ingest::term_directory_health(&*self.lake.pin().await, collection);
-            let dirs_current = dir_health.iter().filter(|s| s.bound_to_current_head).count();
+            let dir_health =
+                iotadb::corpus_ingest::term_directory_health(&*self.lake.pin().await, collection);
+            let dirs_current = dir_health
+                .iter()
+                .filter(|s| s.bound_to_current_head)
+                .count();
             let dirs_present = dir_health.iter().filter(|s| s.directory_present).count();
             let shards_total = dir_health.len();
             // Posting-pack health: the contiguous per-term posting lists. A shard whose pack is
             // missing or stale answers from the directory (or the scan) instead — correct, but
             // back to segment reads.
-            let pack_health = iotadb::corpus_ingest::posting_pack_health(&*self.lake.pin().await, collection);
-            let packs_current = pack_health.iter().filter(|s| s.bound_to_current_head).count();
+            let pack_health =
+                iotadb::corpus_ingest::posting_pack_health(&*self.lake.pin().await, collection);
+            let packs_current = pack_health
+                .iter()
+                .filter(|s| s.bound_to_current_head)
+                .count();
             let packs_present = pack_health.iter().filter(|s| s.pack_present).count();
             // Doc-id metadata index health: without it every hit's metadata is reconstructed by
             // walking the shard's metadata chunks again.
-            let doc_health = iotadb::corpus_ingest::doc_index_health(&*self.lake.pin().await, collection);
-            let docs_current = doc_health.iter().filter(|s| s.bound_to_current_head).count();
+            let doc_health =
+                iotadb::corpus_ingest::doc_index_health(&*self.lake.pin().await, collection);
+            let docs_current = doc_health
+                .iter()
+                .filter(|s| s.bound_to_current_head)
+                .count();
             let docs_present = doc_health.iter().filter(|s| s.index_present).count();
             return json(
                 StatusCode::OK,

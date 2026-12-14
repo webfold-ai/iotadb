@@ -165,12 +165,19 @@ fn main() {
                     .memories
                     .iter()
                     .enumerate()
-                    .map(|(i, m)| iotadb::posting_durable::PostingDoc { id: i as u64, text: m.text.clone(), payload: m.source_id.clone().unwrap_or_default() })
+                    .map(|(i, m)| iotadb::posting_durable::PostingDoc {
+                        id: i as u64,
+                        text: m.text.clone(),
+                        payload: m.source_id.clone().unwrap_or_default(),
+                    })
                     .collect();
                 store.upsert("m", docs).unwrap();
                 let _ = store.bm25("m", &c.question, k, false); // builds the cached segment
                 let t = std::time::Instant::now();
-                let hits = store.bm25("m", &c.question, k, false).and_then(Result::ok).unwrap_or_default();
+                let hits = store
+                    .bm25("m", &c.question, k, false)
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
                 times.push(t.elapsed().as_secs_f64() * 1e6);
                 if hits.iter().any(|h| c.evidence.contains(&h.payload)) {
                     hit += 1;
@@ -185,7 +192,11 @@ fn main() {
             );
         }
     }
-    println!("corpus_files={} sources_with_cases={}", files.len(), docs.len());
+    println!(
+        "corpus_files={} sources_with_cases={}",
+        files.len(),
+        docs.len()
+    );
     for (label, cases) in [("held_out", &held), ("train", &train)] {
         let mean_records = cases.iter().map(|c| c.memories.len()).sum::<usize>() as f64
             / cases.len().max(1) as f64;

@@ -45,7 +45,6 @@
 //! JSON in and out goes through `iotadb::memory::json_compat` / `wirefold::codec::syntax`, never
 //! `serde_json`. No network, no model, no vector store.
 
-use wirefold::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
 use iotadb::memory::doctree::{
     DocTree, HeadingDetector, NumberedOutline, TitleCaseOutline, WalkParams,
 };
@@ -53,6 +52,7 @@ use iotadb::memory::json_compat::{parse_json, TermExt, Value};
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::Instant;
+use wirefold::codec::syntax::{render_surface, Atom, Surface, SyntaxTerm};
 
 /// One cached document tree plus the milliseconds it cost to index.
 struct Indexed {

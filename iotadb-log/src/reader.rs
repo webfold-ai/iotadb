@@ -44,7 +44,10 @@ pub fn open_chunked_reader(path: &Path) -> std::io::Result<ChunkedFileReader> {
 /// Open a `ChunkedFileReader` over `path` starting at file offset
 /// `start_offset`. Used by the HOT-path tail scan, which seeks to
 /// `checkpoint_offset` and reads forward.
-pub fn open_chunked_reader_at(path: &Path, start_offset: u64) -> std::io::Result<ChunkedFileReader> {
+pub fn open_chunked_reader_at(
+    path: &Path,
+    start_offset: u64,
+) -> std::io::Result<ChunkedFileReader> {
     let mut f = File::open(path)?;
     let file_len = f.metadata()?.len();
     f.seek(SeekFrom::Start(start_offset))?;
@@ -155,7 +158,12 @@ impl ChunkedFileReader {
         }
         // Validate CRC.
         let got = crate::crc32::crc32(&payload);
-        let expected = u32::from_be_bytes([frame_bytes[4], frame_bytes[5], frame_bytes[6], frame_bytes[7]]);
+        let expected = u32::from_be_bytes([
+            frame_bytes[4],
+            frame_bytes[5],
+            frame_bytes[6],
+            frame_bytes[7],
+        ]);
         if got != expected {
             return Err(ReaderError::CrcMismatch { expected, got });
         }
@@ -220,7 +228,10 @@ impl core::fmt::Display for ReaderError {
             ReaderError::Eof => f.write_str("end of segment"),
             ReaderError::InvalidLength(n) => write!(f, "invalid length: {n}"),
             ReaderError::CrcMismatch { expected, got } => {
-                write!(f, "crc mismatch: expected {expected:#010x}, got {got:#010x}")
+                write!(
+                    f,
+                    "crc mismatch: expected {expected:#010x}, got {got:#010x}"
+                )
             }
             ReaderError::Io(e) => write!(f, "io: {e}"),
         }

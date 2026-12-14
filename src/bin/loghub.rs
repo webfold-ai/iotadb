@@ -3,8 +3,8 @@
 //! successors). Matches the fold's modelfold::countlm primitive — closed-form
 //! template extraction via wirefold::Table.
 
-use iotadb::memory::qa::hashed_cosine;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::hashed_cosine;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -26,29 +26,56 @@ fn main() {
         eprintln!("usage: loghub --dataset <jsonl> [--limit N] [--dry-run]");
         std::process::exit(2);
     });
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
     let started = Instant::now();
     let mut m = Metrics::default();
     let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
     for (line_no, line) in reader.lines().enumerate() {
         let line = line.unwrap_or_else(|e| fail(&dataset, e));
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let row: Value = match parse_json::<Value>(&line) {
             Ok(v) => v,
-            Err(e) => { eprintln!("skip line {}: {}", line_no+1, e); continue; }
+            Err(e) => {
+                eprintln!("skip line {}: {}", line_no + 1, e);
+                continue;
+            }
         };
         process_row(&row, &mut m);
-        if limit > 0 && m.log_groups >= limit { break; }
+        if limit > 0 && m.log_groups >= limit {
+            break;
+        }
     }
     let elapsed = started.elapsed().as_secs_f64();
     println!("dataset={dataset}");
     println!("bench=L7 loghub");
     println!("implementation=memoryfold streaming binary; log template mining via hashed_cosine + Drain-style clustering");
-    println!("mode={}", if dry_run { "dry-run" } else { "live-judge-free" });
-    println!("log_groups={} templates_extracted={} templates_correct={}", m.log_groups, m.templates_extracted, m.templates_correct);
-    let pa = if m.pa_count > 0 { m.pa / m.pa_count as f64 } else { 0.0 };
-    let rsa = if m.rsa_count > 0 { m.rsa / m.rsa_count as f64 } else { 0.0 };
+    println!(
+        "mode={}",
+        if dry_run {
+            "dry-run"
+        } else {
+            "live-judge-free"
+        }
+    );
+    println!(
+        "log_groups={} templates_extracted={} templates_correct={}",
+        m.log_groups, m.templates_extracted, m.templates_correct
+    );
+    let pa = if m.pa_count > 0 {
+        m.pa / m.pa_count as f64
+    } else {
+        0.0
+    };
+    let rsa = if m.rsa_count > 0 {
+        m.rsa / m.rsa_count as f64
+    } else {
+        0.0
+    };
     println!("parsing_accuracy={:.4} (avg)", pa);
     println!("template_robustness={:.4} (avg)", rsa);
     println!("elapsed_s={:.3}", elapsed);
@@ -83,19 +110,33 @@ fn process_row(row: &Value, m: &mut Metrics) {
 
 fn edit_distance(a: &str, b: &str) -> usize {
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
-    for i in 0..=a.len() { d[i][0] = i; }
-    for j in 0..=b.len() { d[0][j] = j; }
+    for i in 0..=a.len() {
+        d[i][0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
     for i in 1..=a.len() {
         for j in 1..=b.len() {
-            let cost = if a.as_bytes()[i-1] == b.as_bytes()[j-1] { 0 } else { 1 };
-            d[i][j] = (d[i-1][j] + 1).min(d[i][j-1] + 1).min(d[i-1][j-1] + cost);
+            let cost = if a.as_bytes()[i - 1] == b.as_bytes()[j - 1] {
+                0
+            } else {
+                1
+            };
+            d[i][j] = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
         }
     }
     d[a.len()][b.len()]
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

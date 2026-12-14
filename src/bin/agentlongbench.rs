@@ -14,8 +14,8 @@
 //! footprint O(1) regardless of horizon — directly testing SKILL.state's claim
 //! (arxiv 2608.26263) against the AgentLongBench ACL sensitivity.
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -35,11 +35,16 @@ fn main() {
         std::process::exit(2);
     });
     let acl = arg_value("--acl").unwrap_or_else(|| "32K".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
-    let mut m = Metrics { acl, ..Default::default() };
+    let mut m = Metrics {
+        acl,
+        ..Default::default()
+    };
     let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
 
     for (line_no, line) in reader.lines().enumerate() {
@@ -78,7 +83,10 @@ fn process_task(row: &Value, m: &mut Metrics) {
     if let Some(trace) = row.get("trace").and_then(Value::as_array) {
         m.horizon_tokens += trace.len();
     }
-    let final_answer = row.get("final_answer").and_then(Value::as_str).unwrap_or("");
+    let final_answer = row
+        .get("final_answer")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let gold_answer = row.get("gold_answer").and_then(Value::as_str).unwrap_or("");
     let verdict = judge(final_answer, gold_answer);
     if verdict.supported || verdict.f1 >= 0.5 {
@@ -87,7 +95,11 @@ fn process_task(row: &Value, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

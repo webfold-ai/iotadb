@@ -18,7 +18,10 @@ fn manifests(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if p.is_dir() {
-            if !matches!(name.as_str(), "target" | ".git" | ".merge-logs" | ".scratch" | "node_modules") {
+            if !matches!(
+                name.as_str(),
+                "target" | ".git" | ".merge-logs" | ".scratch" | "node_modules"
+            ) {
                 manifests(&p, out);
             }
         } else if name == "Cargo.toml" {
@@ -41,10 +44,20 @@ fn no_forbidden_name_in_manifests_or_lock() {
         let text = String::from_utf8_lossy(&bytes).to_lowercase();
         for (i, line) in text.lines().enumerate() {
             if !line.trim_start().starts_with('#') && line.contains(&needle) {
-                hits.push(format!("{}:{}", f.strip_prefix(root).unwrap_or(&f).display(), i + 1));
+                hits.push(format!(
+                    "{}:{}",
+                    f.strip_prefix(root).unwrap_or(&f).display(),
+                    i + 1
+                ));
             }
         }
     }
-    assert!(scanned >= 3, "scan found {scanned} files; the guard is not looking at the workspace");
-    assert!(hits.is_empty(), "forbidden dependency name found at: {hits:?}");
+    assert!(
+        scanned >= 3,
+        "scan found {scanned} files; the guard is not looking at the workspace"
+    );
+    assert!(
+        hits.is_empty(),
+        "forbidden dependency name found at: {hits:?}"
+    );
 }

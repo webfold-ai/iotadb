@@ -295,7 +295,9 @@ fn the_restart_test_is_red_when_the_seal_error_is_re_swallowed() {
 
     // With the error swallowed, the directory the caller believes is good has no index: the
     // restart test is red. Its own assertions, run here against that directory:
-    let index_bytes = std::fs::read(dir.join("manifests")).map(|b| b.len()).unwrap_or(0);
+    let index_bytes = std::fs::read(dir.join("manifests"))
+        .map(|b| b.len())
+        .unwrap_or(0);
     assert_eq!(
         index_bytes, 0,
         "the restart test's `the index is not empty` assertion is RED here"

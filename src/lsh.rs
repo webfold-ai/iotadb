@@ -109,7 +109,9 @@ impl<Id: Clone> LshIndex<Id> {
         let dims = pts.first().map_or(0, |(v, _)| v.len());
         let mut idx = LshIndex {
             points: Vec::with_capacity(pts.len()),
-            buckets: (0..tables).map(|_| wirefold::CoordMap::coordinate()).collect(),
+            buckets: (0..tables)
+                .map(|_| wirefold::CoordMap::coordinate())
+                .collect(),
             tables,
             bits,
             dims,
@@ -181,13 +183,18 @@ impl<Id: Clone> LshIndex<Id> {
     /// this is never wrong at small scale and never less-than-brute-force-correct at large scale,
     /// only sometimes not sped up.
     pub fn nearest(&self, query: &[f32]) -> Option<Id> {
-        debug_assert!(self.dims == 0 || query.len() == self.dims, "query dimension must match the indexed points");
+        debug_assert!(
+            self.dims == 0 || query.len() == self.dims,
+            "query dimension must match the indexed points"
+        );
         if self.points.is_empty() {
             return None;
         }
         self.scan_set(query)
             .into_iter()
-            .min_by(|&a, &b| dist2(query, &self.points[a].0).total_cmp(&dist2(query, &self.points[b].0)))
+            .min_by(|&a, &b| {
+                dist2(query, &self.points[a].0).total_cmp(&dist2(query, &self.points[b].0))
+            })
             .map(|i| self.points[i].1.clone())
     }
 
@@ -196,7 +203,10 @@ impl<Id: Clone> LshIndex<Id> {
     /// scan whenever there are fewer than `k` candidates, so this never returns fewer results than a
     /// brute-force scan would for the same `k`.
     pub fn k_nearest(&self, query: &[f32], k: usize) -> Vec<Id> {
-        debug_assert!(self.dims == 0 || query.len() == self.dims, "query dimension must match the indexed points");
+        debug_assert!(
+            self.dims == 0 || query.len() == self.dims,
+            "query dimension must match the indexed points"
+        );
         if k == 0 || self.points.is_empty() {
             return Vec::new();
         }
@@ -204,8 +214,13 @@ impl<Id: Clone> LshIndex<Id> {
         if cand.len() < k {
             cand = (0..self.points.len()).collect();
         }
-        cand.sort_by(|&a, &b| dist2(query, &self.points[a].0).total_cmp(&dist2(query, &self.points[b].0)));
-        cand.into_iter().take(k).map(|i| self.points[i].1.clone()).collect()
+        cand.sort_by(|&a, &b| {
+            dist2(query, &self.points[a].0).total_cmp(&dist2(query, &self.points[b].0))
+        });
+        cand.into_iter()
+            .take(k)
+            .map(|i| self.points[i].1.clone())
+            .collect()
     }
 }
 
@@ -235,12 +250,21 @@ mod tests {
     fn insert_after_build_is_findable_without_rebuilding() {
         let mut idx: LshIndex<u64> = LshIndex::build(vec![pt(&[0.0, 0.0], 1)]);
         idx.insert(vec![5.0, 5.0], 2);
-        assert_eq!(idx.nearest(&[5.1, 5.1]), Some(2), "the inserted point must be reachable, not just the built ones");
+        assert_eq!(
+            idx.nearest(&[5.1, 5.1]),
+            Some(2),
+            "the inserted point must be reachable, not just the built ones"
+        );
     }
 
     #[test]
     fn k_nearest_returns_k_closest_sorted() {
-        let pts = vec![pt(&[0.0, 0.0], 1), pt(&[1.0, 0.0], 2), pt(&[2.0, 0.0], 3), pt(&[10.0, 0.0], 4)];
+        let pts = vec![
+            pt(&[0.0, 0.0], 1),
+            pt(&[1.0, 0.0], 2),
+            pt(&[2.0, 0.0], 3),
+            pt(&[10.0, 0.0], 4),
+        ];
         let idx = LshIndex::build(pts);
         let got = idx.k_nearest(&[0.0, 0.0], 2);
         assert_eq!(got, vec![1, 2]);
@@ -262,15 +286,25 @@ mod tests {
         }
         for trial in 0..20u64 {
             let n = 1 + (trial as usize % 20);
-            let pts: Vec<(Vec<f32>, u64)> = (0..n).map(|i| (gen(trial * 1000 + i as u64), i as u64)).collect();
+            let pts: Vec<(Vec<f32>, u64)> = (0..n)
+                .map(|i| (gen(trial * 1000 + i as u64), i as u64))
+                .collect();
             let query = gen(trial * 1000 + 999);
             let mut want: Vec<f32> = pts.iter().map(|(v, _)| dist2(&query, v)).collect();
             want.sort_by(|a, b| a.total_cmp(b));
             let k = 1 + (trial as usize % 5).min(n.saturating_sub(1).max(0));
 
             let idx = LshIndex::build(pts.clone());
-            let got: Vec<f32> = idx.k_nearest(&query, k).into_iter().map(|id| dist2(&query, &pts[id as usize].0)).collect();
-            assert_eq!(got, want.into_iter().take(k).collect::<Vec<_>>(), "trial {trial}: n={n} k={k}");
+            let got: Vec<f32> = idx
+                .k_nearest(&query, k)
+                .into_iter()
+                .map(|id| dist2(&query, &pts[id as usize].0))
+                .collect();
+            assert_eq!(
+                got,
+                want.into_iter().take(k).collect::<Vec<_>>(),
+                "trial {trial}: n={n} k={k}"
+            );
         }
     }
 
@@ -305,6 +339,10 @@ mod tests {
 
         // more tables at this dimension/corpus size — the tunable knob the module doc names.
         let idx = LshIndex::build_with(pts, 24, 12);
-        assert_eq!(idx.nearest(&query), Some(truth), "must recover the true nearest neighbor at 768 dimensions");
+        assert_eq!(
+            idx.nearest(&query),
+            Some(truth),
+            "must recover the true nearest neighbor at 768 dimensions"
+        );
     }
 }

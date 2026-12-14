@@ -21,18 +21,29 @@ fn every_column_the_producer_writes_is_one_this_store_accepts() {
     let mut bytes = 0;
     for (name, language, blob_len, hex) in cases_in(&text) {
         let raw = unhex(&hex);
-        let column = Column::decode(&raw).unwrap_or_else(|e| panic!("{name}: the store refuses it: {e}"));
+        let column =
+            Column::decode(&raw).unwrap_or_else(|e| panic!("{name}: the store refuses it: {e}"));
         assert_eq!(column.blob_len as usize, blob_len, "{name}: blob length");
         // The producer records the lexer it resolved ("rust" is requested, "Rust" is what syntect names it), so the
         // assertion is that a name is there and it is storable — the store's rule — not that it echoes the request.
-        assert!(!column.lang.is_empty() && column.lang.is_ascii(), "{name}: language {language:?}");
-        assert!(!column.runs.is_empty(), "{name}: a column with no runs describes nothing");
+        assert!(
+            !column.lang.is_empty() && column.lang.is_ascii(),
+            "{name}: language {language:?}"
+        );
+        assert!(
+            !column.runs.is_empty(),
+            "{name}: a column with no runs describes nothing"
+        );
         // Canonical means the bytes are a function of the styling, not of how the producer grouped its runs.
         assert_eq!(column.encode(), raw, "{name}: not canonical");
         // Coverage is what the decoder already enforced; assert its arithmetic here too so the fixture is also a
         // statement about the producer's own runs.
         let covered: u64 = column.runs.iter().map(|r| u64::from(r.len)).sum();
-        assert_eq!(covered, u64::from(column.blob_len), "{name}: the runs must cover the blob");
+        assert_eq!(
+            covered,
+            u64::from(column.blob_len),
+            "{name}: the runs must cover the blob"
+        );
         cases += 1;
         runs += column.runs.len();
         bytes += raw.len();
@@ -83,7 +94,9 @@ fn field(object: &str, key: &str) -> Option<String> {
 fn number(object: &str, key: &str) -> Option<usize> {
     let at = object.find(key)? + key.len();
     let rest = object[at..].trim_start();
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
     rest[..end].parse().ok()
 }
 

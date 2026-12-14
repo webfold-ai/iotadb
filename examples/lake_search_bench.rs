@@ -30,11 +30,11 @@
 use std::path::Path;
 use std::time::Instant;
 
-use iotadb::corpus_ingest::{
-    build_shard_posting_pack, build_shard_term_directory, search_sharded_lake_measured, term_dir_ref,
-    validate_lake_dir, IngestConfig, RawRecord, SearchMemoryStats, StreamingIngester,
-};
 use iotadb::corpus_ingest::synthetic::{document, CorpusParams};
+use iotadb::corpus_ingest::{
+    build_shard_posting_pack, build_shard_term_directory, search_sharded_lake_measured,
+    term_dir_ref, validate_lake_dir, IngestConfig, RawRecord, SearchMemoryStats, StreamingIngester,
+};
 
 fn now_ns() -> u128 {
     std::time::SystemTime::now()
@@ -49,7 +49,8 @@ fn proc_read_bytes() -> u64 {
     std::fs::read_to_string("/proc/self/io")
         .ok()
         .and_then(|text| {
-            text.lines().find(|l| l.starts_with("read_bytes:"))
+            text.lines()
+                .find(|l| l.starts_with("read_bytes:"))
                 .and_then(|l| l.split_whitespace().nth(1))
                 .and_then(|v| v.parse().ok())
         })
@@ -89,7 +90,9 @@ fn evict_corpus_pages(dir: &Path) -> u64 {
         fn posix_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> i32;
     }
     fn walk(path: &Path, evicted: &mut u64) {
-        let Ok(entries) = std::fs::read_dir(path) else { return };
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return;
+        };
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
@@ -126,7 +129,10 @@ fn run_queries(
     for q in queries {
         if cold {
             let evicted = evict_corpus_pages(dir);
-            println!("{}", serde_json::json!({"phase": "evict", "query": q, "evicted_bytes": evicted}));
+            println!(
+                "{}",
+                serde_json::json!({"phase": "evict", "query": q, "evicted_bytes": evicted})
+            );
         }
         let before = proc_read_bytes();
         let t0 = Instant::now();
@@ -155,7 +161,13 @@ fn run_queries(
                 "top_score": hits.first().map(|h| h.score),
             })
         );
-        out.push(QueryResult { query: q.clone(), wall_ms: wall, hits, stats, proc_bytes: proc_delta });
+        out.push(QueryResult {
+            query: q.clone(),
+            wall_ms: wall,
+            hits,
+            stats,
+            proc_bytes: proc_delta,
+        });
     }
     out
 }
@@ -167,15 +179,23 @@ fn dump_corpus_stats(lake: &iotadb::Lorelake, queries: &[String]) {
     use iotadb::lex_bm25::{Bm25CorpusStats, LexBm25Segment};
     let mut observe_stats = Bm25CorpusStats::default();
     let mut segments_seen = 0usize;
-    for ref_name in lake.list_refs().into_iter().filter(|r| r.starts_with("crawl_shard")) {
-        let Some(head) = lake.resolve_ref(&ref_name) else { continue };
+    for ref_name in lake
+        .list_refs()
+        .into_iter()
+        .filter(|r| r.starts_with("crawl_shard"))
+    {
+        let Some(head) = lake.resolve_ref(&ref_name) else {
+            continue;
+        };
         let mut curr = Some(head);
         let mut visited = std::collections::HashSet::new();
         while let Some(vh) = curr {
             if !visited.insert(vh.clone()) {
                 break;
             }
-            let Some(version) = lake.get_version(&vh) else { break };
+            let Some(version) = lake.get_version(&vh) else {
+                break;
+            };
             for seg in &version.toc {
                 if seg.kind == iotadb::IndexKind::Lex {
                     let mut bytes = Vec::new();
@@ -205,23 +225,48 @@ fn dump_corpus_stats(lake: &iotadb::Lorelake, queries: &[String]) {
     let mut dir_total_tokens = 0u64;
     let mut dir_df: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     let mut dir_segments = 0usize;
-    for ref_name in lake.list_refs().into_iter().filter(|r| r.starts_with("crawl_shard")) {
-        let Some(dir_head) = lake.resolve_ref(&term_dir_ref(&ref_name)) else { continue };
-        let Some(version) = lake.get_version(&dir_head) else { continue };
-        let Some(top) = version.toc.iter().find(|s| s.kind == iotadb::IndexKind::TermDir) else { continue };
+    for ref_name in lake
+        .list_refs()
+        .into_iter()
+        .filter(|r| r.starts_with("crawl_shard"))
+    {
+        let Some(dir_head) = lake.resolve_ref(&term_dir_ref(&ref_name)) else {
+            continue;
+        };
+        let Some(version) = lake.get_version(&dir_head) else {
+            continue;
+        };
+        let Some(top) = version
+            .toc
+            .iter()
+            .find(|s| s.kind == iotadb::IndexKind::TermDir)
+        else {
+            continue;
+        };
         let mut bytes = Vec::new();
         if !lake.read_chunk_into(&top.hash, &mut bytes) {
             continue;
         }
-        let Some(directory) = iotadb::term_dir::TermDirectory::from_bytes(&bytes) else { continue };
+        let Some(directory) = iotadb::term_dir::TermDirectory::from_bytes(&bytes) else {
+            continue;
+        };
         dir_n_docs += directory.n_docs;
         dir_total_tokens += directory.total_tokens;
         dir_segments += directory.segments.len();
         for q in queries {
             let key = iotadb::term_dir::term_key(q);
             let bucket_ordinal = directory.bucket_of(&key);
-            let Some(bucket_hash) = directory.buckets.get(bucket_ordinal) else { continue };
-            let Some(top_bucket) = version.toc.iter().filter(|s| s.kind == iotadb::IndexKind::TermDir).nth(1 + bucket_ordinal) else { continue };
+            let Some(bucket_hash) = directory.buckets.get(bucket_ordinal) else {
+                continue;
+            };
+            let Some(top_bucket) = version
+                .toc
+                .iter()
+                .filter(|s| s.kind == iotadb::IndexKind::TermDir)
+                .nth(1 + bucket_ordinal)
+            else {
+                continue;
+            };
             let mut bucket_bytes = Vec::new();
             if !lake.read_chunk_into(&top_bucket.hash, &mut bucket_bytes) {
                 continue;
@@ -246,7 +291,12 @@ fn main() {
     let mut batch = 8_608usize;
     let mut shards = 8usize;
     let mut dir = std::path::PathBuf::from(".box/lake-bench");
-    let mut queries: Vec<String> = vec!["cyclone".into(), "climate".into(), "koala".into(), "zzzznotaword".into()];
+    let mut queries: Vec<String> = vec![
+        "cyclone".into(),
+        "climate".into(),
+        "koala".into(),
+        "zzzznotaword".into(),
+    ];
     let mut diag_only = false;
     let mut print_hits = false;
     let mut cold = false;
@@ -258,7 +308,12 @@ fn main() {
             "--shards" => shards = args.next().unwrap().parse().unwrap(),
             "--dir" => dir = args.next().unwrap().into(),
             "--queries" => {
-                queries = args.next().unwrap().split(',').map(str::to_string).collect();
+                queries = args
+                    .next()
+                    .unwrap()
+                    .split(',')
+                    .map(str::to_string)
+                    .collect();
             }
             "--diag-only" => diag_only = true,
             "--print-hits" => print_hits = true,
@@ -275,8 +330,9 @@ fn main() {
         } else {
             let mut stats = SearchMemoryStats::default();
             for q in &queries {
-                let hits = search_sharded_lake_measured(&lake, "crawl_shard", q, 10, None, &mut stats)
-                    .expect("search");
+                let hits =
+                    search_sharded_lake_measured(&lake, "crawl_shard", q, 10, None, &mut stats)
+                        .expect("search");
                 println!(
                     "{}",
                     serde_json::json!({
@@ -298,7 +354,10 @@ fn main() {
             shard_prefix: "crawl_shard".to_string(),
         };
         let mut ingester = StreamingIngester::new(config, batch, None, None);
-        let params = CorpusParams { docs: docs as u64, ..CorpusParams::default() };
+        let params = CorpusParams {
+            docs: docs as u64,
+            ..CorpusParams::default()
+        };
         for doc in 0..docs {
             if !ingester.process_record(document(doc as u64, &params)) {
                 break;
@@ -333,7 +392,10 @@ fn main() {
     let t0 = Instant::now();
     if cold {
         let evicted = evict_corpus_pages(&dir);
-        println!("{}", serde_json::json!({"phase": "evict", "query": "(build)", "evicted_bytes": evicted}));
+        println!(
+            "{}",
+            serde_json::json!({"phase": "evict", "query": "(build)", "evicted_bytes": evicted})
+        );
     }
     {
         let mut lake = validate_lake_dir(&dir).expect("reopen for build");
@@ -406,7 +468,10 @@ fn main() {
     let t0 = Instant::now();
     if cold {
         let evicted = evict_corpus_pages(&dir);
-        println!("{}", serde_json::json!({"phase": "evict", "query": "(pack-build)", "evicted_bytes": evicted}));
+        println!(
+            "{}",
+            serde_json::json!({"phase": "evict", "query": "(pack-build)", "evicted_bytes": evicted})
+        );
     }
     {
         let mut lake = validate_lake_dir(&dir).expect("reopen for pack build");
@@ -441,7 +506,10 @@ fn main() {
         serde_json::json!({"phase": "pack-build-total", "ms": t0.elapsed().as_millis()})
     );
     let (_, _, pack_kinds) = manifest_toc_kinds(&dir);
-    println!("{}", serde_json::json!({"phase": "manifest-toc-pack", "postpack_entries": pack_kinds}));
+    println!(
+        "{}",
+        serde_json::json!({"phase": "manifest-toc-pack", "postpack_entries": pack_kinds})
+    );
 
     // ── 6. pack: the same lake from disk, the same queries, no segment opened ──────────────
     let lake = validate_lake_dir(&dir).expect("reopen pack");
@@ -465,7 +533,11 @@ fn main() {
             "query `{}`: the pack path must answer exactly what the scan answers (same hits, same scores, same order)",
             scan.query
         );
-        assert!(packed.stats.pack, "query `{}`: expected the posting pack to be used", scan.query);
+        assert!(
+            packed.stats.pack,
+            "query `{}`: expected the posting pack to be used",
+            scan.query
+        );
         assert_eq!(
             packed.stats.segment_reads, 0,
             "query `{}`: the pack path must open no segment",

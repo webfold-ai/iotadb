@@ -68,7 +68,10 @@ impl Storage for MemStorage {
     fn first_log_index(&self) -> LogIndex {
         match self.entries.first() {
             Some(e) => e.index,
-            None => self.snapshot.as_ref().map_or(1, |s| s.last_included_index + 1),
+            None => self
+                .snapshot
+                .as_ref()
+                .map_or(1, |s| s.last_included_index + 1),
         }
     }
 
@@ -173,8 +176,11 @@ mod tests {
     #[test]
     fn a_snapshot_covers_the_entries_it_includes() {
         let mut s = MemStorage::new();
-        s.append(&[entry(1, 1), entry(2, 1), entry(3, 1)]).expect("append");
-        let snap = s.take_snapshot(2, "S\tk\tv\n".to_string()).expect("snapshot");
+        s.append(&[entry(1, 1), entry(2, 1), entry(3, 1)])
+            .expect("append");
+        let snap = s
+            .take_snapshot(2, "S\tk\tv\n".to_string())
+            .expect("snapshot");
         assert_eq!(snap.last_included_index, 2);
         assert_eq!(s.last_log_index(), 3);
         assert_eq!(s.first_log_index(), 3);

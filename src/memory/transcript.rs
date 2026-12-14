@@ -59,11 +59,20 @@ pub fn parse_turns(text: &str) -> Vec<Turn> {
             continue;
         };
         if let Some(turn) = claude_turn(&value) {
-            turns.push(Turn { line: line_no, ..turn });
+            turns.push(Turn {
+                line: line_no,
+                ..turn
+            });
         } else if let Some(turn) = codex_turn(&value) {
-            turns.push(Turn { line: line_no, ..turn });
+            turns.push(Turn {
+                line: line_no,
+                ..turn
+            });
         } else if let Some(turn) = pi_turn(&value) {
-            turns.push(Turn { line: line_no, ..turn });
+            turns.push(Turn {
+                line: line_no,
+                ..turn
+            });
         }
     }
     turns
@@ -257,7 +266,11 @@ pub const SESSION_ROOTS: &[(&str, &str)] = &[
 /// decides how many files to look at; the point is that a session query reads transcripts
 /// through this one path instead of every agent walking the trees itself.
 #[must_use]
-pub fn recent_transcripts(home: &std::path::Path, providers: &[String], limit: usize) -> Vec<std::path::PathBuf> {
+pub fn recent_transcripts(
+    home: &std::path::Path,
+    providers: &[String],
+    limit: usize,
+) -> Vec<std::path::PathBuf> {
     let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
     for (family, rel) in SESSION_ROOTS {
         if !providers.is_empty() && !providers.iter().any(|p| p == family) {
@@ -284,7 +297,9 @@ fn collect_jsonl(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_symlink() {
             continue;
         }
@@ -365,7 +380,10 @@ mod tests {
         let tree = transcript_tree(PI);
         assert_eq!(tree.len(), 3, "root plus two turns");
         assert_eq!(tree.root().title, "Transcript");
-        assert_eq!(tree.node(1).expect("first turn").title, "user @ 2026-10-02T10:03:19Z");
+        assert_eq!(
+            tree.node(1).expect("first turn").title,
+            "user @ 2026-10-02T10:03:19Z"
+        );
         assert!(tree
             .section_text(1)
             .contains("what did we decide about corpus facts"));
@@ -377,7 +395,10 @@ mod tests {
         let mut params = crate::memory::doctree::WalkParams::default();
         params.max_hits = 5;
         let hits = tree.search("corpus facts", params);
-        assert!(!hits.is_empty(), "the turn mentioning corpus facts must be found");
+        assert!(
+            !hits.is_empty(),
+            "the turn mentioning corpus facts must be found"
+        );
         assert!(
             hits.iter().any(|h| h.title.contains("user")),
             "the user turn must be the hit: {hits:?}"

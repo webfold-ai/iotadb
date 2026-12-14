@@ -222,15 +222,15 @@ impl AsTerm for DeclaredEdit {
                 .cloned()
                 .unwrap_or(SyntaxTerm::Nb)
         };
-        let predicted_affected =
-            match wirefold::codec::syntax::field(fields, "predicted_affected") {
-                Some(SyntaxTerm::Fourth(items)) => items
-                    .iter()
-                    .map(String::from_term)
-                    .collect::<Result<Vec<_>, _>>()?,
-                Some(SyntaxTerm::Nb) | None => Vec::new(),
-                Some(_) => return Err(SyntaxError::new("predicted_affected must be a list")),
-            };
+        let predicted_affected = match wirefold::codec::syntax::field(fields, "predicted_affected")
+        {
+            Some(SyntaxTerm::Fourth(items)) => items
+                .iter()
+                .map(String::from_term)
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(SyntaxTerm::Nb) | None => Vec::new(),
+            Some(_) => return Err(SyntaxError::new("predicted_affected must be a list")),
+        };
         Ok(DeclaredEdit {
             id: String::from_term(&get("id"))?,
             component: Component::from_term(&get("component"))?,

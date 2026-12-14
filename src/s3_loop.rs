@@ -135,7 +135,12 @@ impl std::fmt::Display for Stats {
         write!(
             f,
             "req={} up={}B down={}B wall={}ms retries={} errs={}",
-            self.requests, self.bytes_uploaded, self.bytes_downloaded, self.wall_ms, self.retries, self.errors
+            self.requests,
+            self.bytes_uploaded,
+            self.bytes_downloaded,
+            self.wall_ms,
+            self.retries,
+            self.errors
         )
     }
 }
@@ -189,11 +194,17 @@ struct Endpoint {
 
 impl std::ops::Deref for Endpoint {
     type Target = transport::sync::s3::S3;
-    fn deref(&self) -> &Self::Target { &self.inner }
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 impl Endpoint {
     fn clone_handle(&self) -> Self {
-        Self { inner: self.inner.clone_handle(), prefix: self.prefix.clone(), bearer: self.bearer.clone() }
+        Self {
+            inner: self.inner.clone_handle(),
+            prefix: self.prefix.clone(),
+            bearer: self.bearer.clone(),
+        }
     }
 }
 
@@ -227,9 +238,17 @@ impl Client {
             verify: cfg.verify_tls,
             plain: cfg.plain,
         };
-        let bearer = cfg.bearer_key_file.as_deref().map(read_bearer_key_file).transpose()?;
+        let bearer = cfg
+            .bearer_key_file
+            .as_deref()
+            .map(read_bearer_key_file)
+            .transpose()?;
         let client = Client {
-            s3: Endpoint { inner: s3, prefix: String::new(), bearer },
+            s3: Endpoint {
+                inner: s3,
+                prefix: String::new(),
+                bearer,
+            },
             bucket: bucket.into(),
             cfg,
             caps: StoreCapabilities::UNKNOWN,
@@ -256,7 +275,11 @@ impl Client {
         };
         let host_port = without_proto.split('/').next().unwrap_or(without_proto);
         let (host, port) = if let Some((h, p)) = host_port.split_once(':') {
-            (h, p.parse::<u16>().map_err(|e| io::Error::other(format!("invalid port: {e}")))?)
+            (
+                h,
+                p.parse::<u16>()
+                    .map_err(|e| io::Error::other(format!("invalid port: {e}")))?,
+            )
         } else {
             (host_port, if plain { 80 } else { 443 })
         };
@@ -269,9 +292,14 @@ impl Client {
             bearer_key_file: None,
         };
         let mut client = Self::new(host, port, access_key, secret_key, bucket, cfg)?;
-        let prefix = without_proto.strip_prefix(host_port).unwrap_or("").trim_end_matches('/');
+        let prefix = without_proto
+            .strip_prefix(host_port)
+            .unwrap_or("")
+            .trim_end_matches('/');
         if prefix.contains(['?', '#', '\r', '\n']) {
-            return Err(io::Error::other("endpoint must not contain query, fragment or control characters"));
+            return Err(io::Error::other(
+                "endpoint must not contain query, fragment or control characters",
+            ));
         }
         client.s3.prefix = prefix.to_string();
         Ok(client)
@@ -349,15 +377,24 @@ impl Client {
 /// On Unix, require an owner-only regular file (root-owned in a root deployment).
 pub fn read_bearer_key_file(path: &std::path::Path) -> io::Result<String> {
     let meta = std::fs::symlink_metadata(path)?;
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::other("credential file must be owner-only (0600 or 0400)"));
+            return Err(io::Error::other(
+                "credential file must be owner-only (0600 or 0400)",
+            ));
         }
     }
-    if !meta.is_file() { return Err(io::Error::other("credential must be a regular file")); }
+    if !meta.is_file() {
+        return Err(io::Error::other("credential must be a regular file"));
+    }
     let token = std::fs::read_to_string(path)?.trim().to_string();
-    if token.is_empty() || token.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+    if token.is_empty()
+        || token
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
         return Err(io::Error::other("invalid credential file"));
     }
     Ok(token)
@@ -426,10 +463,7 @@ pub fn manifest_from_tsv(line: &str) -> Option<(String, Version)> {
     } else {
         f[3].split(',').map(str::to_string).collect()
     };
-    let toc: Vec<IndexSegment> = f
-        .get(4)
-        .map(|s| decode_toc_field(s))
-        .unwrap_or_default();
+    let toc: Vec<IndexSegment> = f.get(4).map(|s| decode_toc_field(s)).unwrap_or_default();
     Some((
         hash,
         Version {
@@ -495,16 +529,28 @@ fn decode_toc_field(field: &str) -> Vec<IndexSegment> {
 /// `write_request_on`).
 pub trait SigningEndpoint {
     fn connection(&self) -> &transport::sync::s3::S3;
-    fn prefix(&self) -> &str { "" }
-    fn bearer(&self) -> Option<&str> { None }
+    fn prefix(&self) -> &str {
+        ""
+    }
+    fn bearer(&self) -> Option<&str> {
+        None
+    }
 }
 impl SigningEndpoint for transport::sync::s3::S3 {
-    fn connection(&self) -> &transport::sync::s3::S3 { self }
+    fn connection(&self) -> &transport::sync::s3::S3 {
+        self
+    }
 }
 impl SigningEndpoint for Endpoint {
-    fn connection(&self) -> &transport::sync::s3::S3 { &self.inner }
-    fn prefix(&self) -> &str { &self.prefix }
-    fn bearer(&self) -> Option<&str> { self.bearer.as_deref() }
+    fn connection(&self) -> &transport::sync::s3::S3 {
+        &self.inner
+    }
+    fn prefix(&self) -> &str {
+        &self.prefix
+    }
+    fn bearer(&self) -> Option<&str> {
+        self.bearer.as_deref()
+    }
 }
 
 pub fn signed_request_with_headers(
@@ -673,18 +719,20 @@ impl Conn {
 /// Construct or retrieve the shared TLS ClientConfig using system root certs.
 pub fn tls_client_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    CONFIG.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut roots = rustls::RootCertStore::empty();
-        let native = rustls_native_certs::load_native_certs();
-        for cert in native.certs {
-            let _ = roots.add(cert);
-        }
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        Arc::new(config)
-    }).clone()
+    CONFIG
+        .get_or_init(|| {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let mut roots = rustls::RootCertStore::empty();
+            let native = rustls_native_certs::load_native_certs();
+            for cert in native.certs {
+                let _ = roots.add(cert);
+            }
+            let config = rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Arc::new(config)
+        })
+        .clone()
 }
 
 /// Write a full HTTP/1.1 request onto an existing connection, then read one response
@@ -785,8 +833,13 @@ fn dial(s3: &transport::sync::s3::S3) -> io::Result<Conn> {
         Ok(Conn::Plain(tcp))
     } else {
         let config = tls_client_config();
-        let server_name = rustls::pki_types::ServerName::try_from(s3.host.clone())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid server name {}: {e}", s3.host)))?;
+        let server_name =
+            rustls::pki_types::ServerName::try_from(s3.host.clone()).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("invalid server name {}: {e}", s3.host),
+                )
+            })?;
         let conn = rustls::ClientConnection::new(config, server_name)
             .map_err(|e| io::Error::other(format!("tls connection init failed: {e}")))?;
         let stream = rustls::StreamOwned::new(conn, tcp);
@@ -842,8 +895,7 @@ pub fn probe(client: &Client) -> io::Result<ProbeReport> {
     let cfg = client.cfg.clone();
 
     // Make sure the bucket exists (idempotent: 200 on create, 409 on already-exists).
-    let (path, headers, _, _) =
-        signed_request_with_headers(s3, bucket, "PUT", "", "", &[], &[]);
+    let (path, headers, _, _) = signed_request_with_headers(s3, bucket, "PUT", "", "", &[], &[]);
     let mut conn = dial(s3)?;
     write_request_on(&mut conn, &s3.host, s3.port, "PUT", &path, &headers, &[])?;
     let resp = read_response_on(&mut conn)?;
@@ -938,13 +990,9 @@ fn now_nanos() -> u64 {
         .as_nanos() as u64
 }
 
-fn delete_key_plain(
-    conn: &mut Conn,
-    s3: &Endpoint,
-    bucket: &str,
-    key: &str,
-) -> io::Result<u16> {
-    let (path, headers, _, _) = signed_request_with_headers(s3, bucket, "DELETE", key, "", &[], &[]);
+fn delete_key_plain(conn: &mut Conn, s3: &Endpoint, bucket: &str, key: &str) -> io::Result<u16> {
+    let (path, headers, _, _) =
+        signed_request_with_headers(s3, bucket, "DELETE", key, "", &[], &[]);
     write_request_on(conn, &s3.host, s3.port, "DELETE", &path, &headers, &[])?;
     let resp = read_response_on(conn)?;
     Ok(resp.status)
@@ -1148,7 +1196,8 @@ pub fn publish(
     // (chunk store) is the source of truth for what we want to push; chunks backed
     // by disk (registered via `mark_backed`) are read at their coordinate, not
     // re-read into RAM.
-    let mut chunk_bytes: Vec<(String, Vec<u8>)> = Vec::with_capacity(version.chunk_hashes.len() + version.toc.len());
+    let mut chunk_bytes: Vec<(String, Vec<u8>)> =
+        Vec::with_capacity(version.chunk_hashes.len() + version.toc.len());
     let mut buf = Vec::new();
     let mut all_hashes = version.chunk_hashes.clone();
     for seg in &version.toc {
@@ -1172,7 +1221,11 @@ pub fn publish(
         }
     }
 
-    let pool = Arc::new(ConnPool::new(client.s3.clone_handle(), client.bucket.clone(), client.cfg.concurrency));
+    let pool = Arc::new(ConnPool::new(
+        client.s3.clone_handle(),
+        client.bucket.clone(),
+        client.cfg.concurrency,
+    ));
     let n = chunk_bytes.len();
     let p = client.cfg.concurrency.max(1);
     let chunks_published = AtomicU64::new(0);
@@ -1193,7 +1246,12 @@ pub fn publish(
                 let pool = pool.clone();
                 let slice = &chunk_bytes[lo..hi];
                 let client_caps = client.caps;
-                let (cp, pr, chunks_failed, first_failure) = (&chunks_published, &chunks_present, &chunks_failed, &first_failure);
+                let (cp, pr, chunks_failed, first_failure) = (
+                    &chunks_published,
+                    &chunks_present,
+                    &chunks_failed,
+                    &first_failure,
+                );
                 s.spawn(move || {
                     for (hash, body) in slice {
                         match put_chunk_create_if_absent(&pool, hash, body, client_caps) {
@@ -1205,12 +1263,18 @@ pub fn publish(
                             }
                             Ok(PutOutcome::Other(code)) => {
                                 eprintln!("publish: chunk {hash} unexpected PUT status {code}");
-                                first_failure.lock().unwrap().get_or_insert(format!("chunk {hash}: status {code}"));
+                                first_failure
+                                    .lock()
+                                    .unwrap()
+                                    .get_or_insert(format!("chunk {hash}: status {code}"));
                                 chunks_failed.fetch_add(1, Ordering::Relaxed);
                             }
                             Err(e) => {
                                 eprintln!("publish: chunk {hash} error: {e}");
-                                first_failure.lock().unwrap().get_or_insert(format!("chunk {hash}: {e}"));
+                                first_failure
+                                    .lock()
+                                    .unwrap()
+                                    .get_or_insert(format!("chunk {hash}: {e}"));
                                 chunks_failed.fetch_add(1, Ordering::Relaxed);
                             }
                         }
@@ -1238,7 +1302,8 @@ pub fn publish(
     // holds.)
     let manifest_bytes = manifest_to_tsv(&head, &version).into_bytes();
     let manifest_key = format!("manifests/{head}");
-    let manifest_outcome = put_create_if_absent(&pool, &manifest_key, &manifest_bytes, client.caps)?;
+    let manifest_outcome =
+        put_create_if_absent(&pool, &manifest_key, &manifest_bytes, client.caps)?;
     let manifest_already_present = matches!(manifest_outcome, PutOutcome::Exists);
     chunk_stats.bytes_uploaded += manifest_bytes.len() as u64;
     chunk_stats.requests += 1;
@@ -1261,7 +1326,10 @@ pub fn publish(
         chunks_published: chunks_published.load(Ordering::Relaxed),
         chunks_already_present: chunks_present.load(Ordering::Relaxed),
         ref_outcome,
-        new_ref: if matches!(ref_outcome, RefUpdate::Created | RefUpdate::Swapped | RefUpdate::LastWriterWins) {
+        new_ref: if matches!(
+            ref_outcome,
+            RefUpdate::Created | RefUpdate::Swapped | RefUpdate::LastWriterWins
+        ) {
             Some(head.clone())
         } else {
             None
@@ -1326,7 +1394,15 @@ fn put_create_if_absent(
                 body,
                 &[("if-none-match", "*")],
             );
-            write_request_on(conn, &pool.s3.host, pool.s3.port, "PUT", &path, &headers, body)?;
+            write_request_on(
+                conn,
+                &pool.s3.host,
+                pool.s3.port,
+                "PUT",
+                &path,
+                &headers,
+                body,
+            )?;
             let r = read_response_on(conn)?;
             Ok((r.status, r.body, body.len() as u64, 0u64))
         })?;
@@ -1338,10 +1414,17 @@ fn put_create_if_absent(
         // content-addressed chunks that's a no-op (bytes ARE the hash); for the
         // ref object (the only mutable one) the CAS path above is required.
         let (head_status, _) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &pool.s3, &pool.bucket, "HEAD", key, "", &[], &[],
-            );
-            write_request_on(conn, &pool.s3.host, pool.s3.port, "HEAD", &path, &headers, &[])?;
+            let (path, headers, _, _) =
+                signed_request_with_headers(&pool.s3, &pool.bucket, "HEAD", key, "", &[], &[]);
+            write_request_on(
+                conn,
+                &pool.s3.host,
+                pool.s3.port,
+                "HEAD",
+                &path,
+                &headers,
+                &[],
+            )?;
             let r = read_response_on(conn)?;
             Ok((r.status, r.body, 0u64, 0u64))
         })?;
@@ -1349,10 +1432,17 @@ fn put_create_if_absent(
             return Ok(PutOutcome::Exists);
         }
         let (status, body_bytes) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &pool.s3, &pool.bucket, "PUT", key, "", body, &[],
-            );
-            write_request_on(conn, &pool.s3.host, pool.s3.port, "PUT", &path, &headers, body)?;
+            let (path, headers, _, _) =
+                signed_request_with_headers(&pool.s3, &pool.bucket, "PUT", key, "", body, &[]);
+            write_request_on(
+                conn,
+                &pool.s3.host,
+                pool.s3.port,
+                "PUT",
+                &path,
+                &headers,
+                body,
+            )?;
             let r = read_response_on(conn)?;
             Ok((r.status, r.body, body.len() as u64, 0u64))
         })?;
@@ -1399,10 +1489,17 @@ fn update_ref_cas(
     // HEAD the ref for the current ETag. We use with_conn_raw because the
     // ETag is in the headers, not the body.
     let head_resp = pool.with_conn_raw(0, |conn| {
-        let (path, headers, _, _) = signed_request_with_headers(
-            &pool.s3, &pool.bucket, "HEAD", key, "", &[], &[],
-        );
-        write_request_on(conn, &pool.s3.host, pool.s3.port, "HEAD", &path, &headers, &[])?;
+        let (path, headers, _, _) =
+            signed_request_with_headers(&pool.s3, &pool.bucket, "HEAD", key, "", &[], &[]);
+        write_request_on(
+            conn,
+            &pool.s3.host,
+            pool.s3.port,
+            "HEAD",
+            &path,
+            &headers,
+            &[],
+        )?;
         let r = read_response_on(conn)?;
         Ok((r, 0u64, 0u64))
     })?;
@@ -1414,9 +1511,23 @@ fn update_ref_cas(
         if caps.create_if_absent {
             let (status, _body) = pool.with_conn(0, |conn| {
                 let (path, headers, _, _) = signed_request_with_headers(
-                    &pool.s3, &pool.bucket, "PUT", key, "", value, &[("if-none-match", "*")],
+                    &pool.s3,
+                    &pool.bucket,
+                    "PUT",
+                    key,
+                    "",
+                    value,
+                    &[("if-none-match", "*")],
                 );
-                write_request_on(conn, &pool.s3.host, pool.s3.port, "PUT", &path, &headers, value)?;
+                write_request_on(
+                    conn,
+                    &pool.s3.host,
+                    pool.s3.port,
+                    "PUT",
+                    &path,
+                    &headers,
+                    value,
+                )?;
                 let r = read_response_on(conn)?;
                 let code = r.status;
                 let resp_len = r.body.len() as u64;
@@ -1434,10 +1545,17 @@ fn update_ref_cas(
         } else {
             // No conditional support: unconditional create.
             let (status, _body) = pool.with_conn(0, |conn| {
-                let (path, headers, _, _) = signed_request_with_headers(
-                    &pool.s3, &pool.bucket, "PUT", key, "", value, &[],
-                );
-                write_request_on(conn, &pool.s3.host, pool.s3.port, "PUT", &path, &headers, value)?;
+                let (path, headers, _, _) =
+                    signed_request_with_headers(&pool.s3, &pool.bucket, "PUT", key, "", value, &[]);
+                write_request_on(
+                    conn,
+                    &pool.s3.host,
+                    pool.s3.port,
+                    "PUT",
+                    &path,
+                    &headers,
+                    value,
+                )?;
                 let r = read_response_on(conn)?;
                 let code = r.status;
                 let resp_len = r.body.len() as u64;
@@ -1475,7 +1593,15 @@ fn update_ref_cas(
                 value,
                 &[("if-match", etag.as_str())],
             );
-            write_request_on(conn, &pool.s3.host, pool.s3.port, "PUT", &path, &headers, value)?;
+            write_request_on(
+                conn,
+                &pool.s3.host,
+                pool.s3.port,
+                "PUT",
+                &path,
+                &headers,
+                value,
+            )?;
             let r = read_response_on(conn)?;
             let code = r.status;
             let resp_len = r.body.len() as u64;
@@ -1491,10 +1617,17 @@ fn update_ref_cas(
         // `overwritten_ref` field so the caller can detect "we just rewrote
         // someone else".
         let (status, _body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &pool.s3, &pool.bucket, "PUT", key, "", value, &[],
-            );
-            write_request_on(conn, &pool.s3.host, pool.s3.port, "PUT", &path, &headers, value)?;
+            let (path, headers, _, _) =
+                signed_request_with_headers(&pool.s3, &pool.bucket, "PUT", key, "", value, &[]);
+            write_request_on(
+                conn,
+                &pool.s3.host,
+                pool.s3.port,
+                "PUT",
+                &path,
+                &headers,
+                value,
+            )?;
             let r = read_response_on(conn)?;
             let code = r.status;
             let resp_len = r.body.len() as u64;
@@ -1509,10 +1642,17 @@ fn update_ref_cas(
 
 fn read_ref_value(pool: &ConnPool, key: &str) -> io::Result<String> {
     let (_status, body) = pool.with_conn(0, |conn| {
-        let (path, headers, _, _) = signed_request_with_headers(
-            &pool.s3, &pool.bucket, "GET", key, "", &[], &[],
-        );
-        write_request_on(conn, &pool.s3.host, pool.s3.port, "GET", &path, &headers, &[])?;
+        let (path, headers, _, _) =
+            signed_request_with_headers(&pool.s3, &pool.bucket, "GET", key, "", &[], &[]);
+        write_request_on(
+            conn,
+            &pool.s3.host,
+            pool.s3.port,
+            "GET",
+            &path,
+            &headers,
+            &[],
+        )?;
         let r = read_response_on(conn)?;
         let code = r.status;
         let resp_len = r.body.len() as u64;
@@ -1546,7 +1686,11 @@ pub fn replicate(
     out_stats: &mut Stats,
 ) -> io::Result<ReplicateReport> {
     let t0 = Instant::now();
-    let pool = ConnPool::new(client.s3.clone_handle(), client.bucket.clone(), client.cfg.concurrency);
+    let pool = ConnPool::new(
+        client.s3.clone_handle(),
+        client.bucket.clone(),
+        client.cfg.concurrency,
+    );
 
     // 1) LIST manifests/ and refs/<name>. Both list calls go on a fresh slot.
     let (manifests, _manifests_bytes) = list_prefix(&pool, "manifests/")?;
@@ -1558,9 +1702,23 @@ pub fn replicate(
     let target_version: String = if ref_present {
         let (_status, body) = pool.with_conn(0, |conn| {
             let (path, headers, _, _) = signed_request_with_headers(
-                &client.s3, &client.bucket, "GET", &ref_key, "", &[], &[],
+                &client.s3,
+                &client.bucket,
+                "GET",
+                &ref_key,
+                "",
+                &[],
+                &[],
             );
-            write_request_on(conn, &client.s3.host, client.s3.port, "GET", &path, &headers, &[])?;
+            write_request_on(
+                conn,
+                &client.s3.host,
+                client.s3.port,
+                "GET",
+                &path,
+                &headers,
+                &[],
+            )?;
             let r = read_response_on(conn)?;
             let code = r.status;
             let resp_len = r.body.len() as u64;
@@ -1575,15 +1733,24 @@ pub fn replicate(
     let mut new_manifests: Vec<Version> = Vec::new();
     let mut new_hashes: Vec<String> = Vec::new();
     for (k, _size) in &manifests {
-        let Some(hash) = k.strip_prefix("manifests/") else { continue };
+        let Some(hash) = k.strip_prefix("manifests/") else {
+            continue;
+        };
         if local.get_version(hash).is_some() {
             continue;
         }
         let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &client.s3, &client.bucket, "GET", k, "", &[], &[],
-            );
-            write_request_on(conn, &client.s3.host, client.s3.port, "GET", &path, &headers, &[])?;
+            let (path, headers, _, _) =
+                signed_request_with_headers(&client.s3, &client.bucket, "GET", k, "", &[], &[]);
+            write_request_on(
+                conn,
+                &client.s3.host,
+                client.s3.port,
+                "GET",
+                &path,
+                &headers,
+                &[],
+            )?;
             let r = read_response_on(conn)?;
             let code = r.status;
             let resp_len = r.body.len() as u64;
@@ -1621,7 +1788,9 @@ pub fn replicate(
         manifests.iter().map(|(k, _)| k.clone()).collect();
     let mut frontier: Vec<String> = new_hashes.clone();
     while let Some(h) = frontier.pop() {
-        let Some(idx) = new_hashes.iter().position(|x| x == &h) else { continue };
+        let Some(idx) = new_hashes.iter().position(|x| x == &h) else {
+            continue;
+        };
         let v = new_manifests[idx].clone();
         for p in &v.parents {
             if have_hashes.contains(p) {
@@ -1632,9 +1801,23 @@ pub fn replicate(
                 // fetch it
                 let (_status, body) = pool.with_conn(0, |conn| {
                     let (path, headers, _, _) = signed_request_with_headers(
-                        &client.s3, &client.bucket, "GET", &pkey, "", &[], &[],
+                        &client.s3,
+                        &client.bucket,
+                        "GET",
+                        &pkey,
+                        "",
+                        &[],
+                        &[],
                     );
-                    write_request_on(conn, &client.s3.host, client.s3.port, "GET", &path, &headers, &[])?;
+                    write_request_on(
+                        conn,
+                        &client.s3.host,
+                        client.s3.port,
+                        "GET",
+                        &path,
+                        &headers,
+                        &[],
+                    )?;
                     let r = read_response_on(conn)?;
                     let code = r.status;
                     let resp_len = r.body.len() as u64;
@@ -1777,9 +1960,8 @@ fn fetch_and_verify(
 ) -> io::Result<Vec<u8>> {
     let key = format!("chunks/{hash}");
     let (_status, body) = pool.with_conn(0, |conn| {
-        let (path, headers, _, _) = signed_request_with_headers(
-            s3, bucket, "GET", &key, "", &[], &[],
-        );
+        let (path, headers, _, _) =
+            signed_request_with_headers(s3, bucket, "GET", &key, "", &[], &[]);
         write_request_on(conn, &s3.host, s3.port, "GET", &path, &headers, &[])?;
         let r = read_response_on(conn)?;
         let code = r.status;
@@ -1839,10 +2021,17 @@ fn list_prefix(pool: &ConnPool, prefix: &str) -> io::Result<(Vec<(String, u64)>,
             .join("&");
         let key = ""; // LIST goes to the bucket, not an object
         let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &pool.s3, &pool.bucket, "GET", key, &query, &[], &[],
-            );
-            write_request_on(conn, &pool.s3.host, pool.s3.port, "GET", &path, &headers, &[])?;
+            let (path, headers, _, _) =
+                signed_request_with_headers(&pool.s3, &pool.bucket, "GET", key, &query, &[], &[]);
+            write_request_on(
+                conn,
+                &pool.s3.host,
+                pool.s3.port,
+                "GET",
+                &path,
+                &headers,
+                &[],
+            )?;
             let r = read_response_on(conn)?;
             let code = r.status;
             let resp_len = r.body.len() as u64;
@@ -1920,10 +2109,17 @@ pub fn cold_start(
         return Err(io::Error::other(format!("ref {ref_name} not in store")));
     }
     let (_status, body) = pool.with_conn(0, |conn| {
-        let (path, headers, _, _) = signed_request_with_headers(
-            &client.s3, &client.bucket, "GET", &ref_key, "", &[], &[],
-        );
-        write_request_on(conn, &client.s3.host, client.s3.port, "GET", &path, &headers, &[])?;
+        let (path, headers, _, _) =
+            signed_request_with_headers(&client.s3, &client.bucket, "GET", &ref_key, "", &[], &[]);
+        write_request_on(
+            conn,
+            &client.s3.host,
+            client.s3.port,
+            "GET",
+            &path,
+            &headers,
+            &[],
+        )?;
         let r = read_response_on(conn)?;
         let code = r.status;
         let resp_len = r.body.len() as u64;
@@ -1938,15 +2134,12 @@ pub fn cold_start(
     // on-disk form (when `seal_to_dir_local` later runs) have matching
     // boundaries; it does NOT affect what gets pulled at this step.
     let mut lake = Lorelake::new(64, 256, 1024);
-    lake.refs
-        .put(ref_name.to_string(), target_version.clone());
+    lake.refs.put(ref_name.to_string(), target_version.clone());
 
     // Walk the history, fetching each manifest (small: one TSV line).
     let mut fetched = 0u64;
-    let manifest_keys: std::collections::HashSet<String> = manifests
-        .iter()
-        .map(|(k, _)| k.clone())
-        .collect();
+    let manifest_keys: std::collections::HashSet<String> =
+        manifests.iter().map(|(k, _)| k.clone()).collect();
     let mut frontier = vec![target_version.clone()];
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     while let Some(h) = frontier.pop() {
@@ -1961,10 +2154,17 @@ pub fn cold_start(
             continue;
         }
         let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &client.s3, &client.bucket, "GET", &mkey, "", &[], &[],
-            );
-            write_request_on(conn, &client.s3.host, client.s3.port, "GET", &path, &headers, &[])?;
+            let (path, headers, _, _) =
+                signed_request_with_headers(&client.s3, &client.bucket, "GET", &mkey, "", &[], &[]);
+            write_request_on(
+                conn,
+                &client.s3.host,
+                client.s3.port,
+                "GET",
+                &path,
+                &headers,
+                &[],
+            )?;
             let r = read_response_on(conn)?;
             let code = r.status;
             let resp_len = r.body.len() as u64;
@@ -2015,7 +2215,11 @@ pub fn query_serve(
             "query_serve: version {version_hash} not registered in lake"
         )));
     }
-    let pool = ConnPool::new(client.s3.clone_handle(), client.bucket.clone(), client.cfg.concurrency);
+    let pool = ConnPool::new(
+        client.s3.clone_handle(),
+        client.bucket.clone(),
+        client.cfg.concurrency,
+    );
     let mut fetched: u64 = 0;
     for (_idx, seg) in segments {
         if lake.has_chunk(&seg.hash) {
@@ -2023,19 +2227,24 @@ pub fn query_serve(
         }
         let key = format!("chunks/{}", seg.hash);
         let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &client.s3, &client.bucket, "GET", &key, "", &[], &[],
-            );
-            write_request_on(conn, &client.s3.host, client.s3.port, "GET", &path, &headers, &[])?;
+            let (path, headers, _, _) =
+                signed_request_with_headers(&client.s3, &client.bucket, "GET", &key, "", &[], &[]);
+            write_request_on(
+                conn,
+                &client.s3.host,
+                client.s3.port,
+                "GET",
+                &path,
+                &headers,
+                &[],
+            )?;
             let r = read_response_on(conn)?;
             let code = r.status;
             let resp_len = r.body.len() as u64;
             Ok((code, r.body, 0u64, resp_len))
         })?;
         if _status != 200 {
-            return Err(io::Error::other(format!(
-                "GET {key} status {_status}"
-            )));
+            return Err(io::Error::other(format!("GET {key} status {_status}")));
         }
         use wirefold::crypto::{blake3, to_hex};
         let actual = to_hex(&blake3(&body));
@@ -2065,9 +2274,17 @@ pub fn query_serve_data(
     let t0 = Instant::now();
     let version = lake
         .get_version(version_hash)
-        .ok_or_else(|| io::Error::other(format!("query_serve_data: version {version_hash} not registered in lake")))?
+        .ok_or_else(|| {
+            io::Error::other(format!(
+                "query_serve_data: version {version_hash} not registered in lake"
+            ))
+        })?
         .clone();
-    let pool = ConnPool::new(client.s3.clone_handle(), client.bucket.clone(), client.cfg.concurrency);
+    let pool = ConnPool::new(
+        client.s3.clone_handle(),
+        client.bucket.clone(),
+        client.cfg.concurrency,
+    );
     let mut fetched: u64 = 0;
     for hash in &version.chunk_hashes {
         if lake.has_chunk(hash) {
@@ -2075,10 +2292,17 @@ pub fn query_serve_data(
         }
         let key = format!("chunks/{hash}");
         let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &client.s3, &client.bucket, "GET", &key, "", &[], &[],
-            );
-            write_request_on(conn, &client.s3.host, client.s3.port, "GET", &path, &headers, &[])?;
+            let (path, headers, _, _) =
+                signed_request_with_headers(&client.s3, &client.bucket, "GET", &key, "", &[], &[]);
+            write_request_on(
+                conn,
+                &client.s3.host,
+                client.s3.port,
+                "GET",
+                &path,
+                &headers,
+                &[],
+            )?;
             let r = read_response_on(conn)?;
             let code = r.status;
             let resp_len = r.body.len() as u64;
@@ -2110,7 +2334,12 @@ pub fn query_serve_data(
 /// round-trip is unambiguous: read by `load_from_dir_local` is identical to read
 /// from S3.
 pub fn seal_to_dir_local(lake: &Lorelake, dir: &Path) -> io::Result<()> {
-    seal_to_dir_local_with(&mut crate::durable_fs::RealFs, lake, dir, crate::durable_fs::Defect::None)
+    seal_to_dir_local_with(
+        &mut crate::durable_fs::RealFs,
+        lake,
+        dir,
+        crate::durable_fs::Defect::None,
+    )
 }
 
 /// [`seal_to_dir_local`] over an injectable filesystem; `defect` is the property checker's
@@ -2149,14 +2378,26 @@ pub fn seal_to_dir_local_with<F: crate::durable_fs::FsOps>(
         .iter()
         .map(|(hash, v)| manifest_to_tsv(hash, v))
         .collect();
-    dfs::write_file_staged(fs, &dir.join("manifests"), manifest_text.as_bytes(), defect, &mut dirty)?;
+    dfs::write_file_staged(
+        fs,
+        &dir.join("manifests"),
+        manifest_text.as_bytes(),
+        defect,
+        &mut dirty,
+    )?;
 
     let refs_text: String = lake
         .refs
         .iter()
         .map(|(name, hash)| format!("{}\t{hash}\n", crate::esc(name)))
         .collect();
-    dfs::write_file_staged(fs, &dir.join("refs"), refs_text.as_bytes(), defect, &mut dirty)?;
+    dfs::write_file_staged(
+        fs,
+        &dir.join("refs"),
+        refs_text.as_bytes(),
+        defect,
+        &mut dirty,
+    )?;
     dfs::sync_dirs(fs, &mut dirty, defect)?;
     Ok(())
 }
@@ -2166,8 +2407,8 @@ pub fn seal_to_dir_local_with<F: crate::durable_fs::FsOps>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Lorelake;
     use crate::partition::PartitionStats;
+    use crate::Lorelake;
 
     fn tsv_round_trip(version: &Version) {
         let h = version.content_hash();
@@ -2183,7 +2424,10 @@ mod tests {
     #[test]
     fn manifest_tsv_round_trip_simple() {
         let mut lake = Lorelake::new(64, 256, 1024);
-        let _ = lake.commit("docs", b"a small test file that is just over the minimum chunk size");
+        let _ = lake.commit(
+            "docs",
+            b"a small test file that is just over the minimum chunk size",
+        );
         let head = lake.resolve_ref("docs").unwrap();
         let v = lake.get_version(&head).unwrap().clone();
         tsv_round_trip(&v);
@@ -2206,21 +2450,33 @@ mod tests {
                     hash: h1,
                     offset: 0,
                     len: 13,
-                    zone: PartitionStats { min: 0, max: 100, rows: 5 },
+                    zone: PartitionStats {
+                        min: 0,
+                        max: 100,
+                        rows: 5,
+                    },
                 },
                 IndexSegment {
                     kind: IndexKind::Vec,
                     hash: h2,
                     offset: 13,
                     len: 13,
-                    zone: PartitionStats { min: 0, max: 1 << 32, rows: 5 },
+                    zone: PartitionStats {
+                        min: 0,
+                        max: 1 << 32,
+                        rows: 5,
+                    },
                 },
                 IndexSegment {
                     kind: IndexKind::Time,
                     hash: h3,
                     offset: 26,
                     len: 14,
-                    zone: PartitionStats { min: 1_700_000_000, max: 1_700_086_400, rows: 5 },
+                    zone: PartitionStats {
+                        min: 1_700_000_000,
+                        max: 1_700_086_400,
+                        rows: 5,
+                    },
                 },
             ],
         };
@@ -2353,7 +2609,10 @@ mod tests {
         // chunks the store does not yet hold. The shared chunks are NOT
         // touched — `missing_chunks` is the integrator: it sees that
         // they're already in the store and skips them.
-        assert!(!added.is_empty(), "second commit must add at least one chunk");
+        assert!(
+            !added.is_empty(),
+            "second commit must add at least one chunk"
+        );
         // The shared prefix MUST dedup with v1 — the chunker is
         // content-defined and the prefix is identical between the two
         // commits, so the leading chunks hash to the same values.
@@ -2382,8 +2641,7 @@ mod tests {
             .map(|v| v.chunk_hashes.clone())
             .unwrap_or_default();
         let missing = prior_lake.missing_chunks(&v2_chunks_for_query);
-        let missing_set: std::collections::HashSet<String> =
-            missing.needed.into_iter().collect();
+        let missing_set: std::collections::HashSet<String> = missing.needed.into_iter().collect();
         let added_set: std::collections::HashSet<String> = added.into_iter().collect();
         assert_eq!(missing_set, added_set);
     }
@@ -2415,7 +2673,10 @@ mod tests {
             .expect_err("corrupt bytes must be refused, not silently accepted");
         let msg = err.to_string();
         assert!(msg.contains("rehash mismatch"), "unexpected error: {msg}");
-        assert!(msg.contains(&real_hash), "error should name the claimed hash: {msg}");
+        assert!(
+            msg.contains(&real_hash),
+            "error should name the claimed hash: {msg}"
+        );
     }
 
     /// NEGATIVE CONTROL: the create-if-absent classifier.
@@ -2438,13 +2699,21 @@ mod tests {
         // The success codes all collapse to `Created`.
         for ok_code in [200u16, 201, 204] {
             let outcome = classify_put_status("k", ok_code, b"").expect("2xx is not an error");
-            assert_eq!(outcome, PutOutcome::Created, "code {ok_code} must be Created");
+            assert_eq!(
+                outcome,
+                PutOutcome::Created,
+                "code {ok_code} must be Created"
+            );
         }
         // The create-if-absent refuse codes all collapse to `Exists`.
         for refused_code in [412u16, 409] {
             let outcome =
                 classify_put_status("k", refused_code, b"").expect("412/409 is not an error");
-            assert_eq!(outcome, PutOutcome::Exists, "code {refused_code} must be Exists");
+            assert_eq!(
+                outcome,
+                PutOutcome::Exists,
+                "code {refused_code} must be Exists"
+            );
         }
         // Everything else is a hard error: the body of the response names
         // the key and the status so a caller can diagnose.
@@ -2533,14 +2802,18 @@ mod tests {
     fn replicate_reports_divergence_and_does_not_overwrite_local_ref_negative_control() {
         let mut local = Lorelake::new(64, 256, 1024);
         // Local ref points at a small "docs" commit.
-        let local_head = local.commit("docs", b"the local history starts here, just one short commit");
+        let local_head = local.commit(
+            "docs",
+            b"the local history starts here, just one short commit",
+        );
         assert_eq!(local.resolve_ref("docs"), Some(local_head.clone()));
 
         // Build a divergent version: a separate history that doesn't share
         // any parent with `local_head`. Construct a Version directly with
         // an empty parent list — the lake will treat it as a fresh root,
         // which is the divergent case from the local ref's perspective.
-        let remote_bytes = b"the remote history is wholly separate from the local one, no shared parent";
+        let remote_bytes =
+            b"the remote history is wholly separate from the local one, no shared parent";
         // Build a throwaway lake to commit the remote bytes; the
         // resulting version's chunk hashes are content-addressed and
         // portable across lakes with the same chunk_size.
@@ -2619,25 +2892,37 @@ mod tests {
             ("https://account.r2.cloudflarestorage.com", "/b/a%20b/c"),
         ] {
             let client = Client::from_endpoint(endpoint, "b", "id", "secret", "auto", 1).unwrap();
-            let (path, _, _, _) = signed_request_with_headers(&client.s3, "b", "GET", "a b/c", "", &[], &[]);
+            let (path, _, _, _) =
+                signed_request_with_headers(&client.s3, "b", "GET", "a b/c", "", &[], &[]);
             assert_eq!(path, expected);
             assert!(client.sign_preview("GET", "a b/c").contains(expected));
         }
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("key");
         std::fs::write(&key, "test-only-token\n").unwrap();
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
             assert!(read_bearer_key_file(&key).is_err());
             std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let mut client = Client::from_endpoint("http://localhost/s3", "b", "id", "secret", "auto", 1).unwrap();
+        let mut client =
+            Client::from_endpoint("http://localhost/s3", "b", "id", "secret", "auto", 1).unwrap();
         client.set_bearer_key_file(&key).unwrap();
-        let (path, headers, _, _) = signed_request_with_headers(&client.s3, "b", "PUT", "key", "", &[], &[]);
+        let (path, headers, _, _) =
+            signed_request_with_headers(&client.s3, "b", "PUT", "key", "", &[], &[]);
         assert_eq!(path, "/s3/b/key");
-        assert_eq!(headers.iter().filter(|(k,_)| k.eq_ignore_ascii_case("authorization")).count(), 1);
-        assert!(headers.iter().any(|(k,v)| k == "Authorization" && v == "Bearer test-only-token"));
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .count(),
+            1
+        );
+        assert!(headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "Bearer test-only-token"));
         std::fs::write(&key, "injected\r\nheader").unwrap();
         assert!(client.set_bearer_key_file(&key).is_err());
     }
@@ -2645,6 +2930,9 @@ mod tests {
     #[test]
     fn test_tls_client_config_construction() {
         let cfg = tls_client_config();
-        assert!(Arc::strong_count(&cfg) >= 1, "must successfully initialize TLS client config");
+        assert!(
+            Arc::strong_count(&cfg) >= 1,
+            "must successfully initialize TLS client config"
+        );
     }
 }

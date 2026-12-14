@@ -1332,10 +1332,7 @@ mod coverage {
             })
             .collect();
         unmapped.sort();
-        assert_eq!(
-            unmapped,
-            vec!["operately.project.tasks_view"]
-        );
+        assert_eq!(unmapped, vec!["operately.project.tasks_view"]);
     }
 
     /// No two catalogues in the union define the same object type or space.
@@ -1457,8 +1454,17 @@ mod coverage {
     fn link_ids_are_unique_across_the_union() {
         let (t, b, p) = union();
         let mut seen = BTreeSet::new();
-        for l in t.link_types.iter().chain(&b.link_types).chain(&p.link_types) {
-            assert!(seen.insert(l.link_type_id.clone()), "duplicate link {}", l.link_type_id);
+        for l in t
+            .link_types
+            .iter()
+            .chain(&b.link_types)
+            .chain(&p.link_types)
+        {
+            assert!(
+                seen.insert(l.link_type_id.clone()),
+                "duplicate link {}",
+                l.link_type_id
+            );
         }
     }
 
@@ -1472,7 +1478,10 @@ mod coverage {
                 .iter()
                 .any(|w| id.contains(w));
             if sensitive {
-                assert!(id.ends_with("_ref") || id.ends_with("_hash"), "{id} may hold a secret value");
+                assert!(
+                    id.ends_with("_ref") || id.ends_with("_hash"),
+                    "{id} may hold a secret value"
+                );
             }
         }
     }
@@ -1612,7 +1621,11 @@ mod fused_graph {
         has_link("lt.time_entry_person", "ot.time_entry", "ot.person");
         has_link("lt.membership_projects", "ot.membership", "ot.team");
         has_link("lt.invitation_projects", "ot.invitation", "ot.team");
-        has_link("lt.notification_workspace", "ot.notification", "ot.workspace");
+        has_link(
+            "lt.notification_workspace",
+            "ot.notification",
+            "ot.workspace",
+        );
         has_link("lt.sync_rule_integration", "ot.sync_rule", "ot.integration");
         has_link("lt.feed_person", "ot.calendar_feed", "ot.person");
         let p = portfolio_ontology();
@@ -1656,7 +1669,10 @@ mod fused_graph {
         has_link("lt.page_resource_hub", "ot.page", "ot.resource_hub");
         has_link("lt.space_default_board", "ot.space", "ot.task_board");
         let p = portfolio_ontology();
-        assert_eq!(enum_values(&p, "ot.task_board.owner_kind"), ["space", "project"]);
+        assert_eq!(
+            enum_values(&p, "ot.task_board.owner_kind"),
+            ["space", "project"]
+        );
         assert_eq!(
             enum_values(&p, "ot.message_board.owner_kind"),
             ["space", "project", "goal"]
@@ -1677,10 +1693,7 @@ mod fused_graph {
                 ["draft", "published", "archived"],
                 "{ty}"
             );
-            let versions = format!(
-                "lt.{}_versions",
-                ty.trim_start_matches("ot.")
-            );
+            let versions = format!("lt.{}_versions", ty.trim_start_matches("ot."));
             has_link(&versions, ty, "ot.template_version");
             has_link(
                 &format!("lt.{}_source", ty.trim_start_matches("ot.")),
@@ -1728,10 +1741,26 @@ mod fused_graph {
         ] {
             has_link(id, "ot.project_template", to);
         }
-        has_link("lt.template_task_assignees", "ot.template_task", "ot.template_person");
-        has_link("lt.project_from_template", "ot.project", "ot.project_template");
+        has_link(
+            "lt.template_task_assignees",
+            "ot.template_task",
+            "ot.template_person",
+        );
+        has_link(
+            "lt.project_from_template",
+            "ot.project",
+            "ot.project_template",
+        );
         // email template: key, locale, subject, body parts, variables
-        for f in ["key", "locale", "subject", "body_html", "body_text", "variables", "version"] {
+        for f in [
+            "key",
+            "locale",
+            "subject",
+            "body_html",
+            "body_text",
+            "variables",
+            "version",
+        ] {
             assert!(
                 p.object_types
                     .iter()
@@ -1743,22 +1772,49 @@ mod fused_graph {
                 "email {f}"
             );
         }
-        has_link("lt.email_template_workspace", "ot.email_template", "ot.workspace");
+        has_link(
+            "lt.email_template_workspace",
+            "ot.email_template",
+            "ot.workspace",
+        );
     }
 
     /// What the Stalwart worker needs, and the guard that no secret value is a property.
     #[test]
     fn mail_types_cover_the_stalwart_worker() {
-        has_link("lt.mail_account_provider", "ot.mail_account", "ot.mail_provider");
+        has_link(
+            "lt.mail_account_provider",
+            "ot.mail_account",
+            "ot.mail_provider",
+        );
         has_link("lt.mail_account_team", "ot.mail_account", "ot.team");
-        has_link("lt.mail_account_workspace", "ot.mail_account", "ot.workspace");
+        has_link(
+            "lt.mail_account_workspace",
+            "ot.mail_account",
+            "ot.workspace",
+        );
         has_link("lt.mail_message_issue", "ot.mail_message", "ot.issue");
         has_link("lt.mail_message_comment", "ot.mail_message", "ot.comment");
-        has_link("lt.mail_message_parent", "ot.mail_message", "ot.mail_message");
-        has_link("lt.mail_event_message", "ot.mail_delivery_event", "ot.mail_message");
-        has_link("lt.mail_message_template_version", "ot.mail_message", "ot.template_version");
+        has_link(
+            "lt.mail_message_parent",
+            "ot.mail_message",
+            "ot.mail_message",
+        );
+        has_link(
+            "lt.mail_event_message",
+            "ot.mail_delivery_event",
+            "ot.mail_message",
+        );
+        has_link(
+            "lt.mail_message_template_version",
+            "ot.mail_message",
+            "ot.template_version",
+        );
         let p = portfolio_ontology();
-        assert_eq!(enum_values(&p, "ot.mail_message.direction"), ["inbound", "outbound"]);
+        assert_eq!(
+            enum_values(&p, "ot.mail_message.direction"),
+            ["inbound", "outbound"]
+        );
         assert!(enum_values(&p, "ot.mail_message.status").contains(&"bounced".to_string()));
         assert!(enum_values(&p, "ot.mail_message.status").contains(&"delivered".to_string()));
         let provider = p
@@ -1795,7 +1851,11 @@ mod fused_graph {
         for pr in p.object_types.iter().flat_map(|o| &o.property_types) {
             let v = &pr.value_type;
             if let Some(prev) = by_id.get(&v.value_type_id) {
-                assert_eq!(prev.base_type, v.base_type, "{} defined twice", v.value_type_id);
+                assert_eq!(
+                    prev.base_type, v.base_type,
+                    "{} defined twice",
+                    v.value_type_id
+                );
             } else {
                 by_id.insert(v.value_type_id.clone(), v.clone());
             }

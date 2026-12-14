@@ -63,7 +63,10 @@ impl core::fmt::Display for FrameError {
             FrameError::Eof => f.write_str("end of buffer"),
             FrameError::InvalidLength(n) => write!(f, "invalid length field: {n}"),
             FrameError::CrcMismatch { expected, got } => {
-                write!(f, "crc32 mismatch: expected {expected:#010x}, got {got:#010x}")
+                write!(
+                    f,
+                    "crc32 mismatch: expected {expected:#010x}, got {got:#010x}"
+                )
             }
         }
     }
@@ -94,7 +97,10 @@ pub fn decode_at(buf: &[u8], file_offset: u64) -> Result<(Record, usize), FrameE
     let payload = &buf[HEADER_LEN..need];
     let got = crc32::crc32(payload);
     if got != expected_crc {
-        return Err(FrameError::CrcMismatch { expected: expected_crc, got });
+        return Err(FrameError::CrcMismatch {
+            expected: expected_crc,
+            got,
+        });
     }
 
     // Copy payload into a Vec. The slice borrow is released at this point.
@@ -104,7 +110,14 @@ pub fn decode_at(buf: &[u8], file_offset: u64) -> Result<(Record, usize), FrameE
         out_payload.push(payload[i]);
         i += 1;
     }
-    Ok((Record { offset: file_offset, payload: out_payload, crc32: expected_crc }, need))
+    Ok((
+        Record {
+            offset: file_offset,
+            payload: out_payload,
+            crc32: expected_crc,
+        },
+        need,
+    ))
 }
 
 /// Build a record from raw payload bytes, computing the CRC32 here so callers
@@ -112,7 +125,11 @@ pub fn decode_at(buf: &[u8], file_offset: u64) -> Result<(Record, usize), FrameE
 /// by the caller (the file offset of the header this record will be written at).
 pub fn build_record(offset: u64, payload: &[u8]) -> Record {
     let crc = crc32::crc32(payload);
-    Record { offset, payload: payload.to_vec(), crc32: crc }
+    Record {
+        offset,
+        payload: payload.to_vec(),
+        crc32: crc,
+    }
 }
 
 #[cfg(test)]
@@ -169,7 +186,10 @@ mod tests {
     fn length_above_max_is_rejected() {
         let mut buf = [0u8; HEADER_LEN];
         buf[0..4].copy_from_slice(&(MAX_LEN + 1).to_be_bytes());
-        assert_eq!(decode_at(&buf, 0), Err(FrameError::InvalidLength(MAX_LEN + 1)));
+        assert_eq!(
+            decode_at(&buf, 0),
+            Err(FrameError::InvalidLength(MAX_LEN + 1))
+        );
     }
 
     #[test]

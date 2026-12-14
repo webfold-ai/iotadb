@@ -40,8 +40,8 @@
 //! envelope is the whole contract. Writes here are applied synchronously before the envelope is
 //! returned, which is strictly stronger than what the caller expects.
 
-use crate::lex_bm25::{Bm25Index, LexBm25Segment};
 use crate::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
+use crate::lex_bm25::{Bm25Index, LexBm25Segment};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -85,7 +85,11 @@ fn body_text(req: &Request) -> String {
 fn split_json_array(s: &str) -> Vec<String> {
     let t = s.trim();
     if !t.starts_with('[') {
-        return if t.is_empty() { Vec::new() } else { vec![t.to_string()] };
+        return if t.is_empty() {
+            Vec::new()
+        } else {
+            vec![t.to_string()]
+        };
     }
     let mut out = Vec::new();
     let mut depth = 0usize;
@@ -167,7 +171,10 @@ fn field_str(obj: &str, key: &str) -> Option<String> {
 fn field_num(obj: &str, key: &str) -> Option<usize> {
     let pat = format!("\"{key}\"");
     let rel = obj.find(&pat)?;
-    let rest = obj[rel + pat.len()..].trim_start().strip_prefix(':')?.trim_start();
+    let rest = obj[rel + pat.len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
@@ -232,7 +239,10 @@ async fn get_index(state: SharedMeili, req: Request) -> Response {
     if state.lock().await.contains_key(&uid) {
         json(StatusCode::OK, index_descriptor(&uid))
     } else {
-        json(StatusCode::NOT_FOUND, err(&format!("index {uid} not found")))
+        json(
+            StatusCode::NOT_FOUND,
+            err(&format!("index {uid} not found")),
+        )
     }
 }
 
@@ -278,7 +288,12 @@ async fn update_settings(state: SharedMeili, req: Request) -> Response {
         }
         None => Vec::new(),
     };
-    state.lock().await.entry(uid.clone()).or_default().searchable = attrs;
+    state
+        .lock()
+        .await
+        .entry(uid.clone())
+        .or_default()
+        .searchable = attrs;
     json(StatusCode::ACCEPTED, task(&uid, "settingsUpdate"))
 }
 
@@ -292,7 +307,9 @@ async fn add_documents(state: SharedMeili, req: Request) -> Response {
     let mut guard = state.lock().await;
     let index = guard.entry(uid.clone()).or_default();
     for doc in split_json_array(&body) {
-        let Some(id) = field_str(&doc, "_id") else { continue };
+        let Some(id) = field_str(&doc, "_id") else {
+            continue;
+        };
         match index.docs.iter_mut().find(|(existing, _)| *existing == id) {
             Some(slot) => slot.1 = doc,
             None => index.docs.push((id, doc)),
@@ -304,7 +321,10 @@ async fn add_documents(state: SharedMeili, req: Request) -> Response {
 /// `DELETE /indexes/:uid/documents/:id` — drop one document.
 async fn delete_document(state: SharedMeili, req: Request) -> Response {
     let (Some(uid), Some(id)) = (path_param(&req, "uid"), path_param(&req, "id")) else {
-        return json(StatusCode::BAD_REQUEST, err("missing index uid or document id"));
+        return json(
+            StatusCode::BAD_REQUEST,
+            err("missing index uid or document id"),
+        );
     };
     if let Some(index) = state.lock().await.get_mut(&uid) {
         index.docs.retain(|(existing, _)| *existing != id);
@@ -334,9 +354,11 @@ async fn delete_documents(state: SharedMeili, req: Request) -> Response {
         return json(StatusCode::ACCEPTED, task(&uid, "documentDeletion"));
     }
     if let Some(index) = state.lock().await.get_mut(&uid) {
-        index
-            .docs
-            .retain(|(_, doc)| !pairs.iter().all(|(k, v)| field_str(doc, k).as_deref() == Some(v.as_str())));
+        index.docs.retain(|(_, doc)| {
+            !pairs
+                .iter()
+                .all(|(k, v)| field_str(doc, k).as_deref() == Some(v.as_str()))
+        });
     }
     json(StatusCode::ACCEPTED, task(&uid, "documentDeletion"))
 }
@@ -354,7 +376,10 @@ async fn search(state: SharedMeili, req: Request) -> Response {
 
     let guard = state.lock().await;
     let Some(index) = guard.get(&uid) else {
-        return json(StatusCode::NOT_FOUND, err(&format!("index {uid} not found")));
+        return json(
+            StatusCode::NOT_FOUND,
+            err(&format!("index {uid} not found")),
+        );
     };
 
     // Empty query => the corpus itself, in order. Otherwise the posting face decides membership,
@@ -363,18 +388,34 @@ async fn search(state: SharedMeili, req: Request) -> Response {
     let matched: Vec<usize> = if terms.is_empty() {
         (0..index.docs.len()).collect()
     } else {
-        let texts: Vec<String> = index.docs.iter().map(|(_, d)| doc_text(d, &index.searchable)).collect();
-        let bytes = Bm25Index::build(texts.iter().enumerate().map(|(i, t)| (i as u64, t.as_str()))).segment_bytes();
+        let texts: Vec<String> = index
+            .docs
+            .iter()
+            .map(|(_, d)| doc_text(d, &index.searchable))
+            .collect();
+        let bytes = Bm25Index::build(
+            texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i as u64, t.as_str())),
+        )
+        .segment_bytes();
         let Some(posting) = LexBm25Segment::open(&bytes) else {
-            return json(StatusCode::INTERNAL_SERVER_ERROR, err("the index segment did not open"));
+            return json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err("the index segment did not open"),
+            );
         };
         // Meilisearch ANDs a multi-word query: a document must carry every term. Searching the
         // raw query string instead would look for "portal admin" as one token and match nothing.
         // Intersect per-term hit sets, then emit in corpus order so paging is stable.
         let mut keep: Option<std::collections::HashSet<usize>> = None;
         for term in &terms {
-            let hits: std::collections::HashSet<usize> =
-                posting.member_ids(term).into_iter().map(|id| id as usize).collect();
+            let hits: std::collections::HashSet<usize> = posting
+                .member_ids(term)
+                .into_iter()
+                .map(|id| id as usize)
+                .collect();
             keep = Some(match keep {
                 None => hits,
                 Some(prev) => prev.intersection(&hits).copied().collect(),
@@ -413,7 +454,12 @@ async fn stats(state: SharedMeili, req: Request) -> Response {
     let Some(uid) = path_param(&req, "uid") else {
         return json(StatusCode::BAD_REQUEST, err("missing index uid"));
     };
-    let n = state.lock().await.get(&uid).map(|i| i.docs.len()).unwrap_or(0);
+    let n = state
+        .lock()
+        .await
+        .get(&uid)
+        .map(|i| i.docs.len())
+        .unwrap_or(0);
     json(
         StatusCode::OK,
         format!("{{\"numberOfDocuments\":{n},\"isIndexing\":false,\"fieldDistribution\":{{}}}}"),
@@ -437,11 +483,27 @@ pub fn router(state: SharedMeili) -> Router {
         .route(Method::POST, "/indexes", bind!(create_index))
         .route(Method::GET, "/indexes/:uid", bind!(get_index))
         .route(Method::DELETE, "/indexes/:uid", bind!(delete_index))
-        .route(Method::PATCH, "/indexes/:uid/settings", bind!(update_settings))
+        .route(
+            Method::PATCH,
+            "/indexes/:uid/settings",
+            bind!(update_settings),
+        )
         .route(Method::POST, "/indexes/:uid/search", bind!(search))
-        .route(Method::POST, "/indexes/:uid/documents", bind!(add_documents))
-        .route(Method::POST, "/indexes/:uid/documents/delete", bind!(delete_documents))
-        .route(Method::DELETE, "/indexes/:uid/documents/:id", bind!(delete_document))
+        .route(
+            Method::POST,
+            "/indexes/:uid/documents",
+            bind!(add_documents),
+        )
+        .route(
+            Method::POST,
+            "/indexes/:uid/documents/delete",
+            bind!(delete_documents),
+        )
+        .route(
+            Method::DELETE,
+            "/indexes/:uid/documents/:id",
+            bind!(delete_document),
+        )
         .route(Method::GET, "/indexes/:uid/stats", bind!(stats))
 }
 
@@ -459,9 +521,11 @@ fn task(uid: &str, kind: &str) -> String {
 }
 
 fn err(message: &str) -> String {
-    format!("{{\"message\":{},\"code\":\"bad_request\",\"type\":\"invalid_request\"}}", crate::http::json_escape(message))
+    format!(
+        "{{\"message\":{},\"code\":\"bad_request\",\"type\":\"invalid_request\"}}",
+        crate::http::json_escape(message)
+    )
 }
-
 
 /// Meilisearch answers `application/json`, not the NDJSON the native iotadb routes use — the JS
 /// client parses the body as one JSON value.
@@ -527,8 +591,12 @@ mod tests {
 
         let state = AppState {
             fold: crate::Versioned::new(Map::new()),
-            posting: Arc::new(std::sync::Mutex::new(crate::posting_durable::PostingStore::ephemeral())),
-            events: Arc::new(std::sync::Mutex::new(crate::event_log::EventStore::unavailable())),
+            posting: Arc::new(std::sync::Mutex::new(
+                crate::posting_durable::PostingStore::ephemeral(),
+            )),
+            events: Arc::new(std::sync::Mutex::new(
+                crate::event_log::EventStore::unavailable(),
+            )),
             vector: crate::Versioned::new(Map::new()),
             stream: Arc::new(Mutex::new(Map::new())),
             stream_groups: Arc::new(Mutex::new(Map::new())),
@@ -576,18 +644,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(added.status(), StatusCode::ACCEPTED);
-        assert!(added.text().await.unwrap().contains("\"status\":\"enqueued\""));
+        assert!(added
+            .text()
+            .await
+            .unwrap()
+            .contains("\"status\":\"enqueued\""));
 
-        let stats = client.get(format!("{base}/indexes/om_tenant1/stats")).send().await.unwrap();
-        assert!(stats.text().await.unwrap().contains("\"numberOfDocuments\":2"));
+        let stats = client
+            .get(format!("{base}/indexes/om_tenant1/stats"))
+            .send()
+            .await
+            .unwrap();
+        assert!(stats
+            .text()
+            .await
+            .unwrap()
+            .contains("\"numberOfDocuments\":2"));
 
         let listed = client.get(format!("{base}/indexes")).send().await.unwrap();
         let listed_body = listed.text().await.unwrap();
-        assert!(listed_body.contains("\"uid\":\"om_tenant1\""), "index must be listed: {listed_body}");
+        assert!(
+            listed_body.contains("\"uid\":\"om_tenant1\""),
+            "index must be listed: {listed_body}"
+        );
         assert!(listed_body.contains("\"total\":1"));
-        let described = client.get(format!("{base}/indexes/om_tenant1")).send().await.unwrap();
+        let described = client
+            .get(format!("{base}/indexes/om_tenant1"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(described.status(), StatusCode::OK);
-        let absent = client.get(format!("{base}/indexes/nope")).send().await.unwrap();
+        let absent = client
+            .get(format!("{base}/indexes/nope"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(absent.status(), StatusCode::NOT_FOUND);
 
         // The posting face decides the hit; the caller's own document comes back untouched.
@@ -599,10 +690,19 @@ mod tests {
             .unwrap();
         assert_eq!(found.status(), StatusCode::OK);
         let body = found.text().await.unwrap();
-        assert!(body.contains("\"estimatedTotalHits\":1"), "expected exactly one hit: {body}");
-        assert!(body.contains("\"_id\":\"a1\""), "hit must carry the document: {body}");
+        assert!(
+            body.contains("\"estimatedTotalHits\":1"),
+            "expected exactly one hit: {body}"
+        );
+        assert!(
+            body.contains("\"_id\":\"a1\""),
+            "hit must carry the document: {body}"
+        );
         assert!(body.contains("\"_entityId\":\"msp:service\""));
-        assert!(!body.contains("\"_id\":\"b2\""), "non-matching doc must not appear: {body}");
+        assert!(
+            !body.contains("\"_id\":\"b2\""),
+            "non-matching doc must not appear: {body}"
+        );
 
         // A multi-word query ANDs its terms — the regression that made `mercato search query
         // --query "Portal Admin"` return nothing while the single word "firewall" worked.
@@ -613,7 +713,10 @@ mod tests {
             .await
             .unwrap();
         let multi_body = multi.text().await.unwrap();
-        assert!(multi_body.contains("\"estimatedTotalHits\":1"), "multi-word AND must match: {multi_body}");
+        assert!(
+            multi_body.contains("\"estimatedTotalHits\":1"),
+            "multi-word AND must match: {multi_body}"
+        );
         assert!(multi_body.contains("\"_id\":\"a1\""));
 
         // Terms spread across different documents must AND to nothing, not OR to both.
@@ -623,7 +726,11 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert!(disjoint.text().await.unwrap().contains("\"estimatedTotalHits\":0"));
+        assert!(disjoint
+            .text()
+            .await
+            .unwrap()
+            .contains("\"estimatedTotalHits\":0"));
 
         // A term only present in an attribute that is NOT searchable must not match.
         let scoped = client
@@ -632,7 +739,11 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert!(scoped.text().await.unwrap().contains("\"estimatedTotalHits\":0"));
+        assert!(scoped
+            .text()
+            .await
+            .unwrap()
+            .contains("\"estimatedTotalHits\":0"));
 
         // Upsert on an existing _id replaces rather than duplicating.
         client
@@ -641,18 +752,41 @@ mod tests {
             .send()
             .await
             .unwrap();
-        let after = client.get(format!("{base}/indexes/om_tenant1/stats")).send().await.unwrap();
-        assert!(after.text().await.unwrap().contains("\"numberOfDocuments\":2"));
-
-        client
-            .request(Method::DELETE, format!("{base}/indexes/om_tenant1/documents/a1"))
+        let after = client
+            .get(format!("{base}/indexes/om_tenant1/stats"))
             .send()
             .await
             .unwrap();
-        let one_left = client.get(format!("{base}/indexes/om_tenant1/stats")).send().await.unwrap();
-        assert!(one_left.text().await.unwrap().contains("\"numberOfDocuments\":1"));
+        assert!(after
+            .text()
+            .await
+            .unwrap()
+            .contains("\"numberOfDocuments\":2"));
 
-        client.request(Method::DELETE, format!("{base}/indexes/om_tenant1")).send().await.unwrap();
+        client
+            .request(
+                Method::DELETE,
+                format!("{base}/indexes/om_tenant1/documents/a1"),
+            )
+            .send()
+            .await
+            .unwrap();
+        let one_left = client
+            .get(format!("{base}/indexes/om_tenant1/stats"))
+            .send()
+            .await
+            .unwrap();
+        assert!(one_left
+            .text()
+            .await
+            .unwrap()
+            .contains("\"numberOfDocuments\":1"));
+
+        client
+            .request(Method::DELETE, format!("{base}/indexes/om_tenant1"))
+            .send()
+            .await
+            .unwrap();
         let gone = client
             .post(format!("{base}/indexes/om_tenant1/search"))
             .body(r#"{"q":"backup"}"#.to_string())

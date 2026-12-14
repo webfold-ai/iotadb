@@ -117,19 +117,31 @@ use iotadb::memory::journal::{Journal, JournalEvent, KvlogJournal, RecordDecisio
 
 const STORE_DRAFT_FMT: &str = r#"{"title": "A paper", "sections": [{"narrative": "We asked."}, {"claim": "ROOT"}, {"limitations": ["One machine."]}]}"#;
 
-fn md(root: usize, prev: Option<usize>, log: &[Evidence], extra: &[(&str, &str)]) -> Vec<(String, String)> {
+fn md(
+    root: usize,
+    prev: Option<usize>,
+    log: &[Evidence],
+    extra: &[(&str, &str)],
+) -> Vec<(String, String)> {
     let mut m = vec![
         (keys::ROOT.to_string(), root.to_string()),
         (keys::SUBJECT.to_string(), "fold".into()),
         (keys::RELATION.to_string(), "beats".into()),
         (keys::OBJECT.to_string(), "baseline".into()),
         (keys::VALID_TIME.to_string(), "2026".into()),
-        (keys::LOG.to_string(), log.iter().map(|e| e.encode()).collect::<Vec<_>>().join(";")),
+        (
+            keys::LOG.to_string(),
+            log.iter().map(|e| e.encode()).collect::<Vec<_>>().join(";"),
+        ),
     ];
     if let Some(p) = prev {
         m.push((keys::PREV.to_string(), p.to_string()));
     }
-    m.extend(extra.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
+    m.extend(
+        extra
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
+    );
     m
 }
 
@@ -155,25 +167,42 @@ fn write_claim(dir: &Path, steps: &[(Vec<Evidence>, Vec<(&str, &str)>)]) -> usiz
     assert_eq!(root, 0, "a fresh journal assigns id 0 to the first record");
     let mut prev = root;
     for (log, extra) in steps {
-        prev = append(&mut j, RecordDecision::Supersede { supersedes: prev }, md(root, Some(prev), log, extra));
+        prev = append(
+            &mut j,
+            RecordDecision::Supersede { supersedes: prev },
+            md(root, Some(prev), log, extra),
+        );
     }
     root
 }
 
 const SRC: Evidence = Evidence::Source { in_context: true };
-const RUN: Evidence = Evidence::Run { baseline: true, controls: true };
+const RUN: Evidence = Evidence::Run {
+    baseline: true,
+    controls: true,
+};
 
 fn publication() -> Vec<(&'static str, &'static str)> {
     vec![
         (pkeys::CONFIDENCE, "MODERATE"),
         (pkeys::RECHECK_TRIGGERS, "harness revision changes"),
-        (pkeys::WORDING_TECHNICAL, "The fold scored 6.16 nats per token on the held-out split."),
-        (pkeys::WORDING_PUBLIC, "The method beat the baseline on one held-out test."),
+        (
+            pkeys::WORDING_TECHNICAL,
+            "The fold scored 6.16 nats per token on the held-out split.",
+        ),
+        (
+            pkeys::WORDING_PUBLIC,
+            "The method beat the baseline on one held-out test.",
+        ),
     ]
 }
 
 fn run_store(dir: &Path, store: &Path, claim: usize) -> Output {
-    std::fs::write(dir.join("draft.json"), STORE_DRAFT_FMT.replace("ROOT", &claim.to_string())).unwrap();
+    std::fs::write(
+        dir.join("draft.json"),
+        STORE_DRAFT_FMT.replace("ROOT", &claim.to_string()),
+    )
+    .unwrap();
     Command::new(env!("CARGO_BIN_EXE_iotadb-paper"))
         .args(["--draft", "draft.json", "--store"])
         .arg(store)
@@ -187,11 +216,25 @@ fn run_store(dir: &Path, store: &Path, claim: usize) -> Output {
 fn the_store_feeds_the_compiler_and_the_approved_wording_is_what_gets_printed() {
     let dir = scratch("store-ok");
     let store = dir.join("store");
-    let id = write_claim(&store, &[(vec![SRC], vec![]), (vec![SRC, RUN], vec![("claim.note", "results/run-7.json")]), (vec![SRC, RUN], publication())]);
+    let id = write_claim(
+        &store,
+        &[
+            (vec![SRC], vec![]),
+            (vec![SRC, RUN], vec![("claim.note", "results/run-7.json")]),
+            (vec![SRC, RUN], publication()),
+        ],
+    );
     let out = run_store(&dir, &store, id);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let paper = std::fs::read_to_string(dir.join("out/paper.md")).unwrap();
-    assert!(paper.contains("The fold scored 6.16 nats per token on the held-out split."), "{paper}");
+    assert!(
+        paper.contains("The fold scored 6.16 nats per token on the held-out split."),
+        "{paper}"
+    );
 }
 
 #[test]
@@ -201,26 +244,60 @@ fn a_store_claim_that_is_unpublished_or_untested_or_withdrawn_is_refused_and_not
     let store = dir.join("store");
     let id = write_claim(&store, &[(vec![SRC], vec![]), (vec![SRC, RUN], vec![])]);
     let out = run_store(&dir, &store, id);
-    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("NoApprovedWording"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("NoApprovedWording"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(!dir.join("out").exists());
     // approved but only supported
     let dir = scratch("store-untested");
     let store = dir.join("store");
     let id = write_claim(&store, &[(vec![SRC], publication())]);
     let out = run_store(&dir, &store, id);
-    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("StatusTooLow"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("StatusTooLow"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(!dir.join("out").exists());
     // approved, tested, then withdrawn
     let dir = scratch("store-withdrawn");
     let store = dir.join("store");
     let mut withdrawn = publication();
     withdrawn.push((pkeys::WITHDRAWN, "the baseline was mislabelled"));
-    let id = write_claim(&store, &[(vec![SRC], vec![]), (vec![SRC, RUN], publication()), (vec![SRC, RUN], withdrawn)]);
+    let id = write_claim(
+        &store,
+        &[
+            (vec![SRC], vec![]),
+            (vec![SRC, RUN], publication()),
+            (vec![SRC, RUN], withdrawn),
+        ],
+    );
     let out = run_store(&dir, &store, id);
-    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Withdrawn"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("Withdrawn"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(!dir.join("out").exists());
 }
 
@@ -228,12 +305,29 @@ fn a_store_claim_that_is_unpublished_or_untested_or_withdrawn_is_refused_and_not
 fn a_missing_store_or_both_sources_is_an_input_error_not_an_empty_paper() {
     let dir = scratch("store-missing");
     let out = run_store(&dir, &dir.join("no-such-store"), 0);
-    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(!dir.join("no-such-store").exists(), "a read must not create a store");
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !dir.join("no-such-store").exists(),
+        "a read must not create a store"
+    );
     assert!(!dir.join("out").exists());
     std::fs::write(dir.join("claims.json"), "[]").unwrap();
     let both = Command::new(env!("CARGO_BIN_EXE_iotadb-paper"))
-        .args(["--draft", "draft.json", "--claims", "claims.json", "--store", "x", "--out", "out"])
+        .args([
+            "--draft",
+            "draft.json",
+            "--claims",
+            "claims.json",
+            "--store",
+            "x",
+            "--out",
+            "out",
+        ])
         .current_dir(&dir)
         .output()
         .unwrap();

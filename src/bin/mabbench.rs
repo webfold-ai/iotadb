@@ -21,11 +21,11 @@
 //! Usage:
 //!   cargo run -p memoryfold --bin mabbench -- --dataset /tmp/mab/mab.jsonl [--subset NAME] [--limit N] [--k K]
 
-use wirefold::Table;
-use iotadb::memory::{qa, FusionModel, MemoryRecord, MemoryStore};
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::{qa, FusionModel, MemoryRecord, MemoryStore};
 use std::env;
 use std::time::Instant;
+use wirefold::Table;
 
 /// Fixed chunk lift for rows without sessions: 1500 chars, whitespace-boundary cut.
 const CHUNK_CHARS: usize = 1500;

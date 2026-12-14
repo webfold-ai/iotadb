@@ -142,7 +142,11 @@ pub fn answer(question: &str, hits: &[crate::memory::Hit], store: &MemoryStore) 
 /// Same ranking, same abstention, same tie-break — the only difference is that the sentence
 /// keeps its coordinates, so a caller can cite it without re-finding it in the source.
 #[must_use]
-pub fn answer_span(question: &str, hits: &[crate::memory::Hit], store: &MemoryStore) -> Option<AnswerSpan> {
+pub fn answer_span(
+    question: &str,
+    hits: &[crate::memory::Hit],
+    store: &MemoryStore,
+) -> Option<AnswerSpan> {
     let question_tokens = crate::lex_bm25::lex_bm25_tokenize(question);
     if question_tokens.is_empty() {
         return None;

@@ -61,8 +61,10 @@ pub mod report;
 pub use report::{MetricRow, RunReport, REPORT_MEDIA_TYPE, REPORT_ROLE, REPORT_SCHEMA};
 
 pub use schema::{
-    AnnotationRecord, ArtifactRecord, AttemptRecord, Fingerprint, Identity, MetricRecord, Record, RecordKind,
-    RunRecord, ShardRecord, SCHEMA_VERSION, UNKNOWN,
+    AnnotationRecord, ArtifactRecord, AttemptRecord, Fingerprint, Identity, MetricRecord, Record,
+    RecordKind, RunRecord, ShardRecord, SCHEMA_VERSION, UNKNOWN,
 };
-pub use source::{AdapterError, NormalizedRun, SourceAdapter, SourceArtifact, SourceFormat, adapter_for};
+pub use source::{
+    adapter_for, AdapterError, NormalizedRun, SourceAdapter, SourceArtifact, SourceFormat,
+};
 pub use writer::{AbsorbReport, ExperimentRecordWriter, PriorRun, LAKE_DIR, TABLE, TIMELINE_REF};

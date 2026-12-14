@@ -147,6 +147,9 @@ mod tests {
         let (k1, b) = (1.2f32, 0.75f32);
         let old_idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
         let old_tf = (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * (dl / avgdl)));
-        assert_eq!(term(tf, df, n, dl, avgdl, Params::default()).to_bits(), (old_idf * old_tf).to_bits());
+        assert_eq!(
+            term(tf, df, n, dl, avgdl, Params::default()).to_bits(),
+            (old_idf * old_tf).to_bits()
+        );
     }
 }

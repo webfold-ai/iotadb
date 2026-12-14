@@ -57,13 +57,19 @@ pub(crate) fn parse_kv(text: &str) -> Vec<KeyValue> {
             match next_key_token(value) {
                 Some((at, _token)) => {
                     let (first, remainder) = value.split_at(at);
-                    out.push(KeyValue { key, value: first.trim().to_string() });
+                    out.push(KeyValue {
+                        key,
+                        value: first.trim().to_string(),
+                    });
                     rest = remainder.trim_start();
                 }
                 None => {
                     let value = value.trim();
                     if !value.is_empty() {
-                        out.push(KeyValue { key, value: value.to_string() });
+                        out.push(KeyValue {
+                            key,
+                            value: value.to_string(),
+                        });
                     }
                     break;
                 }
@@ -98,13 +104,17 @@ fn next_key_token(value: &str) -> Option<(usize, &str)> {
 
 /// Whether a token looks like `word=` — a key at the start of the token.
 fn is_key_token(token: &str) -> bool {
-    let Some(eq) = token.find('=') else { return false };
+    let Some(eq) = token.find('=') else {
+        return false;
+    };
     if eq == 0 {
         return false;
     }
     let key = &token[..eq];
     let mut chars = key.chars();
-    let Some(first) = chars.next() else { return false };
+    let Some(first) = chars.next() else {
+        return false;
+    };
     if !first.is_ascii_alphabetic() {
         return false;
     }
@@ -162,7 +172,10 @@ pub(crate) fn leading_number(value: &str) -> Option<Number> {
     } else {
         None
     };
-    Some(Number { value: number, unit })
+    Some(Number {
+        value: number,
+        unit,
+    })
 }
 
 /// The sha256 of a file, when it can be read.
@@ -200,9 +213,16 @@ pub(crate) fn meta_for(stdout: &Path, root: &Path) -> Option<serde_json::Value> 
 /// The configuration digest a sidecar implies: `sha256(binary ‖ source ‖ argv)` when it names
 /// them, and the `unknown` sentinel when it does not.
 pub(crate) fn config_digest(meta: Option<&serde_json::Value>) -> String {
-    let argv = meta.and_then(|m| m.get("argv")).and_then(|v| v.as_str()).unwrap_or("");
-    let binary = meta.and_then(|m| m.get("binary_sha256")).and_then(|v| v.as_str());
-    let source = meta.and_then(|m| m.get("source_sha256")).and_then(|v| v.as_str());
+    let argv = meta
+        .and_then(|m| m.get("argv"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let binary = meta
+        .and_then(|m| m.get("binary_sha256"))
+        .and_then(|v| v.as_str());
+    let source = meta
+        .and_then(|m| m.get("source_sha256"))
+        .and_then(|v| v.as_str());
     match (binary, source) {
         (Some(b), Some(s)) => sha256_hex(format!("{b}\0{s}\0{argv}").as_bytes()),
         (Some(b), None) => sha256_hex(format!("{b}\0{argv}").as_bytes()),
@@ -224,7 +244,10 @@ mod tests {
         assert_eq!(get("dataset").as_deref(), Some("/tmp/mmlu.jsonl"));
         assert_eq!(get("benchmark").as_deref(), Some("mmlu"));
         assert_eq!(get("family").as_deref(), Some("reasoning"));
-        assert_eq!(get("mean_cer").as_deref(), Some("2.68%  (column_ocr was 85%)"));
+        assert_eq!(
+            get("mean_cer").as_deref(),
+            Some("2.68%  (column_ocr was 85%)")
+        );
     }
 
     #[test]
@@ -235,9 +258,27 @@ mod tests {
 
     #[test]
     fn a_number_carries_its_unit() {
-        assert_eq!(leading_number("2.68%"), Some(Number { value: 2.68, unit: Some("percent".into()) }));
-        assert_eq!(leading_number("83 ms"), Some(Number { value: 83.0, unit: Some("ms".into()) }));
-        assert_eq!(leading_number("120"), Some(Number { value: 120.0, unit: None }));
+        assert_eq!(
+            leading_number("2.68%"),
+            Some(Number {
+                value: 2.68,
+                unit: Some("percent".into())
+            })
+        );
+        assert_eq!(
+            leading_number("83 ms"),
+            Some(Number {
+                value: 83.0,
+                unit: Some("ms".into())
+            })
+        );
+        assert_eq!(
+            leading_number("120"),
+            Some(Number {
+                value: 120.0,
+                unit: None
+            })
+        );
         assert_eq!(leading_number("held-out"), None);
     }
 
@@ -263,7 +304,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            meta_for(&results, &dir).and_then(|m| m.get("model").and_then(|v| v.as_str()).map(str::to_string)),
+            meta_for(&results, &dir)
+                .and_then(|m| m.get("model").and_then(|v| v.as_str()).map(str::to_string)),
             Some("route-a".to_string())
         );
         std::fs::rename(
@@ -272,7 +314,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            meta_for(&results, &dir).and_then(|m| m.get("model").and_then(|v| v.as_str()).map(str::to_string)),
+            meta_for(&results, &dir)
+                .and_then(|m| m.get("model").and_then(|v| v.as_str()).map(str::to_string)),
             Some("route-a".to_string())
         );
         let _ = std::fs::remove_dir_all(&dir);

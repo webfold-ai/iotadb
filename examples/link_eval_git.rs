@@ -16,9 +16,11 @@
 //! cargo run --release --example link_eval_git -- authors REPO... (same flags)
 //! ```
 
-use wirefold::Table;
-use iotadb::memory::claims::{evaluate, evaluate_protocol, evaluate_windows, Arm, ProtoEval, Triple};
+use iotadb::memory::claims::{
+    evaluate, evaluate_protocol, evaluate_windows, Arm, ProtoEval, Triple,
+};
 use std::process::Command;
+use wirefold::Table;
 
 fn git(repo: &str, args: &[&str]) -> Option<String> {
     let out = Command::new("git")

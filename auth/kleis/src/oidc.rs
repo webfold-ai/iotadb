@@ -13,9 +13,9 @@
 //! No loops, no recursion: issuance is `claims → encode → sign`, a straight pipe.
 
 use crate::Account;
+use base64::Engine as _;
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use p256::elliptic_curve::sec1::ToSec1Point;
-use base64::Engine as _;
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +39,14 @@ pub struct IdTokenClaims {
 
 impl IdTokenClaims {
     /// Build the claims for an authenticated account — the account GET projected to the OIDC claim set.
-    pub fn for_account(account: &Account, issuer: &str, audience: &str, nonce: &str, now: u64, ttl: u64) -> Self {
+    pub fn for_account(
+        account: &Account,
+        issuer: &str,
+        audience: &str,
+        nonce: &str,
+        now: u64,
+        ttl: u64,
+    ) -> Self {
         Self {
             iss: issuer.to_string(),
             sub: account.username.clone(),
@@ -78,7 +85,11 @@ impl Keystore {
         // fixed object in RFC 7518 §6.2.1.2, so it is three fields and two base64urls.
         let point = sk.public_key().to_sec1_point(false);
         let point_bytes = point.as_bytes();
-        assert_eq!(point_bytes.len(), 65, "uncompressed P-256 point is 0x04||X||Y");
+        assert_eq!(
+            point_bytes.len(),
+            65,
+            "uncompressed P-256 point is 0x04||X||Y"
+        );
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let kid = crate::sha256::sha256_hex(point_bytes)[..16].to_string();
         let jwk = serde_json::json!({
@@ -90,7 +101,11 @@ impl Keystore {
             "x": b64.encode(&point_bytes[1..33]),
             "y": b64.encode(&point_bytes[33..65]),
         });
-        Self { kid, encoding_key, jwk }
+        Self {
+            kid,
+            encoding_key,
+            jwk,
+        }
     }
 
     /// Issue (sign) an ID token — `encode` (the encoding/fromTerm) over the ES256 key (the cut).
@@ -121,7 +136,9 @@ impl Keystore {
 pub fn verify(token: &str, dk: &DecodingKey, audience: &str) -> Option<IdTokenClaims> {
     let mut v = Validation::new(Algorithm::ES256);
     v.set_audience(&[audience]);
-    decode::<IdTokenClaims>(token, dk, &v).ok().map(|d| d.claims)
+    decode::<IdTokenClaims>(token, dk, &v)
+        .ok()
+        .map(|d| d.claims)
 }
 
 #[cfg(test)]
@@ -129,7 +146,12 @@ mod tests {
     use super::*;
 
     fn acct() -> Account {
-        Account { tenant: "t".into(), username: "alice".into(), email: "alice@x.io".into(), name: "Alice".into() }
+        Account {
+            tenant: "t".into(),
+            username: "alice".into(),
+            email: "alice@x.io".into(),
+            name: "Alice".into(),
+        }
     }
 
     #[test]
@@ -138,7 +160,8 @@ mod tests {
         // `now` is a real future-ish Unix time, so the token isn't expired against the wall clock
         // jsonwebtoken validates `exp` against (real use passes the real clock).
         let now = 2_000_000_000;
-        let claims = IdTokenClaims::for_account(&acct(), "https://kleis", "app1", "n0nce", now, 3600);
+        let claims =
+            IdTokenClaims::for_account(&acct(), "https://kleis", "app1", "n0nce", now, 3600);
         let token = ks.issue(&claims);
 
         // a client: fetch JWKS → build the key → verify (this is what every OIDC lib does)
@@ -170,7 +193,17 @@ mod tests {
         // a token from one issuer must not verify under a different keystore's JWKS
         let a = Keystore::generate();
         let b = Keystore::generate();
-        let token = a.issue(&IdTokenClaims::for_account(&acct(), "iss", "app1", "", 2_000_000_000, 3600));
-        assert!(verify(&token, &b.decoding_key(), "app1").is_none(), "rejected on the key, not expiry");
+        let token = a.issue(&IdTokenClaims::for_account(
+            &acct(),
+            "iss",
+            "app1",
+            "",
+            2_000_000_000,
+            3600,
+        ));
+        assert!(
+            verify(&token, &b.decoding_key(), "app1").is_none(),
+            "rejected on the key, not expiry"
+        );
     }
 }

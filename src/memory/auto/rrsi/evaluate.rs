@@ -40,10 +40,10 @@ use crate::memory::json_compat::{
     map_from_term, map_to_term, num_from_term, num_to_term, opt_from_term, opt_to_term, parse_json,
     to_json, TermExt, Value,
 };
-use wirefold::codec::syntax::{AsTerm, SyntaxError};
-use wirefold::Term;
 use modelfold::auto::contract::{differential_replay, Verdict};
 use modelfold::auto::Witness;
+use wirefold::codec::syntax::{AsTerm, SyntaxError};
+use wirefold::Term;
 
 /// One task's trial outcomes — the atomic unit of [`EvalResult`].
 ///
@@ -787,7 +787,10 @@ mod tests {
             ("delta", crate::memory::json_compat::jnum(delta)),
             ("alpha_milli", crate::memory::json_compat::jnum(100)),
             ("scores_n", crate::memory::json_compat::jnum(4)),
-            ("method", crate::memory::json_compat::jstr("split_conformal")),
+            (
+                "method",
+                crate::memory::json_compat::jstr("split_conformal"),
+            ),
         ]))
     }
 

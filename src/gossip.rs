@@ -10,14 +10,14 @@
 //! received messages. That is an honest property of gossip transport.
 
 use super::{ConsumerGroup, Law, Log, Polled};
-use transport::gossip::{GossipTopic, TopicId};
-pub use transport::gossip::GossipError;
-pub use transport::gossip::{bind_with_bootstrap as bind, topic_id_for as topic_id};
-pub use transport::{PeerId, PeerAddr};
-use transport::native::NativeEndpoint;
 use crate::masq::Bytes;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+pub use transport::gossip::GossipError;
+pub use transport::gossip::{bind_with_bootstrap as bind, topic_id_for as topic_id};
+use transport::gossip::{GossipTopic, TopicId};
+use transport::native::NativeEndpoint;
+pub use transport::{PeerAddr, PeerId};
 
 /// A `Log<Bytes>` kept in sync with a native gossip topic. Every message this peer receives on
 /// the topic becomes a new record.
@@ -44,7 +44,11 @@ impl GossipLog {
                 pump_log.lock().await.push(bytes);
             }
         });
-        Ok(GossipLog { log, topic, _pump: pump })
+        Ok(GossipLog {
+            log,
+            topic,
+            _pump: pump,
+        })
     }
 
     /// Broadcast a record to every peer on this topic.
@@ -59,9 +63,16 @@ impl GossipLog {
 
     /// Poll a [`ConsumerGroup`] against this topic's local mirror, splitting valid from poison
     /// records under `law`.
-    pub async fn poll(&self, group: &mut ConsumerGroup, law: &impl Law<Bytes>) -> (Vec<Bytes>, Vec<Bytes>) {
+    pub async fn poll(
+        &self,
+        group: &mut ConsumerGroup,
+        law: &impl Law<Bytes>,
+    ) -> (Vec<Bytes>, Vec<Bytes>) {
         let log = self.log.lock().await;
         let Polled { valid, poison } = group.poll(&log, law);
-        (valid.into_iter().cloned().collect(), poison.into_iter().cloned().collect())
+        (
+            valid.into_iter().cloned().collect(),
+            poison.into_iter().cloned().collect(),
+        )
     }
 }

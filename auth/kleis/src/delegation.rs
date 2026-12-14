@@ -41,7 +41,9 @@ pub fn is_actor_revoked(rel_log: &Kvlog, tenant: &str, principal_id: &str) -> bo
 /// "enforced at verify_token" step).
 #[must_use]
 pub fn chain_is_valid(rel_log: &Kvlog, tenant: &str, chain: &ActChain) -> bool {
-    chain.walk().all(|(sub, _iss)| !is_actor_revoked(rel_log, tenant, sub))
+    chain
+        .walk()
+        .all(|(sub, _iss)| !is_actor_revoked(rel_log, tenant, sub))
 }
 
 #[cfg(test)]
@@ -72,7 +74,10 @@ mod tests {
         let chain = ActChain::leaf("agent-a").push_actor("agent-b", None);
         assert!(chain_is_valid(&rel_log, "acme", &chain));
         revoke_actor(&mut rel_log, "acme", "agent-b").unwrap();
-        assert!(!chain_is_valid(&rel_log, "acme", &chain), "current actor revoked -> chain invalid");
+        assert!(
+            !chain_is_valid(&rel_log, "acme", &chain),
+            "current actor revoked -> chain invalid"
+        );
     }
 
     #[test]
@@ -82,7 +87,10 @@ mod tests {
         let chain = ActChain::leaf("agent-a").push_actor("agent-b", None);
         // agent-a is the ROOT (delegated-from), not the current actor — still must break the chain.
         revoke_actor(&mut rel_log, "acme", "agent-a").unwrap();
-        assert!(!chain_is_valid(&rel_log, "acme", &chain), "root actor revoked -> chain invalid too");
+        assert!(
+            !chain_is_valid(&rel_log, "acme", &chain),
+            "root actor revoked -> chain invalid too"
+        );
     }
 
     #[test]
@@ -100,7 +108,10 @@ mod tests {
         let mut rel_log = Kvlog::open(&dir, "rel").unwrap();
         revoke_actor(&mut rel_log, "tenant_a", "agent-x").unwrap();
         assert!(is_actor_revoked(&rel_log, "tenant_a", "agent-x"));
-        assert!(!is_actor_revoked(&rel_log, "tenant_b", "agent-x"), "revocation in tenant_a must not leak into tenant_b");
+        assert!(
+            !is_actor_revoked(&rel_log, "tenant_b", "agent-x"),
+            "revocation in tenant_a must not leak into tenant_b"
+        );
     }
 
     #[test]
@@ -112,6 +123,9 @@ mod tests {
             revoke_actor(&mut rel_log, "acme", "agent-x").unwrap(); // idempotent
         }
         let rel_log2 = Kvlog::open(&dir, "rel").unwrap();
-        assert!(is_actor_revoked(&rel_log2, "acme", "agent-x"), "revocation persists across restart");
+        assert!(
+            is_actor_revoked(&rel_log2, "acme", "agent-x"),
+            "revocation persists across restart"
+        );
     }
 }

@@ -350,10 +350,18 @@ impl std::fmt::Display for TraceError {
             TraceError::EmptyId => f.write_str("trace node id is empty"),
             TraceError::EmptySession => f.write_str("trace node session_id is empty"),
             TraceError::EmptyContent { kind } => {
-                write!(f, "trace node of kind {:?} has empty content and no citations", kind)
+                write!(
+                    f,
+                    "trace node of kind {:?} has empty content and no citations",
+                    kind
+                )
             }
             TraceError::TimeReversed { start, end } => {
-                write!(f, "trace node temporal range is reversed: start={} end={}", start, end)
+                write!(
+                    f,
+                    "trace node temporal range is reversed: start={} end={}",
+                    start, end
+                )
             }
             TraceError::VerifiedWithoutAnchor => {
                 f.write_str("trace node has confidence=verified but no source_refs")
@@ -408,7 +416,12 @@ impl TraceStore {
         let parent = node.parent_id.clone();
         self.nodes.insert(id.clone(), node);
         self.children.entry(parent).or_default().push(id.clone());
-        for to in self.nodes.get(&id).map(|n| n.causal_links.clone()).unwrap_or_default() {
+        for to in self
+            .nodes
+            .get(&id)
+            .map(|n| n.causal_links.clone())
+            .unwrap_or_default()
+        {
             self.inbound.entry(to).or_default().push(id.clone());
         }
         Ok(())
@@ -417,7 +430,9 @@ impl TraceStore {
     /// Add a causal link from `from` to `to`. Refuses cycles.
     pub fn link(&mut self, from: &str, to: &str) -> Result<(), TraceError> {
         if self.causal_links_reach(to, from) {
-            return Err(TraceError::CycleInCausalLinks { via: to.to_string() });
+            return Err(TraceError::CycleInCausalLinks {
+                via: to.to_string(),
+            });
         }
         if let Some(node) = self.nodes.get_mut(from) {
             if !node.causal_links.iter().any(|c| c == to) {
@@ -426,7 +441,10 @@ impl TraceStore {
         } else {
             return Err(TraceError::EmptyId); // from does not exist
         }
-        self.inbound.entry(to.to_string()).or_default().push(from.to_string());
+        self.inbound
+            .entry(to.to_string())
+            .or_default()
+            .push(from.to_string());
         Ok(())
     }
 
@@ -467,10 +485,7 @@ impl TraceStore {
             .values()
             .filter(|n| {
                 n.session_id == session_id
-                    && matches!(
-                        n.kind,
-                        TraceKind::Hypothesis | TraceKind::Decision
-                    )
+                    && matches!(n.kind, TraceKind::Hypothesis | TraceKind::Decision)
                     && matches!(n.status, NodeStatus::Active)
             })
             .collect();
@@ -596,12 +611,12 @@ pub fn store_to_pageindex_json(store: &TraceStore, session_id: &str) -> SyntaxTe
             _ => n.kind.as_str(),
         };
         let mut wrapper: std::collections::BTreeMap<String, SyntaxTerm> = Default::default();
-        wrapper.insert("structure".into(), SyntaxTerm::B(Atom::Str("single".into())));
-        wrapper.insert("title".into(), SyntaxTerm::B(Atom::Str(title.into())));
         wrapper.insert(
-            "node_id".into(),
-            SyntaxTerm::B(Atom::Str(n.id.clone())),
+            "structure".into(),
+            SyntaxTerm::B(Atom::Str("single".into())),
         );
+        wrapper.insert("title".into(), SyntaxTerm::B(Atom::Str(title.into())));
+        wrapper.insert("node_id".into(), SyntaxTerm::B(Atom::Str(n.id.clone())));
         wrapper.insert(
             "start_index".into(),
             SyntaxTerm::B(Atom::Num((n.temporal_range.0 as i64).to_string())),
@@ -617,10 +632,7 @@ pub fn store_to_pageindex_json(store: &TraceStore, session_id: &str) -> SyntaxTe
                 if let Some(c) = store.nodes.get(k) {
                     let mut child_obj: std::collections::BTreeMap<String, SyntaxTerm> =
                         Default::default();
-                    child_obj.insert(
-                        "id".into(),
-                        SyntaxTerm::B(Atom::Str(c.id.clone())),
-                    );
+                    child_obj.insert("id".into(), SyntaxTerm::B(Atom::Str(c.id.clone())));
                     child_obj.insert(
                         "kind".into(),
                         SyntaxTerm::B(Atom::Str(c.kind.as_str().into())),
@@ -710,16 +722,17 @@ pub fn short_sha256(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use wirefold::codec::syntax::{render_surface, Surface};
     use super::*;
     use crate::memory::citation::SourceInfo;
+    use wirefold::codec::syntax::{render_surface, Surface};
 
     fn intent() -> TraceEventInput {
         TraceEventInput {
             id: "h_root".into(),
             parent_id: None,
             kind: TraceKind::Intent,
-            content: "Find the row in `.webfold/ontology` with 466,914 chunks and no manifest".into(),
+            content: "Find the row in `.webfold/ontology` with 466,914 chunks and no manifest"
+                .into(),
             session_id: "sess_a".into(),
             temporal_range: (1_000, 1_000),
             source_refs: vec![],
@@ -763,7 +776,9 @@ mod tests {
         i.source_refs.clear();
         assert!(matches!(
             transcribe(i),
-            Err(TraceError::EmptyContent { kind: TraceKind::Intent })
+            Err(TraceError::EmptyContent {
+                kind: TraceKind::Intent
+            })
         ));
     }
 
@@ -780,7 +795,10 @@ mod tests {
     fn refuses_reversed_time() {
         let mut i = intent();
         i.temporal_range = (2_000, 1_000);
-        assert!(matches!(transcribe(i), Err(TraceError::TimeReversed { .. })));
+        assert!(matches!(
+            transcribe(i),
+            Err(TraceError::TimeReversed { .. })
+        ));
     }
 
     #[test]
@@ -789,16 +807,17 @@ mod tests {
         i.kind = TraceKind::Evidence;
         i.confidence = Confidence::Verified;
         i.source_refs.clear();
-        assert!(matches!(transcribe(i), Err(TraceError::VerifiedWithoutAnchor)));
+        assert!(matches!(
+            transcribe(i),
+            Err(TraceError::VerifiedWithoutAnchor)
+        ));
     }
 
     #[test]
     fn episode_frontier_returns_active_hypotheses() {
         let mut store = TraceStore::new();
         // root intent
-        store
-            .insert(transcribe(intent()).unwrap())
-            .unwrap();
+        store.insert(transcribe(intent()).unwrap()).unwrap();
         // an older superseded hypothesis
         let mut old = intent();
         old.id = "h_old".into();

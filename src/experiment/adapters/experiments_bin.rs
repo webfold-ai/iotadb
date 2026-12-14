@@ -23,10 +23,10 @@ use std::path::{Path, PathBuf};
 
 use crate::experiment::adapters::{config_digest, file_digest, leading_number, meta_for, parse_kv};
 use crate::experiment::schema::{
-    AttemptRecord, Fingerprint, Identity, MetricRecord, RecordKind, RunRecord, sha256_hex,
+    sha256_hex, AttemptRecord, Fingerprint, Identity, MetricRecord, RecordKind, RunRecord,
 };
 use crate::experiment::source::{
-    AdapterError, NormalizedRun, SourceAdapter, SourceArtifact, SourceFormat, as_str,
+    as_str, AdapterError, NormalizedRun, SourceAdapter, SourceArtifact, SourceFormat,
 };
 
 /// Reads an experiment binary's captured stdout.
@@ -40,7 +40,10 @@ impl SourceAdapter for ExperimentsBinAdapter {
     fn absorb(&self, path: &Path) -> Result<Vec<NormalizedRun>, AdapterError> {
         let files = stdout_files(path)?;
         if files.is_empty() {
-            return Err(AdapterError::Shape(format!("{} holds no captured stdout", path.display())));
+            return Err(AdapterError::Shape(format!(
+                "{} holds no captured stdout",
+                path.display()
+            )));
         }
         files.iter().map(|f| absorb_stdout(f, path)).collect()
     }
@@ -54,7 +57,12 @@ fn stdout_files(path: &Path) -> Result<Vec<PathBuf>, AdapterError> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(path)?
         .filter_map(std::result::Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.is_file() && p.file_name().map(|n| n.to_string_lossy() != "meta.json").unwrap_or(false))
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .map(|n| n.to_string_lossy() != "meta.json")
+                    .unwrap_or(false)
+        })
         .collect();
     files.sort();
     Ok(files)
@@ -67,7 +75,10 @@ fn bin_name(stdout: &Path, meta: Option<&serde_json::Value>) -> String {
             return b;
         }
     }
-    let stem = stdout.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "experiment".to_string());
+    let stem = stdout
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "experiment".to_string());
     for suffix in [".stdout", ".out", ".txt", ".log"] {
         if let Some(stripped) = stem.strip_suffix(suffix) {
             return stripped.to_string();
@@ -102,12 +113,27 @@ fn absorb_stdout(path: &Path, root: &Path) -> Result<NormalizedRun, AdapterError
         .and_then(|m| as_str(m, "dataset"))
         .or_else(|| get("dataset"));
     let config_digest = config_digest(meta.as_ref());
-    let dataset_digest = dataset.as_deref().and_then(|p| file_digest(Path::new(p))).unwrap_or_else(|| "unknown".to_string());
+    let dataset_digest = dataset
+        .as_deref()
+        .and_then(|p| file_digest(Path::new(p)))
+        .unwrap_or_else(|| "unknown".to_string());
     let fingerprint = Fingerprint::new(&suite, &target, &variant, &config_digest, &dataset_digest);
 
-    let run_id = format!("experiments-bin:{bin}:{}", &sha256_hex(text.as_bytes())[..12]);
-    let mut run = RunRecord::new(run_id.clone(), &fingerprint, SourceFormat::ExperimentsBin.as_str(), &path.display().to_string());
-    run.identity = Identity { binary_sha256, source_sha256, ..Identity::default() };
+    let run_id = format!(
+        "experiments-bin:{bin}:{}",
+        &sha256_hex(text.as_bytes())[..12]
+    );
+    let mut run = RunRecord::new(
+        run_id.clone(),
+        &fingerprint,
+        SourceFormat::ExperimentsBin.as_str(),
+        &path.display().to_string(),
+    );
+    run.identity = Identity {
+        binary_sha256,
+        source_sha256,
+        ..Identity::default()
+    };
     run.status = "completed".to_string();
 
     let mut normalized = NormalizedRun {
@@ -118,11 +144,16 @@ fn absorb_stdout(path: &Path, root: &Path) -> Result<NormalizedRun, AdapterError
         metrics: Vec::new(),
         timeline: Vec::new(),
     };
-    normalized.artifacts.push(SourceArtifact::new("stdout", "text/plain", text.clone().into_bytes()).with_source_path(path.display().to_string()));
+    normalized.artifacts.push(
+        SourceArtifact::new("stdout", "text/plain", text.clone().into_bytes())
+            .with_source_path(path.display().to_string()),
+    );
 
     // The report's `label: value` lines are the run's metrics.
     for pair in parse_kv(&text) {
-        let Some(number) = leading_number(&pair.value) else { continue };
+        let Some(number) = leading_number(&pair.value) else {
+            continue;
+        };
         let mut m = MetricRecord::new(&run_id, RecordKind::Run, &pair.key, number.value);
         m.unit = number.unit;
         normalized.metrics.push(m);
@@ -131,16 +162,27 @@ fn absorb_stdout(path: &Path, root: &Path) -> Result<NormalizedRun, AdapterError
     // The evolve-style `→ … [verdict]` lines are the attempts.
     let mut index = 0u32;
     for line in text.lines() {
-        let Some((left, right)) = line.split_once('→') else { continue };
-        let verdict = right.rsplit_once('[').and_then(|(_, v)| v.split_once(']')).map(|(v, _)| v.trim().to_lowercase());
+        let Some((left, right)) = line.split_once('→') else {
+            continue;
+        };
+        let verdict = right
+            .rsplit_once('[')
+            .and_then(|(_, v)| v.split_once(']'))
+            .map(|(v, _)| v.trim().to_lowercase());
         let Some(verdict) = verdict else { continue };
-        let task = left.split_whitespace().next().unwrap_or("candidate").to_string();
+        let task = left
+            .split_whitespace()
+            .next()
+            .unwrap_or("candidate")
+            .to_string();
         let mut attempt = AttemptRecord::new(&run_id, index, &task);
         attempt.terminal = verdict;
         attempt.graded = true;
         normalized.attempts.push(attempt.clone());
         for name in ["f", "acc"] {
-            let Some(n) = metric_after(right, name) else { continue };
+            let Some(n) = metric_after(right, name) else {
+                continue;
+            };
             let mut m = MetricRecord::new(&attempt.attempt_id, RecordKind::Attempt, name, n.value);
             m.unit = n.unit;
             m.higher_is_better = Some(name == "acc");
@@ -211,8 +253,14 @@ mod tests {
 
     #[test]
     fn a_number_after_a_label_is_found() {
-        assert_eq!(metric_after("F  0.0123  acc  84.50%", "f").map(|n| n.value), Some(0.0123));
-        assert_eq!(metric_after("F  0.0123  acc  84.50%", "acc").map(|n| n.value), Some(84.5));
+        assert_eq!(
+            metric_after("F  0.0123  acc  84.50%", "f").map(|n| n.value),
+            Some(0.0123)
+        );
+        assert_eq!(
+            metric_after("F  0.0123  acc  84.50%", "acc").map(|n| n.value),
+            Some(84.5)
+        );
         assert_eq!(metric_after("F  0.0123", "acc"), None);
     }
 }

@@ -35,8 +35,13 @@ fn test_bin_path() -> PathBuf {
     // never set (all four tests in this file panicked here at 6862b56). `cargo test` builds the examples into
     // `<target>/<profile>/examples/`, next to the `deps/` directory this test binary lives in: look there.
     let exe = env::current_exe().expect("current_exe");
-    let profile_dir = exe.parent().and_then(|deps| deps.parent()).expect("target profile dir");
-    let child = profile_dir.join("examples").join(format!("store_cross_proc_child{}", env::consts::EXE_SUFFIX));
+    let profile_dir = exe
+        .parent()
+        .and_then(|deps| deps.parent())
+        .expect("target profile dir");
+    let child = profile_dir
+        .join("examples")
+        .join(format!("store_cross_proc_child{}", env::consts::EXE_SUFFIX));
     assert!(
         child.exists(),
         "example binary {} not built; run `cargo test` (it builds examples) or `cargo build --example store_cross_proc_child`",

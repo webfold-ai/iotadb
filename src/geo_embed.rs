@@ -82,7 +82,10 @@ pub fn parse_geojson(body: &str, next_id: u64) -> Result<Vec<GeoDoc>, GeoError> 
             assign_ids(features, next_id)
         }
         Some("Feature") => Ok(vec![feature_to_doc(&root, next_id)?]),
-        Some(_) => Ok(vec![feature_to_doc(&Value::Object(wrap_geometry(&root)), next_id)?]),
+        Some(_) => Ok(vec![feature_to_doc(
+            &Value::Object(wrap_geometry(&root)),
+            next_id,
+        )?]),
         None => Err(GeoError::Shape("missing \"type\"")),
     }
 }
@@ -92,11 +95,24 @@ pub fn parse_query(body: &str) -> Result<GeoDoc, GeoError> {
     let root: Value = serde_json::from_str(body).map_err(|e| GeoError::Json(e.to_string()))?;
     if root.get("type").is_some() {
         let mut docs = parse_geojson(body, 0)?;
-        return docs.drain(..).next().ok_or(GeoError::Shape("empty GeoJSON"));
+        return docs
+            .drain(..)
+            .next()
+            .ok_or(GeoError::Shape("empty GeoJSON"));
     }
-    let lon = root.get("lon").and_then(Value::as_f64).ok_or(GeoError::Shape("query needs lon"))?;
-    let lat = root.get("lat").and_then(Value::as_f64).ok_or(GeoError::Shape("query needs lat"))?;
-    let text = root.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+    let lon = root
+        .get("lon")
+        .and_then(Value::as_f64)
+        .ok_or(GeoError::Shape("query needs lon"))?;
+    let lat = root
+        .get("lat")
+        .and_then(Value::as_f64)
+        .ok_or(GeoError::Shape("query needs lat"))?;
+    let text = root
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     Ok(GeoDoc {
         id: 0,
         geometry_type: "Point".into(),
@@ -114,7 +130,10 @@ pub fn parse_query(body: &str) -> Result<GeoDoc, GeoError> {
 /// next id that no explicit id in the batch uses, so the two can never collide. Duplicate explicit
 /// ids within the batch are rejected.
 fn assign_ids(features: &[Value], next_id: u64) -> Result<Vec<GeoDoc>, GeoError> {
-    let explicit: Vec<Option<u64>> = features.iter().map(|f| f.get("id").and_then(Value::as_u64)).collect();
+    let explicit: Vec<Option<u64>> = features
+        .iter()
+        .map(|f| f.get("id").and_then(Value::as_u64))
+        .collect();
     let mut seen = std::collections::HashSet::new();
     for id in explicit.iter().flatten() {
         if !seen.insert(*id) {
@@ -144,8 +163,13 @@ fn wrap_geometry(geom: &Value) -> serde_json::Map<String, Value> {
 }
 
 fn feature_to_doc(feature: &Value, default_id: u64) -> Result<GeoDoc, GeoError> {
-    let id = feature.get("id").and_then(Value::as_u64).unwrap_or(default_id);
-    let geom = feature.get("geometry").ok_or(GeoError::Shape("feature without geometry"))?;
+    let id = feature
+        .get("id")
+        .and_then(Value::as_u64)
+        .unwrap_or(default_id);
+    let geom = feature
+        .get("geometry")
+        .ok_or(GeoError::Shape("feature without geometry"))?;
     let geometry_type = geom
         .get("type")
         .and_then(Value::as_str)
@@ -170,7 +194,10 @@ fn feature_to_doc(feature: &Value, default_id: u64) -> Result<GeoDoc, GeoError> 
             ring_lengths += p;
         }
         ("MultiPolygon", Some(c)) => {
-            for poly in c.as_array().ok_or(GeoError::Shape("MultiPolygon coordinates"))? {
+            for poly in c
+                .as_array()
+                .ok_or(GeoError::Shape("MultiPolygon coordinates"))?
+            {
                 let (a, p) = polygon_measures(poly, &mut positions);
                 area += a;
                 ring_lengths += p;
@@ -234,7 +261,9 @@ fn lines_of<'a>(geometry_type: &str, c: &'a Value) -> Vec<Vec<[f64; 2]>> {
 
 /// Area (outer ring minus holes) and total ring length of one polygon. Also pushes its vertices.
 fn polygon_measures(rings: &Value, positions: &mut Vec<[f64; 2]>) -> (f64, f64) {
-    let Some(rings) = rings.as_array() else { return (0.0, 0.0) };
+    let Some(rings) = rings.as_array() else {
+        return (0.0, 0.0);
+    };
     let mut area = 0.0;
     let mut length = 0.0;
     for (i, ring) in rings.iter().enumerate() {
@@ -251,7 +280,10 @@ fn polygon_measures(rings: &Value, positions: &mut Vec<[f64; 2]>) -> (f64, f64) 
 fn collect_positions(v: &Value, out: &mut Vec<[f64; 2]>) {
     if let Some(arr) = v.as_array() {
         if arr.len() >= 2 && arr[0].is_number() && arr[1].is_number() {
-            out.push([arr[0].as_f64().unwrap_or(0.0), arr[1].as_f64().unwrap_or(0.0)]);
+            out.push([
+                arr[0].as_f64().unwrap_or(0.0),
+                arr[1].as_f64().unwrap_or(0.0),
+            ]);
         } else {
             for item in arr {
                 collect_positions(item, out);
@@ -295,12 +327,18 @@ fn ring_area_m2(pts: &[[f64; 2]]) -> f64 {
 
 fn chain_length_m(pts: &[[f64; 2]]) -> f64 {
     let xy = project(pts);
-    xy.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum()
+    xy.windows(2)
+        .map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt())
+        .sum()
 }
 
 fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, out: &mut String) {
     for (k, v) in props {
-        let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
+        let key = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}.{k}")
+        };
         match v {
             Value::Null => {}
             Value::Object(inner) => flatten_props(&key, inner, out),
@@ -341,7 +379,10 @@ fn fnv1a32(bytes: &[u8]) -> u32 {
 /// Signed hashed word counts, lowercased, split on non-alphanumerics. Same hashing convention as
 /// `modelfold::text_embed`, so a word hashes identically in both places.
 fn hash_words(text: &str, out: &mut [f64]) {
-    for word in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
         let lower = word.to_lowercase();
         let h = fnv1a32(lower.as_bytes());
         let slot = (h as usize) % out.len();
@@ -361,10 +402,13 @@ pub fn raw_features(doc: &GeoDoc) -> Vec<f64> {
         x.push((lat * f).sin());
         x.push((lat * f).cos());
     }
-    let w = (doc.bbox[2] - doc.bbox[0]).abs().to_radians() * EARTH_RADIUS_M * (doc.lat.to_radians()).cos();
+    let w = (doc.bbox[2] - doc.bbox[0]).abs().to_radians()
+        * EARTH_RADIUS_M
+        * (doc.lat.to_radians()).cos();
     let h = (doc.bbox[3] - doc.bbox[1]).abs().to_radians() * EARTH_RADIUS_M;
     let compact = if doc.perimeter_m > 0.0 {
-        (4.0 * std::f64::consts::PI * doc.area_m2 / (doc.perimeter_m * doc.perimeter_m)).clamp(0.0, 1.0)
+        (4.0 * std::f64::consts::PI * doc.area_m2 / (doc.perimeter_m * doc.perimeter_m))
+            .clamp(0.0, 1.0)
     } else {
         0.0
     };
@@ -438,7 +482,11 @@ impl GeoEncoder {
 
         let (eigvals, eigvecs) = jacobi_eigen(cov);
         let mut order: Vec<usize> = (0..RAW_DIM).collect();
-        order.sort_by(|&a, &b| eigvals[b].partial_cmp(&eigvals[a]).unwrap_or(std::cmp::Ordering::Equal));
+        order.sort_by(|&a, &b| {
+            eigvals[b]
+                .partial_cmp(&eigvals[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         let dim = max_dim.min(RAW_DIM).max(1);
         let total: f64 = eigvals.iter().map(|v| v.max(0.0)).sum();
@@ -451,7 +499,12 @@ impl GeoEncoder {
             // Eigenvector `c` is column `c` of `eigvecs`.
             basis.push((0..RAW_DIM).map(|i| eigvecs[i][c]).collect());
         }
-        Some(GeoEncoder { mean, std, basis, energy })
+        Some(GeoEncoder {
+            mean,
+            std,
+            basis,
+            energy,
+        })
     }
 
     pub fn dim(&self) -> usize {
@@ -466,7 +519,9 @@ impl GeoEncoder {
     /// Unit-norm full-dimension embedding of one doc.
     pub fn embed(&self, doc: &GeoDoc) -> Vec<f32> {
         let r = raw_features(doc);
-        let z: Vec<f64> = (0..RAW_DIM).map(|j| (r[j] - self.mean[j]) / self.std[j]).collect();
+        let z: Vec<f64> = (0..RAW_DIM)
+            .map(|j| (r[j] - self.mean[j]) / self.std[j])
+            .collect();
         let mut v: Vec<f64> = self
             .basis
             .iter()
@@ -500,7 +555,10 @@ pub fn jacobi_eigen(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
         row[i] = 1.0;
     }
     for _ in 0..64 {
-        let off: f64 = (0..n).flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j))).map(|(i, j)| a[i][j] * a[i][j]).sum();
+        let off: f64 = (0..n)
+            .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
+            .map(|(i, j)| a[i][j] * a[i][j])
+            .sum();
         if off < 1e-12 {
             break;
         }
@@ -560,7 +618,12 @@ pub struct GeoIndex {
 
 impl GeoIndex {
     pub fn new(max_dim: usize) -> Self {
-        GeoIndex { encoder: None, docs: Vec::new(), vecs: Vec::new(), max_dim }
+        GeoIndex {
+            encoder: None,
+            docs: Vec::new(),
+            vecs: Vec::new(),
+            max_dim,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -628,13 +691,22 @@ impl GeoIndex {
     /// Embed a query body (GeoJSON or `{"lon","lat","text"}`) against the fixed basis.
     pub fn embed_query(&self, body: &str) -> Result<Vec<f32>, GeoError> {
         let doc = parse_query(body)?;
-        let enc = self.encoder.as_ref().ok_or(GeoError::Shape("index is empty; ingest first"))?;
+        let enc = self
+            .encoder
+            .as_ref()
+            .ok_or(GeoError::Shape("index is empty; ingest first"))?;
         Ok(enc.embed(&doc))
     }
 
     /// Two-stage search. Coarse: rank all docs by cosine on the first `coarse_dim` coordinates.
     /// Rerank: rescore the top `k * rerank_factor` candidates at full dimension and return the best `k`.
-    pub fn nearest(&self, query: &[f32], k: usize, coarse_dim: usize, rerank_factor: usize) -> Vec<Hit> {
+    pub fn nearest(
+        &self,
+        query: &[f32],
+        k: usize,
+        coarse_dim: usize,
+        rerank_factor: usize,
+    ) -> Vec<Hit> {
         let dim = self.dim();
         if dim == 0 || query.len() != dim || k == 0 || self.docs.is_empty() {
             return Vec::new();
@@ -658,7 +730,10 @@ impl GeoIndex {
             .map(|(i, _)| {
                 let row = &self.vecs[i * dim..(i + 1) * dim];
                 let dot: f32 = row.iter().zip(query).map(|(a, b)| a * b).sum();
-                Hit { id: self.docs[i].id, score: dot }
+                Hit {
+                    id: self.docs[i].id,
+                    score: dot,
+                }
             })
             .collect();
         scored.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -683,12 +758,18 @@ mod tests {
     }
 
     fn collection(features: &[String]) -> String {
-        format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
+        format!(
+            r#"{{"type":"FeatureCollection","features":[{}]}}"#,
+            features.join(",")
+        )
     }
 
     #[test]
     fn parses_feature_collection_with_ids_and_properties() {
-        let body = collection(&[point(7, 147.3, -42.9, "hobart"), point(9, 151.2, -33.9, "sydney")]);
+        let body = collection(&[
+            point(7, 147.3, -42.9, "hobart"),
+            point(9, 151.2, -33.9, "sydney"),
+        ]);
         let docs = parse_geojson(&body, 0).unwrap();
         assert_eq!(docs.len(), 2);
         assert_eq!(docs[0].id, 7);
@@ -703,15 +784,23 @@ mod tests {
         let body = r#"{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]},"properties":{}}"#;
         let doc = &parse_geojson(body, 0).unwrap()[0];
         let expected = (EARTH_RADIUS_M * std::f64::consts::PI / 180.0).powi(2);
-        assert!((doc.area_m2 - expected).abs() / expected < 0.01, "area {}", doc.area_m2);
+        assert!(
+            (doc.area_m2 - expected).abs() / expected < 0.01,
+            "area {}",
+            doc.area_m2
+        );
     }
 
     #[test]
     fn polygon_holes_are_subtracted() {
         let outer = "[[0,0],[2,0],[2,2],[0,2],[0,0]]";
         let hole = "[[0.5,0.5],[1.5,0.5],[1.5,1.5],[0.5,1.5],[0.5,0.5]]";
-        let solid = format!(r#"{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[{outer}]}},"properties":null}}"#);
-        let holed = format!(r#"{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[{outer},{hole}]}},"properties":null}}"#);
+        let solid = format!(
+            r#"{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[{outer}]}},"properties":null}}"#
+        );
+        let holed = format!(
+            r#"{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[{outer},{hole}]}},"properties":null}}"#
+        );
         let a = parse_geojson(&solid, 0).unwrap()[0].area_m2;
         let b = parse_geojson(&holed, 0).unwrap()[0].area_m2;
         assert!((a - 4.0 * b / 3.0).abs() / a < 0.01, "solid {a} holed {b}");
@@ -720,7 +809,11 @@ mod tests {
     #[test]
     fn mixed_explicit_and_missing_ids_do_not_collide() {
         let no_id = r#"{"type":"Feature","geometry":{"type":"Point","coordinates":[1,1]},"properties":null}"#;
-        let body = format!(r#"{{"type":"FeatureCollection","features":[{},{}]}}"#, point(1, 0.0, 0.0, "a"), no_id);
+        let body = format!(
+            r#"{{"type":"FeatureCollection","features":[{},{}]}}"#,
+            point(1, 0.0, 0.0, "a"),
+            no_id
+        );
         let docs = parse_geojson(&body, 0).unwrap();
         assert_eq!(docs[0].id, 1);
         assert_ne!(docs[1].id, 1, "generated id must not reuse explicit id 1");
@@ -735,7 +828,9 @@ mod tests {
     #[test]
     fn ingest_rejects_ids_already_in_the_table() {
         let mut idx = GeoIndex::new(16);
-        let feats: Vec<String> = (0..5).map(|i| point(i, 10.0 + i as f64, 0.0, "x")).collect();
+        let feats: Vec<String> = (0..5)
+            .map(|i| point(i, 10.0 + i as f64, 0.0, "x"))
+            .collect();
         idx.ingest(&collection(&feats)).unwrap();
         let clash = collection(&[point(2, 50.0, 50.0, "y")]);
         assert!(idx.ingest(&clash).is_err());
@@ -744,14 +839,31 @@ mod tests {
 
     #[test]
     fn rejects_non_geojson() {
-        assert!(matches!(parse_geojson("not json", 0), Err(GeoError::Json(_))));
-        assert!(matches!(parse_geojson(r#"{"hello":1}"#, 0), Err(GeoError::Shape(_))));
+        assert!(matches!(
+            parse_geojson("not json", 0),
+            Err(GeoError::Json(_))
+        ));
+        assert!(matches!(
+            parse_geojson(r#"{"hello":1}"#, 0),
+            Err(GeoError::Shape(_))
+        ));
     }
 
     #[test]
     fn energy_is_monotone_and_bounded() {
         let feats: Vec<String> = (0..40)
-            .map(|i| point(i, 140.0 + i as f64 * 0.3, -45.0 + (i % 7) as f64 * 0.4, if i % 2 == 0 { "park tree" } else { "shop retail" }))
+            .map(|i| {
+                point(
+                    i,
+                    140.0 + i as f64 * 0.3,
+                    -45.0 + (i % 7) as f64 * 0.4,
+                    if i % 2 == 0 {
+                        "park tree"
+                    } else {
+                        "shop retail"
+                    },
+                )
+            })
             .collect();
         let docs = parse_geojson(&collection(&feats), 0).unwrap();
         let enc = GeoEncoder::fit(&docs, 64).unwrap();
@@ -763,7 +875,9 @@ mod tests {
 
     #[test]
     fn embeddings_are_unit_and_deterministic() {
-        let feats: Vec<String> = (0..30).map(|i| point(i, 146.0 + i as f64 * 0.1, -42.0, "x")).collect();
+        let feats: Vec<String> = (0..30)
+            .map(|i| point(i, 146.0 + i as f64 * 0.1, -42.0, "x"))
+            .collect();
         let docs = parse_geojson(&collection(&feats), 0).unwrap();
         let enc = GeoEncoder::fit(&docs, 32).unwrap();
         let a = enc.embed(&docs[3]);
@@ -777,7 +891,14 @@ mod tests {
     fn exact_duplicate_is_its_own_nearest_neighbour() {
         let mut idx = GeoIndex::new(64);
         let feats: Vec<String> = (0..200)
-            .map(|i| point(i, 130.0 + (i as f64 * 0.37).sin() * 10.0, -30.0 + (i as f64 * 0.23).cos() * 5.0, if i % 3 == 0 { "park" } else { "water tank" }))
+            .map(|i| {
+                point(
+                    i,
+                    130.0 + (i as f64 * 0.37).sin() * 10.0,
+                    -30.0 + (i as f64 * 0.23).cos() * 5.0,
+                    if i % 3 == 0 { "park" } else { "water tank" },
+                )
+            })
             .collect();
         idx.ingest(&collection(&feats)).unwrap();
         // Query with the exact body of doc 42.
@@ -795,17 +916,35 @@ mod tests {
         for i in 0..150u64 {
             let lon = 100.0 + (i as f64 * 0.7).sin() * 60.0;
             let lat = -20.0 + (i as f64 * 1.3).cos() * 30.0;
-            feats.push(point(i, lon, lat, if i % 2 == 0 { "substation" } else { "wind turbine" }));
+            feats.push(point(
+                i,
+                lon,
+                lat,
+                if i % 2 == 0 {
+                    "substation"
+                } else {
+                    "wind turbine"
+                },
+            ));
         }
         idx.ingest(&collection(&feats)).unwrap();
         // Query: wind turbine text at Hobart. Compare the nearest turbine by location to the nearest far one.
-        let q = idx.embed_query(&point(0, 147.3, -42.9, "wind turbine")).unwrap();
+        let q = idx
+            .embed_query(&point(0, 147.3, -42.9, "wind turbine"))
+            .unwrap();
         let hits = idx.nearest(&q, 20, 16, 4);
         let turbines: Vec<&Hit> = hits.iter().filter(|h| h.id % 2 == 1).collect();
         assert!(!turbines.is_empty());
         let top = idx.doc(turbines[0].id).unwrap();
         let d_top = ((top.lon - 147.3).powi(2) + (top.lat + 42.9).powi(2)).sqrt();
-        let far = (0..150u64).filter(|i| i % 2 == 1).map(|i| idx.doc(i).unwrap()).map(|d| ((d.lon - 147.3).powi(2) + (d.lat + 42.9).powi(2)).sqrt()).fold(0.0_f64, f64::max);
-        assert!(d_top < far, "top turbine {d_top:.1}° vs farthest turbine {far:.1}°");
+        let far = (0..150u64)
+            .filter(|i| i % 2 == 1)
+            .map(|i| idx.doc(i).unwrap())
+            .map(|d| ((d.lon - 147.3).powi(2) + (d.lat + 42.9).powi(2)).sqrt())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            d_top < far,
+            "top turbine {d_top:.1}° vs farthest turbine {far:.1}°"
+        );
     }
 }

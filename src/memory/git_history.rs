@@ -6,13 +6,13 @@
 //! inventory and does not invent another agent transcript format.
 
 use crate::memory::json_compat::{parse_json, to_json, Value};
-use wirefold::codec::syntax::{field, AsTerm, SyntaxError, SyntaxTerm};
-use wirefold::Term;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use wirefold::codec::syntax::{field, AsTerm, SyntaxError, SyntaxTerm};
+use wirefold::Term;
 
 const REF_PREFIX: &str = "refs/memoryfold/checkpoints";
 const NOTE_REF: &str = "memoryfold";
@@ -746,25 +746,16 @@ pub fn install_post_commit_hook(path: &Path, executable: &Path) -> Result<PathBu
 ///   safety checkpoint of the pre-restore state implicitly.
 /// - `--files` mode restores only the checkpoint's `changed_files` instead of
 ///   the whole tree.
-pub fn restore(
-    path: &Path,
-    commitish: &str,
-    files_only: bool,
-) -> Result<RestoreReport, String> {
+pub fn restore(path: &Path, commitish: &str, files_only: bool) -> Result<RestoreReport, String> {
     let repo = repo_root(path)?;
     // The commitish must carry a checkpoint — restoring to a commit with no
     // captured sessions is not a checkpoint restore.
     let checkpoint = read_checkpoint(&repo, commitish)?;
 
     // Refuse on dirty worktree: hard error, not a warning.
-    let status = git(
-        &repo,
-        &["status", "--porcelain", "--untracked-files=no"],
-    )?;
+    let status = git(&repo, &["status", "--porcelain", "--untracked-files=no"])?;
     if !status.trim().is_empty() {
-        return Err(
-            "worktree has uncommitted changes; commit or checkpoint before restore".into(),
-        );
+        return Err("worktree has uncommitted changes; commit or checkpoint before restore".into());
     }
 
     let old_head = git(&repo, &["rev-parse", "HEAD"])?.trim().to_owned();
@@ -786,7 +777,11 @@ pub fn restore(
         previous_head: old_head,
         head_after: new_head,
         files_only,
-        restored_files: if files_only { checkpoint.changed_files.len() } else { 0 },
+        restored_files: if files_only {
+            checkpoint.changed_files.len()
+        } else {
+            0
+        },
     })
 }
 
@@ -823,9 +818,12 @@ pub fn bench_snapshot(path: &Path) -> Result<BenchSnapshot, String> {
     if !git(&repo, &["ls-files", "-u", "-z"])?.is_empty() {
         return Err("bench snapshot: unmerged index entries".into());
     }
-    let head = git(&repo, &["rev-parse", "--verify", "--end-of-options", "HEAD"])?
-        .trim()
-        .to_owned();
+    let head = git(
+        &repo,
+        &["rev-parse", "--verify", "--end-of-options", "HEAD"],
+    )?
+    .trim()
+    .to_owned();
     if head.is_empty() {
         return Err("bench snapshot: HEAD has no commit yet".into());
     }

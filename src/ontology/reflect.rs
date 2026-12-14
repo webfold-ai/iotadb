@@ -18,9 +18,9 @@
 //! No new std::collections: the store's rows are a `wirefold::Table` and the
 //! registry is walked as a `Vec`.
 
+use crate::model_onto::{self, ColumnSchema};
 use crate::ontology::{lift_ontology, OntologyStore};
 use crate::ontology::{FieldType, ObjectType, Ontology as OntologyModel, PropertyType, ValueType};
-use crate::model_onto::{self, ColumnSchema};
 use wirefold::codec::syntax::{parse_surface, Surface};
 use wirefold::{FoldExt, Table};
 

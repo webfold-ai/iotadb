@@ -41,13 +41,15 @@ struct Metrics {
 }
 
 fn main() {
-    let wandr_repo = arg_value("--wandr-repo").unwrap_or_else(|| {
-        "./agent-bench-repos/wandr".to_string()
-    });
-    let task = arg_value("--task").unwrap_or_else(|| "abm_provider_commercial_provenance".to_string());
+    let wandr_repo =
+        arg_value("--wandr-repo").unwrap_or_else(|| "./agent-bench-repos/wandr".to_string());
+    let task =
+        arg_value("--task").unwrap_or_else(|| "abm_provider_commercial_provenance".to_string());
     let runs_dir = arg_value("--runs-dir").unwrap_or_else(|| "./wandr-runs".to_string());
     let binary = arg_value("--binary").unwrap_or_else(|| "wandr-adapter".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
@@ -56,17 +58,32 @@ fn main() {
     let mut cmd = Command::new("uv");
     cmd.args([
         "run",
-        "--project", "./agent-bench-repos/search_evals",
-        "python", "-m", "search_evals", "run",
-        "--system", "wandr",
-        "--suite", "wandr",
-        "--task", &task,
-        "--binary", &binary,
-        "--runs-dir", &runs_dir,
+        "--project",
+        "./agent-bench-repos/search_evals",
+        "python",
+        "-m",
+        "search_evals",
+        "run",
+        "--system",
+        "wandr",
+        "--suite",
+        "wandr",
+        "--task",
+        &task,
+        "--binary",
+        &binary,
+        "--runs-dir",
+        &runs_dir,
     ]);
-    if let Ok(n) = env::var("PERPLEXITY_API_KEY") { cmd.env("PERPLEXITY_API_KEY", n); }
-    if let Ok(n) = env::var("OPENAI_API_KEY") { cmd.env("OPENAI_API_KEY", n); }
-    if limit > 0 { cmd.args(["--limit", &limit.to_string()]); }
+    if let Ok(n) = env::var("PERPLEXITY_API_KEY") {
+        cmd.env("PERPLEXITY_API_KEY", n);
+    }
+    if let Ok(n) = env::var("OPENAI_API_KEY") {
+        cmd.env("OPENAI_API_KEY", n);
+    }
+    if limit > 0 {
+        cmd.args(["--limit", &limit.to_string()]);
+    }
 
     if dry_run {
         let spec = format!(
@@ -105,7 +122,10 @@ fn main() {
     println!("mean_discovery={:.6}", m.discovery_sum / runs);
     println!("mean_enrichment={:.6}", m.enrichment_sum / runs);
     println!("mean_extraction={:.6}", m.extraction_sum / runs);
-    println!("records_submitted={} records_required={}", m.records_submitted_sum, m.records_required_sum);
+    println!(
+        "records_submitted={} records_required={}",
+        m.records_submitted_sum, m.records_required_sum
+    );
     println!("published_baseline_source=arXiv 2608.14747 (WANDR Perplexity)");
     println!("published_baseline=0.363 soft_f1 / 0.133 hard_f1 (Search as Code)");
     println!("elapsed_s={:.3}", elapsed);
@@ -148,5 +168,9 @@ fn accumulate(m: &mut Metrics, v: &Value) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }

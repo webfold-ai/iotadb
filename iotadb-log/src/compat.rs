@@ -51,12 +51,20 @@ impl<'a> KvlogReader<'a> {
             }
             valid = i;
         }
-        Self { bytes, pos: 0, valid_bytes: valid as u64 }
+        Self {
+            bytes,
+            pos: 0,
+            valid_bytes: valid as u64,
+        }
     }
 
     /// Peek the next line without consuming it.
     pub fn peek(&self) -> Option<Result<KvlogLine, CompatError>> {
-        let mut tmp = Self { bytes: self.bytes, pos: self.pos, valid_bytes: self.valid_bytes };
+        let mut tmp = Self {
+            bytes: self.bytes,
+            pos: self.pos,
+            valid_bytes: self.valid_bytes,
+        };
         tmp.next()
     }
 
@@ -171,7 +179,10 @@ pub fn kvlog_to_records(bytes: &[u8], mut offset: u64) -> Vec<IterRecord> {
         };
         let rec_offset = offset;
         offset += payload.len() as u64;
-        out.push(IterRecord { offset: rec_offset, payload });
+        out.push(IterRecord {
+            offset: rec_offset,
+            payload,
+        });
     }
     out
 }
@@ -186,7 +197,10 @@ mod tests {
         let lines: Vec<_> = KvlogReader::new(bytes).collect();
         assert_eq!(
             lines,
-            vec![Ok(KvlogLine::Set { key: b"wf-1:1".to_vec(), value: b"42|0|t1".to_vec() })]
+            vec![Ok(KvlogLine::Set {
+                key: b"wf-1:1".to_vec(),
+                value: b"42|0|t1".to_vec()
+            })]
         );
     }
 
@@ -196,8 +210,14 @@ mod tests {
         let lines: Vec<_> = KvlogReader::new(bytes).collect();
         assert_eq!(
             lines,
-            vec![Ok(KvlogLine::Del { key: b"k1".to_vec() }),
-                 Ok(KvlogLine::Del { key: b"k2".to_vec() })]
+            vec![
+                Ok(KvlogLine::Del {
+                    key: b"k1".to_vec()
+                }),
+                Ok(KvlogLine::Del {
+                    key: b"k2".to_vec()
+                })
+            ]
         );
     }
 

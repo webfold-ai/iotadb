@@ -121,7 +121,9 @@ impl Command {
                     && !value.contains('\t')
                     && !value.contains('\n')
             }
-            Command::Delete { key } => !key.is_empty() && !key.contains('\t') && !key.contains('\n'),
+            Command::Delete { key } => {
+                !key.is_empty() && !key.contains('\t') && !key.contains('\n')
+            }
             Command::Noop => true,
             Command::Config { .. } => true,
         }

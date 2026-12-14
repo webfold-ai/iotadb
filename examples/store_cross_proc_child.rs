@@ -20,7 +20,9 @@ fn main() {
     if args.len() < 2 {
         eprintln!(
             "usage: {} (--append <path> <count>) | (--append-torn <path>)",
-            args.first().map(String::as_str).unwrap_or("store_cross_proc_child")
+            args.first()
+                .map(String::as_str)
+                .unwrap_or("store_cross_proc_child")
         );
         exit(2);
     }

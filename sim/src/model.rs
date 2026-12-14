@@ -64,7 +64,9 @@ impl Op {
                 if parts.next().is_some() {
                     return None;
                 }
-                Some(Op::Delete { key: key.to_string() })
+                Some(Op::Delete {
+                    key: key.to_string(),
+                })
             }
             _ => None,
         }
@@ -170,10 +172,19 @@ mod tests {
     #[test]
     fn the_model_is_last_write_wins() {
         let ops = vec![
-            Op::Set { key: "a".into(), value: "1".into() },
-            Op::Set { key: "a".into(), value: "2".into() },
+            Op::Set {
+                key: "a".into(),
+                value: "1".into(),
+            },
+            Op::Set {
+                key: "a".into(),
+                value: "2".into(),
+            },
             Op::Delete { key: "a".into() },
-            Op::Set { key: "b".into(), value: "3".into() },
+            Op::Set {
+                key: "b".into(),
+                value: "3".into(),
+            },
         ];
         let m = Model::of_prefix(&ops, ops.len());
         assert_eq!(m.get("a"), None);
@@ -184,8 +195,14 @@ mod tests {
     #[test]
     fn a_prefix_model_differs_from_the_full_model() {
         let ops = vec![
-            Op::Set { key: "a".into(), value: "1".into() },
-            Op::Set { key: "a".into(), value: "2".into() },
+            Op::Set {
+                key: "a".into(),
+                value: "1".into(),
+            },
+            Op::Set {
+                key: "a".into(),
+                value: "2".into(),
+            },
         ];
         assert_eq!(Model::of_prefix(&ops, 1).get("a"), Some("1"));
         assert_eq!(Model::of_prefix(&ops, 2).get("a"), Some("2"));

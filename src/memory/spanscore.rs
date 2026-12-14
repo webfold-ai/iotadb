@@ -259,11 +259,13 @@ pub fn answer_scored_span(
             }
         }
     }
-    best.map(|(_, offset, sentence, record_id)| crate::memory::qa::AnswerSpan {
-        answer: sentence.to_string(),
-        byte_range: (offset, offset + sentence.len()),
-        record_id: Some(record_id),
-    })
+    best.map(
+        |(_, offset, sentence, record_id)| crate::memory::qa::AnswerSpan {
+            answer: sentence.to_string(),
+            byte_range: (offset, offset + sentence.len()),
+            record_id: Some(record_id),
+        },
+    )
 }
 
 /// Per-case sentence supervision for the span read, over the top-`k` hits of one case.
@@ -410,7 +412,14 @@ mod tests {
                 false,
                 "Alice moved to Berlin in March. Alice paints portraits on Sundays.",
             ),
-            crate::memory::MemoryRecord::from_text(1, 0, 1, None, false, "Bob enjoys sailing in summer."),
+            crate::memory::MemoryRecord::from_text(
+                1,
+                0,
+                1,
+                None,
+                false,
+                "Bob enjoys sailing in summer.",
+            ),
         ]);
         let hits = store.search("Did Alice move to Berlin?", 0, 5, &FusionModel::default());
         let answer =

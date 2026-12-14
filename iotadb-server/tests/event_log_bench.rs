@@ -23,18 +23,27 @@ use iotadb::event_log::{EventLog, NewEvent};
 use iotadb::http_stack::{Client, StatusCode};
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".test-data").join(format!("events-bench-{tag}-{}", std::process::id()));
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(".test-data")
+        .join(format!("events-bench-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
 }
 
 fn load() -> String {
-    std::fs::read_to_string("/proc/loadavg").map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+    std::fs::read_to_string("/proc/loadavg")
+        .map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
 }
 
 struct Server {
@@ -47,7 +56,11 @@ impl Server {
     async fn start(dir: &Path) -> (Server, Duration) {
         let (http, resp, pg) = (free_port(), free_port(), free_port());
         let t0 = Instant::now();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_iotadb-server")).env("IOTADB_ALLOW_UNAUTHENTICATED", "i-understand-every-face-is-open")
+        let mut child = Command::new(env!("CARGO_BIN_EXE_iotadb-server"))
+            .env(
+                "IOTADB_ALLOW_UNAUTHENTICATED",
+                "i-understand-every-face-is-open",
+            )
             .args([http.to_string(), resp.to_string(), pg.to_string()])
             .env("IOTADB_DATA_DIR", dir)
             .env_remove("IOTADB_EPHEMERAL")
@@ -85,7 +98,10 @@ impl Drop for Server {
 }
 
 fn ev_line(i: usize, payload: &str) -> String {
-    format!("{{\"stream\":\"s{}\",\"id\":\"e{i}\",\"data\":\"{payload}\"}}\n", i % 8)
+    format!(
+        "{{\"stream\":\"s{}\",\"id\":\"e{i}\",\"data\":\"{payload}\"}}\n",
+        i % 8
+    )
 }
 
 fn payload() -> String {
@@ -104,7 +120,12 @@ async fn http_appends(base: &str, n: usize, batch: usize) -> Duration {
     let mut i = 0;
     while i < n {
         let body: String = (i..(i + batch).min(n)).map(|k| ev_line(k, &p)).collect();
-        let r = client.post(format!("{base}/bench/events/append")).body(body).send().await.unwrap();
+        let r = client
+            .post(format!("{base}/bench/events/append"))
+            .body(body)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
         r.text().await.unwrap();
         i += batch;
@@ -122,7 +143,10 @@ fn resp_cmd(s: &mut TcpStream, r: &mut BufReader<TcpStream>, parts: &[&[u8]]) ->
     s.write_all(&out).unwrap();
     let mut line = String::new();
     r.read_line(&mut line).unwrap();
-    assert!(line.starts_with(':') || line.starts_with('+'), "unexpected RESP reply {line:?}");
+    assert!(
+        line.starts_with(':') || line.starts_with('+'),
+        "unexpected RESP reply {line:?}"
+    );
     line
 }
 
@@ -133,7 +157,10 @@ fn resp_rpush(resp_port: u16, n: usize) -> Duration {
     let p = payload();
     let t0 = Instant::now();
     for i in 0..n {
-        let v = format!("{{\"stream\":\"s{}\",\"id\":\"e{i}\",\"data\":\"{p}\"}}", i % 8);
+        let v = format!(
+            "{{\"stream\":\"s{}\",\"id\":\"e{i}\",\"data\":\"{p}\"}}",
+            i % 8
+        );
         resp_cmd(&mut s, &mut r, &[b"RPUSH", b"bench-list", v.as_bytes()]);
     }
     t0.elapsed()
@@ -145,7 +172,13 @@ fn inproc_event_log(dir: &Path, n: usize, batch: usize) -> Duration {
     let t0 = Instant::now();
     let mut i = 0;
     while i < n {
-        let evs: Vec<NewEvent> = (i..(i + batch).min(n)).map(|k| NewEvent { stream: format!("s{}", k % 8), id: format!("e{k}"), data: p.clone().into_bytes() }).collect();
+        let evs: Vec<NewEvent> = (i..(i + batch).min(n))
+            .map(|k| NewEvent {
+                stream: format!("s{}", k % 8),
+                id: format!("e{k}"),
+                data: p.clone().into_bytes(),
+            })
+            .collect();
         l.append(evs).unwrap();
         i += batch;
     }
@@ -158,13 +191,28 @@ async fn bench() {
     let dir = scratch("run");
     println!("\nevent log benchmark; load before: {}", load());
     println!("payload ~240 bytes/event; every append fsyncs before it is acknowledged\n");
-    println!("{:<46} {:>9} {:>12} {:>12}", "workload", "events", "seconds", "events/s");
+    println!(
+        "{:<46} {:>9} {:>12} {:>12}",
+        "workload", "events", "seconds", "events/s"
+    );
 
     // Floor: the event log in this process (the iotadb-log journal plus the rev/idempotency index), no HTTP.
     let d = inproc_event_log(&dir, 2000, 1);
-    println!("{:<46} {:>9} {:>12.3} {:>12.0}", "FLOOR EventLog in-process, batch 1", 2000, d.as_secs_f64(), rate(2000, d));
+    println!(
+        "{:<46} {:>9} {:>12.3} {:>12.0}",
+        "FLOOR EventLog in-process, batch 1",
+        2000,
+        d.as_secs_f64(),
+        rate(2000, d)
+    );
     let d = inproc_event_log(&dir, 20_000, 100);
-    println!("{:<46} {:>9} {:>12.3} {:>12.0}", "EventLog in-process, batch 100", 20_000, d.as_secs_f64(), rate(20_000, d));
+    println!(
+        "{:<46} {:>9} {:>12.3} {:>12.0}",
+        "EventLog in-process, batch 100",
+        20_000,
+        d.as_secs_f64(),
+        rate(20_000, d)
+    );
 
     let (server, _) = Server::start(&dir).await;
     // Same single-client sequential workload against the existing RESP list face, at two sizes to show its O(n) push.
@@ -172,13 +220,31 @@ async fn bench() {
         let rd = scratch(&format!("resp{n}"));
         let (rs, _) = Server::start(&rd).await;
         let d = resp_rpush(rs.resp, n);
-        println!("{:<46} {:>9} {:>12.3} {:>12.0}", format!("BASELINE RESP RPUSH one list, via server (n={n})"), n, d.as_secs_f64(), rate(n, d));
+        println!(
+            "{:<46} {:>9} {:>12.3} {:>12.0}",
+            format!("BASELINE RESP RPUSH one list, via server (n={n})"),
+            n,
+            d.as_secs_f64(),
+            rate(n, d)
+        );
         rs.kill();
     }
     let d = http_appends(&server.base, 2000, 1).await;
-    println!("{:<46} {:>9} {:>12.3} {:>12.0}", "event log via HTTP, 1 event/request", 2000, d.as_secs_f64(), rate(2000, d));
+    println!(
+        "{:<46} {:>9} {:>12.3} {:>12.0}",
+        "event log via HTTP, 1 event/request",
+        2000,
+        d.as_secs_f64(),
+        rate(2000, d)
+    );
     let d = http_appends(&server.base, 20_000, 100).await;
-    println!("{:<46} {:>9} {:>12.3} {:>12.0}", "event log via HTTP, 100 events/request", 20_000, d.as_secs_f64(), rate(20_000, d));
+    println!(
+        "{:<46} {:>9} {:>12.3} {:>12.0}",
+        "event log via HTTP, 100 events/request",
+        20_000,
+        d.as_secs_f64(),
+        rate(20_000, d)
+    );
     server.kill();
 
     // Replay and read at 100k events: write once in 1000-event batches, then crash and restart.
@@ -191,29 +257,60 @@ async fn bench() {
     let mut i = 0;
     while i < n {
         let body: String = (i..(i + 1000).min(n)).map(|k| ev_line(k, &p)).collect();
-        let r = client.post(format!("{}/bench/events/append", s1.base)).body(body).send().await.unwrap();
+        let r = client
+            .post(format!("{}/bench/events/append", s1.base))
+            .body(body)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
         r.text().await.unwrap();
         i += 1000;
     }
     let d = t0.elapsed();
-    println!("{:<46} {:>9} {:>12.3} {:>12.0}", "event log via HTTP, 1000 events/request", n, d.as_secs_f64(), rate(n, d));
-    let size = std::fs::metadata(rd.join("events").join("bench.log")).unwrap().len();
+    println!(
+        "{:<46} {:>9} {:>12.3} {:>12.0}",
+        "event log via HTTP, 1000 events/request",
+        n,
+        d.as_secs_f64(),
+        rate(n, d)
+    );
+    let size = std::fs::metadata(rd.join("events").join("bench.log"))
+        .unwrap()
+        .len();
     s1.kill();
     let (s2, boot) = Server::start(&rd).await;
-    println!("{:<46} {:>9} {:>12.3} {:>12}", "REPLAY: restart after kill -9, time to ready", n, boot.as_secs_f64(), format!("{:.0}/s", rate(n, boot)));
+    println!(
+        "{:<46} {:>9} {:>12.3} {:>12}",
+        "REPLAY: restart after kill -9, time to ready",
+        n,
+        boot.as_secs_f64(),
+        format!("{:.0}/s", rate(n, boot))
+    );
     let t0 = Instant::now();
     let mut since = 0u64;
     let mut got = 0usize;
     loop {
-        let r = client.get(format!("{}/bench/events?since={since}&limit=10000", s2.base)).send().await.unwrap();
+        let r = client
+            .get(format!(
+                "{}/bench/events?since={since}&limit=10000",
+                s2.base
+            ))
+            .send()
+            .await
+            .unwrap();
         let text = r.text().await.unwrap();
         let lines: Vec<&str> = text.lines().collect();
         if lines.is_empty() {
             break;
         }
         for (k, l) in lines.iter().enumerate() {
-            let rev: u64 = l[l.find("\"rev\":").unwrap() + 6..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap();
+            let rev: u64 = l[l.find("\"rev\":").unwrap() + 6..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse()
+                .unwrap();
             assert_eq!(rev, since + k as u64 + 1, "gap in the read-back");
         }
         got += lines.len();
@@ -221,7 +318,18 @@ async fn bench() {
     }
     let d = t0.elapsed();
     assert_eq!(got, n, "every event is read back after the restart");
-    println!("{:<46} {:>9} {:>12.3} {:>12.0}", "READ ALL after restart (10000/page, gap-checked)", got, d.as_secs_f64(), rate(got, d));
-    println!("\nlog file {:.1} MiB for {n} events ({:.0} bytes/event); load after: {}", size as f64 / 1_048_576.0, size as f64 / n as f64, load());
+    println!(
+        "{:<46} {:>9} {:>12.3} {:>12.0}",
+        "READ ALL after restart (10000/page, gap-checked)",
+        got,
+        d.as_secs_f64(),
+        rate(got, d)
+    );
+    println!(
+        "\nlog file {:.1} MiB for {n} events ({:.0} bytes/event); load after: {}",
+        size as f64 / 1_048_576.0,
+        size as f64 / n as f64,
+        load()
+    );
     s2.kill();
 }

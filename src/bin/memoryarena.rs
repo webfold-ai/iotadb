@@ -26,13 +26,13 @@
 //! is computed locally. Token F1 ≥ 0.5 against the gold answers is the apples-to-apples
 //! column against Mem0 / MemoryLake baselines.
 
-use wirefold::Table;
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::time::Instant;
+use wirefold::Table;
 
 #[derive(Default)]
 struct Metrics {

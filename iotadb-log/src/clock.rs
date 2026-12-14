@@ -44,7 +44,9 @@ pub struct SystemClock {
 
 impl SystemClock {
     pub fn new() -> Self {
-        Self { origin: Instant::now() }
+        Self {
+            origin: Instant::now(),
+        }
     }
 }
 
@@ -76,7 +78,9 @@ pub struct ManualClock {
 
 impl ManualClock {
     pub fn new(start: u64) -> Self {
-        Self { ticks: Arc::new(AtomicU64::new(start)) }
+        Self {
+            ticks: Arc::new(AtomicU64::new(start)),
+        }
     }
 
     /// Move time forward by `delta` ticks.
@@ -117,6 +121,9 @@ mod tests {
         let t0 = c.now();
         std::thread::sleep(std::time::Duration::from_millis(3));
         let t1 = c.now();
-        assert!(t1 >= t0 + 2, "3 ms sleep must advance >= 2 ticks: {t0} -> {t1}");
+        assert!(
+            t1 >= t0 + 2,
+            "3 ms sleep must advance >= 2 ticks: {t0} -> {t1}"
+        );
     }
 }

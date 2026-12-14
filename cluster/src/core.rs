@@ -622,7 +622,8 @@ impl Raft {
                     Some(_) => {
                         // Divergent: drop everything from here and append the rest.
                         self.storage.truncate_from(entry.index)?;
-                        to_append.extend(entries.iter().filter(|e| e.index >= entry.index).cloned());
+                        to_append
+                            .extend(entries.iter().filter(|e| e.index >= entry.index).cloned());
                         break;
                     }
                     None => {
@@ -777,7 +778,8 @@ impl Raft {
         self.next_index.clear();
         self.match_index.clear();
         for peer in self.members.iter().copied().filter(|m| *m != self.id) {
-            self.next_index.insert(peer, self.storage.last_log_index() + 1);
+            self.next_index
+                .insert(peer, self.storage.last_log_index() + 1);
             self.match_index.insert(peer, 0);
         }
         // A new leader commits a no-op, so the entries it inherited are committed in its term.
@@ -933,7 +935,8 @@ impl Raft {
                     self.next_index.clear();
                     self.match_index.clear();
                     for peer in self.members.iter().copied().filter(|m| *m != self.id) {
-                        self.next_index.insert(peer, self.storage.last_log_index() + 1);
+                        self.next_index
+                            .insert(peer, self.storage.last_log_index() + 1);
                         self.match_index.insert(peer, 0);
                     }
                 }

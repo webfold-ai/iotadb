@@ -29,8 +29,8 @@
 //! (the Agent Learning Track's `learnings`). --without-memory uses no
 //! retrieval — the agent reads the raw state.
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, to_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -50,13 +50,19 @@ fn main() {
         std::process::exit(2);
     });
     let domain = arg_value("--domain").unwrap_or_else(|| "travel".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let with_memory = env::args().any(|a| a == "--with-memory");
     let without_memory = !with_memory;
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
-    let mut m = Metrics { with_memory, domain, ..Default::default() };
+    let mut m = Metrics {
+        with_memory,
+        domain,
+        ..Default::default()
+    };
     let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
 
     for (line_no, line) in reader.lines().enumerate() {
@@ -82,7 +88,14 @@ fn main() {
 
     println!("dataset={dataset}");
     println!("domain={}", m.domain);
-    println!("arm={}", if m.with_memory { "with-memory" } else { "without-memory" });
+    println!(
+        "arm={}",
+        if m.with_memory {
+            "with-memory"
+        } else {
+            "without-memory"
+        }
+    );
     println!("implementation=memoryfold streaming binary; deterministic floor via token-F1");
     println!("mode={}", if dry_run { "dry-run" } else { "live" });
     println!("tasks={} completed={}", m.tasks, m.completed);
@@ -120,7 +133,11 @@ fn process_task(row: &Value, m: &mut Metrics, _with_memory: bool, _without_memor
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

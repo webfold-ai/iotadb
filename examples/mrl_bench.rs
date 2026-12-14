@@ -155,7 +155,10 @@ fn run() {
         // adapter lives in a sister example so the bench stays one short file.
         // The `--corpus` flag is reserved for a future hookup to the webfold
         // extraction output; the synthetic Gaussian is the default for now.
-        eprintln!("warning: --corpus not yet wired; using synthetic Gaussian ({} rows x {} dim)", args.rows, args.dim);
+        eprintln!(
+            "warning: --corpus not yet wired; using synthetic Gaussian ({} rows x {} dim)",
+            args.rows, args.dim
+        );
         synthetic_corpus(args.rows, args.dim)
     } else {
         synthetic_corpus(args.rows, args.dim)
@@ -180,8 +183,8 @@ fn run() {
             seed: 0xC0FFEE,
         };
         let t_build = Instant::now();
-        let idx = MrlIndex::new(corpus.clone(), profile, Metric::Cosine)
-            .expect("MrlIndex build failed");
+        let idx =
+            MrlIndex::new(corpus.clone(), profile, Metric::Cosine).expect("MrlIndex build failed");
         let build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
         let coarse_bytes = idx.coarse_bytes_per_vector();
 
@@ -227,7 +230,10 @@ fn run() {
             1.0
         };
         let c_min = coarse_warm.iter().cloned().fold(f64::INFINITY, f64::min);
-        let c_max = coarse_warm.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let c_max = coarse_warm
+            .iter()
+            .cloned()
+            .fold(f64::NEG_INFINITY, f64::max);
         let c_med = median(&mut coarse_warm);
         let f_min = fine_warm.iter().cloned().fold(f64::INFINITY, f64::min);
         let f_max = fine_warm.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -251,9 +257,15 @@ fn run() {
             build_ms,
             recall_at_10,
             cold_total_ms,
-            p_min, p_med, p_max,
-            c_min, c_med, c_max,
-            f_min, f_med, f_max
+            p_min,
+            p_med,
+            p_max,
+            c_min,
+            c_med,
+            c_max,
+            f_min,
+            f_med,
+            f_max
         );
     }
     println!("]}}");

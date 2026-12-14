@@ -70,7 +70,9 @@ use kleis::CredentialStore;
 
 /// Short names the older tests use as tenant AND bearer. Each is a tenant id here; its root token is
 /// [`tok_of`]. (The server never derives one from the other: this is a test convenience only.)
-pub const TENANTS: &[&str] = &["root", "root-a", "root-b", "rootA", "rootB", "tok", "t", "other"];
+pub const TENANTS: &[&str] = &[
+    "root", "root-a", "root-b", "rootA", "rootB", "tok", "t", "other",
+];
 
 /// The root token of the test tenant `t`: 32+ printable ASCII bytes, never equal to `t`.
 pub fn tok_of(t: &str) -> String {
@@ -92,7 +94,13 @@ fn with_tokens(req: &Request) -> Request {
     for (k, v) in &mut r.headers {
         let is_auth = k.eq_ignore_ascii_case("authorization");
         let is_vault = k.eq_ignore_ascii_case("x-vault-token");
-        let name = if is_auth { v.strip_prefix("Bearer ") } else if is_vault { Some(v.as_str()) } else { None };
+        let name = if is_auth {
+            v.strip_prefix("Bearer ")
+        } else if is_vault {
+            Some(v.as_str())
+        } else {
+            None
+        };
         if let Some(n) = name.filter(|n| TENANTS.contains(n)) {
             let t = tok_of(n);
             *v = if is_auth { format!("Bearer {t}") } else { t };
@@ -108,8 +116,17 @@ pub fn handle(s: &mut CredentialStore, _tenant: &str, req: &Request, now: u64) -
 }
 
 /// `wire::handle_with` with only a resolve gate, same shim.
-pub fn handle_with(s: &mut CredentialStore, _tenant: &str, g: &mut ResolveGate, req: &Request, now: u64) -> Response {
-    let mut gates = ServiceGates { resolve: std::mem::replace(g, ResolveGate::disabled()), issue: IssueGate::disabled() };
+pub fn handle_with(
+    s: &mut CredentialStore,
+    _tenant: &str,
+    g: &mut ResolveGate,
+    req: &Request,
+    now: u64,
+) -> Response {
+    let mut gates = ServiceGates {
+        resolve: std::mem::replace(g, ResolveGate::disabled()),
+        issue: IssueGate::disabled(),
+    };
     let r = kleis::wire::handle_with(s, &all_roots(), &mut gates, &with_tokens(req), now);
     *g = gates.resolve;
     r

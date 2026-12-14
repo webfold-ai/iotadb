@@ -8,8 +8,8 @@
 //!     membench --dataset /srv/s3/bench/benchmarks/membench/<op>.jsonl \
 //!               --op store|retrieve|update|delete --limit 5 --dry-run
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, to_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -35,7 +35,9 @@ fn main() {
         std::process::exit(2);
     });
     let op = arg_value("--op").unwrap_or_else(|| "all".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
@@ -71,7 +73,10 @@ fn main() {
     println!("ops={} matched={}", m.ops, m.matched);
     println!("acc={:.6}", acc);
     println!("op_store={}/{}", m.op_store_correct, m.op_store_total);
-    println!("op_retrieve={}/{}", m.op_retrieve_correct, m.op_retrieve_total);
+    println!(
+        "op_retrieve={}/{}",
+        m.op_retrieve_correct, m.op_retrieve_total
+    );
     println!("op_update={}/{}", m.op_update_correct, m.op_update_total);
     println!("op_delete={}/{}", m.op_delete_correct, m.op_delete_total);
     println!("elapsed_s={:.3}", elapsed);
@@ -118,7 +123,11 @@ fn process_op(row: &Value, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

@@ -42,7 +42,6 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use wirefold::codec::syntax::{Atom, SyntaxTerm};
 use iotadb::durable_fs::{Defect, FsOps, RealFs};
 use iotadb::s3_loop::seal_to_dir_local_with;
 use iotadb::vector::{Metric, VectorCollection};
@@ -50,6 +49,7 @@ use iotadb::{
     load_from_dir, seal_to_dir, seal_to_dir_with, table_dumps, CountStat, Lorelake, Note,
     OntologyEvent, Property, PropertyValue, Relationship, SealReport,
 };
+use wirefold::codec::syntax::{Atom, SyntaxTerm};
 
 const CHUNK: (usize, usize, usize) = (64, 256, 1024);
 

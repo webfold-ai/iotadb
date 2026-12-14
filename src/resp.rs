@@ -111,20 +111,63 @@ pub fn open_durable(dir: &std::path::Path) -> io::Result<RespState> {
 /// (handled in [`journal_effect`]) or in [`READ_ONLY`]; a test holds the three lists to the match arms, so a new
 /// mutating command cannot be added and silently stay RAM-only.
 const MUTATES_KEY_1: &[&str] = &[
-    "SET", "GETDEL", "INCR", "INCRBY", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "RPUSH", "LPUSH", "LREM", "LTRIM", "ZADD",
-    "ZREM", "ZREMRANGEBYSCORE", "HSET", "HDEL", "HINCRBY",
+    "SET",
+    "GETDEL",
+    "INCR",
+    "INCRBY",
+    "DECR",
+    "DECRBY",
+    "EXPIRE",
+    "PEXPIRE",
+    "RPUSH",
+    "LPUSH",
+    "LREM",
+    "LTRIM",
+    "ZADD",
+    "ZREM",
+    "ZREMRANGEBYSCORE",
+    "HSET",
+    "HDEL",
+    "HINCRBY",
 ];
 
 /// Commands that change nothing a client can read back.
 #[cfg(test)]
 const READ_ONLY: &[&str] = &[
-    "PING", "INFO", "CLIENT", "SELECT", "COMMAND", "MULTI", "EXEC", "DISCARD", "GET", "EXISTS", "TYPE", "TTL", "PTTL",
-    "KEYS", "LLEN", "LRANGE", "ZCARD", "ZRANGE", "ZRANGEBYSCORE", "HGET", "HGETALL", "HLEN", "HEXISTS", "HKEYS",
+    "PING",
+    "INFO",
+    "CLIENT",
+    "SELECT",
+    "COMMAND",
+    "MULTI",
+    "EXEC",
+    "DISCARD",
+    "GET",
+    "EXISTS",
+    "TYPE",
+    "TTL",
+    "PTTL",
+    "KEYS",
+    "LLEN",
+    "LRANGE",
+    "ZCARD",
+    "ZRANGE",
+    "ZRANGEBYSCORE",
+    "HGET",
+    "HGETALL",
+    "HLEN",
+    "HEXISTS",
+    "HKEYS",
 ];
 
 /// Journal what `key` now is on every face that holds it, or that it is gone.
 fn journal_key(
-    g: &mut crate::resp_durable::RowJournal, key: &str, sl: &RowTable, ll: &ListTable, zl: &ZSetTable, hl: &HashTable,
+    g: &mut crate::resp_durable::RowJournal,
+    key: &str,
+    sl: &RowTable,
+    ll: &ListTable,
+    zl: &ZSetTable,
+    hl: &HashTable,
 ) -> io::Result<()> {
     let ms = |e: &Option<Instant>| e.map(crate::resp_durable::abs_ms);
     let k = key.to_string();
@@ -156,16 +199,29 @@ fn journal_key(
 /// the mutation's order. A failure to write turns the reply into an error: an acknowledged write that is not
 /// durable is the one thing this must not do.
 fn journal_effect(
-    state: &RespState, cmd: &str, args: &[Vec<u8>], sl: &RowTable, ll: &ListTable, zl: &ZSetTable, hl: &HashTable,
+    state: &RespState,
+    cmd: &str,
+    args: &[Vec<u8>],
+    sl: &RowTable,
+    ll: &ListTable,
+    zl: &ZSetTable,
+    hl: &HashTable,
 ) -> Option<Reply> {
     let j = state.journal.as_ref()?;
-    let key_at = |i: usize| args.get(i).and_then(|b| std::str::from_utf8(b).ok()).map(str::to_string);
+    let key_at = |i: usize| {
+        args.get(i)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(str::to_string)
+    };
     let keys: Vec<String> = match cmd {
         c if MUTATES_KEY_1.contains(&c) => key_at(1).into_iter().collect(),
         "DEL" => (1..args.len()).filter_map(key_at).collect(),
         "FLUSHALL" | "FLUSHDB" => {
             let mut g = j.lock().unwrap_or_else(|e| e.into_inner());
-            return g.flush_all().err().map(|e| Reply::Error(format!("ERR durable write failed: {e}")));
+            return g
+                .flush_all()
+                .err()
+                .map(|e| Reply::Error(format!("ERR durable write failed: {e}")));
         }
         _ => return None,
     };
@@ -249,9 +305,14 @@ fn encode(reply: &Reply, out: &mut Vec<u8>) {
 /// real client library sends (inline commands are a `redis-cli`-only convenience, not needed for
 /// `ioredis`/`node-redis` compatibility). Returns `Ok(None)` on a clean EOF at a command boundary.
 async fn read_command<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Option<Vec<Vec<u8>>>> {
-    let Some(first) = read_line(stream).await? else { return Ok(None) };
+    let Some(first) = read_line(stream).await? else {
+        return Ok(None);
+    };
     if first.first() != Some(&b'*') {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected RESP array"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected RESP array",
+        ));
     }
     let count: usize = std::str::from_utf8(&first[1..])
         .ok()
@@ -260,10 +321,16 @@ async fn read_command<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Option
     let mut args = Vec::with_capacity(count);
     for _ in 0..count {
         let Some(header) = read_line(stream).await? else {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated command"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated command",
+            ));
         };
         if header.first() != Some(&b'$') {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "expected bulk string"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected bulk string",
+            ));
         }
         let len: usize = std::str::from_utf8(&header[1..])
             .ok()
@@ -286,7 +353,14 @@ async fn read_line<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Option<Ve
     loop {
         let n = stream.read(&mut byte).await?;
         if n == 0 {
-            return if line.is_empty() { Ok(None) } else { Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated line")) };
+            return if line.is_empty() {
+                Ok(None)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated line",
+                ))
+            };
         }
         if byte[0] == b'\n' {
             return Ok(Some(line));
@@ -297,7 +371,10 @@ async fn read_line<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Option<Ve
 
 fn parse_ttl_flag(name: &str, args: &[Vec<u8>], i: usize) -> Option<Duration> {
     let flag = std::str::from_utf8(&args[i]).ok()?.to_ascii_uppercase();
-    let value = std::str::from_utf8(args.get(i + 1)?).ok()?.parse::<u64>().ok()?;
+    let value = std::str::from_utf8(args.get(i + 1)?)
+        .ok()?
+        .parse::<u64>()
+        .ok()?;
     match (name, flag.as_str()) {
         (_, "EX") => Some(Duration::from_secs(value)),
         (_, "PX") => Some(Duration::from_millis(value)),
@@ -306,25 +383,42 @@ fn parse_ttl_flag(name: &str, args: &[Vec<u8>], i: usize) -> Option<Duration> {
 }
 
 fn key_from(args: &[Vec<u8>], i: usize) -> Option<String> {
-    args.get(i).and_then(|b| std::str::from_utf8(b).ok()).map(String::from)
+    args.get(i)
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .map(String::from)
 }
 
-fn check_type(sl: &RowTable, ll: &ListTable, zl: &ZSetTable, hl: &HashTable, key: &str) -> Option<Reply> {
+fn check_type(
+    sl: &RowTable,
+    ll: &ListTable,
+    zl: &ZSetTable,
+    hl: &HashTable,
+    key: &str,
+) -> Option<Reply> {
     let ks = key.to_string();
     let in_str = sl.get(&ks).is_some();
     let in_list = ll.get(&ks).is_some();
     let in_zset = zl.get(&ks).is_some();
     let in_hash = hl.get(&ks).is_some();
-    let count = [in_str, in_list, in_zset, in_hash].iter().filter(|&&x| x).count();
+    let count = [in_str, in_list, in_zset, in_hash]
+        .iter()
+        .filter(|&&x| x)
+        .count();
     if count > 1 {
-        return Some(Reply::Error("ERR key exists with multiple types (corrupt state)".to_string()));
+        return Some(Reply::Error(
+            "ERR key exists with multiple types (corrupt state)".to_string(),
+        ));
     }
     None
 }
 
 /// Dispatch one already-parsed command against the shared tables, returning its reply.
 async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
-    let Some(cmd) = args.first().and_then(|b| std::str::from_utf8(b).ok()).map(str::to_ascii_uppercase) else {
+    let Some(cmd) = args
+        .first()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .map(str::to_ascii_uppercase)
+    else {
         return Reply::Error("ERR empty command".to_string());
     };
     let mut sl = state.strings.lock().await;
@@ -352,8 +446,12 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             let (Some(key), Some(val)) = (key_from(&args, 1), args.get(2)) else {
                 return Reply::Error("ERR wrong number of arguments for 'set'".to_string());
             };
-            if let Some(err) = check(&key) { return err; }
-            let expiry = (3..args.len()).find_map(|i| parse_ttl_flag("SET", &args, i)).map(|d| Instant::now() + d);
+            if let Some(err) = check(&key) {
+                return err;
+            }
+            let expiry = (3..args.len())
+                .find_map(|i| parse_ttl_flag("SET", &args, i))
+                .map(|d| Instant::now() + d);
             // NX / XX conditional set. `SET k v NX EX 30` is the single-round-trip
             // atomic "claim this key if nobody holds it, and expire it" — the
             // primitive behind every lease, dedup key, and single-use token. Without
@@ -361,7 +459,9 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             // Redis semantics: on a failed condition, reply is a nil bulk, not +OK.
             let flag = |name: &str| {
                 (3..args.len()).any(|i| {
-                    args.get(i).and_then(|b| std::str::from_utf8(b).ok()).is_some_and(|s| s.eq_ignore_ascii_case(name))
+                    args.get(i)
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(name))
                 })
             };
             let exists = live_get_str(&sl, &key).is_some();
@@ -382,7 +482,9 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             let Some(key) = key_from(&args, 1) else {
                 return Reply::Error("ERR wrong number of arguments for 'getdel'".to_string());
             };
-            if let Some(err) = check(&key) { return err; }
+            if let Some(err) = check(&key) {
+                return err;
+            }
             let found = live_get_str(&sl, &key).map(<[u8]>::to_vec);
             sl.remove(&key);
             Reply::Bulk(found)
@@ -401,21 +503,42 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         }
         "INCR" | "INCRBY" | "DECR" | "DECRBY" => {
             let Some(key) = key_from(&args, 1) else {
-                return Reply::Error(format!("ERR wrong number of arguments for '{}'", cmd.to_ascii_lowercase()));
+                return Reply::Error(format!(
+                    "ERR wrong number of arguments for '{}'",
+                    cmd.to_ascii_lowercase()
+                ));
             };
-            if let Some(err) = check(&key) { return err; }
-            let delta = if cmd == "INCR" || cmd == "DECR" { 1i64 } else {
-                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse().ok()).unwrap_or(1)
+            if let Some(err) = check(&key) {
+                return err;
+            }
+            let delta = if cmd == "INCR" || cmd == "DECR" {
+                1i64
+            } else {
+                args.get(2)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1)
             };
-            let delta = if cmd == "DECR" || cmd == "DECRBY" { -delta } else { delta };
+            let delta = if cmd == "DECR" || cmd == "DECRBY" {
+                -delta
+            } else {
+                delta
+            };
             let (current, expiry) = match live_get_str(&sl, &key) {
                 Some(bytes) => {
-                    let n: i64 = std::str::from_utf8(bytes).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let n: i64 = std::str::from_utf8(bytes)
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
                     (n + delta, None)
                 }
                 None => (delta, None),
             };
-            sl.insert_with(key, (current.to_string().into_bytes(), expiry), |new, _old| new);
+            sl.insert_with(
+                key,
+                (current.to_string().into_bytes(), expiry),
+                |new, _old| new,
+            );
             Reply::Integer(current)
         }
 
@@ -423,9 +546,14 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         "DEL" => {
             let mut n = 0i64;
             for arg in &args[1..] {
-                let Ok(key) = std::str::from_utf8(arg) else { continue; };
-                if sl.remove(&key.to_string()).is_some() || ll.remove(&key.to_string()).is_some() ||
-                   zl.remove(&key.to_string()).is_some() || hl.remove(&key.to_string()).is_some() {
+                let Ok(key) = std::str::from_utf8(arg) else {
+                    continue;
+                };
+                if sl.remove(&key.to_string()).is_some()
+                    || ll.remove(&key.to_string()).is_some()
+                    || zl.remove(&key.to_string()).is_some()
+                    || hl.remove(&key.to_string()).is_some()
+                {
                     n += 1;
                 }
             }
@@ -434,10 +562,15 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         "EXISTS" => {
             let mut n = 0i64;
             for arg in &args[1..] {
-                let Ok(key) = std::str::from_utf8(arg) else { continue; };
+                let Ok(key) = std::str::from_utf8(arg) else {
+                    continue;
+                };
                 let ks = key.to_string();
-                if live_get_str(&sl, key).is_some() || ll.get(&ks).is_some() ||
-                   zl.get(&ks).is_some() || hl.get(&ks).is_some() {
+                if live_get_str(&sl, key).is_some()
+                    || ll.get(&ks).is_some()
+                    || zl.get(&ks).is_some()
+                    || hl.get(&ks).is_some()
+                {
                     n += 1;
                 }
             }
@@ -447,20 +580,35 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             let Some(key) = key_from(&args, 1) else {
                 return Reply::Error("ERR wrong number of arguments for 'type'".to_string());
             };
-            if live_get_str(&sl, &key).is_some() { Reply::Simple("string") }
-            else if ll.get(&key).is_some() { Reply::Simple("list") }
-            else if zl.get(&key).is_some() { Reply::Simple("zset") }
-            else if hl.get(&key).is_some() { Reply::Simple("hash") }
-            else { Reply::Simple("none") }
+            if live_get_str(&sl, &key).is_some() {
+                Reply::Simple("string")
+            } else if ll.get(&key).is_some() {
+                Reply::Simple("list")
+            } else if zl.get(&key).is_some() {
+                Reply::Simple("zset")
+            } else if hl.get(&key).is_some() {
+                Reply::Simple("hash")
+            } else {
+                Reply::Simple("none")
+            }
         }
         "EXPIRE" | "PEXPIRE" => {
             let (Some(key), Some(amount)) = (
                 key_from(&args, 1),
-                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<u64>().ok()),
+                args.get(2)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<u64>().ok()),
             ) else {
-                return Reply::Error(format!("ERR wrong number of arguments for '{}'", cmd.to_ascii_lowercase()));
+                return Reply::Error(format!(
+                    "ERR wrong number of arguments for '{}'",
+                    cmd.to_ascii_lowercase()
+                ));
             };
-            let dur = if cmd == "EXPIRE" { Duration::from_secs(amount) } else { Duration::from_millis(amount) };
+            let dur = if cmd == "EXPIRE" {
+                Duration::from_secs(amount)
+            } else {
+                Duration::from_millis(amount)
+            };
             let expiry = Some(Instant::now() + dur);
             if let Some(v) = sl.get(&key) {
                 let bytes = v.0.clone();
@@ -484,32 +632,68 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         }
         "TTL" | "PTTL" => {
             let Some(key) = key_from(&args, 1) else {
-                return Reply::Error(format!("ERR wrong number of arguments for '{}'", cmd.to_ascii_lowercase()));
+                return Reply::Error(format!(
+                    "ERR wrong number of arguments for '{}'",
+                    cmd.to_ascii_lowercase()
+                ));
             };
             let now = Instant::now();
-            let expiry = if let Some((_, e)) = sl.get(&key) { e }
-                else if let Some((_, e)) = ll.get(&key) { e }
-                else if let Some((_, e)) = zl.get(&key) { e }
-                else if let Some((_, e)) = hl.get(&key) { e }
-                else { return Reply::Integer(-2); };
+            let expiry = if let Some((_, e)) = sl.get(&key) {
+                e
+            } else if let Some((_, e)) = ll.get(&key) {
+                e
+            } else if let Some((_, e)) = zl.get(&key) {
+                e
+            } else if let Some((_, e)) = hl.get(&key) {
+                e
+            } else {
+                return Reply::Integer(-2);
+            };
             match expiry {
                 None => Reply::Integer(-1),
                 Some(exp) => {
                     let remaining = exp.saturating_duration_since(now);
-                    Reply::Integer(if cmd == "TTL" { remaining.as_secs() as i64 } else { remaining.as_millis() as i64 })
+                    Reply::Integer(if cmd == "TTL" {
+                        remaining.as_secs() as i64
+                    } else {
+                        remaining.as_millis() as i64
+                    })
                 }
             }
         }
         "KEYS" => {
-            let pattern = args.get(1).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("*");
+            let pattern = args
+                .get(1)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .unwrap_or("*");
             let now = Instant::now();
             let not_exp = |exp: &Option<Instant>| exp.map(|e| e > now).unwrap_or(true);
             let mut keys: Vec<String> = Vec::new();
-            for (k, v) in sl.iter() { if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) { keys.push(k.to_string()); } }
-            for (k, v) in ll.iter() { if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) { keys.push(k.to_string()); } }
-            for (k, v) in zl.iter() { if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) { keys.push(k.to_string()); } }
-            for (k, v) in hl.iter() { if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) { keys.push(k.to_string()); } }
-            Reply::Array(keys.into_iter().map(|k| Reply::Bulk(Some(k.into_bytes()))).collect())
+            for (k, v) in sl.iter() {
+                if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) {
+                    keys.push(k.to_string());
+                }
+            }
+            for (k, v) in ll.iter() {
+                if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) {
+                    keys.push(k.to_string());
+                }
+            }
+            for (k, v) in zl.iter() {
+                if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) {
+                    keys.push(k.to_string());
+                }
+            }
+            for (k, v) in hl.iter() {
+                if not_exp(&v.1) && (pattern == "*" || k.as_str() == pattern) {
+                    keys.push(k.to_string());
+                }
+            }
+            Reply::Array(
+                keys.into_iter()
+                    .map(|k| Reply::Bulk(Some(k.into_bytes())))
+                    .collect(),
+            )
         }
         "FLUSHALL" | "FLUSHDB" => {
             *sl = Table::new();
@@ -522,17 +706,26 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         // ── List commands ───────────────────────────────────────────────────────────
         "RPUSH" | "LPUSH" => {
             let Some(key) = key_from(&args, 1) else {
-                return Reply::Error(format!("ERR wrong number of arguments for '{}'", cmd.to_ascii_lowercase()));
+                return Reply::Error(format!(
+                    "ERR wrong number of arguments for '{}'",
+                    cmd.to_ascii_lowercase()
+                ));
             };
-            if let Some(err) = check(&key) { return err; }
+            if let Some(err) = check(&key) {
+                return err;
+            }
             let items: Vec<Vec<u8>> = args[2..].to_vec();
             let count = items.len() as i64;
             let (mut existing, expiry) = match ll.get(&key) {
                 Some((vals, exp)) => (vals.clone(), *exp),
                 None => (Vec::new(), None),
             };
-            if cmd == "RPUSH" { existing.extend(items); } else {
-                let mut new = items; new.extend(existing); existing = new;
+            if cmd == "RPUSH" {
+                existing.extend(items);
+            } else {
+                let mut new = items;
+                new.extend(existing);
+                existing = new;
             }
             ll.insert_with(key, (existing, expiry), |new, _old| new);
             state.list_notify.notify_waiters();
@@ -543,51 +736,91 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 return Reply::Error("ERR wrong number of arguments for 'llen'".to_string());
             };
             match ll.get(&key) {
-                Some((items, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => Reply::Integer(items.len() as i64),
-                Some(_) => { ll.remove(&key); Reply::Integer(0) }
+                Some((items, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => {
+                    Reply::Integer(items.len() as i64)
+                }
+                Some(_) => {
+                    ll.remove(&key);
+                    Reply::Integer(0)
+                }
                 None => Reply::Integer(0),
             }
         }
         "LRANGE" => {
             let (Some(key), Some(start), Some(stop)) = (
                 key_from(&args, 1),
-                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
-                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                args.get(2)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<i64>().ok()),
+                args.get(3)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<i64>().ok()),
             ) else {
                 return Reply::Error("ERR wrong number of arguments for 'lrange'".to_string());
             };
             let Some((items, exp)) = ll.get(&key) else {
                 return Reply::Array(Vec::new());
             };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { ll.remove(&key); return Reply::Array(Vec::new()); }
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                ll.remove(&key);
+                return Reply::Array(Vec::new());
+            }
             let len = items.len() as i64;
             let s = if start >= 0 { start } else { len + start };
             let e = if stop >= 0 { stop } else { len + stop };
             let s = s.max(0).min(len - 1);
             let e = e.max(0).min(len - 1);
-            if s > e { return Reply::Array(Vec::new()); }
-            Reply::Array(items[s as usize..=e as usize].iter().map(|v| Reply::Bulk(Some(v.clone()))).collect())
+            if s > e {
+                return Reply::Array(Vec::new());
+            }
+            Reply::Array(
+                items[s as usize..=e as usize]
+                    .iter()
+                    .map(|v| Reply::Bulk(Some(v.clone())))
+                    .collect(),
+            )
         }
         "LREM" => {
             let (Some(key), Some(count), Some(element)) = (
                 key_from(&args, 1),
-                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                args.get(2)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<i64>().ok()),
                 args.get(3),
             ) else {
                 return Reply::Error("ERR wrong number of arguments for 'lrem'".to_string());
             };
-            let Some((items, exp)) = ll.get(&key) else { return Reply::Integer(0); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { ll.remove(&key); return Reply::Integer(0); }
+            let Some((items, exp)) = ll.get(&key) else {
+                return Reply::Integer(0);
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                ll.remove(&key);
+                return Reply::Integer(0);
+            }
             let exp = *exp;
             let mut items = items.clone();
             // Redis: count > 0 removes that many from the head, count < 0 from the tail, 0 removes every match.
             let limit = if count == 0 { i64::MAX } else { count.abs() };
             let mut removed = 0i64;
             if count >= 0 {
-                items.retain(|v| { if removed < limit && v == element { removed += 1; false } else { true } });
+                items.retain(|v| {
+                    if removed < limit && v == element {
+                        removed += 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
             } else {
                 items.reverse();
-                items.retain(|v| { if removed < limit && v == element { removed += 1; false } else { true } });
+                items.retain(|v| {
+                    if removed < limit && v == element {
+                        removed += 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
                 items.reverse();
             }
             // The shortened list was computed on a copy and never stored, so LREM reported removals it did not make.
@@ -597,20 +830,33 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         "LTRIM" => {
             let (Some(key), Some(start), Some(stop)) = (
                 key_from(&args, 1),
-                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
-                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                args.get(2)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<i64>().ok()),
+                args.get(3)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<i64>().ok()),
             ) else {
                 return Reply::Error("ERR wrong number of arguments for 'ltrim'".to_string());
             };
             let entry = ll.get(&key).cloned();
-            let Some((items, exp)) = entry else { return Reply::Simple("OK"); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { ll.remove(&key); return Reply::Simple("OK"); }
+            let Some((items, exp)) = entry else {
+                return Reply::Simple("OK");
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                ll.remove(&key);
+                return Reply::Simple("OK");
+            }
             let len = items.len() as i64;
             let s = if start >= 0 { start } else { len + start };
             let e = if stop >= 0 { stop } else { len + stop };
             let s = s.max(0).min(len - 1);
             let e = e.max(0).min(len - 1);
-            let items = if s <= e { items[s as usize..=e as usize].to_vec() } else { Vec::new() };
+            let items = if s <= e {
+                items[s as usize..=e as usize].to_vec()
+            } else {
+                Vec::new()
+            };
             ll.insert_with(key, (items, exp), |new, _old| new);
             Reply::Simple("OK")
         }
@@ -620,7 +866,9 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             let Some(key) = key_from(&args, 1) else {
                 return Reply::Error("ERR wrong number of arguments for 'zadd'".to_string());
             };
-            if let Some(err) = check(&key) { return err; }
+            if let Some(err) = check(&key) {
+                return err;
+            }
             let pair_args = &args[2..];
             if pair_args.len() < 2 || pair_args.len() % 2 != 0 {
                 return Reply::Error("ERR wrong number of arguments for 'zadd'".to_string());
@@ -635,7 +883,10 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 None => None,
             };
             for chunk in pair_args.chunks(2) {
-                let score: f64 = match std::str::from_utf8(&chunk[0]).ok().and_then(|s| s.parse().ok()) {
+                let score: f64 = match std::str::from_utf8(&chunk[0])
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                {
                     Some(s) => s,
                     None => return Reply::Error("ERR value is not a valid float".to_string()),
                 };
@@ -657,12 +908,25 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 return Reply::Error("ERR wrong number of arguments for 'zrem'".to_string());
             };
             let entry = zl.get(&key).cloned();
-            let Some((mut members, exp)) = entry else { return Reply::Integer(0); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { zl.remove(&key); return Reply::Integer(0); }
-            let removed = args[2..].iter().filter(|m| {
-                let idx = members.iter().position(|(mem, _)| mem == *m);
-                if let Some(i) = idx { members.remove(i); true } else { false }
-            }).count() as i64;
+            let Some((mut members, exp)) = entry else {
+                return Reply::Integer(0);
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                zl.remove(&key);
+                return Reply::Integer(0);
+            }
+            let removed = args[2..]
+                .iter()
+                .filter(|m| {
+                    let idx = members.iter().position(|(mem, _)| mem == *m);
+                    if let Some(i) = idx {
+                        members.remove(i);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .count() as i64;
             zl.insert_with(key, (members, exp), |new, _old| new);
             Reply::Integer(removed)
         }
@@ -671,46 +935,80 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 return Reply::Error("ERR wrong number of arguments for 'zcard'".to_string());
             };
             match zl.get(&key) {
-                Some((members, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => Reply::Integer(members.len() as i64),
-                Some(_) => { zl.remove(&key); Reply::Integer(0) }
+                Some((members, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => {
+                    Reply::Integer(members.len() as i64)
+                }
+                Some(_) => {
+                    zl.remove(&key);
+                    Reply::Integer(0)
+                }
                 None => Reply::Integer(0),
             }
         }
         "ZRANGE" => {
             let (Some(key), Some(start), Some(stop)) = (
                 key_from(&args, 1),
-                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
-                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                args.get(2)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<i64>().ok()),
+                args.get(3)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<i64>().ok()),
             ) else {
                 return Reply::Error("ERR wrong number of arguments for 'zrange'".to_string());
             };
-            let with_scores = args.get(4).and_then(|b| std::str::from_utf8(b).ok()).map(|s| s.eq_ignore_ascii_case("WITHSCORES")).unwrap_or(false);
-            let Some((members, exp)) = zl.get(&key) else { return Reply::Array(Vec::new()); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { zl.remove(&key); return Reply::Array(Vec::new()); }
+            let with_scores = args
+                .get(4)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map(|s| s.eq_ignore_ascii_case("WITHSCORES"))
+                .unwrap_or(false);
+            let Some((members, exp)) = zl.get(&key) else {
+                return Reply::Array(Vec::new());
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                zl.remove(&key);
+                return Reply::Array(Vec::new());
+            }
             let len = members.len() as i64;
             let s = if start >= 0 { start } else { len + start };
             let e = if stop >= 0 { stop } else { len + stop };
             let s = s.max(0).min(len - 1);
             let e = e.max(0).min(len - 1);
-            if s > e { return Reply::Array(Vec::new()); }
+            if s > e {
+                return Reply::Array(Vec::new());
+            }
             let mut out = Vec::new();
             for (member, score) in &members[s as usize..=e as usize] {
                 out.push(Reply::Bulk(Some(member.clone())));
-                if with_scores { out.push(Reply::Bulk(Some(score.to_string().into_bytes()))); }
+                if with_scores {
+                    out.push(Reply::Bulk(Some(score.to_string().into_bytes())));
+                }
             }
             Reply::Array(out)
         }
         "ZRANGEBYSCORE" => {
             let (Some(key), Some(min), Some(max)) = (
                 key_from(&args, 1),
-                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<f64>().ok()),
-                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<f64>().ok()),
+                args.get(2)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<f64>().ok()),
+                args.get(3)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<f64>().ok()),
             ) else {
-                return Reply::Error("ERR wrong number of arguments for 'zrangebyscore'".to_string());
+                return Reply::Error(
+                    "ERR wrong number of arguments for 'zrangebyscore'".to_string(),
+                );
             };
-            let Some((members, exp)) = zl.get(&key) else { return Reply::Array(Vec::new()); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { zl.remove(&key); return Reply::Array(Vec::new()); }
-            let matched: Vec<Reply> = members.iter()
+            let Some((members, exp)) = zl.get(&key) else {
+                return Reply::Array(Vec::new());
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                zl.remove(&key);
+                return Reply::Array(Vec::new());
+            }
+            let matched: Vec<Reply> = members
+                .iter()
                 .filter(|(_, s)| *s >= min && *s <= max)
                 .map(|(m, _)| Reply::Bulk(Some(m.clone())))
                 .collect();
@@ -719,16 +1017,28 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         "ZREMRANGEBYSCORE" => {
             let (Some(key), Some(min), Some(max)) = (
                 key_from(&args, 1),
-                args.get(2).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<f64>().ok()),
-                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<f64>().ok()),
+                args.get(2)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<f64>().ok()),
+                args.get(3)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<f64>().ok()),
             ) else {
-                return Reply::Error("ERR wrong number of arguments for 'zremrangebyscore'".to_string());
+                return Reply::Error(
+                    "ERR wrong number of arguments for 'zremrangebyscore'".to_string(),
+                );
             };
             let entry = zl.get(&key).cloned();
-            let Some((members, exp)) = entry else { return Reply::Integer(0); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { zl.remove(&key); return Reply::Integer(0); }
+            let Some((members, exp)) = entry else {
+                return Reply::Integer(0);
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                zl.remove(&key);
+                return Reply::Integer(0);
+            }
             let before = members.len();
-            let members: Vec<(Vec<u8>, f64)> = members.iter()
+            let members: Vec<(Vec<u8>, f64)> = members
+                .iter()
                 .filter(|(_, s)| !(*s >= min && *s <= max))
                 .cloned()
                 .collect();
@@ -742,7 +1052,9 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             let Some(key) = key_from(&args, 1) else {
                 return Reply::Error("ERR wrong number of arguments for 'hset'".to_string());
             };
-            if let Some(err) = check(&key) { return err; }
+            if let Some(err) = check(&key) {
+                return err;
+            }
             let field_args = &args[2..];
             if field_args.len() < 2 || field_args.len() % 2 != 0 {
                 return Reply::Error("ERR wrong number of arguments for 'hset'".to_string());
@@ -773,8 +1085,13 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             let (Some(key), Some(field)) = (key_from(&args, 1), key_from(&args, 2)) else {
                 return Reply::Error("ERR wrong number of arguments for 'hget'".to_string());
             };
-            let Some((pairs, exp)) = hl.get(&key) else { return Reply::Bulk(None); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Bulk(None); }
+            let Some((pairs, exp)) = hl.get(&key) else {
+                return Reply::Bulk(None);
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                hl.remove(&key);
+                return Reply::Bulk(None);
+            }
             let field_bytes = field.into_bytes();
             match pairs.iter().find(|(f, _)| f == &field_bytes) {
                 Some((_, v)) => Reply::Bulk(Some(v.clone())),
@@ -786,8 +1103,13 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 return Reply::Error("ERR wrong number of arguments for 'hdel'".to_string());
             };
             let entry = hl.get(&key).cloned();
-            let Some((mut pairs, exp)) = entry else { return Reply::Integer(0); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Integer(0); }
+            let Some((mut pairs, exp)) = entry else {
+                return Reply::Integer(0);
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                hl.remove(&key);
+                return Reply::Integer(0);
+            }
             let before = pairs.len();
             pairs.retain(|(f, _)| !fields.contains(f));
             let removed = (before - pairs.len()) as i64;
@@ -798,11 +1120,17 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             let Some(key) = key_from(&args, 1) else {
                 return Reply::Error("ERR wrong number of arguments for 'hgetall'".to_string());
             };
-            let Some((pairs, exp)) = hl.get(&key) else { return Reply::Array(Vec::new()); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Array(Vec::new()); }
-            let out: Vec<Reply> = pairs.iter().flat_map(|(f, v)| {
-                vec![Reply::Bulk(Some(f.clone())), Reply::Bulk(Some(v.clone()))]
-            }).collect();
+            let Some((pairs, exp)) = hl.get(&key) else {
+                return Reply::Array(Vec::new());
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                hl.remove(&key);
+                return Reply::Array(Vec::new());
+            }
+            let out: Vec<Reply> = pairs
+                .iter()
+                .flat_map(|(f, v)| vec![Reply::Bulk(Some(f.clone())), Reply::Bulk(Some(v.clone()))])
+                .collect();
             Reply::Array(out)
         }
         "HLEN" => {
@@ -810,8 +1138,13 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 return Reply::Error("ERR wrong number of arguments for 'hlen'".to_string());
             };
             match hl.get(&key) {
-                Some((pairs, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => Reply::Integer(pairs.len() as i64),
-                Some(_) => { hl.remove(&key); Reply::Integer(0) }
+                Some((pairs, exp)) if exp.map(|e| e > Instant::now()).unwrap_or(true) => {
+                    Reply::Integer(pairs.len() as i64)
+                }
+                Some(_) => {
+                    hl.remove(&key);
+                    Reply::Integer(0)
+                }
                 None => Reply::Integer(0),
             }
         }
@@ -819,36 +1152,62 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
             let (Some(key), Some(field)) = (key_from(&args, 1), key_from(&args, 2)) else {
                 return Reply::Error("ERR wrong number of arguments for 'hexists'".to_string());
             };
-            let Some((pairs, exp)) = hl.get(&key) else { return Reply::Integer(0); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Integer(0); }
+            let Some((pairs, exp)) = hl.get(&key) else {
+                return Reply::Integer(0);
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                hl.remove(&key);
+                return Reply::Integer(0);
+            }
             let field_bytes = field.into_bytes();
-            Reply::Integer(if pairs.iter().any(|(f, _)| f == &field_bytes) { 1 } else { 0 })
+            Reply::Integer(if pairs.iter().any(|(f, _)| f == &field_bytes) {
+                1
+            } else {
+                0
+            })
         }
         "HKEYS" => {
             let Some(key) = key_from(&args, 1) else {
                 return Reply::Error("ERR wrong number of arguments for 'hkeys'".to_string());
             };
-            let Some((pairs, exp)) = hl.get(&key) else { return Reply::Array(Vec::new()); };
-            if exp.map(|e| e <= Instant::now()).unwrap_or(false) { hl.remove(&key); return Reply::Array(Vec::new()); }
-            Reply::Array(pairs.iter().map(|(f, _)| Reply::Bulk(Some(f.clone()))).collect())
+            let Some((pairs, exp)) = hl.get(&key) else {
+                return Reply::Array(Vec::new());
+            };
+            if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                hl.remove(&key);
+                return Reply::Array(Vec::new());
+            }
+            Reply::Array(
+                pairs
+                    .iter()
+                    .map(|(f, _)| Reply::Bulk(Some(f.clone())))
+                    .collect(),
+            )
         }
         "HINCRBY" => {
             let (Some(key), Some(field), Some(delta)) = (
-                key_from(&args, 1), key_from(&args, 2),
-                args.get(3).and_then(|b| std::str::from_utf8(b).ok()).and_then(|s| s.parse::<i64>().ok()),
+                key_from(&args, 1),
+                key_from(&args, 2),
+                args.get(3)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<i64>().ok()),
             ) else {
                 return Reply::Error("ERR wrong number of arguments for 'hincrby'".to_string());
             };
-            if let Some(err) = check(&key) { return err; }
+            if let Some(err) = check(&key) {
+                return err;
+            }
             let field_bytes = field.into_bytes();
             let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = match hl.get(&key) {
                 Some((p, _exp)) => p.clone(),
                 None => Vec::new(),
             };
             let expiry = match hl.get(&key) {
-                Some((_, exp)) => *exp, None => None,
+                Some((_, exp)) => *exp,
+                None => None,
             };
-            let current = pairs.iter()
+            let current = pairs
+                .iter()
                 .find(|(f, _)| f == &field_bytes)
                 .and_then(|(_, v)| std::str::from_utf8(v).ok())
                 .and_then(|s| s.parse::<i64>().ok())
@@ -879,26 +1238,38 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
 /// Update the TTL counters — called when we detect expiry.
 fn purge_expired(sl: &mut RowTable, ll: &mut ListTable, zl: &mut ZSetTable, hl: &mut HashTable) {
     let now = Instant::now();
-    let expired_keys: Vec<String> = sl.iter()
+    let expired_keys: Vec<String> = sl
+        .iter()
         .filter(|(_, (_, exp))| exp.map(|e| e <= now).unwrap_or(false))
         .map(|(k, _)| k.to_string())
         .collect();
-    for k in &expired_keys { sl.remove(k); }
-    let expired_keys: Vec<String> = ll.iter()
+    for k in &expired_keys {
+        sl.remove(k);
+    }
+    let expired_keys: Vec<String> = ll
+        .iter()
         .filter(|(_, (_, exp))| exp.map(|e| e <= now).unwrap_or(false))
         .map(|(k, _)| k.to_string())
         .collect();
-    for k in &expired_keys { ll.remove(k); }
-    let expired_keys: Vec<String> = zl.iter()
+    for k in &expired_keys {
+        ll.remove(k);
+    }
+    let expired_keys: Vec<String> = zl
+        .iter()
         .filter(|(_, (_, exp))| exp.map(|e| e <= now).unwrap_or(false))
         .map(|(k, _)| k.to_string())
         .collect();
-    for k in &expired_keys { zl.remove(k); }
-    let expired_keys: Vec<String> = hl.iter()
+    for k in &expired_keys {
+        zl.remove(k);
+    }
+    let expired_keys: Vec<String> = hl
+        .iter()
         .filter(|(_, (_, exp))| exp.map(|e| e <= now).unwrap_or(false))
         .map(|(k, _)| k.to_string())
         .collect();
-    for k in &expired_keys { hl.remove(k); }
+    for k in &expired_keys {
+        hl.remove(k);
+    }
 }
 
 /// Checks a secret presented on a wire face (the RESP `AUTH` argument, the Postgres password message).
@@ -939,7 +1310,10 @@ where
         // For blocking pops we need the full args, so handle it here.
         match read_command(&mut stream).await {
             Ok(Some(args)) => {
-                let cmd_lower = args.first().and_then(|b| std::str::from_utf8(b).ok()).map(str::to_ascii_uppercase);
+                let cmd_lower = args
+                    .first()
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .map(str::to_ascii_uppercase);
                 // The gate sits before every command, including the blocking pops handled below (they run
                 // outside `dispatch`). Until a connection has authenticated, only AUTH and QUIT are heard;
                 // anything else, or a wrong secret, is refused and the connection is closed.
@@ -958,7 +1332,9 @@ where
                             return;
                         }
                         _ => {
-                            let _ = stream.write_all(b"-NOAUTH Authentication required.\r\n").await;
+                            let _ = stream
+                                .write_all(b"-NOAUTH Authentication required.\r\n")
+                                .await;
                             return;
                         }
                     }
@@ -967,10 +1343,12 @@ where
                 match cmd_lower.as_deref() {
                     Some("BRPOP") | Some("BLPOP") => {
                         let is_right = cmd_lower.as_deref() == Some("BRPOP");
-                        let keys: Vec<String> = args[1..args.len().saturating_sub(1)].iter()
+                        let keys: Vec<String> = args[1..args.len().saturating_sub(1)]
+                            .iter()
                             .filter_map(|b| std::str::from_utf8(b).ok().map(String::from))
                             .collect();
-                        let timeout: u64 = args.last()
+                        let timeout: u64 = args
+                            .last()
                             .and_then(|b| std::str::from_utf8(b).ok())
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0);
@@ -980,9 +1358,17 @@ where
                                 let mut result = None;
                                 for k in &keys {
                                     if let Some((items, exp)) = stored.get(k) {
-                                        if exp.map(|e| e <= Instant::now()).unwrap_or(false) { continue; }
-                                        if items.is_empty() { continue; }
-                                        let val = if is_right { items[items.len() - 1].clone() } else { items[0].clone() };
+                                        if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
+                                            continue;
+                                        }
+                                        if items.is_empty() {
+                                            continue;
+                                        }
+                                        let val = if is_right {
+                                            items[items.len() - 1].clone()
+                                        } else {
+                                            items[0].clone()
+                                        };
                                         result = Some((k.clone(), val));
                                         break;
                                     }
@@ -996,17 +1382,29 @@ where
                                     stored.get(&key).cloned()
                                 };
                                 if let Some((mut items, exp)) = entry {
-                                    if is_right { items.pop(); } else { items.remove(0); }
+                                    if is_right {
+                                        items.pop();
+                                    } else {
+                                        items.remove(0);
+                                    }
                                     // This pop mutates a list outside `dispatch`, so it journals itself, under the
                                     // list lock. A journal failure is the client's error, and the element is not
                                     // handed out (it stays in the durable list), so a failed write never loses one.
                                     let failure: Option<String> = {
                                         let mut stored = state.lists.lock().await;
-                                        stored.insert_with(key.clone(), (items, exp), |new, _old| new);
+                                        stored.insert_with(
+                                            key.clone(),
+                                            (items, exp),
+                                            |new, _old| new,
+                                        );
                                         state.journal.as_ref().and_then(|j| {
                                             let mut g = j.lock().unwrap_or_else(|e| e.into_inner());
                                             match stored.get(&key) {
-                                                Some((v, e)) => g.put_list(&key, v, e.map(crate::resp_durable::abs_ms)),
+                                                Some((v, e)) => g.put_list(
+                                                    &key,
+                                                    v,
+                                                    e.map(crate::resp_durable::abs_ms),
+                                                ),
                                                 None => g.del(&key),
                                             }
                                             .err()
@@ -1055,7 +1453,9 @@ where
                         let reply = dispatch(&state, args).await;
                         let mut buf = Vec::new();
                         encode(&reply, &mut buf);
-                        if stream.write_all(&buf).await.is_err() { return; }
+                        if stream.write_all(&buf).await.is_err() {
+                            return;
+                        }
                     }
                 }
             }
@@ -1067,7 +1467,11 @@ where
 
 /// Bind and serve the row face's RESP2 wire — one accept loop, one spawned task per connection. `access` is
 /// required: a keyed face refuses every command until `AUTH` succeeds.
-pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>, access: Access) -> io::Result<()> {
+pub async fn serve(
+    addr: impl ToSocketAddrs,
+    state: Arc<RespState>,
+    access: Access,
+) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     serve_on(listener, state, access).await;
     Ok(())
@@ -1080,7 +1484,11 @@ pub async fn serve(addr: impl ToSocketAddrs, state: Arc<RespState>, access: Acce
 /// is logged through the rate-limited [`AcceptGuard`], the loop backs off, and the listener stays
 /// registered so every other face keeps serving. Nothing here returns an error, so a caller can
 /// never end the server by way of `accept()`.
-pub(crate) async fn serve_on<A: crate::accept::Acceptor>(mut listener: A, state: Arc<RespState>, access: Access) {
+pub(crate) async fn serve_on<A: crate::accept::Acceptor>(
+    mut listener: A,
+    state: Arc<RespState>,
+    access: Access,
+) {
     let mut guard = crate::accept::AcceptGuard::new("RESP");
     loop {
         let (stream, _) = match crate::accept::Acceptor::accept(&mut listener).await {
@@ -1493,7 +1901,9 @@ async fn pg_session<S>(
         .await
         .unwrap_or(false);
         if !accepted {
-            let _ = stream.write_all(&fatal_response("28P01", "password authentication failed")).await;
+            let _ = stream
+                .write_all(&fatal_response("28P01", "password authentication failed"))
+                .await;
             return;
         }
     }
@@ -1533,7 +1943,11 @@ async fn pg_session<S>(
 /// Bind and serve the PG wire - one accept loop, one spawned task per connection, the same shape
 /// as [`serve`] above. `db` is the named table registry `Query` messages resolve against
 /// ([`crate::new_sql_db`]). Plaintext only; [`pg_serve_with`] takes the transport policy.
-pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb, access: Access) -> io::Result<()> {
+pub async fn pg_serve(
+    addr: impl ToSocketAddrs,
+    db: crate::SharedSqlDb,
+    access: Access,
+) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     pg_serve_on(listener, db, access).await;
     Ok(())
@@ -1543,7 +1957,11 @@ pub async fn pg_serve(addr: impl ToSocketAddrs, db: crate::SharedSqlDb, access: 
 /// accept errors through). An accept error is this listener's trouble: logged through the
 /// rate-limited [`AcceptGuard`], backed off, listener still registered, every other face still
 /// serving. It never returns an error.
-pub(crate) async fn pg_serve_on<A: crate::accept::Acceptor>(listener: A, db: crate::SharedSqlDb, access: Access) {
+pub(crate) async fn pg_serve_on<A: crate::accept::Acceptor>(
+    listener: A,
+    db: crate::SharedSqlDb,
+    access: Access,
+) {
     pg_serve_with_on(listener, db, access, PgTransport::default()).await
 }
 
@@ -1653,7 +2071,9 @@ mod tests {
     }
 
     fn data_dir(tag: &str) -> std::path::PathBuf {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("resp-{tag}-{}", std::process::id()));
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("resp-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
@@ -1664,11 +2084,20 @@ mod tests {
         let addr = spawn_server_over(std::sync::Arc::new(state)).await;
         let mut c = ClientStream::connect(addr).await.unwrap();
         assert_eq!(send(&mut c, &["SET", "plain", "no-ttl"]).await, b"+OK\r\n");
-        assert_eq!(send(&mut c, &["SET", "leased", "ttl", "EX", "600"]).await, b"+OK\r\n");
+        assert_eq!(
+            send(&mut c, &["SET", "leased", "ttl", "EX", "600"]).await,
+            b"+OK\r\n"
+        );
         assert_eq!(send(&mut c, &["SET", "deleted", "x"]).await, b"+OK\r\n");
         assert_eq!(send(&mut c, &["DEL", "deleted"]).await, b":1\r\n");
-        assert_eq!(send(&mut c, &["SET", "overwritten", "first"]).await, b"+OK\r\n");
-        assert_eq!(send(&mut c, &["SET", "overwritten", "second"]).await, b"+OK\r\n");
+        assert_eq!(
+            send(&mut c, &["SET", "overwritten", "first"]).await,
+            b"+OK\r\n"
+        );
+        assert_eq!(
+            send(&mut c, &["SET", "overwritten", "second"]).await,
+            b"+OK\r\n"
+        );
         assert_eq!(send(&mut c, &["INCR", "counter"]).await, b":1\r\n");
         assert_eq!(send(&mut c, &["INCRBY", "counter", "41"]).await, b":42\r\n");
         assert_eq!(send(&mut c, &["SET", "burn", "once"]).await, b"+OK\r\n");
@@ -1679,7 +2108,14 @@ mod tests {
         let addr = spawn_server_over(std::sync::Arc::new(state)).await;
         let mut c = ClientStream::connect(addr).await.unwrap();
         let mut out = Vec::new();
-        for k in ["plain", "leased", "deleted", "overwritten", "counter", "burn"] {
+        for k in [
+            "plain",
+            "leased",
+            "deleted",
+            "overwritten",
+            "counter",
+            "burn",
+        ] {
             out.push((k, send(&mut c, &["GET", k]).await));
         }
         out
@@ -1694,9 +2130,17 @@ mod tests {
         assert_eq!(by("plain"), b"$6\r\nno-ttl\r\n");
         assert_eq!(by("leased"), b"$3\r\nttl\r\n");
         assert_eq!(by("deleted"), b"$-1\r\n", "a deleted key stays deleted");
-        assert_eq!(by("overwritten"), b"$6\r\nsecond\r\n", "the last write wins");
+        assert_eq!(
+            by("overwritten"),
+            b"$6\r\nsecond\r\n",
+            "the last write wins"
+        );
         assert_eq!(by("counter"), b"$2\r\n42\r\n");
-        assert_eq!(by("burn"), b"$-1\r\n", "a consumed single-use token is not resurrected");
+        assert_eq!(
+            by("burn"),
+            b"$-1\r\n",
+            "a consumed single-use token is not resurrected"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1723,14 +2167,24 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["GET", "short"]).await, b"$-1\r\n", "expired while the server was down");
+        assert_eq!(
+            send(&mut c, &["GET", "short"]).await,
+            b"$-1\r\n",
+            "expired while the server was down"
+        );
         assert_eq!(send(&mut c, &["GET", "long"]).await, b"$1\r\nv\r\n");
         let ttl = String::from_utf8(send(&mut c, &["TTL", "long"]).await).unwrap();
         let secs: i64 = ttl.trim_start_matches(':').trim().parse().unwrap();
-        assert!((590..=600).contains(&secs), "the remaining life carried over: {ttl}");
+        assert!(
+            (590..=600).contains(&secs),
+            "the remaining life carried over: {ttl}"
+        );
         let ttl = String::from_utf8(send(&mut c, &["TTL", "touched"]).await).unwrap();
         let secs: i64 = ttl.trim_start_matches(':').trim().parse().unwrap();
-        assert!((590..=600).contains(&secs), "EXPIRE on an existing key is journaled too: {ttl}");
+        assert!(
+            (590..=600).contains(&secs),
+            "EXPIRE on an existing key is journaled too: {ttl}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1740,27 +2194,63 @@ mod tests {
         let addr = spawn_server().await;
         let mut c = ClientStream::connect(addr).await.unwrap();
         send(&mut c, &["RPUSH", "l", "x", "a", "x", "b", "x"]).await;
-        assert_eq!(send(&mut c, &["LREM", "l", "1", "x"]).await, b":1\r\n", "from the head");
-        assert_eq!(send(&mut c, &["LRANGE", "l", "0", "-1"]).await, b"*4\r\n$1\r\na\r\n$1\r\nx\r\n$1\r\nb\r\n$1\r\nx\r\n");
-        assert_eq!(send(&mut c, &["LREM", "l", "-1", "x"]).await, b":1\r\n", "from the tail");
-        assert_eq!(send(&mut c, &["LRANGE", "l", "0", "-1"]).await, b"*3\r\n$1\r\na\r\n$1\r\nx\r\n$1\r\nb\r\n");
-        assert_eq!(send(&mut c, &["LREM", "l", "0", "x"]).await, b":1\r\n", "0 removes every match");
-        assert_eq!(send(&mut c, &["LRANGE", "l", "0", "-1"]).await, b"*2\r\n$1\r\na\r\n$1\r\nb\r\n");
+        assert_eq!(
+            send(&mut c, &["LREM", "l", "1", "x"]).await,
+            b":1\r\n",
+            "from the head"
+        );
+        assert_eq!(
+            send(&mut c, &["LRANGE", "l", "0", "-1"]).await,
+            b"*4\r\n$1\r\na\r\n$1\r\nx\r\n$1\r\nb\r\n$1\r\nx\r\n"
+        );
+        assert_eq!(
+            send(&mut c, &["LREM", "l", "-1", "x"]).await,
+            b":1\r\n",
+            "from the tail"
+        );
+        assert_eq!(
+            send(&mut c, &["LRANGE", "l", "0", "-1"]).await,
+            b"*3\r\n$1\r\na\r\n$1\r\nx\r\n$1\r\nb\r\n"
+        );
+        assert_eq!(
+            send(&mut c, &["LREM", "l", "0", "x"]).await,
+            b":1\r\n",
+            "0 removes every match"
+        );
+        assert_eq!(
+            send(&mut c, &["LRANGE", "l", "0", "-1"]).await,
+            b"*2\r\n$1\r\na\r\n$1\r\nb\r\n"
+        );
     }
 
     /// Writes on every face, ending with a blocking pop (which mutates outside `dispatch`).
     async fn write_all_faces_then_crash(state: RespState) {
         let addr = spawn_server_over(std::sync::Arc::new(state)).await;
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["RPUSH", "q", "a", "b", "c"]).await, b":3\r\n");
+        assert_eq!(
+            send(&mut c, &["RPUSH", "q", "a", "b", "c"]).await,
+            b":3\r\n"
+        );
         assert_eq!(send(&mut c, &["LPUSH", "q", "z"]).await, b":1\r\n");
         assert_eq!(send(&mut c, &["LREM", "q", "0", "b"]).await, b":1\r\n");
-        assert_eq!(send(&mut c, &["BLPOP", "q", "1"]).await, b"*2\r\n$1\r\nq\r\n$1\r\nz\r\n");
-        assert_eq!(send(&mut c, &["RPUSH", "t", "1", "2", "3", "4"]).await, b":4\r\n");
+        assert_eq!(
+            send(&mut c, &["BLPOP", "q", "1"]).await,
+            b"*2\r\n$1\r\nq\r\n$1\r\nz\r\n"
+        );
+        assert_eq!(
+            send(&mut c, &["RPUSH", "t", "1", "2", "3", "4"]).await,
+            b":4\r\n"
+        );
         send(&mut c, &["LTRIM", "t", "1", "2"]).await;
-        assert_eq!(send(&mut c, &["ZADD", "z", "1", "a", "2", "b", "3", "c"]).await, b":3\r\n");
+        assert_eq!(
+            send(&mut c, &["ZADD", "z", "1", "a", "2", "b", "3", "c"]).await,
+            b":3\r\n"
+        );
         assert_eq!(send(&mut c, &["ZREM", "z", "a"]).await, b":1\r\n");
-        assert_eq!(send(&mut c, &["ZREMRANGEBYSCORE", "z", "3", "3"]).await, b":1\r\n");
+        assert_eq!(
+            send(&mut c, &["ZREMRANGEBYSCORE", "z", "3", "3"]).await,
+            b":1\r\n"
+        );
         assert_eq!(send(&mut c, &["HSET", "h", "f1", "v1"]).await, b":1\r\n");
         assert_eq!(send(&mut c, &["HSET", "h", "f2", "v2"]).await, b":1\r\n");
         assert_eq!(send(&mut c, &["HDEL", "h", "f2"]).await, b":1\r\n");
@@ -1795,9 +2285,15 @@ mod tests {
         let dir = data_dir("faces");
         write_all_faces_then_crash(open_durable(&dir).unwrap()).await;
         let got = read_all_faces(open_durable(&dir).unwrap()).await;
-        assert_eq!(got[0], b"*2\r\n$1\r\na\r\n$1\r\nc\r\n", "push, remove and the blocking pop all applied");
+        assert_eq!(
+            got[0], b"*2\r\n$1\r\na\r\n$1\r\nc\r\n",
+            "push, remove and the blocking pop all applied"
+        );
         assert_eq!(got[1], b"*2\r\n$1\r\n2\r\n$1\r\n3\r\n", "LTRIM applied");
-        assert_eq!(got[2], b"*1\r\n$1\r\nb\r\n", "ZREM and ZREMRANGEBYSCORE applied");
+        assert_eq!(
+            got[2], b"*1\r\n$1\r\nb\r\n",
+            "ZREM and ZREMRANGEBYSCORE applied"
+        );
         assert_eq!(got[3], b":1\r\n");
         assert_eq!(got[4], b"$2\r\nv1\r\n");
         assert_eq!(got[5], b"$-1\r\n", "a deleted hash field stays deleted");
@@ -1827,12 +2323,21 @@ mod tests {
     #[test]
     fn every_dispatched_command_is_journaled_or_declared_read_only() {
         let src = include_str!("resp.rs");
-        let from = src.find("let reply = match cmd.as_str() {").expect("dispatch match");
-        let to = src[from..].find("_ => Reply::Error(format!(\"ERR unknown command").expect("dispatch end") + from;
+        let from = src
+            .find("let reply = match cmd.as_str() {")
+            .expect("dispatch match");
+        let to = src[from..]
+            .find("_ => Reply::Error(format!(\"ERR unknown command")
+            .expect("dispatch end")
+            + from;
         let mut arms = Vec::new();
         for line in src[from..to].lines() {
-            let Some(head) = line.strip_prefix("        \"") else { continue };
-            let Some((names, _)) = head.split_once(" =>") else { continue };
+            let Some(head) = line.strip_prefix("        \"") else {
+                continue;
+            };
+            let Some((names, _)) = head.split_once(" =>") else {
+                continue;
+            };
             for n in names.split(" | ") {
                 arms.push(n.trim_matches('"').to_string());
             }
@@ -1842,10 +2347,16 @@ mod tests {
             let known = MUTATES_KEY_1.contains(&a.as_str())
                 || ["DEL", "FLUSHALL", "FLUSHDB"].contains(&a.as_str())
                 || READ_ONLY.contains(&a.as_str());
-            assert!(known, "{a} is dispatched but is neither journaled nor declared read-only");
+            assert!(
+                known,
+                "{a} is dispatched but is neither journaled nor declared read-only"
+            );
         }
         for m in MUTATES_KEY_1.iter().chain(READ_ONLY) {
-            assert!(arms.iter().any(|a| a == m), "{m} is listed but dispatch has no such command");
+            assert!(
+                arms.iter().any(|a| a == m),
+                "{m} is listed but dispatch has no such command"
+            );
         }
     }
 
@@ -1873,13 +2384,20 @@ mod tests {
             let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
             let mut c = ClientStream::connect(addr).await.unwrap();
             send(&mut c, &["SET", "lease", "first", "NX"]).await;
-            assert_eq!(send(&mut c, &["SET", "lease", "second", "NX"]).await, b"$-1\r\n");
+            assert_eq!(
+                send(&mut c, &["SET", "lease", "second", "NX"]).await,
+                b"$-1\r\n"
+            );
             send(&mut c, &["SET", "absent", "v", "XX"]).await;
             send(&mut c, &["SET"]).await;
         }
         let addr = spawn_server_over(std::sync::Arc::new(open_durable(&dir).unwrap())).await;
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["GET", "lease"]).await, b"$5\r\nfirst\r\n", "the refused NX write did not overwrite");
+        assert_eq!(
+            send(&mut c, &["GET", "lease"]).await,
+            b"$5\r\nfirst\r\n",
+            "the refused NX write did not overwrite"
+        );
         assert_eq!(send(&mut c, &["GET", "absent"]).await, b"$-1\r\n");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1907,7 +2425,11 @@ mod tests {
         let faulty = FaultyAcceptor::new(listener);
         let budget = faulty.budget_handle();
         budget.store(5, Ordering::SeqCst);
-        let resp = tokio::spawn(serve_on(faulty, std::sync::Arc::new(new_ephemeral_state()), Access::Open));
+        let resp = tokio::spawn(serve_on(
+            faulty,
+            std::sync::Arc::new(new_ephemeral_state()),
+            Access::Open,
+        ));
 
         // Another face, on its own real listener, serving throughout.
         let other = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1916,7 +2438,10 @@ mod tests {
 
         // Long enough for the five injected failures (100 + 200 + 400 + 800 ms of back-off) to be seen.
         tokio::time::sleep(Duration::from_millis(1200)).await;
-        assert!(!resp.is_finished(), "the RESP accept loop ended on an accept error");
+        assert!(
+            !resp.is_finished(),
+            "the RESP accept loop ended on an accept error"
+        );
         assert!(!pg.is_finished(), "the PG accept loop ended");
 
         let mut other_client = ClientStream::connect(pg_addr).await.unwrap();
@@ -1930,8 +2455,14 @@ mod tests {
         })
         .await
         .expect("the RESP listener stopped accepting");
-        assert_eq!(answered, b"+PONG\r\n", "the RESP listener is still registered");
-        assert!(!resp.is_finished(), "the RESP accept loop ended after recovering");
+        assert_eq!(
+            answered, b"+PONG\r\n",
+            "the RESP listener is still registered"
+        );
+        assert!(
+            !resp.is_finished(),
+            "the RESP accept loop ended after recovering"
+        );
         resp.abort();
         pg.abort();
     }
@@ -1950,8 +2481,14 @@ mod tests {
         // (NOT +OK), and the original value is untouched.
         let addr = spawn_server().await;
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["SET", "lease", "first", "NX"]).await, b"+OK\r\n");
-        assert_eq!(send(&mut c, &["SET", "lease", "second", "NX"]).await, b"$-1\r\n");
+        assert_eq!(
+            send(&mut c, &["SET", "lease", "first", "NX"]).await,
+            b"+OK\r\n"
+        );
+        assert_eq!(
+            send(&mut c, &["SET", "lease", "second", "NX"]).await,
+            b"$-1\r\n"
+        );
         assert_eq!(send(&mut c, &["GET", "lease"]).await, b"$5\r\nfirst\r\n");
     }
 
@@ -1961,20 +2498,35 @@ mod tests {
         // dedup key or single-use token actually needs.
         let addr = spawn_server().await;
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["SET", "dedup", "v", "NX", "EX", "30"]).await, b"+OK\r\n");
-        assert_eq!(send(&mut c, &["SET", "dedup", "v2", "NX", "EX", "30"]).await, b"$-1\r\n");
+        assert_eq!(
+            send(&mut c, &["SET", "dedup", "v", "NX", "EX", "30"]).await,
+            b"+OK\r\n"
+        );
+        assert_eq!(
+            send(&mut c, &["SET", "dedup", "v2", "NX", "EX", "30"]).await,
+            b"$-1\r\n"
+        );
         let ttl = send(&mut c, &["TTL", "dedup"]).await;
-        assert!(ttl.starts_with(b":"), "a TTL must have been applied alongside NX, got {ttl:?}");
+        assert!(
+            ttl.starts_with(b":"),
+            "a TTL must have been applied alongside NX, got {ttl:?}"
+        );
     }
 
     #[tokio::test]
     async fn set_xx_only_overwrites_an_existing_key() {
         let addr = spawn_server().await;
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["SET", "absent", "v", "XX"]).await, b"$-1\r\n");
+        assert_eq!(
+            send(&mut c, &["SET", "absent", "v", "XX"]).await,
+            b"$-1\r\n"
+        );
         assert_eq!(send(&mut c, &["GET", "absent"]).await, b"$-1\r\n");
         send(&mut c, &["SET", "present", "old"]).await;
-        assert_eq!(send(&mut c, &["SET", "present", "new", "XX"]).await, b"+OK\r\n");
+        assert_eq!(
+            send(&mut c, &["SET", "present", "new", "XX"]).await,
+            b"+OK\r\n"
+        );
         assert_eq!(send(&mut c, &["GET", "present"]).await, b"$3\r\nnew\r\n");
     }
 
@@ -2033,7 +2585,10 @@ mod tests {
         send(&mut c, &["EXPIRE", "k", "100"]).await;
         let reply = send(&mut c, &["TTL", "k"]).await;
         let reply = std::str::from_utf8(&reply).unwrap();
-        assert!(reply.starts_with(":9") || reply.starts_with(":10"), "reply: {reply}");
+        assert!(
+            reply.starts_with(":9") || reply.starts_with(":10"),
+            "reply: {reply}"
+        );
     }
 
     #[tokio::test]
@@ -2063,7 +2618,10 @@ mod tests {
         let mut writer = ClientStream::connect(addr).await.unwrap();
         let mut reader = ClientStream::connect(addr).await.unwrap();
         send(&mut writer, &["SET", "shared", "val"]).await;
-        assert_eq!(send(&mut reader, &["GET", "shared"]).await, b"$3\r\nval\r\n");
+        assert_eq!(
+            send(&mut reader, &["GET", "shared"]).await,
+            b"$3\r\nval\r\n"
+        );
     }
 
     // ── PG wire — real socket, real Postgres v3 bytes, no libpq/psql dependency in the test ──────
@@ -2080,7 +2638,12 @@ mod tests {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let db = db.clone();
-                tokio::spawn(pg_connection(stream, db, access.clone(), PgTransport::default()));
+                tokio::spawn(pg_connection(
+                    stream,
+                    db,
+                    access.clone(),
+                    PgTransport::default(),
+                ));
             }
         });
         addr
@@ -2099,7 +2662,9 @@ mod tests {
                 crate::SqlValue::Str("Paris".into()),
                 crate::SqlValue::Num(7),
             ]);
-            db.lock().await.insert_with("orders".to_string(), t, |_old, new| new);
+            db.lock()
+                .await
+                .insert_with("orders".to_string(), t, |_old, new| new);
         }
         db
     }
@@ -2124,9 +2689,17 @@ mod tests {
         let n = c.read(&mut buf).await.unwrap();
         buf.truncate(n);
         // AuthenticationOk ('R') is the first byte of the first message in the reply.
-        assert_eq!(buf[0], b'R', "expected AuthenticationOk first, got {:?}", buf[0] as char);
+        assert_eq!(
+            buf[0], b'R',
+            "expected AuthenticationOk first, got {:?}",
+            buf[0] as char
+        );
         // ...and ReadyForQuery ('Z') is the last message — the handshake really completed.
-        assert_eq!(*buf.last().unwrap(), b'I', "ReadyForQuery's own status byte should be 'I'");
+        assert_eq!(
+            *buf.last().unwrap(),
+            b'I',
+            "ReadyForQuery's own status byte should be 'I'"
+        );
     }
 
     async fn query(c: &mut ClientStream, sql: &str) -> Vec<u8> {
@@ -2158,7 +2731,10 @@ mod tests {
         c.write_all(&ssl_req).await.unwrap();
         let mut decline = [0u8; 1];
         c.read_exact(&mut decline).await.unwrap();
-        assert_eq!(decline[0], b'N', "must decline SSL with 'N', not silently upgrade");
+        assert_eq!(
+            decline[0], b'N',
+            "must decline SSL with 'N', not silently upgrade"
+        );
         handshake(&mut c).await;
     }
 
@@ -2173,7 +2749,10 @@ mod tests {
             reply.windows(4).any(|w| w == b"coun"),
             "the column name 'count' should be readable in the RowDescription bytes"
         );
-        assert!(reply.windows(1).any(|w| w == b"2"), "COUNT(*) over 2 seeded rows should read 2");
+        assert!(
+            reply.windows(1).any(|w| w == b"2"),
+            "COUNT(*) over 2 seeded rows should read 2"
+        );
         assert_eq!(*reply.last().unwrap(), b'I', "must end on ReadyForQuery");
     }
 
@@ -2183,7 +2762,10 @@ mod tests {
         let mut c = ClientStream::connect(addr).await.unwrap();
         handshake(&mut c).await;
         let reply = query(&mut c, "SELECT COUNT(*) FROM nope").await;
-        assert_eq!(reply[0], b'E', "expected ErrorResponse for a table that does not exist");
+        assert_eq!(
+            reply[0], b'E',
+            "expected ErrorResponse for a table that does not exist"
+        );
     }
 
     #[tokio::test]
@@ -2192,7 +2774,10 @@ mod tests {
         let mut c = ClientStream::connect(addr).await.unwrap();
         handshake(&mut c).await;
         let reply = query(&mut c, "BEGIN").await;
-        assert_eq!(reply[0], b'C', "expected CommandComplete for a no-op verb like BEGIN");
+        assert_eq!(
+            reply[0], b'C',
+            "expected CommandComplete for a no-op verb like BEGIN"
+        );
         assert_eq!(*reply.last().unwrap(), b'I');
     }
 
@@ -2207,7 +2792,10 @@ mod tests {
         c.write_all(&pmsg(b'X', &[])).await.unwrap();
         let mut buf = [0u8; 16];
         let n = c.read(&mut buf).await.unwrap();
-        assert_eq!(n, 0, "the server must close after Terminate, not keep the socket open");
+        assert_eq!(
+            n, 0,
+            "the server must close after Terminate, not keep the socket open"
+        );
     }
 
     // ── Authentication: every face refuses an unauthenticated connection ───────────────────────────
@@ -2240,26 +2828,41 @@ mod tests {
     async fn resp_refuses_commands_before_auth_and_closes() {
         let addr = spawn_resp_with(keyed()).await;
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["SET", "k", "v"]).await, b"-NOAUTH Authentication required.\r\n");
+        assert_eq!(
+            send(&mut c, &["SET", "k", "v"]).await,
+            b"-NOAUTH Authentication required.\r\n"
+        );
         let mut b = [0u8; 8];
-        assert_eq!(c.read(&mut b).await.unwrap(), 0, "the connection must be closed after a refusal");
+        assert_eq!(
+            c.read(&mut b).await.unwrap(),
+            0,
+            "the connection must be closed after a refusal"
+        );
         // A blocking pop runs outside `dispatch`; it is gated all the same.
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["BRPOP", "q", "1"]).await, b"-NOAUTH Authentication required.\r\n");
+        assert_eq!(
+            send(&mut c, &["BRPOP", "q", "1"]).await,
+            b"-NOAUTH Authentication required.\r\n"
+        );
     }
 
     #[tokio::test]
     async fn resp_refuses_a_wrong_key_and_accepts_the_right_one() {
         let addr = spawn_resp_with(keyed()).await;
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert!(send(&mut c, &["AUTH", "bad-key"]).await.starts_with(b"-WRONGPASS"));
+        assert!(send(&mut c, &["AUTH", "bad-key"])
+            .await
+            .starts_with(b"-WRONGPASS"));
         let mut c = ClientStream::connect(addr).await.unwrap();
         assert_eq!(send(&mut c, &["AUTH", "good-key"]).await, b"+OK\r\n");
         assert_eq!(send(&mut c, &["SET", "k", "v"]).await, b"+OK\r\n");
         assert_eq!(send(&mut c, &["GET", "k"]).await, b"$1\r\nv\r\n");
         // The two-argument form (`AUTH user key`) works too.
         let mut c = ClientStream::connect(addr).await.unwrap();
-        assert_eq!(send(&mut c, &["AUTH", "anyone", "good-key"]).await, b"+OK\r\n");
+        assert_eq!(
+            send(&mut c, &["AUTH", "anyone", "good-key"]).await,
+            b"+OK\r\n"
+        );
     }
 
     /// Negative control: with the explicit `Open` access the same unauthenticated command succeeds, so the
@@ -2288,7 +2891,11 @@ mod tests {
         let mut buf = [0u8; 9];
         c.read_exact(&mut buf).await.unwrap();
         assert_eq!(buf[0], b'R');
-        assert_eq!(i32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]), 3, "expected AuthenticationCleartextPassword");
+        assert_eq!(
+            i32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]),
+            3,
+            "expected AuthenticationCleartextPassword"
+        );
     }
 
     #[tokio::test]
@@ -2299,7 +2906,10 @@ mod tests {
         let reply = pg_password(&mut c, "bad-key").await;
         assert_eq!(reply[0], b'E');
         assert!(reply.windows(5).any(|w| w == b"FATAL") && reply.windows(5).any(|w| w == b"28P01"));
-        assert!(!reply.contains(&b'Z'), "no ReadyForQuery before authentication");
+        assert!(
+            !reply.contains(&b'Z'),
+            "no ReadyForQuery before authentication"
+        );
         let mut b = [0u8; 8];
         assert_eq!(c.read(&mut b).await.unwrap(), 0, "closed after the refusal");
     }
@@ -2321,7 +2931,11 @@ mod tests {
         pg_expect_password_request(&mut c).await;
         let ok = pg_password(&mut c, "good-key").await;
         assert_eq!(ok[0], b'R');
-        assert_eq!(*ok.last().unwrap(), b'I', "authenticated, then ReadyForQuery");
+        assert_eq!(
+            *ok.last().unwrap(),
+            b'I',
+            "authenticated, then ReadyForQuery"
+        );
         let reply = query(&mut c, "SELECT COUNT(*) FROM orders").await;
         assert_eq!(reply[0], b'T');
     }
@@ -2341,8 +2955,8 @@ mod tests {
     fn tls_pair() -> (tokio_rustls::TlsAcceptor, tokio_rustls::TlsConnector) {
         let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let cert = rustls::pki_types::CertificateDer::from(certified.cert.der().to_vec());
-        let key = rustls::pki_types::PrivateKeyDer::try_from(certified.key_pair.serialize_der())
-            .unwrap();
+        let key =
+            rustls::pki_types::PrivateKeyDer::try_from(certified.key_pair.serialize_der()).unwrap();
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let server = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
@@ -2415,7 +3029,10 @@ mod tests {
         tcp.write_all(&ssl_request()).await.unwrap();
         let mut answer = [0u8; 1];
         tcp.read_exact(&mut answer).await.unwrap();
-        assert_eq!(answer[0], b'S', "a TLS server must accept SSLRequest, not decline it");
+        assert_eq!(
+            answer[0], b'S',
+            "a TLS server must accept SSLRequest, not decline it"
+        );
         let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
         let mut c = connector.connect(name, tcp).await.unwrap();
         c.write_all(&startup_message()).await.unwrap();
@@ -2443,8 +3060,14 @@ mod tests {
         c.write_all(&startup_message()).await.unwrap();
         let reply = read_message(&mut c).await;
         assert_eq!(reply[0], b'E');
-        assert!(reply.windows(5).any(|w| w == b"28000"), "the refusal names require-TLS");
-        assert!(!reply.windows(5).any(|w| w == b"28P01"), "not a password failure");
+        assert!(
+            reply.windows(5).any(|w| w == b"28000"),
+            "the refusal names require-TLS"
+        );
+        assert!(
+            !reply.windows(5).any(|w| w == b"28P01"),
+            "not a password failure"
+        );
         let mut b = [0u8; 8];
         assert_eq!(c.read(&mut b).await.unwrap(), 0, "closed after the refusal");
     }
@@ -2494,9 +3117,15 @@ mod tests {
             PgTransport::from_lookup(|_| Some("1".to_string()), None).is_err(),
             "requiring TLS without a certificate cannot be served"
         );
-        assert!(PgTransport::from_lookup(|_| Some("1".to_string()), acceptor())
-            .unwrap()
-            .require_tls);
-        assert!(!PgTransport::from_lookup(|_| None, None).unwrap().require_tls);
+        assert!(
+            PgTransport::from_lookup(|_| Some("1".to_string()), acceptor())
+                .unwrap()
+                .require_tls
+        );
+        assert!(
+            !PgTransport::from_lookup(|_| None, None)
+                .unwrap()
+                .require_tls
+        );
     }
 }

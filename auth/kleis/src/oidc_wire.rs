@@ -55,13 +55,31 @@ pub struct OidcResponse {
 
 impl OidcResponse {
     fn html(body: String) -> Self {
-        Self { status: 200, content_type: "text/html; charset=utf-8", body, location: None, no_store: false }
+        Self {
+            status: 200,
+            content_type: "text/html; charset=utf-8",
+            body,
+            location: None,
+            no_store: false,
+        }
     }
     fn json(status: u16, v: serde_json::Value) -> Self {
-        Self { status, content_type: "application/json", body: v.to_string(), location: None, no_store: false }
+        Self {
+            status,
+            content_type: "application/json",
+            body: v.to_string(),
+            location: None,
+            no_store: false,
+        }
     }
     fn redirect(loc: String) -> Self {
-        Self { status: 302, content_type: "text/plain", body: String::new(), location: Some(loc), no_store: false }
+        Self {
+            status: 302,
+            content_type: "text/plain",
+            body: String::new(),
+            location: Some(loc),
+            no_store: false,
+        }
     }
     fn err(status: u16, msg: &str) -> Self {
         Self::json(status, json!({ "error": msg }))
@@ -83,7 +101,10 @@ impl OidcResponse {
         };
         let mut head = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-            self.status, reason, self.content_type, self.body.len()
+            self.status,
+            reason,
+            self.content_type,
+            self.body.len()
         );
         if let Some(loc) = &self.location {
             head.push_str(&format!("Location: {loc}\r\n"));
@@ -184,7 +205,8 @@ fn render_login(issuer: &str, action: &str, p: &AuthParams, error: &str) -> Stri
 /// `code_challenge` must equal.
 fn pkce_s256(verifier: &str) -> String {
     use wirefold::base64::Engine;
-    wirefold::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crate::sha256::sha256(verifier.as_bytes()))
+    wirefold::base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(crate::sha256::sha256(verifier.as_bytes()))
 }
 
 const CODE_TTL: u64 = 600;
@@ -241,12 +263,24 @@ impl Flavor {
             ),
             Flavor::Logto => {
                 let b = format!("{issuer}/oidc");
-                (b.clone(), format!("{b}/auth"), format!("{b}/token"), format!("{b}/me"), format!("{b}/jwks"))
+                (
+                    b.clone(),
+                    format!("{b}/auth"),
+                    format!("{b}/token"),
+                    format!("{b}/me"),
+                    format!("{b}/jwks"),
+                )
             }
             Flavor::Keycloak(realm) => {
                 let b = format!("{issuer}/realms/{realm}");
                 let p = format!("{b}/protocol/openid-connect");
-                (b.clone(), format!("{p}/auth"), format!("{p}/token"), format!("{p}/userinfo"), format!("{p}/certs"))
+                (
+                    b.clone(),
+                    format!("{p}/auth"),
+                    format!("{p}/token"),
+                    format!("{p}/userinfo"),
+                    format!("{p}/certs"),
+                )
             }
         }
     }
@@ -255,27 +289,37 @@ impl Flavor {
 /// The OIDC router — Request → Response over the store + the keystore. `tenant` is the
 /// multi-tenancy coordinate (a caller using the Keycloak flavor's realm as its tenant, say, would
 /// resolve it from the path before calling `handle` — the router itself stays flavor-agnostic).
-pub fn handle(store: &mut CredentialStore, ks: &Keystore, issuer: &str, tenant: &str, req: &Request, now: u64) -> OidcResponse {
+pub fn handle(
+    store: &mut CredentialStore,
+    ks: &Keystore,
+    issuer: &str,
+    tenant: &str,
+    req: &Request,
+    now: u64,
+) -> OidcResponse {
     let (full_path, qs) = split_query(&req.path);
     let (flavor, path) = route(full_path);
     match (req.method.as_str(), path.as_str()) {
         ("GET", "/.well-known/openid-configuration") => {
             let (iss, authorize, token, userinfo, jwks) = flavor.endpoints(issuer);
-            OidcResponse::json(200, json!({
-                "issuer": iss,
-                "authorization_endpoint": authorize,
-                "token_endpoint": token,
-                "userinfo_endpoint": userinfo,
-                "jwks_uri": jwks,
-                "response_types_supported": ["code"],
-                "grant_types_supported": ["authorization_code"],
-                "subject_types_supported": ["public"],
-                "id_token_signing_alg_values_supported": ["ES256"],
-                "scopes_supported": ["openid", "email", "profile"],
-                "claims_supported": ["sub", "iss", "aud", "exp", "iat", "nonce", "email", "name", "preferred_username"],
-                "code_challenge_methods_supported": ["S256"],
-                "token_endpoint_auth_methods_supported": ["none"],
-            }))
+            OidcResponse::json(
+                200,
+                json!({
+                    "issuer": iss,
+                    "authorization_endpoint": authorize,
+                    "token_endpoint": token,
+                    "userinfo_endpoint": userinfo,
+                    "jwks_uri": jwks,
+                    "response_types_supported": ["code"],
+                    "grant_types_supported": ["authorization_code"],
+                    "subject_types_supported": ["public"],
+                    "id_token_signing_alg_values_supported": ["ES256"],
+                    "scopes_supported": ["openid", "email", "profile"],
+                    "claims_supported": ["sub", "iss", "aud", "exp", "iat", "nonce", "email", "name", "preferred_username"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "token_endpoint_auth_methods_supported": ["none"],
+                }),
+            )
         }
 
         ("GET", "/.well-known/jwks.json") => OidcResponse::json(200, ks.jwks()),
@@ -285,7 +329,12 @@ pub fn handle(store: &mut CredentialStore, ks: &Keystore, issuer: &str, tenant: 
             if param(qs, "response_type") != "code" {
                 return OidcResponse::err(400, "unsupported_response_type");
             }
-            OidcResponse::html(render_login(issuer, full_path, &AuthParams::from_query(qs), ""))
+            OidcResponse::html(render_login(
+                issuer,
+                full_path,
+                &AuthParams::from_query(qs),
+                "",
+            ))
         }
 
         ("POST", "/authorize") => {
@@ -293,7 +342,12 @@ pub fn handle(store: &mut CredentialStore, ks: &Keystore, issuer: &str, tenant: 
             let p = AuthParams::from_query(f); // the form carries the authorize params
             let (user, pass) = (param(f, "username"), param(f, "password"));
             if store.authenticate(tenant, &user, &pass).is_none() {
-                return OidcResponse::html(render_login(issuer, full_path, &p, "Invalid username or password"));
+                return OidcResponse::html(render_login(
+                    issuer,
+                    full_path,
+                    &p,
+                    "Invalid username or password",
+                ));
             }
             // PKCE (RFC 7636): only S256 supported when a challenge is present
             if !p.challenge.is_empty() && p.method != "S256" {
@@ -303,7 +357,14 @@ pub fn handle(store: &mut CredentialStore, ks: &Keystore, issuer: &str, tenant: 
                 Ok(c) => c,
                 Err(e) => return OidcResponse::err(500, &e.to_string()),
             };
-            let grant = OidcCode { tenant: tenant.to_string(), user, client: p.client, redirect: p.redirect.clone(), nonce: p.nonce, challenge: p.challenge };
+            let grant = OidcCode {
+                tenant: tenant.to_string(),
+                user,
+                client: p.client,
+                redirect: p.redirect.clone(),
+                nonce: p.nonce,
+                challenge: p.challenge,
+            };
             if store.oidc_put_code(&code, &grant, now + CODE_TTL).is_err() {
                 return OidcResponse::err(500, "store");
             }
@@ -324,7 +385,9 @@ pub fn handle(store: &mut CredentialStore, ks: &Keystore, issuer: &str, tenant: 
                 return OidcResponse::err(400, "invalid_grant");
             }
             // PKCE (RFC 7636): if a challenge was registered, the verifier must hash to it (S256)
-            if !grant.challenge.is_empty() && pkce_s256(&param(f, "code_verifier")) != grant.challenge {
+            if !grant.challenge.is_empty()
+                && pkce_s256(&param(f, "code_verifier")) != grant.challenge
+            {
                 return OidcResponse::err(400, "invalid_grant");
             }
             let Some(account) = store.account(&grant.tenant, &grant.user) else {
@@ -332,36 +395,52 @@ pub fn handle(store: &mut CredentialStore, ks: &Keystore, issuer: &str, tenant: 
             };
             // OIDC: the id_token `iss` MUST equal the discovery `issuer` for the flavor the client used.
             let iss = flavor.endpoints(issuer).0;
-            let claims = IdTokenClaims::for_account(&account, &iss, &grant.client, &grant.nonce, now, TOKEN_TTL);
+            let claims = IdTokenClaims::for_account(
+                &account,
+                &iss,
+                &grant.client,
+                &grant.nonce,
+                now,
+                TOKEN_TTL,
+            );
             let id_token = ks.issue(&claims);
             let access = match crate::urandom_hex(24) {
                 Ok(a) => format!("at_{a}"),
                 Err(e) => return OidcResponse::err(500, &e.to_string()),
             };
             let _ = store.oidc_put_access(&access, &grant.tenant, &grant.user, now + TOKEN_TTL);
-            OidcResponse::json(200, json!({
-                "access_token": access,
-                "id_token": id_token,
-                "token_type": "Bearer",
-                "expires_in": TOKEN_TTL,
-            }))
+            OidcResponse::json(
+                200,
+                json!({
+                    "access_token": access,
+                    "id_token": id_token,
+                    "token_type": "Bearer",
+                    "expires_in": TOKEN_TTL,
+                }),
+            )
             .no_store()
         }
 
         ("GET", "/userinfo") => {
-            let bearer = req.header("authorization").and_then(|h| h.strip_prefix("Bearer "));
-            let Some((token_tenant, user)) = bearer.and_then(|t| store.oidc_get_access(t, now)) else {
+            let bearer = req
+                .header("authorization")
+                .and_then(|h| h.strip_prefix("Bearer "));
+            let Some((token_tenant, user)) = bearer.and_then(|t| store.oidc_get_access(t, now))
+            else {
                 return OidcResponse::err(401, "invalid_token");
             };
             let Some(a) = store.account(&token_tenant, &user) else {
                 return OidcResponse::err(401, "invalid_token");
             };
-            OidcResponse::json(200, json!({
-                "sub": a.username,
-                "email": a.email,
-                "name": a.name,
-                "preferred_username": a.username,
-            }))
+            OidcResponse::json(
+                200,
+                json!({
+                    "sub": a.username,
+                    "email": a.email,
+                    "name": a.name,
+                    "preferred_username": a.username,
+                }),
+            )
         }
 
         _ => OidcResponse::err(404, "no route"),
@@ -389,13 +468,22 @@ fn admin_users_id(path: &str) -> Option<String> {
 /// account store. `None` if the path isn't an admin route (the serve loop then tries the OIDC wire).
 /// Gated by the admin bearer token; both providers' field names are accepted. `admin_token` doubles
 /// as the tenant coordinate, same rationale as `wire::handle`'s `root`.
-pub fn handle_admin(store: &mut CredentialStore, admin_token: &str, req: &Request, _now: u64) -> Option<OidcResponse> {
+pub fn handle_admin(
+    store: &mut CredentialStore,
+    admin_token: &str,
+    req: &Request,
+    _now: u64,
+) -> Option<OidcResponse> {
     let (path, qs) = split_query(&req.path);
     if path == "/admin/console" {
         return Some(admin_console(store, admin_token, req, qs));
     }
     let id = admin_users_id(path)?;
-    if req.header("authorization").and_then(|h| h.strip_prefix("Bearer ")) != Some(admin_token) {
+    if req
+        .header("authorization")
+        .and_then(|h| h.strip_prefix("Bearer "))
+        != Some(admin_token)
+    {
         return Some(OidcResponse::err(401, "unauthorized"));
     }
     let tenant = admin_token;
@@ -407,21 +495,41 @@ pub fn handle_admin(store: &mut CredentialStore, admin_token: &str, req: &Reques
             if username.is_empty() {
                 return Some(OidcResponse::err(400, "username required"));
             }
-            let email = v["email"].as_str().or_else(|| v["primaryEmail"].as_str()).unwrap_or("");
+            let email = v["email"]
+                .as_str()
+                .or_else(|| v["primaryEmail"].as_str())
+                .unwrap_or("");
             let name = v["name"].as_str().map(str::to_string).unwrap_or_else(|| {
-                format!("{} {}", v["firstName"].as_str().unwrap_or(""), v["lastName"].as_str().unwrap_or("")).trim().to_string()
+                format!(
+                    "{} {}",
+                    v["firstName"].as_str().unwrap_or(""),
+                    v["lastName"].as_str().unwrap_or("")
+                )
+                .trim()
+                .to_string()
             });
-            let password = v["password"].as_str().or_else(|| v["credentials"][0]["value"].as_str()).unwrap_or("");
+            let password = v["password"]
+                .as_str()
+                .or_else(|| v["credentials"][0]["value"].as_str())
+                .unwrap_or("");
             match store.create_account(tenant, &username, password, email, &name) {
-                Ok(true) => store.account(tenant, &username).map(|a| OidcResponse::json(201, user_json(&a))),
+                Ok(true) => store
+                    .account(tenant, &username)
+                    .map(|a| OidcResponse::json(201, user_json(&a))),
                 Ok(false) => Some(OidcResponse::err(409, "user exists")),
-                Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Some(OidcResponse::err(400, &e.to_string())),
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                    Some(OidcResponse::err(400, &e.to_string()))
+                }
                 Err(e) => Some(OidcResponse::err(500, &e.to_string())),
             }
         }
         ("GET", true) => {
-            let users: Vec<serde_json::Value> =
-                store.list_accounts(tenant).into_iter().filter_map(|u| store.account(tenant, &u)).map(|a| user_json(&a)).collect();
+            let users: Vec<serde_json::Value> = store
+                .list_accounts(tenant)
+                .into_iter()
+                .filter_map(|u| store.account(tenant, &u))
+                .map(|a| user_json(&a))
+                .collect();
             Some(OidcResponse::json(200, json!(users)))
         }
         ("GET", false) => store
@@ -431,10 +539,20 @@ pub fn handle_admin(store: &mut CredentialStore, admin_token: &str, req: &Reques
         ("DELETE", false) => {
             // A failed delete must not look like a success: the account (and its keys/sessions) would live on.
             if let Err(e) = store.delete_account(tenant, &id) {
-                let status = if e.kind() == std::io::ErrorKind::InvalidInput { 400 } else { 503 };
+                let status = if e.kind() == std::io::ErrorKind::InvalidInput {
+                    400
+                } else {
+                    503
+                };
                 return Some(OidcResponse::err(status, "account deletion failed"));
             }
-            Some(OidcResponse { status: 204, content_type: "application/json", body: String::new(), location: None, no_store: false })
+            Some(OidcResponse {
+                status: 204,
+                content_type: "application/json",
+                body: String::new(),
+                location: None,
+                no_store: false,
+            })
         }
         _ => Some(OidcResponse::err(405, "method not allowed")),
     }
@@ -483,14 +601,25 @@ button{padding:.5rem 1.3rem;border:0;border-radius:4px;background:#0b57d0;color:
 <button type="submit">Enter</button></form></main></body></html>"#;
 
 fn render_console(token: &str, rows: &str) -> String {
-    CONSOLE_HTML.replace("__TOKEN__", token).replace("__ROWS__", rows)
+    CONSOLE_HTML
+        .replace("__TOKEN__", token)
+        .replace("__ROWS__", rows)
 }
 
 /// The admin console GUI — list / create / delete users over the same store the
 /// management API uses. Browser-gated by the admin token (hidden field / `?token=`); a wrong token
 /// shows the prompt.
-fn admin_console(store: &mut CredentialStore, admin_token: &str, req: &Request, qs: &str) -> OidcResponse {
-    let token = if req.method == "POST" { param(&req.body, "token") } else { param(qs, "token") };
+fn admin_console(
+    store: &mut CredentialStore,
+    admin_token: &str,
+    req: &Request,
+    qs: &str,
+) -> OidcResponse {
+    let token = if req.method == "POST" {
+        param(&req.body, "token")
+    } else {
+        param(qs, "token")
+    };
     if token != admin_token {
         return OidcResponse::html(CONSOLE_PROMPT.to_string());
     }
@@ -501,7 +630,13 @@ fn admin_console(store: &mut CredentialStore, admin_token: &str, req: &Request, 
         } else {
             let u = param(f, "username");
             if !u.is_empty() {
-                let _ = store.create_account(admin_token, &u, &param(f, "password"), &param(f, "email"), &param(f, "name"));
+                let _ = store.create_account(
+                    admin_token,
+                    &u,
+                    &param(f, "password"),
+                    &param(f, "email"),
+                    &param(f, "name"),
+                );
             }
         }
         return OidcResponse::redirect(format!("/admin/console?token={token}"));
@@ -536,20 +671,37 @@ mod tests {
         p.push(name);
         let _ = std::fs::remove_dir_all(&p);
         let mut s = CredentialStore::open(&p).unwrap();
-        s.create_account(tenant, "alice", "hunter2", "alice@x.io", "Alice").unwrap();
+        s.create_account(tenant, "alice", "hunter2", "alice@x.io", "Alice")
+            .unwrap();
         s
     }
     fn get(path: &str) -> Request {
-        Request { method: "GET".into(), path: path.into(), headers: vec![], body: String::new() }
+        Request {
+            method: "GET".into(),
+            path: path.into(),
+            headers: vec![],
+            body: String::new(),
+        }
     }
     fn post(path: &str, body: &str) -> Request {
-        Request { method: "POST".into(), path: path.into(), headers: vec![], body: body.into() }
+        Request {
+            method: "POST".into(),
+            path: path.into(),
+            headers: vec![],
+            body: body.into(),
+        }
     }
     fn del(path: &str) -> Request {
-        Request { method: "DELETE".into(), path: path.into(), headers: vec![], body: String::new() }
+        Request {
+            method: "DELETE".into(),
+            path: path.into(),
+            headers: vec![],
+            body: String::new(),
+        }
     }
     fn auth(mut r: Request, token: &str) -> Request {
-        r.headers.push(("Authorization".into(), format!("Bearer {token}")));
+        r.headers
+            .push(("Authorization".into(), format!("Bearer {token}")));
         r
     }
 
@@ -557,10 +709,27 @@ mod tests {
     fn discovery_and_jwks() {
         let mut s = store("ow_disco", T);
         let ks = Keystore::generate();
-        let d = handle(&mut s, &ks, "https://id.example", T, &get("/.well-known/openid-configuration"), 0);
+        let d = handle(
+            &mut s,
+            &ks,
+            "https://id.example",
+            T,
+            &get("/.well-known/openid-configuration"),
+            0,
+        );
         let doc: serde_json::Value = serde_json::from_str(&d.body).unwrap();
-        assert_eq!(doc["authorization_endpoint"], "https://id.example/authorize");
-        let j = handle(&mut s, &ks, "https://id.example", T, &get("/.well-known/jwks.json"), 0);
+        assert_eq!(
+            doc["authorization_endpoint"],
+            "https://id.example/authorize"
+        );
+        let j = handle(
+            &mut s,
+            &ks,
+            "https://id.example",
+            T,
+            &get("/.well-known/jwks.json"),
+            0,
+        );
         assert!(j.body.contains("\"kid\""));
     }
 
@@ -583,24 +752,45 @@ mod tests {
         let loc = login.location.unwrap();
         assert!(loc.starts_with("https://app/cb?code="));
         assert!(loc.contains("&state=xyz"));
-        let code = loc.split("code=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        let code = loc
+            .split("code=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap()
+            .to_string();
 
         // 3. POST /token (code → id_token + access_token)
-        let tok = handle(&mut s, &ks, iss, T, &post("/token", &format!("grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fapp%2Fcb")), now);
+        let tok = handle(
+            &mut s,
+            &ks,
+            iss,
+            T,
+            &post(
+                "/token",
+                &format!(
+                    "grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fapp%2Fcb"
+                ),
+            ),
+            now,
+        );
         assert_eq!(tok.status, 200);
         let body: serde_json::Value = serde_json::from_str(&tok.body).unwrap();
         let id_token = body["id_token"].as_str().unwrap();
         let access = body["access_token"].as_str().unwrap().to_string();
 
         // 4. the id_token verifies against the JWKS, claims correct
-        let got = crate::oidc::verify(id_token, &ks.decoding_key(), "app1").expect("id_token verifies");
+        let got =
+            crate::oidc::verify(id_token, &ks.decoding_key(), "app1").expect("id_token verifies");
         assert_eq!(got.sub, "alice");
         assert_eq!(got.email, "alice@x.io");
         assert_eq!(got.nonce, "n0");
 
         // 5. /userinfo with the access token
         let mut ui = get("/userinfo");
-        ui.headers.push(("Authorization".into(), format!("Bearer {access}")));
+        ui.headers
+            .push(("Authorization".into(), format!("Bearer {access}")));
         let info = handle(&mut s, &ks, iss, T, &ui, now);
         let claims: serde_json::Value = serde_json::from_str(&info.body).unwrap();
         assert_eq!(claims["sub"], "alice");
@@ -612,7 +802,19 @@ mod tests {
         assert!(bad.body.contains("Invalid username or password"));
 
         // the code is one-time — a second redemption fails
-        let replay = handle(&mut s, &ks, iss, T, &post("/token", &format!("grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fapp%2Fcb")), now);
+        let replay = handle(
+            &mut s,
+            &ks,
+            iss,
+            T,
+            &post(
+                "/token",
+                &format!(
+                    "grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fapp%2Fcb"
+                ),
+            ),
+            now,
+        );
         assert_eq!(replay.status, 400);
     }
 
@@ -623,26 +825,62 @@ mod tests {
         let iss = "https://id.example";
 
         // Logto: discovery under /oidc/.well-known/... advertises /oidc/* endpoints
-        let d = handle(&mut s, &ks, iss, T, &get("/oidc/.well-known/openid-configuration"), 0);
+        let d = handle(
+            &mut s,
+            &ks,
+            iss,
+            T,
+            &get("/oidc/.well-known/openid-configuration"),
+            0,
+        );
         let doc: serde_json::Value = serde_json::from_str(&d.body).unwrap();
         assert_eq!(doc["issuer"], "https://id.example/oidc");
-        assert_eq!(doc["authorization_endpoint"], "https://id.example/oidc/auth");
+        assert_eq!(
+            doc["authorization_endpoint"],
+            "https://id.example/oidc/auth"
+        );
         assert_eq!(doc["token_endpoint"], "https://id.example/oidc/token");
         assert_eq!(doc["userinfo_endpoint"], "https://id.example/oidc/me");
         assert_eq!(doc["jwks_uri"], "https://id.example/oidc/jwks");
         // the logto token path routes to the canonical handler (400 invalid_grant, not 404)
-        assert_eq!(handle(&mut s, &ks, iss, T, &post("/oidc/token", "grant_type=authorization_code&code=x"), 0).status, 400);
+        assert_eq!(
+            handle(
+                &mut s,
+                &ks,
+                iss,
+                T,
+                &post("/oidc/token", "grant_type=authorization_code&code=x"),
+                0
+            )
+            .status,
+            400
+        );
 
         // Keycloak: realm-scoped discovery + endpoints
-        let k = handle(&mut s, &ks, iss, T, &get("/realms/myrealm/.well-known/openid-configuration"), 0);
+        let k = handle(
+            &mut s,
+            &ks,
+            iss,
+            T,
+            &get("/realms/myrealm/.well-known/openid-configuration"),
+            0,
+        );
         let kd: serde_json::Value = serde_json::from_str(&k.body).unwrap();
         assert_eq!(kd["issuer"], "https://id.example/realms/myrealm");
-        assert_eq!(kd["token_endpoint"], "https://id.example/realms/myrealm/protocol/openid-connect/token");
-        assert_eq!(kd["jwks_uri"], "https://id.example/realms/myrealm/protocol/openid-connect/certs");
+        assert_eq!(
+            kd["token_endpoint"],
+            "https://id.example/realms/myrealm/protocol/openid-connect/token"
+        );
+        assert_eq!(
+            kd["jwks_uri"],
+            "https://id.example/realms/myrealm/protocol/openid-connect/certs"
+        );
         // the keycloak authorize path serves the login GUI, posting back to the keycloak path
         let ka = handle(&mut s, &ks, iss, T, &get("/realms/myrealm/protocol/openid-connect/auth?response_type=code&client_id=a&redirect_uri=https%3A%2F%2Fa%2Fcb&state=s&nonce=n"), 0);
         assert!(ka.body.contains("id=\"login\""));
-        assert!(ka.body.contains("action=\"/realms/myrealm/protocol/openid-connect/auth\""));
+        assert!(ka
+            .body
+            .contains("action=\"/realms/myrealm/protocol/openid-connect/auth\""));
     }
 
     #[test]
@@ -652,31 +890,89 @@ mod tests {
 
         // not an admin path → None (falls through to OIDC); wrong token → 401
         assert!(handle_admin(&mut s, tk, &get("/authorize"), 0).is_none());
-        assert_eq!(handle_admin(&mut s, tk, &get("/api/users"), 0).unwrap().status, 401);
+        assert_eq!(
+            handle_admin(&mut s, tk, &get("/api/users"), 0)
+                .unwrap()
+                .status,
+            401
+        );
 
         // Logto create (primaryEmail/name/password) — and the password actually takes
-        let r = handle_admin(&mut s, tk, &auth(post("/api/users", r#"{"username":"bob","primaryEmail":"bob@x.io","name":"Bob","password":"pw"}"#), tk), 0).unwrap();
+        let r = handle_admin(
+            &mut s,
+            tk,
+            &auth(
+                post(
+                    "/api/users",
+                    r#"{"username":"bob","primaryEmail":"bob@x.io","name":"Bob","password":"pw"}"#,
+                ),
+                tk,
+            ),
+            0,
+        )
+        .unwrap();
         assert_eq!(r.status, 201);
         assert!(s.authenticate(tk, "bob", "pw").is_some());
-        assert_eq!(handle_admin(&mut s, tk, &auth(post("/api/users", r#"{"username":"bob","password":"x"}"#), tk), 0).unwrap().status, 409);
+        assert_eq!(
+            handle_admin(
+                &mut s,
+                tk,
+                &auth(
+                    post("/api/users", r#"{"username":"bob","password":"x"}"#),
+                    tk
+                ),
+                0
+            )
+            .unwrap()
+            .status,
+            409
+        );
 
         // Keycloak create (credentials array + firstName/lastName)
         let kc = r#"{"username":"carol","email":"carol@x.io","firstName":"Carol","lastName":"Jones","credentials":[{"type":"password","value":"pw2"}]}"#;
-        assert_eq!(handle_admin(&mut s, tk, &auth(post("/admin/realms/myrealm/users", kc), tk), 0).unwrap().status, 201);
+        assert_eq!(
+            handle_admin(
+                &mut s,
+                tk,
+                &auth(post("/admin/realms/myrealm/users", kc), tk),
+                0
+            )
+            .unwrap()
+            .status,
+            201
+        );
         assert!(s.authenticate(tk, "carol", "pw2").is_some());
 
         // get one (Keycloak path, id = username)
-        let g = handle_admin(&mut s, tk, &auth(get("/admin/realms/myrealm/users/carol"), tk), 0).unwrap();
+        let g = handle_admin(
+            &mut s,
+            tk,
+            &auth(get("/admin/realms/myrealm/users/carol"), tk),
+            0,
+        )
+        .unwrap();
         let gv: serde_json::Value = serde_json::from_str(&g.body).unwrap();
         assert_eq!(gv["email"], "carol@x.io");
         assert_eq!(gv["name"], "Carol Jones");
 
         // list (Logto path) — alice + bob + carol
         let l = handle_admin(&mut s, tk, &auth(get("/api/users"), tk), 0).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&l.body).unwrap().as_array().unwrap().len(), 3);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&l.body)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
 
         // delete (Logto path)
-        assert_eq!(handle_admin(&mut s, tk, &auth(del("/api/users/bob"), tk), 0).unwrap().status, 204);
+        assert_eq!(
+            handle_admin(&mut s, tk, &auth(del("/api/users/bob"), tk), 0)
+                .unwrap()
+                .status,
+            204
+        );
         assert!(s.account(tk, "bob").is_none());
     }
 
@@ -695,20 +991,65 @@ mod tests {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         let challenge = pkce_s256(verifier);
 
-        let auth = |challenge: &str| format!(
+        let auth = |challenge: &str| {
+            format!(
             "username=alice&password=hunter2&client_id=app1&redirect_uri=https%3A%2F%2Fa%2Fcb&state=s&nonce=n&code_challenge={challenge}&code_challenge_method=S256"
-        );
-        let code_of = |r: OidcResponse| r.location.unwrap().split("code=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        )
+        };
+        let code_of = |r: OidcResponse| {
+            r.location
+                .unwrap()
+                .split("code=")
+                .nth(1)
+                .unwrap()
+                .split('&')
+                .next()
+                .unwrap()
+                .to_string()
+        };
 
         // missing response_type → rejected
-        assert_eq!(handle(&mut s, &ks, iss, T, &get("/authorize?client_id=a"), now).status, 400);
+        assert_eq!(
+            handle(&mut s, &ks, iss, T, &get("/authorize?client_id=a"), now).status,
+            400
+        );
 
         // PKCE: a code bound to a challenge can't be redeemed without the verifier
-        let c1 = code_of(handle(&mut s, &ks, iss, T, &post("/authorize", &auth(&challenge)), now));
-        assert_eq!(handle(&mut s, &ks, iss, T, &post("/token", &format!("grant_type=authorization_code&code={c1}&redirect_uri=https%3A%2F%2Fa%2Fcb")), now).status, 400);
+        let c1 = code_of(handle(
+            &mut s,
+            &ks,
+            iss,
+            T,
+            &post("/authorize", &auth(&challenge)),
+            now,
+        ));
+        assert_eq!(
+            handle(
+                &mut s,
+                &ks,
+                iss,
+                T,
+                &post(
+                    "/token",
+                    &format!(
+                        "grant_type=authorization_code&code={c1}&redirect_uri=https%3A%2F%2Fa%2Fcb"
+                    )
+                ),
+                now
+            )
+            .status,
+            400
+        );
 
         // with the verifier it succeeds, and the token response is Cache-Control: no-store
-        let c2 = code_of(handle(&mut s, &ks, iss, T, &post("/authorize", &auth(&challenge)), now));
+        let c2 = code_of(handle(
+            &mut s,
+            &ks,
+            iss,
+            T,
+            &post("/authorize", &auth(&challenge)),
+            now,
+        ));
         let ok = handle(&mut s, &ks, iss, T, &post("/token", &format!("grant_type=authorization_code&code={c2}&redirect_uri=https%3A%2F%2Fa%2Fcb&code_verifier={verifier}")), now);
         assert_eq!(ok.status, 200);
         assert!(ok.no_store, "token response must be no-store");
@@ -726,29 +1067,83 @@ mod tests {
         let now = 2_000_000_000;
         let iss = "https://id.example";
         let login = handle(&mut s, &ks, iss, T, &post("/oidc/auth", "username=alice&password=hunter2&client_id=app1&redirect_uri=https%3A%2F%2Fa%2Fcb&state=s&nonce=n"), now);
-        let code = login.location.unwrap().split("code=").nth(1).unwrap().split('&').next().unwrap().to_string();
-        let tok = handle(&mut s, &ks, iss, T, &post("/oidc/token", &format!("grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fa%2Fcb")), now);
+        let code = login
+            .location
+            .unwrap()
+            .split("code=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap()
+            .to_string();
+        let tok = handle(
+            &mut s,
+            &ks,
+            iss,
+            T,
+            &post(
+                "/oidc/token",
+                &format!(
+                    "grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fa%2Fcb"
+                ),
+            ),
+            now,
+        );
         let body: serde_json::Value = serde_json::from_str(&tok.body).unwrap();
-        let got = crate::oidc::verify(body["id_token"].as_str().unwrap(), &ks.decoding_key(), "app1").unwrap();
-        assert_eq!(got.iss, "https://id.example/oidc", "id_token iss == the flavored discovery issuer");
+        let got = crate::oidc::verify(
+            body["id_token"].as_str().unwrap(),
+            &ks.decoding_key(),
+            "app1",
+        )
+        .unwrap();
+        assert_eq!(
+            got.iss, "https://id.example/oidc",
+            "id_token iss == the flavored discovery issuer"
+        );
     }
 
     #[test]
     fn admin_console_lists_creates_deletes() {
         let tk = "admintoken";
         let mut s = store("ow_console", tk); // seeds alice within tk's tenant
-        // no/wrong token → the prompt
-        assert!(handle_admin(&mut s, tk, &get("/admin/console"), 0).unwrap().body.contains("Admin token"));
+                                             // no/wrong token → the prompt
+        assert!(handle_admin(&mut s, tk, &get("/admin/console"), 0)
+            .unwrap()
+            .body
+            .contains("Admin token"));
         // GET with token → the console page, listing alice
-        let page = handle_admin(&mut s, tk, &get(&format!("/admin/console?token={tk}")), 0).unwrap();
+        let page =
+            handle_admin(&mut s, tk, &get(&format!("/admin/console?token={tk}")), 0).unwrap();
         assert!(page.body.contains("id=\"accounts\""));
         assert!(page.body.contains("<h1>Accounts</h1>"));
         assert!(page.body.contains(">alice</td>"));
         // POST create dave → 302 back to the console, password takes
-        assert_eq!(handle_admin(&mut s, tk, &post("/admin/console", &format!("token={tk}&username=dave&email=dave@x&name=Dave&password=pw")), 0).unwrap().status, 302);
+        assert_eq!(
+            handle_admin(
+                &mut s,
+                tk,
+                &post(
+                    "/admin/console",
+                    &format!("token={tk}&username=dave&email=dave@x&name=Dave&password=pw")
+                ),
+                0
+            )
+            .unwrap()
+            .status,
+            302
+        );
         assert!(s.authenticate(tk, "dave", "pw").is_some());
         // POST delete alice
-        handle_admin(&mut s, tk, &post("/admin/console", &format!("token={tk}&action=delete&username=alice")), 0);
+        handle_admin(
+            &mut s,
+            tk,
+            &post(
+                "/admin/console",
+                &format!("token={tk}&action=delete&username=alice"),
+            ),
+            0,
+        );
         assert!(s.account(tk, "alice").is_none());
     }
 }

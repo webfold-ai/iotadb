@@ -230,9 +230,7 @@ fn lift_action_type(t: &SyntaxTerm) -> crate::ActionType {
                     property_name,
                 },
                 "add_link" | "AddLink" => crate::ActionEffect::AddLink { link_type_id },
-                "remove_link" | "RemoveLink" => {
-                    crate::ActionEffect::RemoveLink { link_type_id }
-                }
+                "remove_link" | "RemoveLink" => crate::ActionEffect::RemoveLink { link_type_id },
                 "create_object" | "CreateObject" => {
                     crate::ActionEffect::CreateObject { object_type_id }
                 }
@@ -483,10 +481,7 @@ impl OntologyStore {
                 .iter()
                 .zip(row.iter())
                 .map(|(name, value)| {
-                    crate::Property::new(
-                        name.clone(),
-                        crate::PropertyValue::String(value.clone()),
-                    )
+                    crate::Property::new(name.clone(), crate::PropertyValue::String(value.clone()))
                 })
                 .collect();
             let entity = Entity {

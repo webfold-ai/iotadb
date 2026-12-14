@@ -56,8 +56,12 @@ impl TlsFiles {
     /// # Errors
     /// A message naming the missing half.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<TlsFiles>, String> {
-        let cert = get(CERT_ENV).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        let key = get(KEY_ENV).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let cert = get(CERT_ENV)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        let key = get(KEY_ENV)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
         match (cert, key) {
             (None, None) => Ok(None),
             (Some(cert), Some(key)) => Ok(Some(TlsFiles {

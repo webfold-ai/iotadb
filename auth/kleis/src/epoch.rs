@@ -43,9 +43,9 @@
 use crate::anchor::{chain_digest, digest_from_hex, genesis_digest, HeadAnchor};
 use crate::error::{AnchorUnavailable, StoreError};
 use crate::kvlog::{Kvlog, Op};
-use crate::{hex_of, unhex};
 use crate::sha256;
 use crate::CredentialStore;
+use crate::{hex_of, unhex};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
@@ -293,8 +293,14 @@ pub(crate) enum Intent {
     /// Plain key operations on one log: `Some(v)` = set, `None` = delete.
     Ops(LogId, Vec<(String, Option<String>)>),
     /// Add / remove one subject in a relation tuple's member list (by tuple key).
-    RelAdd { key: String, subject: String },
-    RelRemove { key: String, subject: String },
+    RelAdd {
+        key: String,
+        subject: String,
+    },
+    RelRemove {
+        key: String,
+        subject: String,
+    },
 }
 
 impl Intent {
@@ -318,8 +324,12 @@ impl Intent {
                     .collect();
                 format!("ops\t{}\t{}", log.name(), ops.join(","))
             }
-            Intent::RelAdd { key, subject } => format!("rel+\t{}\t{}", hex_of(key), hex_of(subject)),
-            Intent::RelRemove { key, subject } => format!("rel-\t{}\t{}", hex_of(key), hex_of(subject)),
+            Intent::RelAdd { key, subject } => {
+                format!("rel+\t{}\t{}", hex_of(key), hex_of(subject))
+            }
+            Intent::RelRemove { key, subject } => {
+                format!("rel-\t{}\t{}", hex_of(key), hex_of(subject))
+            }
         }
     }
 
@@ -339,8 +349,14 @@ impl Intent {
                 }
                 Intent::Ops(LogId::parse(a)?, ops)
             }
-            "rel+" => Intent::RelAdd { key: unhex(a)?, subject: unhex(b)? },
-            "rel-" => Intent::RelRemove { key: unhex(a)?, subject: unhex(b)? },
+            "rel+" => Intent::RelAdd {
+                key: unhex(a)?,
+                subject: unhex(b)?,
+            },
+            "rel-" => Intent::RelRemove {
+                key: unhex(a)?,
+                subject: unhex(b)?,
+            },
             _ => return None,
         })
     }
@@ -587,19 +603,32 @@ impl CredentialStore {
     /// [`Self::security_event`] for a mutation that can be replayed: `intent` is journaled in the same
     /// write as the event and then applied here. The caller runs any follow-up steps (which must
     /// themselves be resumable from durable markers) and then calls [`Self::complete_mutation`].
-    pub(crate) fn security_mutation(&mut self, kind: &str, detail: &str, intent: &Intent) -> io::Result<u64> {
+    pub(crate) fn security_mutation(
+        &mut self,
+        kind: &str,
+        detail: &str,
+        intent: &Intent,
+    ) -> io::Result<u64> {
         let next = self
             .st
             .epoch
             .checked_add(1)
             .ok_or_else(|| io::Error::other("epoch overflow"))?;
-        let rec = (INTENT_KEY.to_string(), format!("{next}\t{}", intent.encode()));
+        let rec = (
+            INTENT_KEY.to_string(),
+            format!("{next}\t{}", intent.encode()),
+        );
         let n = self.security_event_with(kind, detail, &[rec])?;
         self.apply_intent(intent)?;
         Ok(n)
     }
 
-    fn security_event_with(&mut self, kind: &str, detail: &str, extra: &[(String, String)]) -> io::Result<u64> {
+    fn security_event_with(
+        &mut self,
+        kind: &str,
+        detail: &str,
+        extra: &[(String, String)],
+    ) -> io::Result<u64> {
         let next = self
             .st
             .epoch

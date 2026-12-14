@@ -324,7 +324,10 @@ fn the_server_refuses_to_start_unless_the_opt_ins_are_explicit() {
     // Listening on the network needs the exact address acknowledged.
     assert_eq!(exit_code(&with(&[("IOTADB_BIND", "0.0.0.0")])), Some(2));
     // A malformed metrics port is refused at startup, not ignored.
-    assert_eq!(exit_code(&with(&[("IOTADB_METRICS_PORT", "not-a-port")])), Some(2));
+    assert_eq!(
+        exit_code(&with(&[("IOTADB_METRICS_PORT", "not-a-port")])),
+        Some(2)
+    );
     // Open AND on the network is refused even with both acknowledgements.
     assert_eq!(
         exit_code(&[

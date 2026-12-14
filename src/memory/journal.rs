@@ -202,8 +202,8 @@ impl KvlogJournal {
     /// tail and we re-derive `seq` and `next_id` from the surviving lines).
     fn refresh_from_file(&mut self) -> Result<(), String> {
         let path = self.aof_path();
-        let bytes = fs::read(&path)
-            .map_err(|e| format!("cannot read journal {}: {e}", path.display()))?;
+        let bytes =
+            fs::read(&path).map_err(|e| format!("cannot read journal {}: {e}", path.display()))?;
 
         // Kleis replay: each AOF line is `S\t<key>\t<value>\n`; values are JSON events
         // we serialized. We re-parse every event from the raw bytes, not from the in-memory
@@ -237,7 +237,9 @@ impl KvlogJournal {
                         Ok(s) => s,
                         Err(_) => continue,
                     };
-                    let Some(seq) = parse_seq_key(key_str) else { continue };
+                    let Some(seq) = parse_seq_key(key_str) else {
+                        continue;
+                    };
                     match parse_event_json(val_str) {
                         Ok(ev) => {
                             if let Some(id) = ev.id() {
@@ -345,9 +347,23 @@ impl Journal for KvlogJournal {
         // carries the ALLOCATED id (the wire id), not the caller's prediction, so the
         // mirror always agrees with what a fresh replay of the journal returns.
         let stored = match event {
-            JournalEvent::Record { decision, text, scope, source, session, metadata, .. } => {
-                JournalEvent::Record { id: new_id, decision, text, scope, source, session, metadata }
-            }
+            JournalEvent::Record {
+                decision,
+                text,
+                scope,
+                source,
+                session,
+                metadata,
+                ..
+            } => JournalEvent::Record {
+                id: new_id,
+                decision,
+                text,
+                scope,
+                source,
+                session,
+                metadata,
+            },
             other => other,
         };
         self.events.push(stored);
@@ -477,7 +493,13 @@ pub fn ingest_events(
     let mut seen_forgets: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for ev in &existing {
         match ev {
-            JournalEvent::Record { id, text, source, session, .. } => {
+            JournalEvent::Record {
+                id,
+                text,
+                source,
+                session,
+                ..
+            } => {
                 seen_records.insert((text.clone(), *session, source.clone()), *id);
             }
             JournalEvent::Forget { id } => {
@@ -492,7 +514,15 @@ pub fn ingest_events(
     let mut skipped_duplicates = 0usize;
     for (legacy_pos, ev) in events.into_iter().enumerate() {
         match ev {
-            JournalEvent::Record { decision, text, scope, source, session, metadata, .. } => {
+            JournalEvent::Record {
+                decision,
+                text,
+                scope,
+                source,
+                session,
+                metadata,
+                ..
+            } => {
                 let key = (text.clone(), session, source.clone());
                 if let Some(existing_id) = seen_records.get(&key) {
                     legacy_to_canonical.insert(legacy_pos, *existing_id);
@@ -529,8 +559,18 @@ pub fn ingest_events(
                     skipped_duplicates += 1;
                 }
             }
-            JournalEvent::Doc { doc_id, text, path, format } => {
-                target.append(JournalEvent::Doc { doc_id, text, path, format })?;
+            JournalEvent::Doc {
+                doc_id,
+                text,
+                path,
+                format,
+            } => {
+                target.append(JournalEvent::Doc {
+                    doc_id,
+                    text,
+                    path,
+                    format,
+                })?;
                 report.out_count += 1;
             }
         }
@@ -850,7 +890,15 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
         ("seq".to_string(), atom_num(seq)),
     ];
     match ev {
-        JournalEvent::Record { id: rid, decision, text, scope, source, session, metadata } => {
+        JournalEvent::Record {
+            id: rid,
+            decision,
+            text,
+            scope,
+            source,
+            session,
+            metadata,
+        } => {
             let _ = rid; // the allocator's `id` parameter is authoritative on the wire
             let decision_term = match decision {
                 RecordDecision::Add => atom_str("add"),
@@ -879,7 +927,12 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
             if !metadata.is_empty() {
                 top.push((
                     "meta".to_string(),
-                    SyntaxTerm::Bu(metadata.iter().map(|(k, v)| (k.clone(), atom_str(v))).collect()),
+                    SyntaxTerm::Bu(
+                        metadata
+                            .iter()
+                            .map(|(k, v)| (k.clone(), atom_str(v)))
+                            .collect(),
+                    ),
                 ));
             }
         }
@@ -888,7 +941,12 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
             top.push(("op".to_string(), atom_str("forget")));
             top.push(("id".to_string(), atom_num(id as u64)));
         }
-        JournalEvent::Doc { doc_id, text, path, format } => {
+        JournalEvent::Doc {
+            doc_id,
+            text,
+            path,
+            format,
+        } => {
             top.push(("op".to_string(), atom_str("doc")));
             top.push(("doc_id".to_string(), atom_str(doc_id)));
             top.push((
@@ -918,10 +976,8 @@ pub fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
     let SyntaxTerm::Bu(fields) = term else {
         return err("event line is not a JSON object");
     };
-    let mut map: BTreeMap<String, &SyntaxTerm> = fields
-        .iter()
-        .map(|(k, v)| (k.clone(), v))
-        .collect();
+    let mut map: BTreeMap<String, &SyntaxTerm> =
+        fields.iter().map(|(k, v)| (k.clone(), v)).collect();
 
     let op = match map.remove("op") {
         Some(SyntaxTerm::B(Atom::Str(s))) => s.clone(),
@@ -1113,7 +1169,9 @@ mod tests {
         let not_a_dir = dir.join("not-a-dir");
         fs::write(&not_a_dir, b"a regular file\n").unwrap();
         let result = KvlogJournal::open(&not_a_dir, KVLOG_COLL);
-        let err = result.err().expect("open on a regular file must fail loudly");
+        let err = result
+            .err()
+            .expect("open on a regular file must fail loudly");
         assert!(
             err.contains("cannot create store dir"),
             "expected an error from create_dir_all on a non-directory, got: {err}"
@@ -1238,7 +1296,11 @@ mod tests {
                     metadata: Vec::new(),
                 })
                 .unwrap();
-            assert_eq!((seq, id), (2, 1), "ids must be global; the OLD build would say (1, 0)");
+            assert_eq!(
+                (seq, id),
+                (2, 1),
+                "ids must be global; the OLD build would say (1, 0)"
+            );
         }
         let mut j = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
         let events = j.replay().unwrap();
@@ -1265,8 +1327,14 @@ mod tests {
         };
         let (seq_a, id_a) = a.append(rec("from handle A")).unwrap();
         let (seq_b, id_b) = b.append(rec("from handle B")).unwrap();
-        assert_ne!(id_a, id_b, "two live writers must not reuse an id: A={id_a} B={id_b}");
-        assert_ne!(seq_a, seq_b, "two live writers must not reuse a seq: A={seq_a} B={seq_b}");
+        assert_ne!(
+            id_a, id_b,
+            "two live writers must not reuse an id: A={id_a} B={id_b}"
+        );
+        assert_ne!(
+            seq_a, seq_b,
+            "two live writers must not reuse a seq: A={seq_a} B={seq_b}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1289,7 +1357,13 @@ mod tests {
         assert_eq!(seq, 1);
         let mut j = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
         let events = j.replay().unwrap();
-        let JournalEvent::Doc { doc_id, text, path: docpath, .. } = &events[0] else {
+        let JournalEvent::Doc {
+            doc_id,
+            text,
+            path: docpath,
+            ..
+        } = &events[0]
+        else {
             panic!("expected doc, got {events:?}");
         };
         assert_eq!(doc_id, "plan");
@@ -1338,11 +1412,19 @@ mod tests {
                     metadata: Vec::new(),
                 })
                 .unwrap();
-            assert_eq!((seq, id), (2, 1), "the torn line must not have claimed a seq");
+            assert_eq!(
+                (seq, id),
+                (2, 1),
+                "the torn line must not have claimed a seq"
+            );
         }
         let mut j = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
         let events = j.replay().unwrap();
-        assert_eq!(events.len(), 2, "both whole lines survive, torn line is dropped: {events:?}");
+        assert_eq!(
+            events.len(),
+            2,
+            "both whole lines survive, torn line is dropped: {events:?}"
+        );
         let _ = fs::remove_file(&path);
     }
 
@@ -1369,7 +1451,11 @@ mod tests {
         assert_eq!(report.in_count, 4);
         assert_eq!(report.out_count, 4);
         let events = target.replay().unwrap();
-        assert_eq!(events.len(), 4, "all 4 events present in the canonical store");
+        assert_eq!(
+            events.len(),
+            4,
+            "all 4 events present in the canonical store"
+        );
         // Legacy forget still targets id=1: the ingest re-derives ids in legacy order
         // (0, 1, 2) so the forget by id 1 retracts the second record.
         assert!(matches!(events[1], JournalEvent::Record { id: 1, .. }));
@@ -1470,7 +1556,10 @@ mod tests {
         let term = SyntaxTerm::Bu(vec![
             ("gold".into(), SyntaxTerm::B(Atom::Bool(gold))),
             ("id".into(), SyntaxTerm::B(Atom::Num("0".into()))),
-            ("session".into(), SyntaxTerm::B(Atom::Num(session.to_string()))),
+            (
+                "session".into(),
+                SyntaxTerm::B(Atom::Num(session.to_string())),
+            ),
             ("source_id".into(), source_term),
             ("text".into(), str_term(text)),
             ("turn".into(), SyntaxTerm::B(Atom::Num("0".into()))),
@@ -1484,16 +1573,22 @@ mod tests {
     #[test]
     fn a_legacy_kvlog_store_is_imported_losslessly_and_idempotently() {
         let pi = encoded_record("pi-writer shape", 1, false, None);
-        let path = legacy_file("legacy-import", &[
-            format!("S\trec:0\t{}", LEGACY_PI_RECORD),
-            format!("S\trec:68\t{}", LEGACY_CODING_AGENT_RECORD),
-            format!("S\trec:1\t{pi}"),
-        ]);
+        let path = legacy_file(
+            "legacy-import",
+            &[
+                format!("S\trec:0\t{}", LEGACY_PI_RECORD),
+                format!("S\trec:68\t{}", LEGACY_CODING_AGENT_RECORD),
+                format!("S\trec:1\t{pi}"),
+            ],
+        );
         assert_eq!(LegacyKvlogJournal::probe(&path), LegacyKind::Records);
         let importer = LegacyKvlogJournal::open(&path).unwrap();
         assert_eq!(importer.len(), 3, "all three legacy lines parsed");
         assert_eq!(importer.skipped_lines, 0);
-        assert_eq!(importer.gold_records, 0, "all pinned records are gold=false");
+        assert_eq!(
+            importer.gold_records, 0,
+            "all pinned records are gold=false"
+        );
 
         let dir = parent_dir(&path);
         let mut target = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
@@ -1502,7 +1597,11 @@ mod tests {
         assert_eq!(report.in_count, 3);
         assert_eq!(report.out_count, 3, "every parsed record is imported");
         let events = target.replay().unwrap();
-        assert_eq!(events.len(), 3, "canonical replay count equals the dry-run count");
+        assert_eq!(
+            events.len(),
+            3,
+            "canonical replay count equals the dry-run count"
+        );
         // Field mapping is faithful to the two real writer shapes.
         assert!(matches!(
             &events[0],
@@ -1522,7 +1621,10 @@ mod tests {
         // Idempotency, measured: the second run appends zero events.
         let importer2 = LegacyKvlogJournal::open(&path).unwrap();
         let report2 = importer2.ingest_into(&mut target).unwrap();
-        assert_eq!(report2.out_count, 0, "a re-run of the same import adds zero events");
+        assert_eq!(
+            report2.out_count, 0,
+            "a re-run of the same import adds zero events"
+        );
         assert_eq!(target.replay().unwrap().len(), 3);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1543,7 +1645,12 @@ mod tests {
     #[test]
     fn legacy_import_count_parity_over_a_larger_batch() {
         let lines: Vec<String> = (0..12)
-            .map(|i| format!("S\trec:{i}\t{}", encoded_record(&format!("record {i}"), i, false, None)))
+            .map(|i| {
+                format!(
+                    "S\trec:{i}\t{}",
+                    encoded_record(&format!("record {i}"), i, false, None)
+                )
+            })
             .collect();
         let path = legacy_file("legacy-parity", &lines);
         let importer = LegacyKvlogJournal::open(&path).unwrap();
@@ -1561,7 +1668,10 @@ mod tests {
     // Classification: the rel.kvlog mention index is never imported as records.
     #[test]
     fn legacy_probe_separates_records_from_the_relation_index() {
-        let rec = legacy_file("legacy-probe-rec", &[format!("S\trec:0\t{LEGACY_PI_RECORD}")]);
+        let rec = legacy_file(
+            "legacy-probe-rec",
+            &[format!("S\trec:0\t{LEGACY_PI_RECORD}")],
+        );
         assert_eq!(LegacyKvlogJournal::probe(&rec), LegacyKind::Records);
         let rel = legacy_file(
             "legacy-probe-rel",
@@ -1588,7 +1698,10 @@ mod tests {
         );
         let importer = LegacyKvlogJournal::open(&path).unwrap();
         assert_eq!(importer.len(), 1);
-        assert_eq!(importer.skipped_lines, 2, "garbage and non-hex lines are counted");
+        assert_eq!(
+            importer.skipped_lines, 2,
+            "garbage and non-hex lines are counted"
+        );
         let _ = fs::remove_dir_all(parent_dir(&path));
     }
 }

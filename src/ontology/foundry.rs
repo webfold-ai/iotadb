@@ -752,7 +752,12 @@ pub fn tracker_ontology() -> Ontology {
                 // Kaneo 2.50 recurrence: an RFC 5545 RRULE string (empty = not recurring), and
                 // the day the next occurrence is due. Shared with the calendar feed (S16).
                 property("ot.issue.recurrence", "recurrence", text(), false),
-                property("ot.issue.next_occurrence_day", "next_occurrence_day", day(), false),
+                property(
+                    "ot.issue.next_occurrence_day",
+                    "next_occurrence_day",
+                    day(),
+                    false,
+                ),
             ],
             &[
                 "lt.issue_assignee",

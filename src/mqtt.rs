@@ -54,9 +54,18 @@ const DISCONNECT: u8 = 14;
 /// A decoded inbound MQTT event.
 #[derive(Debug, Clone)]
 pub enum MqttEvent {
-    Connected { session_present: bool },
-    Subscribed { packet_id: u16, granted: Vec<u8> },
-    Publish { topic: String, payload: Vec<u8>, qos: u8 },
+    Connected {
+        session_present: bool,
+    },
+    Subscribed {
+        packet_id: u16,
+        granted: Vec<u8>,
+    },
+    Publish {
+        topic: String,
+        payload: Vec<u8>,
+        qos: u8,
+    },
     Ping,
     Closed,
 }
@@ -145,8 +154,16 @@ pub struct MqttClient {
 }
 
 enum Outbound {
-    Publish { topic: String, payload: Vec<u8>, qos: u8, retain: bool },
-    Subscribe { topic: String, qos: u8 },
+    Publish {
+        topic: String,
+        payload: Vec<u8>,
+        qos: u8,
+        retain: bool,
+    },
+    Subscribe {
+        topic: String,
+        qos: u8,
+    },
     Ping,
     Disconnect,
 }
@@ -162,7 +179,8 @@ impl MqttClient {
             // panic that `builder()` carries.
             let mode = crate::fips::Mode::from_env(|k| std::env::var(k).ok())
                 .map_err(|e| MqttError::Tls(e.to_string()))?;
-            let provider = crate::fips::provider(mode).map_err(|e| MqttError::Tls(e.to_string()))?;
+            let provider =
+                crate::fips::provider(mode).map_err(|e| MqttError::Tls(e.to_string()))?;
             let mut roots = rustls::RootCertStore::empty();
             let ca = opts.tls_ca.clone().unwrap_or_default();
             if ca.is_empty() {
@@ -176,7 +194,10 @@ impl MqttClient {
                     let _ = roots.add(rustls::pki_types::CertificateDer::from(der));
                 }
             }
-            let server_name = opts.tls_server_name.clone().unwrap_or_else(|| opts.host.clone());
+            let server_name = opts
+                .tls_server_name
+                .clone()
+                .unwrap_or_else(|| opts.host.clone());
             let config = rustls::ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .map_err(|e| MqttError::Tls(e.to_string()))?
@@ -186,7 +207,10 @@ impl MqttClient {
             let dns = rustls::pki_types::ServerName::try_from(server_name)
                 .map_err(|e| MqttError::Tls(format!("server name: {e}")))?;
             let tcp = TcpStream::connect((&opts.host[..], opts.port)).await?;
-            let tls = connector.connect(dns, tcp).await.map_err(|e| MqttError::Tls(e.to_string()))?;
+            let tls = connector
+                .connect(dns, tcp)
+                .await
+                .map_err(|e| MqttError::Tls(e.to_string()))?;
             Box::new(tls) as Box<dyn MqttStream>
         } else {
             Box::new(TcpStream::connect((&opts.host[..], opts.port)).await?) as Box<dyn MqttStream>
@@ -220,20 +244,37 @@ impl MqttClient {
     }
 
     /// Publish a message.
-    pub async fn publish(&self, topic: impl Into<String>, payload: impl Into<Vec<u8>>, qos: u8) -> Result<(), MqttError> {
-        self.tx.send(Outbound::Publish { topic: topic.into(), payload: payload.into(), qos, retain: false })
+    pub async fn publish(
+        &self,
+        topic: impl Into<String>,
+        payload: impl Into<Vec<u8>>,
+        qos: u8,
+    ) -> Result<(), MqttError> {
+        self.tx
+            .send(Outbound::Publish {
+                topic: topic.into(),
+                payload: payload.into(),
+                qos,
+                retain: false,
+            })
             .map_err(|_| MqttError::InvalidPacket("client dropped".into()))
     }
 
     /// Subscribe to a topic filter.
     pub async fn subscribe(&self, topic: impl Into<String>, qos: u8) -> Result<(), MqttError> {
-        self.tx.send(Outbound::Subscribe { topic: topic.into(), qos })
+        self.tx
+            .send(Outbound::Subscribe {
+                topic: topic.into(),
+                qos,
+            })
             .map_err(|_| MqttError::InvalidPacket("client dropped".into()))
     }
 
     /// Send a keepalive ping.
     pub async fn ping(&self) -> Result<(), MqttError> {
-        self.tx.send(Outbound::Ping).map_err(|_| MqttError::InvalidPacket("client dropped".into()))
+        self.tx
+            .send(Outbound::Ping)
+            .map_err(|_| MqttError::InvalidPacket("client dropped".into()))
     }
 
     /// Clean DISCONNECT.
@@ -262,7 +303,12 @@ async fn mqtt_loop(
         // drain outbound into the write queue
         while let Ok(out) = rx.try_recv() {
             match out {
-                Outbound::Publish { topic, payload, qos, retain } => {
+                Outbound::Publish {
+                    topic,
+                    payload,
+                    qos,
+                    retain,
+                } => {
                     pending.push_back(encode_publish(&topic, &payload, qos, retain));
                 }
                 Outbound::Subscribe { topic, qos } => {
@@ -293,7 +339,9 @@ async fn mqtt_loop(
 
         // read — accumulate into a persistent buffer, framing complete packets
         let mut readbuf = [0u8; 4096];
-        let n = match tokio::time::timeout(Duration::from_millis(500), stream.read(&mut readbuf)).await {
+        let n = match tokio::time::timeout(Duration::from_millis(500), stream.read(&mut readbuf))
+            .await
+        {
             Ok(Ok(n)) => n,
             Ok(Err(_)) => return Ok(()), // closed
             Err(_) => {
@@ -308,7 +356,9 @@ async fn mqtt_loop(
         // frame as many complete packets as the buffer holds
         loop {
             let Some(&first) = rx_buf.first() else { break };
-            let Some((len, len_bytes)) = decode_remaining_len_opt(&rx_buf[1..]) else { break };
+            let Some((len, len_bytes)) = decode_remaining_len_opt(&rx_buf[1..]) else {
+                break;
+            };
             let total = 1 + len_bytes + len as usize;
             if rx_buf.len() < total {
                 break; // incomplete — wait for more bytes
@@ -324,7 +374,11 @@ async fn mqtt_loop(
 // ─── encode ─────────────────────────────────────────────────────────────────
 
 /// Dispatch one fully-framed control packet to the event channel.
-fn handle_packet(ptype: u8, body: &[u8], ev_tx: &mpsc::UnboundedSender<MqttEvent>) -> Result<(), MqttError> {
+fn handle_packet(
+    ptype: u8,
+    body: &[u8],
+    ev_tx: &mpsc::UnboundedSender<MqttEvent>,
+) -> Result<(), MqttError> {
     match ptype {
         CONNACK => {
             if body.len() >= 2 {
@@ -338,7 +392,11 @@ fn handle_packet(ptype: u8, body: &[u8], ev_tx: &mpsc::UnboundedSender<MqttEvent
         }
         PUBLISH => {
             let (topic, payload, qos) = decode_publish(body)?;
-            let _ = ev_tx.send(MqttEvent::Publish { topic, payload, qos });
+            let _ = ev_tx.send(MqttEvent::Publish {
+                topic,
+                payload,
+                qos,
+            });
         }
         SUBACK => {
             if body.len() >= 2 {
@@ -415,9 +473,15 @@ fn encode_connect(opts: &MqttOptions) -> Vec<u8> {
     vh.extend_from_slice(b"MQTT");
     vh.push(0x04); // protocol level 4
     let mut flags = 0u8;
-    if opts.clean_session { flags |= 0x02; }
-    if opts.username.is_some() { flags |= 0x80; }
-    if opts.password.is_some() { flags |= 0x40; }
+    if opts.clean_session {
+        flags |= 0x02;
+    }
+    if opts.username.is_some() {
+        flags |= 0x80;
+    }
+    if opts.password.is_some() {
+        flags |= 0x40;
+    }
     vh.push(flags);
     vh.extend_from_slice(&opts.keepalive_s.to_be_bytes());
     let mut payload = Vec::new();
@@ -438,7 +502,9 @@ fn encode_connect(opts: &MqttOptions) -> Vec<u8> {
 
 fn encode_publish(topic: &str, payload: &[u8], qos: u8, retain: bool) -> Vec<u8> {
     let mut flags = (qos & 3) << 1;
-    if retain { flags |= 1; }
+    if retain {
+        flags |= 1;
+    }
     let mut pkt = vec![(PUBLISH << 4) | flags];
     let mut body = encode_utf8(topic);
     body.extend_from_slice(payload);
@@ -585,27 +651,41 @@ mod framing_tests {
         let mut framed = 0;
         loop {
             let Some(&h) = rx_buf.first() else { break };
-            let Some((len, lb)) = decode_remaining_len_opt(&rx_buf[1..]) else { break };
+            let Some((len, lb)) = decode_remaining_len_opt(&rx_buf[1..]) else {
+                break;
+            };
             let total = 1 + lb + len;
-            if rx_buf.len() < total { break; }
+            if rx_buf.len() < total {
+                break;
+            }
             handle_packet(h >> 4, &rx_buf[1 + lb..total], &mpsc::unbounded_channel().0).unwrap();
             rx_buf.drain(..total);
             framed += 1;
         }
-        assert_eq!(framed, 0, "first chunk is an incomplete packet — nothing frames yet");
+        assert_eq!(
+            framed, 0,
+            "first chunk is an incomplete packet — nothing frames yet"
+        );
         // append the rest
         rx_buf.extend_from_slice(second);
         let mut framed = 0;
         loop {
             let Some(&h) = rx_buf.first() else { break };
-            let Some((len, lb)) = decode_remaining_len_opt(&rx_buf[1..]) else { break };
+            let Some((len, lb)) = decode_remaining_len_opt(&rx_buf[1..]) else {
+                break;
+            };
             let total = 1 + lb + len;
-            if rx_buf.len() < total { break; }
+            if rx_buf.len() < total {
+                break;
+            }
             handle_packet(h >> 4, &rx_buf[1 + lb..total], &mpsc::unbounded_channel().0).unwrap();
             rx_buf.drain(..total);
             framed += 1;
         }
-        assert_eq!(framed, 2, "both publishes frame once the stream is complete");
+        assert_eq!(
+            framed, 2,
+            "both publishes frame once the stream is complete"
+        );
         assert!(rx_buf.is_empty(), "no stray bytes left");
     }
 }

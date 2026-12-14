@@ -1007,7 +1007,6 @@ fn encode_web_packet(p: &WebPacket) -> String {
     out
 }
 
-
 fn find_u64(s: &str, keys: &[&str]) -> Option<u64> {
     for key in keys {
         if let Some(start) = s.find(key) {
@@ -1035,7 +1034,7 @@ fn find_string(data: &str, key: &str) -> Option<String> {
 }
 
 fn decode_web_response(text: &str) -> Result<WebResponse, IotadbError> {
-    let mut nodes = Table::new();    // Parse "nodes":{"key1":["v1","v2"],...}
+    let mut nodes = Table::new(); // Parse "nodes":{"key1":["v1","v2"],...}
     let nodes_start = text.find("\"nodes\":{");
     if let Some(ns) = nodes_start {
         let search = &text[ns + 8..];

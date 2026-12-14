@@ -231,7 +231,10 @@ fn requested_scopes(body: &Json) -> Vec<String> {
 
 /// A denial: `valid:false`, a stable `code`, and whatever `extra` fields the route reports.
 fn denied(status: u16, code: &str, extra: Vec<(&str, Json)>) -> Response {
-    let mut fields = vec![("valid", Json::Bool(false)), ("code", Json::Str(code.into()))];
+    let mut fields = vec![
+        ("valid", Json::Bool(false)),
+        ("code", Json::Str(code.into())),
+    ];
     fields.extend(extra);
     Response::json(status, obj(fields))
 }
@@ -251,7 +254,10 @@ fn scope_denial(
     if all_held {
         return None;
     }
-    let mut fields = vec![("keyId", Json::Str(meta.id.clone())), ("epoch", epoch.clone())];
+    let mut fields = vec![
+        ("keyId", Json::Str(meta.id.clone())),
+        ("epoch", epoch.clone()),
+    ];
     fields.extend(extra);
     Some(denied(403, "INSUFFICIENT_PERMISSIONS", fields))
 }
@@ -268,7 +274,11 @@ fn consume_rate_limit(
     let Some(r) = &meta.rate_limit else {
         return Ok(Json::Null);
     };
-    let interval = if r.refill_interval > 0 { u64::from(r.refill_interval) } else { 60 };
+    let interval = if r.refill_interval > 0 {
+        u64::from(r.refill_interval)
+    } else {
+        60
+    };
     let window = now / interval;
     let reset_ms = Json::Num(((window + 1) * interval) as f64 * 1000.0);
     match store.ratelimit(&meta.id, window, r.tokens) {
@@ -277,7 +287,10 @@ fn consume_rate_limit(
             Ok(obj(vec![
                 ("limit", Json::Num(f64::from(r.tokens))),
                 ("tokens", Json::Num(f64::from(r.tokens))),
-                ("remaining", Json::Num(f64::from(r.tokens.saturating_sub(used)))),
+                (
+                    "remaining",
+                    Json::Num(f64::from(r.tokens.saturating_sub(used))),
+                ),
                 ("reset", reset_ms),
             ]))
         }
@@ -286,7 +299,10 @@ fn consume_rate_limit(
             "RATE_LIMITED",
             vec![
                 ("keyId", Json::Str(meta.id.clone())),
-                ("retryAfter", Json::Num(((window + 1) * interval - now) as f64)),
+                (
+                    "retryAfter",
+                    Json::Num(((window + 1) * interval - now) as f64),
+                ),
                 (
                     "ratelimit",
                     obj(vec![
@@ -372,13 +388,16 @@ pub fn valid_tenant_id(s: &str) -> bool {
     !b.is_empty()
         && b.len() <= MAX_TENANT_ID_LEN
         && b[0].is_ascii_alphanumeric()
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
 }
 
 /// A service or root token: at least [`MIN_SERVICE_TOKEN_LEN`] printable ASCII bytes, no spaces.
 fn validate_secret_token(what: &str, token: &str) -> Result<(), String> {
     if token.len() < MIN_SERVICE_TOKEN_LEN {
-        return Err(format!("{what} must be at least {MIN_SERVICE_TOKEN_LEN} bytes"));
+        return Err(format!(
+            "{what} must be at least {MIN_SERVICE_TOKEN_LEN} bytes"
+        ));
     }
     if !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(format!("{what} must be printable ASCII without spaces"));
@@ -389,8 +408,11 @@ fn validate_secret_token(what: &str, token: &str) -> Result<(), String> {
 /// Read a secret file: a regular file, owner-only (`0600`; any group/other bit is refused), at most 1 KiB,
 /// one trailing newline tolerated. `what` names it in errors, which never contain the content.
 pub fn read_secret_file(path: &Path, what: &str) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("cannot open {what} file {}: {e}", path.display()))?;
-    let md = file.metadata().map_err(|e| format!("cannot stat {what} file: {e}"))?;
+    let file = std::fs::File::open(path)
+        .map_err(|e| format!("cannot open {what} file {}: {e}", path.display()))?;
+    let md = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {what} file: {e}"))?;
     if !md.is_file() {
         return Err(format!("the {what} file is not a regular file"));
     }
@@ -398,15 +420,24 @@ pub fn read_secret_file(path: &Path, what: &str) -> Result<String, String> {
     {
         use std::os::unix::fs::PermissionsExt;
         if md.permissions().mode() & 0o077 != 0 {
-            return Err(format!("the {what} file {} must be mode 0600 (owner only)", path.display()));
+            return Err(format!(
+                "the {what} file {} must be mode 0600 (owner only)",
+                path.display()
+            ));
         }
     }
     let mut raw = String::new();
-    file.take(1025).read_to_string(&mut raw).map_err(|e| format!("cannot read {what} file: {e}"))?;
+    file.take(1025)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("cannot read {what} file: {e}"))?;
     if raw.len() > 1024 {
         return Err(format!("the {what} file is larger than 1 KiB"));
     }
-    Ok(raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(&raw).to_string())
+    Ok(raw
+        .strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(&raw)
+        .to_string())
 }
 
 /// The configured tenant roots: `{sha256(root token) → tenant id}`. Several roots may map to one tenant
@@ -423,7 +454,9 @@ pub struct TenantRoots {
 
 impl std::fmt::Debug for TenantRoots {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TenantRoots").field("roots", &self.entries.len()).finish_non_exhaustive()
+        f.debug_struct("TenantRoots")
+            .field("roots", &self.entries.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -437,7 +470,10 @@ impl TenantRoots {
     /// Refuse to map any root to one of these tenant ids (e.g. an internal tenant that holds platform
     /// secrets and must never be reachable through a root token). Call before adding roots.
     #[must_use]
-    pub fn with_reserved<I: IntoIterator<Item = S>, S: Into<String>>(mut self, reserved: I) -> TenantRoots {
+    pub fn with_reserved<I: IntoIterator<Item = S>, S: Into<String>>(
+        mut self,
+        reserved: I,
+    ) -> TenantRoots {
         self.reserved = reserved.into_iter().map(Into::into).collect();
         self
     }
@@ -464,7 +500,9 @@ impl TenantRoots {
             ));
         }
         if self.reserved.iter().any(|r| r == tenant) {
-            return Err(format!("tenant id {tenant:?} is reserved and cannot be reached through a root token"));
+            return Err(format!(
+                "tenant id {tenant:?} is reserved and cannot be reached through a root token"
+            ));
         }
         // The tenant id must not be the token's own digest-preimage: a root token that IS a tenant id
         // is the legacy model this type exists to end.
@@ -487,14 +525,25 @@ impl TenantRoots {
                 continue;
             }
             let mut parts = line.split_whitespace();
-            let (Some(tenant), Some(spec), None) = (parts.next(), parts.next(), parts.next()) else {
-                return Err(format!("roots file line {}: expected `<tenant-id> sha256:<hex>`", n + 1));
+            let (Some(tenant), Some(spec), None) = (parts.next(), parts.next(), parts.next())
+            else {
+                return Err(format!(
+                    "roots file line {}: expected `<tenant-id> sha256:<hex>`",
+                    n + 1
+                ));
             };
             let digest = spec
                 .strip_prefix("sha256:")
                 .and_then(parse_digest_hex)
-                .ok_or_else(|| format!("roots file line {}: expected `sha256:` followed by 64 hex digits", n + 1))?;
-            roots.add_digest(tenant, digest).map_err(|e| format!("roots file line {}: {e}", n + 1))?;
+                .ok_or_else(|| {
+                    format!(
+                        "roots file line {}: expected `sha256:` followed by 64 hex digits",
+                        n + 1
+                    )
+                })?;
+            roots
+                .add_digest(tenant, digest)
+                .map_err(|e| format!("roots file line {}: {e}", n + 1))?;
         }
         Ok(roots)
     }
@@ -502,8 +551,11 @@ impl TenantRoots {
     /// Read a roots file: a regular file, owner-only (`0600`), at most 64 KiB, in the [`Self::parse`]
     /// format. It holds only digests, but its permissions are checked anyway (it decides who is a root).
     pub fn from_file(path: &Path, reserved: &[String]) -> Result<TenantRoots, String> {
-        let file = std::fs::File::open(path).map_err(|e| format!("cannot open roots file {}: {e}", path.display()))?;
-        let md = file.metadata().map_err(|e| format!("cannot stat roots file: {e}"))?;
+        let file = std::fs::File::open(path)
+            .map_err(|e| format!("cannot open roots file {}: {e}", path.display()))?;
+        let md = file
+            .metadata()
+            .map_err(|e| format!("cannot stat roots file: {e}"))?;
         if !md.is_file() {
             return Err("the roots file is not a regular file".into());
         }
@@ -511,11 +563,16 @@ impl TenantRoots {
         {
             use std::os::unix::fs::PermissionsExt;
             if md.permissions().mode() & 0o077 != 0 {
-                return Err(format!("the roots file {} must be mode 0600 (owner only)", path.display()));
+                return Err(format!(
+                    "the roots file {} must be mode 0600 (owner only)",
+                    path.display()
+                ));
             }
         }
         let mut raw = String::new();
-        file.take(65 * 1024).read_to_string(&mut raw).map_err(|e| format!("cannot read roots file: {e}"))?;
+        file.take(65 * 1024)
+            .read_to_string(&mut raw)
+            .map_err(|e| format!("cannot read roots file: {e}"))?;
         if raw.len() > 64 * 1024 {
             return Err("the roots file is larger than 64 KiB".into());
         }
@@ -542,13 +599,17 @@ impl TenantRoots {
     #[must_use]
     pub fn is_root_coordinate(&self, candidate: &str) -> bool {
         let d = sha256(candidate.as_bytes());
-        self.entries.iter().fold(false, |acc, (digest, _)| acc | ct_eq(digest, &d))
+        self.entries
+            .iter()
+            .fold(false, |acc, (digest, _)| acc | ct_eq(digest, &d))
     }
 
     /// Does `digest` equal a configured root token's digest?
     #[must_use]
     pub fn has_digest(&self, digest: &[u8; 32]) -> bool {
-        self.entries.iter().fold(false, |acc, (d, _)| acc | ct_eq(d, digest))
+        self.entries
+            .iter()
+            .fold(false, |acc, (d, _)| acc | ct_eq(d, digest))
     }
 
     /// Number of configured roots.
@@ -663,7 +724,12 @@ impl ResolveGate {
     /// The route is off (404), as it is for every caller of plain [`handle`].
     #[must_use]
     pub fn disabled() -> ResolveGate {
-        ResolveGate { token_digest: None, unknown_per_minute: 0, window: 0, unknown_seen: 0 }
+        ResolveGate {
+            token_digest: None,
+            unknown_per_minute: 0,
+            window: 0,
+            unknown_seen: 0,
+        }
     }
 
     /// Enable the route behind `token` (at least [`MIN_SERVICE_TOKEN_LEN`] printable ASCII bytes, no
@@ -681,7 +747,10 @@ impl ResolveGate {
     /// Read the token from `path`: a regular file, owner-only (mode `0600`; any group/other bit is
     /// refused), at most 1 KiB, one trailing newline tolerated. The error never contains the token.
     pub fn from_file(path: &Path, unknown_per_minute: u32) -> Result<ResolveGate, String> {
-        ResolveGate::new(&read_secret_file(path, "service token")?, unknown_per_minute)
+        ResolveGate::new(
+            &read_secret_file(path, "service token")?,
+            unknown_per_minute,
+        )
     }
 
     /// Is the route on?
@@ -694,7 +763,8 @@ impl ResolveGate {
     /// that reuses a tenant root token as the service token.
     #[must_use]
     pub fn token_equals(&self, other: &str) -> bool {
-        self.token_digest.is_some_and(|d| ct_eq(&d, &sha256(other.as_bytes())))
+        self.token_digest
+            .is_some_and(|d| ct_eq(&d, &sha256(other.as_bytes())))
     }
 
     /// SHA-256 of the token (`None` when disabled), for startup cross-checks between credentials.
@@ -739,7 +809,12 @@ fn resolve_scopes(body: &Json) -> Option<Vec<String>> {
 /// → body size → shape → lookup (`verify_detailed`, so revocation/expiry/quarantine/account-active/
 /// epoch rules are exactly `verifyKey`'s) → scopes → the per-key rate limit. The tenant in the answer
 /// is the one stored on the key; the request names none (a `tenant` field in it is ignored).
-fn resolve_key(store: &mut CredentialStore, gate: &mut ResolveGate, req: &Request, now: u64) -> Response {
+fn resolve_key(
+    store: &mut CredentialStore,
+    gate: &mut ResolveGate,
+    req: &Request,
+    now: u64,
+) -> Response {
     let Some(digest) = gate.token_digest else {
         return Response::err(404, "no route");
     };
@@ -765,7 +840,11 @@ fn resolve_key(store: &mut CredentialStore, gate: &mut ResolveGate, req: &Reques
         KeyCheck::Unknown => {
             if !gate.admit_unknown(now) {
                 let retry = RESOLVE_WINDOW_SECS - now % RESOLVE_WINDOW_SECS;
-                return denied(429, "RESOLVE_THROTTLED", vec![("retryAfter", Json::Num(retry as f64))]);
+                return denied(
+                    429,
+                    "RESOLVE_THROTTLED",
+                    vec![("retryAfter", Json::Num(retry as f64))],
+                );
             }
             return denied(200, KeyCheck::Unknown.code(), vec![]);
         }
@@ -790,7 +869,9 @@ fn resolve_key(store: &mut CredentialStore, gate: &mut ResolveGate, req: &Reques
         ("scopes", scopes_json(&meta.scopes)),
         (
             "expires",
-            meta.expires.map(|e| Json::Num(e as f64 * 1000.0)).unwrap_or(Json::Null),
+            meta.expires
+                .map(|e| Json::Num(e as f64 * 1000.0))
+                .unwrap_or(Json::Null),
         ),
         ("ratelimit", ratelimit),
         ("epoch", epoch),
@@ -830,7 +911,12 @@ pub struct IssuePolicy {
 
 impl Default for IssuePolicy {
     fn default() -> Self {
-        IssuePolicy { reserved_tenants: Vec::new(), denied_scopes: Vec::new(), max_keys_per_tenant: 500, max_per_minute: 120 }
+        IssuePolicy {
+            reserved_tenants: Vec::new(),
+            denied_scopes: Vec::new(),
+            max_keys_per_tenant: 500,
+            max_per_minute: 120,
+        }
     }
 }
 
@@ -848,7 +934,10 @@ pub struct IssueGate {
 
 impl std::fmt::Debug for IssueGate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IssueGate").field("enabled", &self.token_digest.is_some()).field("policy", &self.policy).finish_non_exhaustive()
+        f.debug_struct("IssueGate")
+            .field("enabled", &self.token_digest.is_some())
+            .field("policy", &self.policy)
+            .finish_non_exhaustive()
     }
 }
 
@@ -856,13 +945,23 @@ impl IssueGate {
     /// The routes are off (404).
     #[must_use]
     pub fn disabled() -> IssueGate {
-        IssueGate { token_digest: None, policy: IssuePolicy::default(), window: 0, seen: 0 }
+        IssueGate {
+            token_digest: None,
+            policy: IssuePolicy::default(),
+            window: 0,
+            seen: 0,
+        }
     }
 
     /// Enable the routes behind `token` (32+ printable ASCII bytes, no spaces).
     pub fn new(token: &str, policy: IssuePolicy) -> Result<IssueGate, String> {
         validate_secret_token("the key-administration token", token)?;
-        Ok(IssueGate { token_digest: Some(sha256(token.as_bytes())), policy, window: 0, seen: 0 })
+        Ok(IssueGate {
+            token_digest: Some(sha256(token.as_bytes())),
+            policy,
+            window: 0,
+            seen: 0,
+        })
     }
 
     /// Read the token from an owner-only (`0600`) file; see [`ResolveGate::from_file`].
@@ -907,7 +1006,10 @@ impl ServiceGates {
     /// All platform-internal routes off.
     #[must_use]
     pub fn disabled() -> ServiceGates {
-        ServiceGates { resolve: ResolveGate::disabled(), issue: IssueGate::disabled() }
+        ServiceGates {
+            resolve: ResolveGate::disabled(),
+            issue: IssueGate::disabled(),
+        }
     }
 }
 
@@ -920,7 +1022,11 @@ fn strict_strings(v: Option<&Json>, max: usize, max_len: usize) -> Option<Vec<St
         Some(Json::Arr(items)) if items.len() <= max => items
             .iter()
             .map(|i| match i.as_str() {
-                Some(s) if !s.is_empty() && s.len() <= max_len && !s.chars().any(char::is_control) => Some(s.to_string()),
+                Some(s)
+                    if !s.is_empty() && s.len() <= max_len && !s.chars().any(char::is_control) =>
+                {
+                    Some(s.to_string())
+                }
                 _ => None,
             })
             .collect(),
@@ -929,7 +1035,10 @@ fn strict_strings(v: Option<&Json>, max: usize, max_len: usize) -> Option<Vec<St
 }
 
 fn admin_error(status: u16, error: &str, code: &str, extra: Vec<(&str, Json)>) -> Response {
-    let mut fields = vec![("error", Json::Str(error.into())), ("code", Json::Str(code.into()))];
+    let mut fields = vec![
+        ("error", Json::Str(error.into())),
+        ("code", Json::Str(code.into())),
+    ];
     fields.extend(extra);
     Response::json(status, obj(fields))
 }
@@ -945,19 +1054,33 @@ fn admin_open(gate: &mut IssueGate, req: &Request, now: u64) -> Result<Json, Res
     }
     if !gate.admit(now) {
         let retry = RESOLVE_WINDOW_SECS - now % RESOLVE_WINDOW_SECS;
-        return Err(admin_error(429, "throttled", "ISSUE_THROTTLED", vec![("retryAfter", Json::Num(retry as f64))]));
+        return Err(admin_error(
+            429,
+            "throttled",
+            "ISSUE_THROTTLED",
+            vec![("retryAfter", Json::Num(retry as f64))],
+        ));
     }
     if req.body.len() > ADMIN_MAX_BODY {
         return Err(Response::err(413, "request too large"));
     }
-    req.json().filter(|b| matches!(b, Json::Obj(_))).ok_or_else(|| Response::err(400, "bad request"))
+    req.json()
+        .filter(|b| matches!(b, Json::Obj(_)))
+        .ok_or_else(|| Response::err(400, "bad request"))
 }
 
 /// The explicit tenant of an administration request, validated and not reserved.
 fn admin_tenant<'a>(gate: &IssueGate, body: &'a Json) -> Result<&'a str, Response> {
     match body.get("tenant").and_then(Json::as_str) {
-        Some(t) if valid_tenant_id(t) && !gate.policy.reserved_tenants.iter().any(|r| r == t) => Ok(t),
-        _ => Err(admin_error(400, "a valid, non-reserved `tenant` id is required", "BAD_TENANT", vec![])),
+        Some(t) if valid_tenant_id(t) && !gate.policy.reserved_tenants.iter().any(|r| r == t) => {
+            Ok(t)
+        }
+        _ => Err(admin_error(
+            400,
+            "a valid, non-reserved `tenant` id is required",
+            "BAD_TENANT",
+            vec![],
+        )),
     }
 }
 
@@ -976,7 +1099,12 @@ fn admin_tenant<'a>(gate: &IssueGate, body: &'a Json) -> Result<&'a str, Respons
 /// (the portal) supplies `issuer.scopes` from its own authenticated session; kleis enforces the subset
 /// rule so that no other caller of this route can mint beyond what it asserts, and any later change of
 /// how the caller derives scopes cannot remove the check.
-fn issue_key(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, now: u64) -> Response {
+fn issue_key(
+    store: &mut CredentialStore,
+    gate: &mut IssueGate,
+    req: &Request,
+    now: u64,
+) -> Response {
     let body = match admin_open(gate, req, now) {
         Ok(b) => b,
         Err(r) => return r,
@@ -989,7 +1117,13 @@ fn issue_key(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, n
     let text = |k: &str, max: usize| -> Result<Option<&str>, ()> {
         match body.get(k) {
             None | Some(Json::Null) => Ok(None),
-            Some(Json::Str(s)) if !s.is_empty() && s.len() <= max && !s.chars().any(|c| c.is_control() || c == '|') => Ok(Some(s.as_str())),
+            Some(Json::Str(s))
+                if !s.is_empty()
+                    && s.len() <= max
+                    && !s.chars().any(|c| c.is_control() || c == '|') =>
+            {
+                Ok(Some(s.as_str()))
+            }
             _ => Err(()),
         }
     };
@@ -1010,7 +1144,9 @@ fn issue_key(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, n
             _ => return bad("`ttl` must be 1..=315360000 seconds"),
         },
     };
-    let Some(mut scopes) = strict_strings(body.get("scopes"), ADMIN_MAX_SCOPES, ADMIN_MAX_SCOPE_LEN) else {
+    let Some(mut scopes) =
+        strict_strings(body.get("scopes"), ADMIN_MAX_SCOPES, ADMIN_MAX_SCOPE_LEN)
+    else {
         return bad("`scopes` must be at most 16 non-empty strings");
     };
     if scopes.iter().any(|s| s.contains(',')) {
@@ -1019,13 +1155,23 @@ fn issue_key(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, n
     scopes.sort();
     scopes.dedup();
     let Some(issuer) = body.get("issuer").filter(|i| matches!(i, Json::Obj(_))) else {
-        return bad("`issuer` ({sub, scopes}) is required: a key is always minted on behalf of a principal");
+        return bad(
+            "`issuer` ({sub, scopes}) is required: a key is always minted on behalf of a principal",
+        );
     };
     let issuer_sub = match issuer.get("sub").and_then(Json::as_str) {
-        Some(s) if !s.is_empty() && s.len() <= ADMIN_MAX_SUB && !s.chars().any(char::is_control) => s,
+        Some(s)
+            if !s.is_empty() && s.len() <= ADMIN_MAX_SUB && !s.chars().any(char::is_control) =>
+        {
+            s
+        }
         _ => return bad("`issuer.sub` is required"),
     };
-    let Some(issuer_scopes) = strict_strings(issuer.get("scopes"), ADMIN_MAX_ISSUER_SCOPES, ADMIN_MAX_SCOPE_LEN) else {
+    let Some(issuer_scopes) = strict_strings(
+        issuer.get("scopes"),
+        ADMIN_MAX_ISSUER_SCOPES,
+        ADMIN_MAX_SCOPE_LEN,
+    ) else {
         return bad("`issuer.scopes` must be at most 64 non-empty strings");
     };
     let rate_limit = match body.get("ratelimit").or_else(|| body.get("rateLimit")) {
@@ -1037,20 +1183,36 @@ fn issue_key(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, n
     };
 
     // The privilege rule. Exact, total, evaluated before anything is written.
-    let not_held: Vec<Json> =
-        scopes.iter().filter(|s| !issuer_scopes.contains(s)).cloned().map(Json::Str).collect();
+    let not_held: Vec<Json> = scopes
+        .iter()
+        .filter(|s| !issuer_scopes.contains(s))
+        .cloned()
+        .map(Json::Str)
+        .collect();
     if !not_held.is_empty() {
         return admin_error(
             403,
             "scope-not-held",
             "SCOPE_NOT_HELD",
-            vec![("scopes", Json::Arr(not_held)), ("issuer", Json::Str(issuer_sub.into()))],
+            vec![
+                ("scopes", Json::Arr(not_held)),
+                ("issuer", Json::Str(issuer_sub.into())),
+            ],
         );
     }
-    let denied: Vec<Json> =
-        scopes.iter().filter(|s| gate.policy.denied_scopes.contains(s)).cloned().map(Json::Str).collect();
+    let denied: Vec<Json> = scopes
+        .iter()
+        .filter(|s| gate.policy.denied_scopes.contains(s))
+        .cloned()
+        .map(Json::Str)
+        .collect();
     if !denied.is_empty() {
-        return admin_error(403, "scope-not-grantable", "SCOPE_NOT_GRANTABLE", vec![("scopes", Json::Arr(denied))]);
+        return admin_error(
+            403,
+            "scope-not-grantable",
+            "SCOPE_NOT_GRANTABLE",
+            vec![("scopes", Json::Arr(denied))],
+        );
     }
     if store.list_keys(tenant, None).len() >= gate.policy.max_keys_per_tenant {
         return admin_error(409, "tenant key limit reached", "TENANT_KEY_LIMIT", vec![]);
@@ -1067,7 +1229,11 @@ fn issue_key(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, n
             ("keyId", Json::Str(nk.id)),
             ("tenant", Json::Str(tenant.into())),
             ("scopes", scopes_json(&scopes)),
-            ("expires", ttl.map(|t| Json::Num((now + t) as f64 * 1000.0)).unwrap_or(Json::Null)),
+            (
+                "expires",
+                ttl.map(|t| Json::Num((now + t) as f64 * 1000.0))
+                    .unwrap_or(Json::Null),
+            ),
         ])),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => bad(&e.to_string()),
         Err(e) => Response::err(503, &e.to_string()),
@@ -1076,7 +1242,12 @@ fn issue_key(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, n
 
 /// `POST /v1/keys.list` — the tenant's unrevoked keys (never the key material), optionally narrowed by
 /// `ownerId`; at most 1000.
-fn list_issued(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, now: u64) -> Response {
+fn list_issued(
+    store: &mut CredentialStore,
+    gate: &mut IssueGate,
+    req: &Request,
+    now: u64,
+) -> Response {
     let body = match admin_open(gate, req, now) {
         Ok(b) => b,
         Err(r) => return r,
@@ -1086,13 +1257,26 @@ fn list_issued(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request,
         Err(r) => return r,
     };
     let owner = body.get("ownerId").and_then(Json::as_str);
-    let keys: Vec<Json> = store.list_keys(tenant, owner).iter().take(ADMIN_MAX_LIST).map(key_json).collect();
-    Response::ok(obj(vec![("keys", Json::Arr(keys)), ("tenant", Json::Str(tenant.into()))]))
+    let keys: Vec<Json> = store
+        .list_keys(tenant, owner)
+        .iter()
+        .take(ADMIN_MAX_LIST)
+        .map(key_json)
+        .collect();
+    Response::ok(obj(vec![
+        ("keys", Json::Arr(keys)),
+        ("tenant", Json::Str(tenant.into())),
+    ]))
 }
 
 /// `POST /v1/keys.revoke` — revoke `keyId` within the explicit tenant (a key id of another tenant is
 /// `404`, exactly like an unknown id).
-fn revoke_issued(store: &mut CredentialStore, gate: &mut IssueGate, req: &Request, now: u64) -> Response {
+fn revoke_issued(
+    store: &mut CredentialStore,
+    gate: &mut IssueGate,
+    req: &Request,
+    now: u64,
+) -> Response {
     let body = match admin_open(gate, req, now) {
         Ok(b) => b,
         Err(r) => return r,
@@ -1101,7 +1285,11 @@ fn revoke_issued(store: &mut CredentialStore, gate: &mut IssueGate, req: &Reques
         Ok(t) => t,
         Err(r) => return r,
     };
-    let Some(id) = body.get("keyId").and_then(Json::as_str).filter(|i| !i.is_empty() && i.len() <= 64) else {
+    let Some(id) = body
+        .get("keyId")
+        .and_then(Json::as_str)
+        .filter(|i| !i.is_empty() && i.len() <= 64)
+    else {
         return admin_error(400, "keyId required", "BAD_REQUEST", vec![]);
     };
     match store.revoke(tenant, id) {
@@ -1181,7 +1369,12 @@ pub fn handle_with(
 /// presented root token (Unkey Bearer / Vault X-Vault-Token) is authenticated against `roots`
 /// ([`TenantRoots::authenticate`], constant time) and yields the non-secret tenant id every operation
 /// is scoped to. `now` is the current time (passed, never read).
-pub fn handle(store: &mut CredentialStore, roots: &TenantRoots, req: &Request, now: u64) -> Response {
+pub fn handle(
+    store: &mut CredentialStore,
+    roots: &TenantRoots,
+    req: &Request,
+    now: u64,
+) -> Response {
     let m = req.method.as_str();
     let p = req.path.as_str();
     let unauthorized = || Response::err(401, "unauthorized");
@@ -1212,7 +1405,9 @@ pub fn handle(store: &mut CredentialStore, roots: &TenantRoots, req: &Request, n
                     ("key", Json::Str(nk.key)),
                     ("keyId", Json::Str(nk.id)),
                 ])),
-                Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => Response::err(400, &e.to_string()),
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                    Response::err(400, &e.to_string())
+                }
                 Err(e) => Response::err(503, &e.to_string()),
             }
         }
@@ -1222,7 +1417,11 @@ pub fn handle(store: &mut CredentialStore, roots: &TenantRoots, req: &Request, n
             };
             let body = req.json().unwrap_or(Json::Null);
             let owner = body.get("ownerId").and_then(Json::as_str);
-            let keys = store.list_keys(tenant, owner).iter().map(key_json).collect();
+            let keys = store
+                .list_keys(tenant, owner)
+                .iter()
+                .map(key_json)
+                .collect();
             Response::ok(obj(vec![("keys", Json::Arr(keys)), ("cursor", Json::Null)]))
         }
         ("POST", "/v1/keys.verifyKey") => {
@@ -1238,13 +1437,18 @@ pub fn handle(store: &mut CredentialStore, roots: &TenantRoots, req: &Request, n
             let st = store.anchor_status();
             Response::ok(obj(vec![
                 ("epoch", Json::Num(st.store_epoch as f64)),
-                ("platformGeneration", Json::Num(store.platform_generation() as f64)),
+                (
+                    "platformGeneration",
+                    Json::Num(store.platform_generation() as f64),
+                ),
                 ("anchorConfigured", Json::Bool(st.configured)),
                 ("anchorStale", Json::Bool(st.stale)),
                 ("anchorLag", Json::Num(st.lag as f64)),
                 (
                     "anchoredEpoch",
-                    st.anchored_epoch.map(|e| Json::Num(e as f64)).unwrap_or(Json::Null),
+                    st.anchored_epoch
+                        .map(|e| Json::Num(e as f64))
+                        .unwrap_or(Json::Null),
                 ),
             ]))
         }
@@ -1276,7 +1480,9 @@ pub fn handle(store: &mut CredentialStore, roots: &TenantRoots, req: &Request, n
             {
                 // An already-unsealed store keeps its seal: a later (wrong) seed must not be able to
                 // replace it and make every subsequent write unreadable. Idempotent, like Vault's.
-                Some(_) if !store.is_sealed() => Response::ok(obj(vec![("sealed", Json::Bool(false))])),
+                Some(_) if !store.is_sealed() => {
+                    Response::ok(obj(vec![("sealed", Json::Bool(false))]))
+                }
                 Some(seed) => {
                     store.unseal(seed.as_bytes());
                     Response::ok(obj(vec![("sealed", Json::Bool(false))]))
@@ -1333,7 +1539,10 @@ pub fn handle(store: &mut CredentialStore, roots: &TenantRoots, req: &Request, n
                 "GET" => match store.get_secret(tenant, path, now) {
                     // A named subject must hold secret:{path}#read; an empty subject header is not
                     // "no subject" — it is denied. Checked before the value is even decrypted-and-returned.
-                    _ if req.subject().is_some_and(|sub| sub.is_empty() || !store.can_read(tenant, path, sub)) => {
+                    _ if req.subject().is_some_and(|sub| {
+                        sub.is_empty() || !store.can_read(tenant, path, sub)
+                    }) =>
+                    {
                         Response::err(403, "forbidden")
                     }
                     Some(bytes) => {

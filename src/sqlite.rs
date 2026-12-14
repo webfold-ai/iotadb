@@ -37,9 +37,9 @@
 //! for the same page supersedes an earlier one, which IS the merge). The scan is **STREAM**: a
 //! spine over the b-tree, yielding each row at its coordinate, never materialising the file.
 
-use wirefold::Table;
 use std::io;
 use std::path::Path;
+use wirefold::Table;
 
 /// A page number (1-based, as SQLite counts them).
 type PageNo = u32;
@@ -101,7 +101,10 @@ impl Db {
         let path = path.as_ref();
         let main = std::fs::read(path)?;
         if main.len() < 100 || &main[..16] != b"SQLite format 3\0" {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "not a SQLite database"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not a SQLite database",
+            ));
         }
         // Page size: a stored 1 means 65536 (it does not fit the u16 field).
         let raw = be16(&main, 16);
@@ -120,7 +123,12 @@ impl Db {
         if let Ok(w) = std::fs::read(&wal_path) {
             Self::index_wal(&w, page_size, &mut wal);
         }
-        Ok(Db { main, wal, page_size, reserved })
+        Ok(Db {
+            main,
+            wal,
+            page_size,
+            reserved,
+        })
     }
 
     /// Index the committed frames of a WAL, newest wins.
@@ -247,7 +255,8 @@ impl Db {
                             if body + payload_len <= page.len() {
                                 f(&page[body..body + payload_len]);
                             }
-                        } else if let Some(all) = self.read_overflow(page, body, payload_len, &mut buf)
+                        } else if let Some(all) =
+                            self.read_overflow(page, body, payload_len, &mut buf)
                         {
                             f(all);
                         }
@@ -456,11 +465,11 @@ mod tests {
         let name = b"tree_version_COLON_table";
         let st = 13 + 2 * name.len() as u64; // TEXT
         let mut rec = vec![
-            5u8,        // header length
-            st as u8,   // col0 TEXT (reused for brevity)
-            st as u8,   // col1 TEXT
-            0,          // col2 NULL
-            1,          // col3 INT, 1 byte
+            5u8,      // header length
+            st as u8, // col0 TEXT (reused for brevity)
+            st as u8, // col1 TEXT
+            0,        // col2 NULL
+            1,        // col3 INT, 1 byte
         ];
         rec.extend_from_slice(name);
         rec.extend_from_slice(name);
@@ -471,7 +480,11 @@ mod tests {
         assert_eq!(cols[0].as_text(), Some("tree_version_COLON_table"));
         assert_eq!(cols[1].as_text(), Some("tree_version_COLON_table"));
         assert_eq!(cols[2], Value::Null);
-        assert_eq!(cols[3].as_int(), Some(42), "rootpage must decode as an integer");
+        assert_eq!(
+            cols[3].as_int(),
+            Some(42),
+            "rootpage must decode as an integer"
+        );
     }
 
     #[test]
@@ -480,7 +493,10 @@ mod tests {
         std::fs::create_dir_all(&dir).ok();
         let p = dir.join("not.db");
         std::fs::write(&p, b"this is not a database, it is a sentence").unwrap();
-        assert!(Db::open(&p).is_err(), "a non-database must be refused, not misparsed");
+        assert!(
+            Db::open(&p).is_err(),
+            "a non-database must be refused, not misparsed"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

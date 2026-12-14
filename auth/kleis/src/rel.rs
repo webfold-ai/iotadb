@@ -39,7 +39,10 @@ pub(crate) fn add_subject(cur: &str, subject: &str) -> String {
 /// [`add_subject`]. `None` means the relation is now empty (the caller should delete the key, not
 /// store `""`, so a later add starts clean). Exact Rust twin of `Iotadb.lean`'s `relRemoveSubject`.
 pub(crate) fn remove_subject(cur: &str, subject: &str) -> Option<String> {
-    let remaining: Vec<&str> = cur.split(' ').filter(|s| !s.is_empty() && *s != subject).collect();
+    let remaining: Vec<&str> = cur
+        .split(' ')
+        .filter(|s| !s.is_empty() && *s != subject)
+        .collect();
     if remaining.is_empty() {
         None
     } else {
@@ -52,7 +55,13 @@ pub(crate) fn remove_subject(cur: &str, subject: &str) -> Option<String> {
 ///
 /// # Errors
 /// Any `Kvlog` I/O failure.
-pub fn write(rel: &mut Kvlog, ns: &str, object: &str, relation: &str, subject: &str) -> std::io::Result<()> {
+pub fn write(
+    rel: &mut Kvlog,
+    ns: &str,
+    object: &str,
+    relation: &str,
+    subject: &str,
+) -> std::io::Result<()> {
     let key = tuple_key(ns, object, relation);
     let cur = rel.get(&key).unwrap_or("").to_string();
     rel.set(&key, &add_subject(&cur, subject))
@@ -67,7 +76,11 @@ pub const DEFAULT_MONOTONE: [&str; 2] = ["revoked", "suspended"];
 /// part before the first `:`) is named in `extra` or in [`DEFAULT_MONOTONE`] — and unconditionally for
 /// `revoked#actor`, the delegation-revocation tuple, which no configuration can remove from the set.
 #[must_use]
-pub fn is_monotone(object: &str, relation: &str, extra: &std::collections::BTreeSet<String>) -> bool {
+pub fn is_monotone(
+    object: &str,
+    relation: &str,
+    extra: &std::collections::BTreeSet<String>,
+) -> bool {
     if object == "revoked" && relation == "actor" {
         return true;
     }
@@ -86,7 +99,13 @@ pub fn is_monotone(object: &str, relation: &str, extra: &std::collections::BTree
 ///
 /// # Errors
 /// `PermissionDenied` for a monotone tuple; any `Kvlog` I/O failure.
-pub fn delete(rel: &mut Kvlog, ns: &str, object: &str, relation: &str, subject: &str) -> std::io::Result<()> {
+pub fn delete(
+    rel: &mut Kvlog,
+    ns: &str,
+    object: &str,
+    relation: &str,
+    subject: &str,
+) -> std::io::Result<()> {
     if is_monotone(object, relation, &std::collections::BTreeSet::new()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -104,9 +123,17 @@ pub fn delete(rel: &mut Kvlog, ns: &str, object: &str, relation: &str, subject: 
 ///
 /// # Errors
 /// Any `Kvlog` I/O failure.
-pub fn delete_unchecked(rel: &mut Kvlog, ns: &str, object: &str, relation: &str, subject: &str) -> std::io::Result<()> {
+pub fn delete_unchecked(
+    rel: &mut Kvlog,
+    ns: &str,
+    object: &str,
+    relation: &str,
+    subject: &str,
+) -> std::io::Result<()> {
     let key = tuple_key(ns, object, relation);
-    let Some(cur) = rel.get(&key) else { return Ok(()) };
+    let Some(cur) = rel.get(&key) else {
+        return Ok(());
+    };
     match remove_subject(cur, subject) {
         Some(remaining) => rel.set(&key, &remaining),
         None => rel.del(&key),
@@ -177,7 +204,11 @@ mod tests {
         write(&mut rel, "acme", "doc:1", "viewer", "user:alice").unwrap();
         delete(&mut rel, "acme", "doc:1", "viewer", "user:alice").unwrap();
         assert!(!check(&rel, "acme", "doc:1", "viewer", "user:alice"));
-        assert_eq!(rel.get("acme:doc:1#viewer"), None, "empty relation is deleted, not stored as \"\"");
+        assert_eq!(
+            rel.get("acme:doc:1#viewer"),
+            None,
+            "empty relation is deleted, not stored as \"\""
+        );
     }
 
     #[test]
@@ -207,7 +238,10 @@ mod tests {
         let mut rel = Kvlog::open(&dir, "rel").unwrap();
         write(&mut rel, "acme", "doc:1", "viewer", "group:eng#member").unwrap();
         write(&mut rel, "acme", "group:eng", "member", "user:alice").unwrap();
-        assert!(check(&rel, "acme", "doc:1", "viewer", "user:alice"), "alice reaches doc:1#viewer via group:eng#member");
+        assert!(
+            check(&rel, "acme", "doc:1", "viewer", "user:alice"),
+            "alice reaches doc:1#viewer via group:eng#member"
+        );
         assert!(!check(&rel, "acme", "doc:1", "viewer", "user:bob"));
     }
 
@@ -228,7 +262,10 @@ mod tests {
         let mut rel = Kvlog::open(&dir, "rel").unwrap();
         write(&mut rel, "tenant_a", "doc:1", "viewer", "user:alice").unwrap();
         assert!(check(&rel, "tenant_a", "doc:1", "viewer", "user:alice"));
-        assert!(!check(&rel, "tenant_b", "doc:1", "viewer", "user:alice"), "a tuple in tenant_a must not leak into tenant_b");
+        assert!(
+            !check(&rel, "tenant_b", "doc:1", "viewer", "user:alice"),
+            "a tuple in tenant_a must not leak into tenant_b"
+        );
     }
 
     #[test]
@@ -245,12 +282,27 @@ mod tests {
     fn delete_refuses_monotone_tuples_but_unchecked_can() {
         let dir = scratch("monotone");
         let mut rel = Kvlog::open(&dir, "rel").unwrap();
-        for (object, relation) in [("revoked", "actor"), ("user:alice", "suspended"), ("group:x", "revoked"), ("suspended:acct", "member")] {
+        for (object, relation) in [
+            ("revoked", "actor"),
+            ("user:alice", "suspended"),
+            ("group:x", "revoked"),
+            ("suspended:acct", "member"),
+        ] {
             write(&mut rel, "t", object, relation, "user:alice").unwrap();
             let e = delete(&mut rel, "t", object, relation, "user:alice").unwrap_err();
-            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{object}#{relation}");
-            assert!(e.get_ref().and_then(|i| i.downcast_ref::<crate::error::MonotoneViolation>()).is_some());
-            assert!(check(&rel, "t", object, relation, "user:alice"), "{object}#{relation} must survive");
+            assert_eq!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "{object}#{relation}"
+            );
+            assert!(e
+                .get_ref()
+                .and_then(|i| i.downcast_ref::<crate::error::MonotoneViolation>())
+                .is_some());
+            assert!(
+                check(&rel, "t", object, relation, "user:alice"),
+                "{object}#{relation} must survive"
+            );
         }
         delete_unchecked(&mut rel, "t", "revoked", "actor", "user:alice").unwrap();
         assert!(!check(&rel, "t", "revoked", "actor", "user:alice"));
