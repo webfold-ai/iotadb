@@ -1,0 +1,24 @@
+# The gateway configuration for the promptfoo CI job: one route from the suite to the echo
+# upstream started beside it. Every value is a CI-local one from the workflow's env - no real
+# credential, no deployed endpoint.
+general:
+  trace_content_enabled: false
+providers:
+  - key: echo-openai
+    type: openai
+    api_key: ${ECHO_UPSTREAM_KEY}
+    base_url: "${ECHO_UPSTREAM_URL}"
+models:
+  - key: ci-echo
+    type: ci-echo
+    provider: echo-openai
+pipelines:
+  - name: default
+    type: chat
+    plugins:
+      - model-router:
+          models:
+            - ci-echo
+api_keys:
+  - tenant_id: "ci"
+    key_digest_hex: "${PROMPTFOO_GATEWAY_KEY_DIGEST}"

@@ -1,0 +1,112 @@
+name: promptfoo evals
+
+on:
+  pull_request:
+    paths:
+      - 'evals/promptfoo/**'
+      - 'src/experiment/**'
+      - '.github/workflows/promptfoo-evals.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PROMPTFOO_DISABLE_TELEMETRY: '1'
+  PROMPTFOO_DISABLE_UPDATE: '1'
+
+jobs:
+  mapping:
+    name: promptfoo results -> experiment record (unit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - run: cargo test -p iotadb --lib experiment::adapters
+
+  suite:
+    name: promptfoo suite against the gateway
+    runs-on: ubuntu-latest
+    env:
+      # CI-local values, not secrets: the gateway, the echo upstream and the suite all run in
+      # this job, so the key is minted here and never leaves it.
+      AI_GATEWAY_URL: http://127.0.0.1:3000
+      AI_GATEWAY_PLATFORM_TOKEN: ci-platform-token
+      AI_GATEWAY_TENANT: ci
+      GATEWAY_ROUTE: ci-echo
+      ECHO_ROUTE: ci-echo
+      ECHO_UPSTREAM_URL: http://127.0.0.1:8081/v1
+      ECHO_UPSTREAM_KEY: ci-echo-upstream-key
+      API_KEY_SERVER_SECRET: 7365727665722d736563726574
+      PROMPTFOO_OUT: evals/promptfoo/.out
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Start the echo upstream
+        run: |
+          nohup python3 evals/promptfoo/ci/echo_upstream.py > "$RUNNER_TEMP/echo_upstream.log" 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8081/health && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/echo_upstream.log"
+          echo "the echo upstream did not come up" >&2
+          exit 1
+
+      - name: Mint the gateway key digest
+        run: |
+          python3 - >> "$GITHUB_ENV" <<'PY'
+          import hashlib, hmac, os
+          secret = bytes.fromhex(os.environ["API_KEY_SERVER_SECRET"])
+          master = hmac.new(hashlib.sha256(secret).digest(), b"auth/api-key", hashlib.sha256).digest()
+          tag = hmac.new(master, os.environ["AI_GATEWAY_PLATFORM_TOKEN"].encode(), hashlib.sha256).hexdigest()
+          print("PROMPTFOO_GATEWAY_KEY_DIGEST=" + tag)
+          PY
+
+      # The ai-gateway hub image is not published to a public registry (the hub's own
+      # dependency graph names private repositories), so a GitHub-hosted runner cannot run it
+      # yet: this job runs the upstream hub image our gateway is built from, in front of the
+      # deterministic echo upstream. Set the AI_GATEWAY_IMAGE variable to the ai-gateway hub
+      # image once it is published, and this job runs against it unchanged.
+      - name: Start the gateway
+        env:
+          GATEWAY_IMAGE: ${{ vars.AI_GATEWAY_IMAGE || 'traceloop/hub@sha256:e9d8102db4cef307594e0a888782a8ed2a5a5e4034f5a808188bec9ae0258900' }}
+        run: |
+          docker run -d --name gateway --network host \
+            -e CONFIG_FILE_PATH=/config/config.yaml \
+            -e PORT=3000 \
+            -e API_KEY_SERVER_SECRET \
+            -e ECHO_UPSTREAM_KEY \
+            -e ECHO_UPSTREAM_URL \
+            -e AI_GATEWAY_PLATFORM_TOKEN \
+            -e PROMPTFOO_GATEWAY_KEY_DIGEST \
+            -v "$PWD/evals/promptfoo/ci/gateway.yaml:/config/config.yaml:ro" \
+            "$GATEWAY_IMAGE"
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:3000/health && exit 0
+            sleep 1
+          done
+          docker logs gateway
+          echo "the gateway did not come up" >&2
+          exit 1
+
+      - name: Run the suite and absorb the record
+        run: sh evals/promptfoo/run.sh
+
+      # The experiment record is the durable destination; this artifact is the CI-side copy,
+      # kept briefly so a red run can be read after the job's log is gone.
+      - name: Upload the experiment record
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: promptfoo-experiment-record
+          path: evals/promptfoo/.out
+          include-hidden-files: true
+          retention-days: 14
