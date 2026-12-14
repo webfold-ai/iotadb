@@ -109,15 +109,14 @@ pub fn parse_failure(text: &str) -> Option<Scenario> {
             };
         } else if let Some(rest) = line.strip_prefix("fault_at=") {
             fault_at = rest.trim().parse().ok()?;
-        } else if let Some(rest) = line.strip_prefix("op=") {
+        } else {
+            let rest = line.strip_prefix("op=")?;
             // The file's lines were split on the newline, so the record's own newline has to go
             // back before it can be decoded.
             let mut record = rest.to_string();
             record.push('\n');
             let op = Op::decode(record.as_bytes())?;
             ops.push(op);
-        } else {
-            return None;
         }
     }
     Some(Scenario {
