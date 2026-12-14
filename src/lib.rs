@@ -5107,16 +5107,22 @@ pub fn read_values(data: &[u8], meta: &TensorMeta) -> Vec<f64> {
     let raw = &data[meta.start..meta.end];
     match meta.dtype.as_str() {
         "F32" => raw
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes(c.try_into().unwrap()).into())
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c).into())
             .collect(),
         "F16" => raw
-            .chunks_exact(2)
-            .map(|c| f16_to_f64(u16::from_le_bytes(c.try_into().unwrap())))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| f16_to_f64(u16::from_le_bytes(*c)))
             .collect(),
         "BF16" => raw
-            .chunks_exact(2)
-            .map(|c| bf16_to_f64(u16::from_le_bytes(c.try_into().unwrap())))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| bf16_to_f64(u16::from_le_bytes(*c)))
             .collect(),
         other => panic!(
             "ckptfold: unsupported dtype {other} for tensor {}",
