@@ -249,7 +249,13 @@ impl PlanApi {
         tenant: impl Into<String>,
         executor: Arc<dyn ActionExecutor>,
     ) -> Self {
-        Self::new_shared(store, dir, Arc::new(std::sync::Mutex::new(kleis)), tenant, executor)
+        Self::new_shared(
+            store,
+            dir,
+            Arc::new(std::sync::Mutex::new(kleis)),
+            tenant,
+            executor,
+        )
     }
 
     /// Like [`PlanApi::new`] over a credential store the caller also holds. kleis takes an exclusive lock on its

@@ -7,9 +7,9 @@
 //! on held-out relevance pairs.
 
 use crate::lex_bm25::lex_bm25_tokenize;
-use wirefold::Table;
 use json_compat::{parse_json, TermExt, Value};
 use pyramid::PyramidStore;
+use wirefold::Table;
 
 pub mod auto;
 pub mod checkpoint;
@@ -23,8 +23,8 @@ pub mod context_pack;
 pub mod doctree;
 pub mod git_history;
 pub mod journal;
-pub mod judge_llm;
 pub mod json_compat;
+pub mod judge_llm;
 pub mod landscape;
 pub mod landscape_tree;
 pub mod memos;
@@ -35,8 +35,8 @@ pub mod room;
 pub mod room_context_tree;
 pub mod screen;
 pub mod session_log;
-pub mod transcript;
 pub mod spanscore;
+pub mod transcript;
 pub mod usage_rollup;
 
 // Webfold agent-observability substrate (Phase 6.1 + 6.4):
@@ -57,8 +57,8 @@ pub mod audit;
 // Webfold PageIndex adoption (Slice 1 of swot-pageindex.md):
 // PageIndex's worst-case-search-cost laws for hierarchical tree
 // indices. Pure Rust; fold-native; no LLM call.
-pub mod tree_optimize;
 pub mod trace_ontology;
+pub mod tree_optimize;
 
 /// Per-entity posting tail walked during ingest candidate admission. Postings append in record
 /// order, so the tail is the most recent assertion of the subject — the mem0 update target.
@@ -1304,7 +1304,10 @@ fn lexical_score(
             corpus_size as f32,
             record.tokens.len() as f32,
             average_length.max(1.0),
-            bm25::Params { k1: f64::from(k1), b: f64::from(b) },
+            bm25::Params {
+                k1: f64::from(k1),
+                b: f64::from(b),
+            },
         );
     }
     score

@@ -295,9 +295,17 @@ impl<'a> LexBm25Segment<'a> {
         let zone = self.zone();
         if !lens.is_empty()
             && lens.len() == self.n_docs()
-            && zone.max.checked_sub(zone.min).and_then(|d| d.checked_add(1)) == Some(lens.len() as u64)
+            && zone
+                .max
+                .checked_sub(zone.min)
+                .and_then(|d| d.checked_add(1))
+                == Some(lens.len() as u64)
         {
-            return lens.into_iter().enumerate().map(|(i, dl)| (zone.min + i as u64, dl)).collect();
+            return lens
+                .into_iter()
+                .enumerate()
+                .map(|(i, dl)| (zone.min + i as u64, dl))
+                .collect();
         }
         let mut all_ids: Vec<u64> = Vec::with_capacity(lens.len());
         let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
@@ -377,21 +385,31 @@ impl<'a> LexBm25Segment<'a> {
     #[must_use]
     pub fn input(bytes: &'a [u8]) -> Option<crate::IndexInput<'a>> {
         let seg = Self::open(bytes)?;
-        Some(crate::IndexInput { kind: crate::IndexKind::Lex, bytes, zone: seg.zone })
+        Some(crate::IndexInput {
+            kind: crate::IndexKind::Lex,
+            bytes,
+            zone: seg.zone,
+        })
     }
 
     /// Membership: the doc ids (ascending) whose text holds `token` as a whole indexed token.
     /// One binary search in the term directory and one posting-list decode; no scan.
     #[must_use]
     pub fn member_ids(&self, token: &str) -> Vec<u64> {
-        self.find(token).and_then(|i| self.postings_at(i)).map(|(ids, _)| ids).unwrap_or_default()
+        self.find(token)
+            .and_then(|i| self.postings_at(i))
+            .map(|(ids, _)| ids)
+            .unwrap_or_default()
     }
 
     /// Membership over every indexed token that starts with `prefix`: ids ascending, distinct.
     #[must_use]
     pub fn prefix_ids(&self, prefix: &str) -> Vec<u64> {
         let (lo, hi) = self.prefix_range(prefix);
-        let mut out: Vec<u64> = (lo..hi).filter_map(|i| self.postings_at(i)).flat_map(|(ids, _)| ids).collect();
+        let mut out: Vec<u64> = (lo..hi)
+            .filter_map(|i| self.postings_at(i))
+            .flat_map(|(ids, _)| ids)
+            .collect();
         out.sort_unstable();
         out.dedup();
         out
@@ -448,7 +466,14 @@ impl Bm25Index {
     ) -> Self {
         Self::build_tokens(
             docs.into_iter().map(|(id, text)| {
-                (id, if parity_tokenizer { parity_tokenize(text) } else { lex_bm25_tokenize(text) })
+                (
+                    id,
+                    if parity_tokenizer {
+                        parity_tokenize(text)
+                    } else {
+                        lex_bm25_tokenize(text)
+                    },
+                )
             }),
             parity_tokenizer,
         )
@@ -459,10 +484,17 @@ impl Bm25Index {
     /// compound `field=value` keys, goes through the same segment, searcher and `member_ids` as everything else.
     #[must_use]
     pub fn build_exact(docs: impl IntoIterator<Item = (u64, Vec<String>)>) -> Self {
-        Self::build_tokens(docs.into_iter().map(|(id, t)| (id, t.into_iter().map(|s| s.to_lowercase()).collect())), false)
+        Self::build_tokens(
+            docs.into_iter()
+                .map(|(id, t)| (id, t.into_iter().map(|s| s.to_lowercase()).collect())),
+            false,
+        )
     }
 
-    fn build_tokens(docs: impl IntoIterator<Item = (u64, Vec<String>)>, parity_tokenizer: bool) -> Self {
+    fn build_tokens(
+        docs: impl IntoIterator<Item = (u64, Vec<String>)>,
+        parity_tokenizer: bool,
+    ) -> Self {
         let mut postings: Vec<(String, u64, u32)> = Vec::new();
         let mut doc_lens: Vec<(u64, u32)> = Vec::new();
         let mut min_doc = u64::MAX;
@@ -676,21 +708,40 @@ impl Bm25CorpusStats {
         let mut seen = std::collections::HashSet::new();
         for term in terms {
             let key = term.to_lowercase();
-            if !seen.insert(key.clone()) { continue; }
-            let count = segment.find(&key).and_then(|i| segment.postings_at(i)).map(|(ids,_)| ids.len()).unwrap_or(0);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let count = segment
+                .find(&key)
+                .and_then(|i| segment.postings_at(i))
+                .map(|(ids, _)| ids.len())
+                .unwrap_or(0);
             *self.df.entry(key).or_default() += count;
         }
     }
-    pub fn search_segment(&self, segment: LexBm25Segment<'_>, terms: &[&str], limit: usize) -> std::result::Result<SearchOutput, Bm25Error> {
-        self.search_segment_filtered(segment,terms,limit,&|_|true)
+    pub fn search_segment(
+        &self,
+        segment: LexBm25Segment<'_>,
+        terms: &[&str],
+        limit: usize,
+    ) -> std::result::Result<SearchOutput, Bm25Error> {
+        self.search_segment_filtered(segment, terms, limit, &|_| true)
     }
     /// The same statistics without opening a segment: the corpus totals and per-term document
     /// frequencies a term-addressed directory carries. The values are the ones `observe` would
     /// have accumulated over the same segments, so a search that resolves its segments through a
     /// directory scores exactly what the full scan scores.
     #[must_use]
-    pub fn from_parts(n_docs: usize, total_tokens: u64, df: std::collections::HashMap<String, usize>) -> Self {
-        Bm25CorpusStats { n_docs, total_tokens, df }
+    pub fn from_parts(
+        n_docs: usize,
+        total_tokens: u64,
+        df: std::collections::HashMap<String, usize>,
+    ) -> Self {
+        Bm25CorpusStats {
+            n_docs,
+            total_tokens,
+            df,
+        }
     }
     /// The corpus document count and token count accumulated so far.
     #[must_use]
@@ -704,12 +755,22 @@ impl Bm25CorpusStats {
         self.df.get(&term.to_lowercase()).copied().unwrap_or(0)
     }
     /// Apply metadata membership before top-k, preserving corpus-wide BM25 statistics.
-    pub fn search_segment_filtered(&self, segment: LexBm25Segment<'_>, terms: &[&str], limit: usize, allowed: &impl Fn(u64)->bool) -> std::result::Result<SearchOutput,Bm25Error> {
+    pub fn search_segment_filtered(
+        &self,
+        segment: LexBm25Segment<'_>,
+        terms: &[&str],
+        limit: usize,
+        allowed: &impl Fn(u64) -> bool,
+    ) -> std::result::Result<SearchOutput, Bm25Error> {
         let mut searcher = Bm25Searcher::with_parity(vec![segment], ScoringParity::RawDl);
         searcher.n_total = self.n_docs;
-        searcher.avgdl = if self.n_docs == 0 { 1.0 } else { self.total_tokens as f32 / self.n_docs as f32 };
+        searcher.avgdl = if self.n_docs == 0 {
+            1.0
+        } else {
+            self.total_tokens as f32 / self.n_docs as f32
+        };
         searcher.corpus_df = Some(self.df.clone());
-        searcher.search_filtered(terms, SearchMode::Union, TopK::Hits(limit),allowed)
+        searcher.search_filtered(terms, SearchMode::Union, TopK::Hits(limit), allowed)
     }
 }
 
@@ -736,7 +797,8 @@ impl<'a> Bm25Searcher<'a> {
         // The `(doc_id, |d|)` table of each segment, ascending by doc id — the same construction
         // the posting-pack build uses, so a pack and the segment path cannot disagree about a
         // document's length.
-        let seg_doc_lens: Vec<Vec<(u64, u32)>> = segments.iter().map(|s| s.doc_len_pairs()).collect();
+        let seg_doc_lens: Vec<Vec<(u64, u32)>> =
+            segments.iter().map(|s| s.doc_len_pairs()).collect();
         Bm25Searcher {
             segments,
             n_total,
@@ -789,9 +851,15 @@ impl<'a> Bm25Searcher<'a> {
         mode: SearchMode,
         top: TopK,
     ) -> std::result::Result<SearchOutput, Bm25Error> {
-        self.search_filtered(terms,mode,top,&|_|true)
+        self.search_filtered(terms, mode, top, &|_| true)
     }
-    fn search_filtered(&self,terms:&[&str],mode:SearchMode,top:TopK,allowed:&impl Fn(u64)->bool)->std::result::Result<SearchOutput,Bm25Error> {
+    fn search_filtered(
+        &self,
+        terms: &[&str],
+        mode: SearchMode,
+        top: TopK,
+        allowed: &impl Fn(u64) -> bool,
+    ) -> std::result::Result<SearchOutput, Bm25Error> {
         if terms.is_empty() {
             return Ok(empty_output(top));
         }
@@ -822,9 +890,7 @@ impl<'a> Bm25Searcher<'a> {
         let avgdl = self.avgdl;
         // 3. The BM25 idf — the LUCENE/TANTIVY DEFAULT: `ln(1 + (N - df + 0.5) / (df + 0.5))`.
         //    Both libraries return this exact expression so scores are directly comparable.
-        let idf_for = |df: usize| -> f32 {
-            bm25::idf(df as f32, n).max(0.0)
-        };
+        let idf_for = |df: usize| -> f32 { bm25::idf(df as f32, n).max(0.0) };
         // 4. Score every (doc, term) hit, fold across terms by mode, then take top-k or count.
         match mode {
             SearchMode::Union => {
@@ -833,13 +899,20 @@ impl<'a> Bm25Searcher<'a> {
                 let mut scores: std::collections::HashMap<u64, f32> =
                     std::collections::HashMap::with_capacity(df_total);
                 for (term, hits) in terms.iter().zip(per_term.iter()) {
-                    let df = self.corpus_df.as_ref().and_then(|dfs| dfs.get(&term.to_lowercase())).copied().unwrap_or(hits.len());
+                    let df = self
+                        .corpus_df
+                        .as_ref()
+                        .and_then(|dfs| dfs.get(&term.to_lowercase()))
+                        .copied()
+                        .unwrap_or(hits.len());
                     let idf = idf_for(df);
                     if idf == 0.0 {
                         continue;
                     }
                     for (doc_id, tf) in hits {
-                        if !allowed(*doc_id) {continue;}
+                        if !allowed(*doc_id) {
+                            continue;
+                        }
                         let dl = self.doc_len(*doc_id);
                         let eff_dl = self.length_for_score(dl);
                         let s = bm25_term_score(*tf as f32, eff_dl, avgdl, idf);
@@ -882,7 +955,9 @@ impl<'a> Bm25Searcher<'a> {
                     let tf_map: std::collections::HashMap<u64, u32> =
                         hits.iter().map(|(id, tf)| (*id, *tf)).collect();
                     for doc_id in &current {
-                        if !allowed(*doc_id) {continue;}
+                        if !allowed(*doc_id) {
+                            continue;
+                        }
                         if let Some(tf) = tf_map.get(doc_id) {
                             let dl = self.doc_len(*doc_id);
                             let eff_dl = self.length_for_score(dl);
@@ -1307,7 +1382,10 @@ mod tests {
             .map(|(_, s)| *s)
             .unwrap();
         // d0 has |d|=4 (avgdl), so sat=1.0; idf(2)=ln(2); score ≈ 0.6931472
-        assert!(approx_eq(score_d0, std::f32::consts::LN_2), "d0 fox: got {score_d0}");
+        assert!(
+            approx_eq(score_d0, std::f32::consts::LN_2),
+            "d0 fox: got {score_d0}"
+        );
         // d3 has |d|=5, so sat = 2.2 / 2.425 = 0.9072; score ≈ 0.6289
         let expected_d3 = std::f32::consts::LN_2 * (2.2_f32 / 2.425_f32);
         assert!(
@@ -1607,7 +1685,11 @@ mod tests {
         // answer membership; the full before/after check is in `lib.rs`.
         let seg = include_bytes!("../tests/fixtures/legacy_persisted/lex_segment_v2.bin");
         let reader = crate::LexSegment::open(seg).expect("LXS2 still opens");
-        assert_eq!(reader.search("fox"), vec![1u64, 5], "LXS2 membership still works after LXS3 added");
+        assert_eq!(
+            reader.search("fox"),
+            vec![1u64, 5],
+            "LXS2 membership still works after LXS3 added"
+        );
     }
 
     // ── layout / determinism / malformed-input tests ──────────────────────────────────────
@@ -1757,17 +1839,43 @@ mod tests {
 
     #[test]
     fn streaming_corpus_stats_match_the_combined_searcher_exactly() {
-        let a = Bm25Index::build([(0,"alpha beta"), (1,"alpha alpha extra words")]).segment_bytes();
-        let b = Bm25Index::build([(2,"beta gamma gamma"), (3,"gamma"), (4,"alpha beta gamma")]).segment_bytes();
-        let segments = vec![LexBm25Segment::open(&a).unwrap(), LexBm25Segment::open(&b).unwrap()];
-        for terms in [vec!["alpha"], vec!["beta","gamma"], vec!["alpha","alpha"], vec!["ALPHA"], vec!["absent"]] {
+        let a =
+            Bm25Index::build([(0, "alpha beta"), (1, "alpha alpha extra words")]).segment_bytes();
+        let b = Bm25Index::build([
+            (2, "beta gamma gamma"),
+            (3, "gamma"),
+            (4, "alpha beta gamma"),
+        ])
+        .segment_bytes();
+        let segments = vec![
+            LexBm25Segment::open(&a).unwrap(),
+            LexBm25Segment::open(&b).unwrap(),
+        ];
+        for terms in [
+            vec!["alpha"],
+            vec!["beta", "gamma"],
+            vec!["alpha", "alpha"],
+            vec!["ALPHA"],
+            vec!["absent"],
+        ] {
             let mut stats = Bm25CorpusStats::default();
-            for segment in &segments { stats.observe(segment, &terms); }
-            let reference = Bm25Searcher::new(vec![LexBm25Segment::open(&a).unwrap(), LexBm25Segment::open(&b).unwrap()])
-                .search(&terms, SearchMode::Union, TopK::Hits(3)).unwrap();
+            for segment in &segments {
+                stats.observe(segment, &terms);
+            }
+            let reference = Bm25Searcher::new(vec![
+                LexBm25Segment::open(&a).unwrap(),
+                LexBm25Segment::open(&b).unwrap(),
+            ])
+            .search(&terms, SearchMode::Union, TopK::Hits(3))
+            .unwrap();
             let mut actual = Vec::new();
             for bytes in [&a, &b] {
-                if let SearchOutput::Hits(hits) = stats.search_segment(LexBm25Segment::open(bytes).unwrap(), &terms, 3).unwrap() { actual.extend(hits); }
+                if let SearchOutput::Hits(hits) = stats
+                    .search_segment(LexBm25Segment::open(bytes).unwrap(), &terms, 3)
+                    .unwrap()
+                {
+                    actual.extend(hits);
+                }
             }
             let actual = finalise(actual.into_iter(), TopK::Hits(3));
             assert_eq!(format!("{actual:?}"), format!("{reference:?}"));
@@ -1799,30 +1907,66 @@ mod tests {
     #[test]
     fn dense_id_fast_path_scores_equal_the_walk() {
         let texts = [
-            "the quick brown fox", "the lazy dog sleeps", "quick foxes are quick quick",
-            "a dog and a fox", "the the the the", "lazy lazy quick", "unrelated words only",
+            "the quick brown fox",
+            "the lazy dog sleeps",
+            "quick foxes are quick quick",
+            "a dog and a fox",
+            "the the the the",
+            "lazy lazy quick",
+            "unrelated words only",
         ];
-        let dense: Vec<(u64, &str)> = texts.iter().enumerate().map(|(i, t)| ((1u64 << 32) + 7 + i as u64, *t)).collect();
+        let dense: Vec<(u64, &str)> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| ((1u64 << 32) + 7 + i as u64, *t))
+            .collect();
         let sparse: Vec<(u64, &str)> = dense.iter().map(|(id, t)| (id * 2 + 1, *t)).collect();
-        let (db, sb) = (Bm25Index::build(dense.clone()).segment_bytes(), Bm25Index::build(sparse.clone()).segment_bytes());
-        let (dseg, sseg) = (LexBm25Segment::open(&db).unwrap(), LexBm25Segment::open(&sb).unwrap());
+        let (db, sb) = (
+            Bm25Index::build(dense.clone()).segment_bytes(),
+            Bm25Index::build(sparse.clone()).segment_bytes(),
+        );
+        let (dseg, sseg) = (
+            LexBm25Segment::open(&db).unwrap(),
+            LexBm25Segment::open(&sb).unwrap(),
+        );
         let z = dseg.zone();
-        assert_eq!(z.max - z.min + 1, dseg.n_docs() as u64, "the dense fixture really is dense");
+        assert_eq!(
+            z.max - z.min + 1,
+            dseg.n_docs() as u64,
+            "the dense fixture really is dense"
+        );
         let z = sseg.zone();
-        assert_ne!(z.max - z.min + 1, sseg.n_docs() as u64, "the sparse fixture really is not");
+        assert_ne!(
+            z.max - z.min + 1,
+            sseg.n_docs() as u64,
+            "the sparse fixture really is not"
+        );
         let (ds, ss) = (Bm25Searcher::new(vec![dseg]), Bm25Searcher::new(vec![sseg]));
-        for terms in [&["quick"][..], &["the", "lazy", "fox"], &["dog", "quick", "words"], &["absent"]] {
-            let got = |s: &Bm25Searcher<'_>| match s.search(terms, SearchMode::Union, TopK::Hits(10)).unwrap() {
+        for terms in [
+            &["quick"][..],
+            &["the", "lazy", "fox"],
+            &["dog", "quick", "words"],
+            &["absent"],
+        ] {
+            let got = |s: &Bm25Searcher<'_>| match s
+                .search(terms, SearchMode::Union, TopK::Hits(10))
+                .unwrap()
+            {
                 SearchOutput::Hits(h) => h,
                 SearchOutput::Count(_) => unreachable!(),
             };
             let d = got(&ds);
-            let s: Vec<(u64, f32)> = got(&ss).into_iter().map(|(id, sc)| ((id - 1) / 2, sc)).collect();
+            let s: Vec<(u64, f32)> = got(&ss)
+                .into_iter()
+                .map(|(id, sc)| ((id - 1) / 2, sc))
+                .collect();
             assert_eq!(d, s, "dense fast path and posting walk agree for {terms:?}");
         }
         let empty = Bm25Index::build(Vec::<(u64, &str)>::new()).segment_bytes();
         let es = Bm25Searcher::new(vec![LexBm25Segment::open(&empty).unwrap()]);
-        assert!(matches!(es.search(&["fox"], SearchMode::Union, TopK::Hits(3)).unwrap(), SearchOutput::Hits(h) if h.is_empty()));
+        assert!(
+            matches!(es.search(&["fox"], SearchMode::Union, TopK::Hits(3)).unwrap(), SearchOutput::Hits(h) if h.is_empty())
+        );
     }
 
     /// Exact-token mode: compound `field=value` keys that no running-text tokenizer can produce are indexed verbatim
@@ -1830,16 +1974,34 @@ mod tests {
     #[test]
     fn exact_mode_indexes_compound_keys_verbatim() {
         let docs = vec![
-            (0u64, vec!["level=error".to_string(), "service=billing".to_string(), "timeout".to_string()]),
-            (1, vec!["level=info".to_string(), "service=billing".to_string()]),
+            (
+                0u64,
+                vec![
+                    "level=error".to_string(),
+                    "service=billing".to_string(),
+                    "timeout".to_string(),
+                ],
+            ),
+            (
+                1,
+                vec!["level=info".to_string(), "service=billing".to_string()],
+            ),
             (2, vec!["Level=Error".to_string(), "x".to_string()]),
         ];
         let bytes = Bm25Index::build_exact(docs).segment_bytes();
         let seg = LexBm25Segment::open(&bytes).unwrap();
-        assert_eq!(seg.member_ids("level=error"), vec![0, 2], "case-folded, one-character tokens kept verbatim");
+        assert_eq!(
+            seg.member_ids("level=error"),
+            vec![0, 2],
+            "case-folded, one-character tokens kept verbatim"
+        );
         assert_eq!(seg.member_ids("service=billing"), vec![0, 1]);
         assert_eq!(seg.member_ids("x"), vec![2]);
-        assert_eq!(seg.member_ids("level"), Vec::<u64>::new(), "no running-text splitting in exact mode");
+        assert_eq!(
+            seg.member_ids("level"),
+            Vec::<u64>::new(),
+            "no running-text splitting in exact mode"
+        );
     }
 
     // ── private: Rng (same pattern as in lib.rs tests) ────────────────────────────────────

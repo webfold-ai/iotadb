@@ -432,10 +432,8 @@ pub fn lift_owl(term: &SyntaxTerm) -> Result<OntologyModel, ImportError> {
     }
 
     // Now build the `ObjectType`s
-    let mut class_link_types_for_ot: std::collections::HashMap<
-        String,
-        Vec<crate::LinkType>,
-    > = std::collections::HashMap::new();
+    let mut class_link_types_for_ot: std::collections::HashMap<String, Vec<crate::LinkType>> =
+        std::collections::HashMap::new();
 
     // First pass: build `LinkType`s for each property (both object and datatype)
     let mut all_link_types: Vec<crate::LinkType> = Vec::new();
@@ -873,10 +871,7 @@ fn owl_bnode(label: &str) -> String {
 /// element type's range — multi-valued properties just repeat the `rdfs:range` triple;
 /// nothing here declares `owl:FunctionalProperty`, which is the cardinality constraint
 /// that would actually need for a single value.
-fn owl_field_type_range(
-    ft: &crate::FieldType,
-    prop_id: &str,
-) -> (String, Option<Vec<String>>) {
+fn owl_field_type_range(ft: &crate::FieldType, prop_id: &str) -> (String, Option<Vec<String>>) {
     use crate::FieldType;
     match ft {
         FieldType::String | FieldType::Text | FieldType::Phone | FieldType::Email => {
@@ -1254,15 +1249,69 @@ mod owl_write_tests {
             );
 
             let link_types = vec![
-                link("civic.lt.place_parent", "parent", "civic.place", "civic.place", Cardinality::ManyToOne),
-                link("civic.lt.org_place", "registered_at", "civic.org", "civic.place", Cardinality::ManyToOne),
-                link("civic.lt.document_publisher", "published_by", "civic.document", "civic.org", Cardinality::ManyToOne),
-                link("civic.lt.document_author", "authored_by", "civic.document", "civic.person", Cardinality::ManyToMany),
-                link("civic.lt.document_subject_place", "about", "civic.document", "civic.place", Cardinality::ManyToMany),
-                link("civic.lt.document_dataset", "resource_of", "civic.document", "civic.dataset", Cardinality::ManyToOne),
-                link("civic.lt.dataset_publisher", "published_by", "civic.dataset", "civic.org", Cardinality::ManyToOne),
-                link("civic.lt.dataset_place", "covers", "civic.dataset", "civic.place", Cardinality::ManyToOne),
-                link("civic.lt.observation_place", "observed_at", "civic.observation", "civic.place", Cardinality::ManyToOne),
+                link(
+                    "civic.lt.place_parent",
+                    "parent",
+                    "civic.place",
+                    "civic.place",
+                    Cardinality::ManyToOne,
+                ),
+                link(
+                    "civic.lt.org_place",
+                    "registered_at",
+                    "civic.org",
+                    "civic.place",
+                    Cardinality::ManyToOne,
+                ),
+                link(
+                    "civic.lt.document_publisher",
+                    "published_by",
+                    "civic.document",
+                    "civic.org",
+                    Cardinality::ManyToOne,
+                ),
+                link(
+                    "civic.lt.document_author",
+                    "authored_by",
+                    "civic.document",
+                    "civic.person",
+                    Cardinality::ManyToMany,
+                ),
+                link(
+                    "civic.lt.document_subject_place",
+                    "about",
+                    "civic.document",
+                    "civic.place",
+                    Cardinality::ManyToMany,
+                ),
+                link(
+                    "civic.lt.document_dataset",
+                    "resource_of",
+                    "civic.document",
+                    "civic.dataset",
+                    Cardinality::ManyToOne,
+                ),
+                link(
+                    "civic.lt.dataset_publisher",
+                    "published_by",
+                    "civic.dataset",
+                    "civic.org",
+                    Cardinality::ManyToOne,
+                ),
+                link(
+                    "civic.lt.dataset_place",
+                    "covers",
+                    "civic.dataset",
+                    "civic.place",
+                    Cardinality::ManyToOne,
+                ),
+                link(
+                    "civic.lt.observation_place",
+                    "observed_at",
+                    "civic.observation",
+                    "civic.place",
+                    Cardinality::ManyToOne,
+                ),
             ];
 
             Ontology {

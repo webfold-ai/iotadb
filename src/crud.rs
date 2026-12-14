@@ -58,7 +58,7 @@
 //! already has the column names and types registered via `model_onto::register`.
 
 use crate::http_stack::{Method, Request, Response, Router, StatusCode};
-use crate::{SharedSqlDb, sql_exec, SqlExec, SqlValue};
+use crate::{sql_exec, SharedSqlDb, SqlExec, SqlValue};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -101,7 +101,12 @@ fn json_value_into(out: &mut String, v: &crate::SqlValue) {
         SqlValue::Real(f) => {
             // Render real as JSON number — avoid trailing zeros for cleanliness.
             let mut s = f.to_string();
-            if !s.contains('.') && !s.contains('e') && !s.contains('E') && !s.contains("inf") && !s.contains("NaN") {
+            if !s.contains('.')
+                && !s.contains('e')
+                && !s.contains('E')
+                && !s.contains("inf")
+                && !s.contains("NaN")
+            {
                 s.push_str(".0");
             }
             out.push_str(&s);
@@ -191,7 +196,11 @@ pub fn __iotadb_crud_for_collection(
             None => format!("/{}", coll),
         },
     };
-    let mount = if mount.is_empty() { "/".to_string() } else { mount };
+    let mount = if mount.is_empty() {
+        "/".to_string()
+    } else {
+        mount
+    };
     let mount_detail = format!("{}/:id", mount);
 
     // GET list — `SELECT * FROM <coll>` → `{"count":N,"results":[{...},...]}`
@@ -216,8 +225,11 @@ pub fn __iotadb_crud_for_collection(
                 }
                 Ok(SqlExec::Affected(_)) => Response::ok(r#"{"count":0,"results":[]}"#)
                     .with_header("content-type", "application/json"),
-                Err(e) => Response::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{{\"error\":\"{}\"}}", e))
-                    .with_header("content-type", "application/json"),
+                Err(e) => Response::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{{\"error\":\"{}\"}}", e),
+                )
+                .with_header("content-type", "application/json"),
             }
         }
     });
@@ -247,10 +259,15 @@ pub fn __iotadb_crud_for_collection(
                             .with_header("content-type", "application/json")
                     }
                 }
-                Ok(SqlExec::Affected(_)) => Response::new(StatusCode::NOT_FOUND, r#"{"error":"not found"}"#)
-                    .with_header("content-type", "application/json"),
-                Err(e) => Response::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{{\"error\":\"{}\"}}", e))
-                    .with_header("content-type", "application/json"),
+                Ok(SqlExec::Affected(_)) => {
+                    Response::new(StatusCode::NOT_FOUND, r#"{"error":"not found"}"#)
+                        .with_header("content-type", "application/json")
+                }
+                Err(e) => Response::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{{\"error\":\"{}\"}}", e),
+                )
+                .with_header("content-type", "application/json"),
             }
         }
     });
@@ -287,14 +304,18 @@ pub fn __iotadb_crud_for_collection(
                 Ok(SqlExec::Affected(_)) => Response::ok(r#"{"success":true,"message":"created"}"#)
                     .with_header("content-type", "application/json"),
                 Ok(SqlExec::Rows { columns, rows }) => {
-                    let body = rows.first()
+                    let body = rows
+                        .first()
                         .map(|r| json_row(&columns, r))
                         .unwrap_or_else(|| "{}".to_string());
                     Response::ok(format!("{{\"success\":true,\"row\":{}}}", body))
                         .with_header("content-type", "application/json")
                 }
-                Err(e) => Response::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{{\"error\":\"{}\"}}", e))
-                    .with_header("content-type", "application/json"),
+                Err(e) => Response::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{{\"error\":\"{}\"}}", e),
+                )
+                .with_header("content-type", "application/json"),
             }
         }
     });
@@ -302,61 +323,82 @@ pub fn __iotadb_crud_for_collection(
     // PATCH /:id — `UPDATE <coll> SET col = ? [, …] WHERE id = ?`
     let db_u = db.clone();
     let coll_u: &'static str = coll;
-    let r = r.route(crate::http_stack::Method::PATCH, detail_path, move |req: Request| {
-        let db = db_u.clone();
-        let body = String::from_utf8_lossy(req.body()).into_owned();
-        let id = req
-            .extensions()
-            .get::<crate::http_stack::PathParams>()
-            .and_then(|p| p.get("id").map(str::to_owned))
-            .unwrap_or_default();
-        async move {
-            let json_body = extract_json_object(&body);
-            let mut set_parts: Vec<String> = Vec::new();
-            let mut params: Vec<SqlValue> = Vec::new();
-            for (k, v_str) in scan_json_pairs(&json_body) {
-                params.push(parse_json_scalar(&v_str));
-                set_parts.push(format!("{} = ?", k));
+    let r = r.route(
+        crate::http_stack::Method::PATCH,
+        detail_path,
+        move |req: Request| {
+            let db = db_u.clone();
+            let body = String::from_utf8_lossy(req.body()).into_owned();
+            let id = req
+                .extensions()
+                .get::<crate::http_stack::PathParams>()
+                .and_then(|p| p.get("id").map(str::to_owned))
+                .unwrap_or_default();
+            async move {
+                let json_body = extract_json_object(&body);
+                let mut set_parts: Vec<String> = Vec::new();
+                let mut params: Vec<SqlValue> = Vec::new();
+                for (k, v_str) in scan_json_pairs(&json_body) {
+                    params.push(parse_json_scalar(&v_str));
+                    set_parts.push(format!("{} = ?", k));
+                }
+                params.push(SqlValue::Str(id.clone()));
+                let where_clause = "WHERE id = ?";
+                let sql = if set_parts.is_empty() {
+                    format!("UPDATE {} {}", coll_u, where_clause)
+                } else {
+                    format!(
+                        "UPDATE {} SET {} {}",
+                        coll_u,
+                        set_parts.join(","),
+                        where_clause
+                    )
+                };
+                match sql_exec(&db, &sql, &params).await {
+                    Ok(SqlExec::Affected(_)) => {
+                        Response::ok(r#"{"success":true,"message":"updated"}"#)
+                            .with_header("content-type", "application/json")
+                    }
+                    Ok(_) => Response::ok(r#"{"success":true,"message":"updated"}"#)
+                        .with_header("content-type", "application/json"),
+                    Err(e) => Response::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("{{\"error\":\"{}\"}}", e),
+                    )
+                    .with_header("content-type", "application/json"),
+                }
             }
-            params.push(SqlValue::Str(id.clone()));
-            let where_clause = "WHERE id = ?";
-            let sql = if set_parts.is_empty() {
-                format!("UPDATE {} {}", coll_u, where_clause)
-            } else {
-                format!("UPDATE {} SET {} {}", coll_u, set_parts.join(","), where_clause)
-            };
-            match sql_exec(&db, &sql, &params).await {
-                Ok(SqlExec::Affected(_)) => Response::ok(r#"{"success":true,"message":"updated"}"#)
-                    .with_header("content-type", "application/json"),
-                Ok(_) => Response::ok(r#"{"success":true,"message":"updated"}"#)
-                    .with_header("content-type", "application/json"),
-                Err(e) => Response::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{{\"error\":\"{}\"}}", e))
-                    .with_header("content-type", "application/json"),
-            }
-        }
-    });
+        },
+    );
 
     // DELETE /:id — `DELETE FROM <coll> WHERE id = ?`
     let db_x = db.clone();
     let coll_x: &'static str = coll;
-    let r = r.route(crate::http_stack::Method::DELETE, detail_path, move |req: Request| {
-        let db = db_x.clone();
-        let id = req
-            .extensions()
-            .get::<crate::http_stack::PathParams>()
-            .and_then(|p| p.get("id").map(str::to_owned))
-            .unwrap_or_default();
-        async move {
-            let sql = format!("DELETE FROM {} WHERE id = ?", coll_x);
-            let params = vec![SqlValue::Str(id.clone())];
-            match sql_exec(&db, &sql, &params).await {
-                Ok(_) => Response::ok(r#"{"success":true,"message":"deleted"}"#)
+    let r = r.route(
+        crate::http_stack::Method::DELETE,
+        detail_path,
+        move |req: Request| {
+            let db = db_x.clone();
+            let id = req
+                .extensions()
+                .get::<crate::http_stack::PathParams>()
+                .and_then(|p| p.get("id").map(str::to_owned))
+                .unwrap_or_default();
+            async move {
+                let sql = format!("DELETE FROM {} WHERE id = ?", coll_x);
+                let params = vec![SqlValue::Str(id.clone())];
+                match sql_exec(&db, &sql, &params).await {
+                    Ok(_) => Response::ok(r#"{"success":true,"message":"deleted"}"#)
+                        .with_header("content-type", "application/json"),
+                    Err(e) => Response::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("{{\"error\":\"{}\"}}", e),
+                    )
                     .with_header("content-type", "application/json"),
-                Err(e) => Response::new(StatusCode::INTERNAL_SERVER_ERROR, format!("{{\"error\":\"{}\"}}", e))
-                    .with_header("content-type", "application/json"),
+                }
             }
-        }
-    });
+        },
+    );
 
     r
 }
@@ -590,14 +632,23 @@ mod tests {
         let resp = call(&router, Method::GET, "/share", "").await;
         assert_eq!(resp.status().as_u16(), 200);
         let text = resp.text().await.unwrap();
-        assert!(text.contains("\"id\":\"sh1\""), "list did not contain the row: {text}");
-        assert!(text.contains("\"qty\":100"), "list did not contain qty: {text}");
+        assert!(
+            text.contains("\"id\":\"sh1\""),
+            "list did not contain the row: {text}"
+        );
+        assert!(
+            text.contains("\"qty\":100"),
+            "list did not contain qty: {text}"
+        );
 
         // GET /:id — fetch the single row
         let resp = call(&router, Method::GET, "/share/sh1", "").await;
         assert_eq!(resp.status().as_u16(), 200);
         let text = resp.text().await.unwrap();
-        assert!(text.contains("\"name\":\"Acme\""), "detail did not contain the row: {text}");
+        assert!(
+            text.contains("\"name\":\"Acme\""),
+            "detail did not contain the row: {text}"
+        );
 
         // PATCH /:id — update the name
         let resp = call(&router, Method::PATCH, "/share/sh1", r#"{"name":"Acme2"}"#).await;

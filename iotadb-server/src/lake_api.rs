@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iotadb::corpus_ingest::{
-    search_sharded_lake_measured, search_sharded_lake_filtered_measured, SearchMemoryStats,
+    search_sharded_lake_filtered_measured, search_sharded_lake_measured, SearchMemoryStats,
     ShardedSearchResult,
 };
 use iotadb::http_stack::{Client, Method, PathParams, Request, Response, Router, StatusCode};
@@ -213,13 +213,21 @@ async fn handle_search(
         .unwrap_or_else(|| "crawl_shard".to_string());
     let filters = if req.method() == Method::POST {
         serde_json::from_slice::<SearchRequestBody>(req.body())
-            .map(|b| (b.domain, b.tld.map(|t| crate::corpus_explorer::normalize_tld(&t)), b.host, b.path_prefix))
+            .map(|b| {
+                (
+                    b.domain,
+                    b.tld.map(|t| crate::corpus_explorer::normalize_tld(&t)),
+                    b.host,
+                    b.path_prefix,
+                )
+            })
             .unwrap_or_default()
     } else {
         let p = crate::corpus_explorer::params(&req);
         (
             p.get("domain").cloned(),
-            p.get("tld").map(|t| crate::corpus_explorer::normalize_tld(t)),
+            p.get("tld")
+                .map(|t| crate::corpus_explorer::normalize_tld(t)),
             p.get("host").cloned(),
             p.get("path_prefix").cloned(),
         )
@@ -304,8 +312,10 @@ async fn handle_search(
                     }
                     let value: serde_json::Value = serde_json::from_slice(&response.bytes().await)
                         .map_err(|_| "invalid JSON")?;
-                    let hits = serde_json::from_value::<Vec<ShardedSearchResult>>(value["results"].clone())
-                        .map_err(|_| "invalid results")?;
+                    let hits = serde_json::from_value::<Vec<ShardedSearchResult>>(
+                        value["results"].clone(),
+                    )
+                    .map_err(|_| "invalid results")?;
                     // A peer that fell back to the walk says so; the merged response must carry
                     // that, or a slow-but-correct peer is invisible behind this one's numbers.
                     let fallback = value["fallback_reason"].as_str().map(str::to_string);
@@ -333,7 +343,14 @@ async fn handle_search(
                 && filters.2.is_none()
                 && filters.3.is_none()
             {
-                search_sharded_lake_measured(&snapshot, &collection, &query, limit, s3_client.as_deref(), &mut memory)
+                search_sharded_lake_measured(
+                    &snapshot,
+                    &collection,
+                    &query,
+                    limit,
+                    s3_client.as_deref(),
+                    &mut memory,
+                )
             } else {
                 search_sharded_lake_filtered_measured(
                     &snapshot,
@@ -360,7 +377,10 @@ async fn handle_search(
     let mut local_failed = false;
     let (local, memory) = match local {
         Ok((searched, memory)) => (searched, memory),
-        Err(_) => (Err(std::io::Error::other("search task failed")), SearchMemoryStats::default()),
+        Err(_) => (
+            Err(std::io::Error::other("search task failed")),
+            SearchMemoryStats::default(),
+        ),
     };
     let mut hits = match local {
         Ok(hits) => hits,

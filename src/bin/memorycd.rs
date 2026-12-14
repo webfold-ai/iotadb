@@ -9,8 +9,8 @@
 //!     memorycd --dataset /srv/s3/bench/benchmarks/memorycd/<user>.jsonl \
 //!               --user U1234 --limit 5 --dry-run
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -32,11 +32,16 @@ fn main() {
         std::process::exit(2);
     });
     let user = arg_value("--user").unwrap_or_else(|| "all".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
-    let mut m = Metrics { user, ..Default::default() };
+    let mut m = Metrics {
+        user,
+        ..Default::default()
+    };
     let reader = BufReader::new(File::open(&dataset).unwrap_or_else(|e| fail(&dataset, e)));
 
     for (line_no, line) in reader.lines().enumerate() {
@@ -61,7 +66,9 @@ fn main() {
 
     println!("dataset={dataset}");
     println!("user={}", m.user);
-    println!("implementation=memoryfold streaming binary; cross-domain personalization via MemoryCube");
+    println!(
+        "implementation=memoryfold streaming binary; cross-domain personalization via MemoryCube"
+    );
     println!("mode={}", if dry_run { "dry-run" } else { "live" });
     println!("reviews={}", m.reviews);
     println!(
@@ -79,9 +86,18 @@ fn process_review(row: &Value, m: &mut Metrics) {
     m.reviews += 1;
     // Per-review QA: the user has rated an item, the agent must predict the
     // next-item rating given prior reviews across categories.
-    let prior_text = row.get("prior_reviews_text").and_then(Value::as_str).unwrap_or("");
-    let gold = row.get("next_review_text").and_then(Value::as_str).unwrap_or("");
-    let kind = row.get("kind").and_then(Value::as_str).unwrap_or("personalized");
+    let prior_text = row
+        .get("prior_reviews_text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let gold = row
+        .get("next_review_text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let kind = row
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("personalized");
     if gold.is_empty() {
         return;
     }
@@ -105,7 +121,11 @@ fn process_review(row: &Value, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

@@ -46,7 +46,12 @@ impl IndexView {
         let head = lake.resolve_ref(shard_ref)?;
         let dir_head = lake.resolve_ref(&term_dir_ref(shard_ref))?;
         let version = lake.get_version(&dir_head)?.clone();
-        let top_hash = version.toc.iter().find(|s| s.kind == IndexKind::TermDir)?.hash.clone();
+        let top_hash = version
+            .toc
+            .iter()
+            .find(|s| s.kind == IndexKind::TermDir)?
+            .hash
+            .clone();
         let mut top = Vec::new();
         if !lake.read_chunk_into(&top_hash, &mut top) {
             return None;
@@ -114,13 +119,18 @@ impl IndexView {
         self.directory
             .segments
             .iter()
-            .fold((0, 0), |(docs, tokens), s| (docs + s.n_docs, tokens + s.total_tokens))
+            .fold((0, 0), |(docs, tokens), s| {
+                (docs + s.n_docs, tokens + s.total_tokens)
+            })
     }
 
     /// How many of the directory's segment chunks are missing or do not open.
     #[must_use]
     pub fn missing_segments(&self) -> usize {
-        self.segment_present.iter().filter(|present| !**present).count()
+        self.segment_present
+            .iter()
+            .filter(|present| !**present)
+            .count()
     }
 
     /// How many bucket entries point at a segment ordinal the directory's table does not have.
@@ -129,7 +139,9 @@ impl IndexView {
         let n = self.directory.segments.len() as u32;
         let mut bad = 0usize;
         for bytes in &self.bucket_bytes {
-            let Some(bucket) = Bucket::from_bytes(bytes) else { continue };
+            let Some(bucket) = Bucket::from_bytes(bytes) else {
+                continue;
+            };
             for (_, _, ordinals) in &bucket.entries {
                 bad += ordinals.iter().filter(|o| **o >= n).count();
             }
@@ -157,23 +169,39 @@ pub fn account(lake: &Lorelake) -> Option<OntologyManifest> {
     let faces: Vec<SealedFace> = vec![
         ontology_manifest::seal_face(
             "rows",
-            lake.rows.iter().map(|((kind, id), hash)| ontology_manifest::row_line(kind, id, hash)).collect(),
+            lake.rows
+                .iter()
+                .map(|((kind, id), hash)| ontology_manifest::row_line(kind, id, hash))
+                .collect(),
         ),
         ontology_manifest::seal_face(
             "edges",
-            lake.edges.iter().map(|((from, to), rel)| ontology_manifest::edge_line(from, to, rel)).collect(),
+            lake.edges
+                .iter()
+                .map(|((from, to), rel)| ontology_manifest::edge_line(from, to, rel))
+                .collect(),
         ),
         ontology_manifest::seal_face(
             "posting",
-            lake.posting.iter().map(|(k, v)| ontology_manifest::posting_line(k, v)).collect(),
+            lake.posting
+                .iter()
+                .map(|(k, v)| ontology_manifest::posting_line(k, v))
+                .collect(),
         ),
         ontology_manifest::seal_face(
             "counts",
-            lake.counts.iter().map(|((dim, key), stat)| ontology_manifest::count_line(dim, key, stat)).collect(),
+            lake.counts
+                .iter()
+                .map(|((dim, key), stat)| ontology_manifest::count_line(dim, key, stat))
+                .collect(),
         ),
         ontology_manifest::seal_face_ordered(
             "log",
-            lake.log.as_slice().iter().map(ontology_manifest::event_line).collect(),
+            lake.log
+                .as_slice()
+                .iter()
+                .map(ontology_manifest::event_line)
+                .collect(),
         ),
     ];
     let mut corpus = Vec::new();

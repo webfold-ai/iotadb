@@ -16,13 +16,18 @@ use std::process::Command;
 use std::time::Instant;
 
 #[derive(Default)]
-struct Metrics { cases: usize, correct: usize }
+struct Metrics {
+    cases: usize,
+    correct: usize,
+}
 
 fn main() {
-    let search_evals_repo = arg_value("--search-evals-repo").unwrap_or_else(||
-        "./agent-bench-repos/search_evals".to_string());
+    let search_evals_repo = arg_value("--search-evals-repo")
+        .unwrap_or_else(|| "./agent-bench-repos/search_evals".to_string());
     let system = arg_value("--system").unwrap_or_else(|| "openai".to_string());
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
@@ -39,17 +44,35 @@ fn main() {
 
     let mut cmd = Command::new("uv");
     cmd.args([
-        "run", "--project", &search_evals_repo,
-        "python", "-m", "search_evals", "run",
-        "--system", &system,
-        "--suite", "browsecomp",
-        "--runs-dir", "./search-evals-runs",
+        "run",
+        "--project",
+        &search_evals_repo,
+        "python",
+        "-m",
+        "search_evals",
+        "run",
+        "--system",
+        &system,
+        "--suite",
+        "browsecomp",
+        "--runs-dir",
+        "./search-evals-runs",
     ]);
-    if limit > 0 { cmd.args(["--limit", &limit.to_string()]); }
-    if let Ok(k) = env::var("OPENAI_API_KEY") { cmd.env("OPENAI_API_KEY", k); }
-    if let Ok(k) = env::var("ANTHROPIC_API_KEY") { cmd.env("ANTHROPIC_API_KEY", k); }
-    if let Ok(k) = env::var("PERPLEXITY_API_KEY") { cmd.env("PERPLEXITY_API_KEY", k); }
-    if let Ok(k) = env::var("EXA_API_KEY") { cmd.env("EXA_API_KEY", k); }
+    if limit > 0 {
+        cmd.args(["--limit", &limit.to_string()]);
+    }
+    if let Ok(k) = env::var("OPENAI_API_KEY") {
+        cmd.env("OPENAI_API_KEY", k);
+    }
+    if let Ok(k) = env::var("ANTHROPIC_API_KEY") {
+        cmd.env("ANTHROPIC_API_KEY", k);
+    }
+    if let Ok(k) = env::var("PERPLEXITY_API_KEY") {
+        cmd.env("PERPLEXITY_API_KEY", k);
+    }
+    if let Ok(k) = env::var("EXA_API_KEY") {
+        cmd.env("EXA_API_KEY", k);
+    }
 
     if let Ok(out) = cmd.output() {
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -75,7 +98,9 @@ fn parse_output(stdout: &str, m: &mut Metrics) {
             if let Ok(v) = parse_json::<Value>(line) {
                 if let Some(correct) = v.get("is_correct").and_then(Value::as_bool) {
                     m.cases += 1;
-                    if correct { m.correct += 1; }
+                    if correct {
+                        m.correct += 1;
+                    }
                 }
             }
         }
@@ -83,5 +108,9 @@ fn parse_output(stdout: &str, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }

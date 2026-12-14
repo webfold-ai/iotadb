@@ -24,7 +24,9 @@ fn scratch(name: &str) -> PathBuf {
 fn run(label: &str, payload_len: usize, total_bytes: usize) {
     let path = scratch(&format!("bench_reader_{payload_len}.log"));
     let n = (total_bytes / (payload_len + 8)).max(1);
-    let payload: Vec<u8> = (0..payload_len).map(|i| (i as u8).wrapping_mul(131)).collect();
+    let payload: Vec<u8> = (0..payload_len)
+        .map(|i| (i as u8).wrapping_mul(131))
+        .collect();
     {
         let w = FileWriter::open_append(&path).unwrap();
         let (mut log, _) = Log::open(w, path.clone(), FsyncPolicy::Manual).unwrap();

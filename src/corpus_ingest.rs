@@ -301,7 +301,10 @@ impl SimHashFilter {
         self.entries.push((hash, url.to_string()));
         for band_idx in 0..4 {
             let band_val = ((hash >> (band_idx * 16)) & 0xFFFF) as u16;
-            self.bands[band_idx].entry(band_val).or_default().push(new_idx);
+            self.bands[band_idx]
+                .entry(band_val)
+                .or_default()
+                .push(new_idx);
         }
         None
     }
@@ -553,7 +556,13 @@ pub fn extract_html(
 
     // Fallback title to first line if title tag was absent
     if title.is_empty() {
-        title = text.lines().next().unwrap_or("Untitled").trim_start_matches('#').trim().to_string();
+        title = text
+            .lines()
+            .next()
+            .unwrap_or("Untitled")
+            .trim_start_matches('#')
+            .trim()
+            .to_string();
         truncate_to_char_boundary(&mut title, MAX_FALLBACK_TITLE_BYTES);
         // The cut may leave trailing whitespace; keep the title tidy.
         title.truncate(title.trim_end().len());
@@ -737,7 +746,9 @@ impl WarcFilter {
     }
 
     fn rejection(&self, url: &str) -> Option<bool> {
-        if self.tld.is_none() && self.host_allowlist.is_none() { return None; }
+        if self.tld.is_none() && self.host_allowlist.is_none() {
+            return None;
+        }
         let (_, host) = canonicalize_url(url)?;
         if let Some(tld) = &self.tld {
             let tld = normalize_tld(tld);
@@ -745,7 +756,11 @@ impl WarcFilter {
                 return Some(true);
             }
         }
-        if self.host_allowlist.as_ref().is_some_and(|hosts| !hosts.contains(&host)) {
+        if self
+            .host_allowlist
+            .as_ref()
+            .is_some_and(|hosts| !hosts.contains(&host))
+        {
             return Some(false);
         }
         None
@@ -754,7 +769,11 @@ impl WarcFilter {
 
 fn normalize_tld(tld: &str) -> String {
     let tld = tld.to_ascii_lowercase();
-    if tld.starts_with('.') { tld } else { format!(".{tld}") }
+    if tld.starts_with('.') {
+        tld
+    } else {
+        format!(".{tld}")
+    }
 }
 
 /// Reads streaming Common Crawl WARC/WET (either member-aware gzip or uncompressed).
@@ -792,7 +811,9 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
         let mut n = 0;
         while n < magic.len() {
             let count = stream.read(&mut magic[n..])?;
-            if count == 0 { break; }
+            if count == 0 {
+                break;
+            }
             n += count;
         }
         let boxed: Box<dyn Read + Send> = if n == 2 && magic == [0x1f, 0x8b] {
@@ -843,7 +864,10 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
         while remaining > 0 {
             let available = self.reader.fill_buf()?;
             if available.is_empty() {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated WARC payload"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated WARC payload",
+                ));
             }
             let count = remaining.min(available.len());
             self.reader.consume(count);
@@ -867,8 +891,14 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
             self.skipped_records += 1;
             return Ok(None);
         };
-        let first_line = prefix[..start].split(|b| *b == b'\n').next().unwrap_or_default();
-        Ok(first_line.windows(3).any(|w| w == b"200").then_some(n - start))
+        let first_line = prefix[..start]
+            .split(|b| *b == b'\n')
+            .next()
+            .unwrap_or_default();
+        Ok(first_line
+            .windows(3)
+            .any(|w| w == b"200")
+            .then_some(n - start))
     }
 
     /// Read the next accepted response (HTTP 200) or conversion record, according to mode.
@@ -919,13 +949,17 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
                     let key = k.trim();
                     let val = v.trim();
                     if key.eq_ignore_ascii_case("warc-type") {
-                        warc_type.clear(); warc_type.push_str(val);
+                        warc_type.clear();
+                        warc_type.push_str(val);
                     } else if key.eq_ignore_ascii_case("warc-target-uri") {
-                        warc_uri.clear(); warc_uri.push_str(val);
+                        warc_uri.clear();
+                        warc_uri.push_str(val);
                     } else if key.eq_ignore_ascii_case("warc-date") {
-                        warc_date.clear(); warc_date.push_str(val);
+                        warc_date.clear();
+                        warc_date.push_str(val);
                     } else if key.eq_ignore_ascii_case("warc-record-id") {
-                        warc_record_id.clear(); warc_record_id.push_str(val.trim_matches(['<', '>']));
+                        warc_record_id.clear();
+                        warc_record_id.push_str(val.trim_matches(['<', '>']));
                     } else if key.eq_ignore_ascii_case("content-length") {
                         content_length = val.parse::<usize>().unwrap_or(0);
                     }
@@ -942,11 +976,12 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
             }
 
             let conversion = warc_type == "conversion";
-            let wanted = !warc_uri.is_empty() && match self.mode {
-                WarcMode::Warc => warc_type == "response",
-                WarcMode::Wet => conversion,
-                WarcMode::Auto => conversion || warc_type == "response",
-            };
+            let wanted = !warc_uri.is_empty()
+                && match self.mode {
+                    WarcMode::Warc => warc_type == "response",
+                    WarcMode::Wet => conversion,
+                    WarcMode::Auto => conversion || warc_type == "response",
+                };
             if !wanted {
                 // warcinfo / request / metadata / revisit: not needed, do not allocate or copy.
                 self.skip_bytes(content_length)?;
@@ -962,8 +997,11 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
                 if let Some(body_len) = self.skip_filtered_payload(content_length, conversion)? {
                     self.records_seen_early += 1;
                     self.bytes_filtered_early += body_len as u64;
-                    if tld_rejected { self.tld_filtered_early += 1; }
-                    else { self.host_filtered_early += 1; }
+                    if tld_rejected {
+                        self.tld_filtered_early += 1;
+                    } else {
+                        self.host_filtered_early += 1;
+                    }
                 }
                 continue;
             }
@@ -974,11 +1012,18 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
 
             if conversion {
                 let text = String::from_utf8_lossy(&payload).into_owned();
-                let title = text.lines().map(str::trim).find(|line| !line.is_empty())
+                let title = text
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
                     .map(|line| truncate_at_char_boundary(line, 120).to_string());
                 return Ok(Some(RawRecord {
-                    url: warc_uri, warc_record_id, warc_date,
-                    html_or_text: text, is_html: false, title,
+                    url: warc_uri,
+                    warc_record_id,
+                    warc_date,
+                    html_or_text: text,
+                    is_html: false,
+                    title,
                 }));
             }
 
@@ -1007,8 +1052,12 @@ impl<R: Read + Send + 'static> WarcStreamReader<R> {
 
 fn http_body_start(scan: &[u8]) -> Option<usize> {
     for i in 0..scan.len().saturating_sub(3) {
-        if scan[i..i + 4] == *b"\r\n\r\n" { return Some(i + 4); }
-        if scan[i..i + 2] == *b"\n\n" { return Some(i + 2); }
+        if scan[i..i + 4] == *b"\r\n\r\n" {
+            return Some(i + 4);
+        }
+        if scan[i..i + 2] == *b"\n\n" {
+            return Some(i + 2);
+        }
     }
     None
 }
@@ -1031,13 +1080,20 @@ pub fn parse_jsonl_line(line: &str) -> Option<RawRecord> {
 
     let (content, is_html) = if let Some(h) = obj.get("html").and_then(|v| v.as_str()) {
         (h.to_string(), true)
-    } else if let Some(t) = obj.get("text").or_else(|| obj.get("content")).and_then(|v| v.as_str()) {
+    } else if let Some(t) = obj
+        .get("text")
+        .or_else(|| obj.get("content"))
+        .and_then(|v| v.as_str())
+    {
         (t.to_string(), false)
     } else {
         return None;
     };
 
-    let title = obj.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let title = obj
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let warc_record_id = obj
         .get("warc_record_id")
         .and_then(|v| v.as_str())
@@ -1185,7 +1241,8 @@ impl StreamingIngester {
                         if let Some(v) = l.get_version(&v_hash) {
                             for seg in &v.toc {
                                 if seg.kind == IndexKind::Lex && seg.zone.rows > 0 {
-                                    max_id = Some(max_id.map_or(seg.zone.max, |m| m.max(seg.zone.max)));
+                                    max_id =
+                                        Some(max_id.map_or(seg.zone.max, |m| m.max(seg.zone.max)));
                                 }
                             }
                             curr = v.parents.first().cloned();
@@ -1276,7 +1333,10 @@ impl StreamingIngester {
             self.stats.ns_extract += t_ex.elapsed().as_nanos() as u64;
             let Ok(mut doc) = extracted else {
                 self.stats.docs_extract_panicked += 1;
-                eprintln!("warning: extract_html panicked; skipped record {} ({})", rec.warc_record_id, canonical_url);
+                eprintln!(
+                    "warning: extract_html panicked; skipped record {} ({})",
+                    rec.warc_record_id, canonical_url
+                );
                 return true;
             };
             if let Some(t) = rec.title {
@@ -1305,7 +1365,11 @@ impl StreamingIngester {
         };
 
         // 64-bit SimHash near-duplicate suppression (Hamming distance <= 3) via 4-band LSH
-        if self.simhash_filter.check_or_insert(extracted.simhash, &extracted.canonical_url).is_some() {
+        if self
+            .simhash_filter
+            .check_or_insert(extracted.simhash, &extracted.canonical_url)
+            .is_some()
+        {
             self.stats.docs_simhash_deduped += 1;
             return true;
         }
@@ -1313,7 +1377,8 @@ impl StreamingIngester {
         // Deterministic shard selection: FNV-1a hash of canonical_host
         let n_shards = self.config.n_shards.max(1);
         let shard_idx = (crate::guard::fnv1a32(canonical_host.as_bytes()) as usize) % n_shards;
-        let local_doc_idx = self.shard_doc_offsets[shard_idx] + self.shard_buckets[shard_idx].len() as u64;
+        let local_doc_idx =
+            self.shard_doc_offsets[shard_idx] + self.shard_buckets[shard_idx].len() as u64;
 
         // Global deterministic doc_id encoding: (shard_idx << 32) | local_doc_idx
         let global_doc_id = ((shard_idx as u64) << 32) | local_doc_idx;
@@ -1450,9 +1515,13 @@ pub fn validate_lake_dir(dir: &std::path::Path) -> io::Result<Lorelake> {
 pub fn validate_search_lake_dir(dir: &std::path::Path) -> io::Result<Lorelake> {
     let refs = std::fs::read(dir.join("refs"))?;
     let manifest = std::fs::metadata(dir.join("manifests"))?;
-    let lake = crate::load_search_from_dir(dir)?.ok_or_else(|| io::Error::other("missing lake manifests"))?;
+    let lake = crate::load_search_from_dir(dir)?
+        .ok_or_else(|| io::Error::other("missing lake manifests"))?;
     let after = std::fs::metadata(dir.join("manifests"))?;
-    if refs != std::fs::read(dir.join("refs"))? || manifest.len() != after.len() || manifest.modified()? != after.modified()? {
+    if refs != std::fs::read(dir.join("refs"))?
+        || manifest.len() != after.len()
+        || manifest.modified()? != after.modified()?
+    {
         return Err(io::Error::other("lake changed during reload; retry"));
     }
     Ok(lake)
@@ -1463,27 +1532,43 @@ fn validate_lake_dir_mode(dir: &std::path::Path) -> io::Result<Lorelake> {
     for line in raw.lines().filter(|l| !l.is_empty()) {
         let (hash, version) = crate::s3_loop::manifest_from_tsv(line)
             .ok_or_else(|| io::Error::other("malformed lake manifest"))?;
-        if version.content_hash() != hash { return Err(io::Error::other("manifest hash mismatch")); }
+        if version.content_hash() != hash {
+            return Err(io::Error::other("manifest hash mismatch"));
+        }
         versions.insert(hash, version);
     }
     let refs_text = std::fs::read_to_string(dir.join("refs"))?;
     for line in refs_text.lines().filter(|l| !l.is_empty()) {
-        let (_, hash) = line.split_once('\t').ok_or_else(|| io::Error::other("malformed lake ref"))?;
-        if !versions.contains_key(hash) { return Err(io::Error::other("dangling lake ref")); }
+        let (_, hash) = line
+            .split_once('\t')
+            .ok_or_else(|| io::Error::other("malformed lake ref"))?;
+        if !versions.contains_key(hash) {
+            return Err(io::Error::other("dangling lake ref"));
+        }
     }
     let lake = crate::load_from_dir(64, 256, 1024, dir)?
         .ok_or_else(|| io::Error::other("missing lake manifests"))?;
     for version in versions.values() {
         for parent in &version.parents {
-            if !versions.contains_key(parent) { return Err(io::Error::other("missing lake ancestor")); }
+            if !versions.contains_key(parent) {
+                return Err(io::Error::other("missing lake ancestor"));
+            }
         }
-        for hash in version.chunk_hashes.iter().chain(version.toc.iter().map(|s| &s.hash)) {
+        for hash in version
+            .chunk_hashes
+            .iter()
+            .chain(version.toc.iter().map(|s| &s.hash))
+        {
             // Preserve the disk-backed loader's O(manifest + filenames), zero-corpus-
             // bytes reload. Payload hashes are checked by read_chunk_into on access.
-            if !lake.has_chunk(hash) { return Err(io::Error::other("missing lake chunk")); }
+            if !lake.has_chunk(hash) {
+                return Err(io::Error::other("missing lake chunk"));
+            }
         }
     }
-    if std::fs::read_to_string(dir.join("refs"))? != refs_text || std::fs::read_to_string(dir.join("manifests"))? != raw {
+    if std::fs::read_to_string(dir.join("refs"))? != refs_text
+        || std::fs::read_to_string(dir.join("manifests"))? != raw
+    {
         return Err(io::Error::other("lake changed during reload; retry"));
     }
     Ok(lake)
@@ -1495,27 +1580,43 @@ fn validate_lake_dir_mode(dir: &std::path::Path) -> io::Result<Lorelake> {
 pub fn compact_lake_dir(dir: &std::path::Path) -> io::Result<CompactionReport> {
     compact_lake_dir_with(dir, &mut crate::durable_fs::RealFs)
 }
-fn compact_lake_dir_with<F: crate::durable_fs::FsOps>(dir: &std::path::Path, fs: &mut F) -> io::Result<CompactionReport> {
+fn compact_lake_dir_with<F: crate::durable_fs::FsOps>(
+    dir: &std::path::Path,
+    fs: &mut F,
+) -> io::Result<CompactionReport> {
     let lake = validate_lake_dir(dir)?;
     let before = std::fs::read_to_string(dir.join("manifests"))?;
     let mut pending = Vec::new();
     let mut live = std::collections::BTreeMap::new();
     let mut refs = std::collections::BTreeMap::new();
     for name in lake.list_refs() {
-        let head = lake.resolve_ref(&name).ok_or_else(|| io::Error::other("missing ref"))?;
+        let head = lake
+            .resolve_ref(&name)
+            .ok_or_else(|| io::Error::other("missing ref"))?;
         let mut chain = Vec::new();
         let mut cursor = Some(head.clone());
         let mut visited = std::collections::HashSet::new();
         while let Some(hash) = cursor {
-            if !visited.insert(hash.clone()) { return Err(io::Error::other("cyclic manifest ancestry")); }
-            let version = lake.get_version(&hash).ok_or_else(|| io::Error::other("missing ancestor"))?;
+            if !visited.insert(hash.clone()) {
+                return Err(io::Error::other("cyclic manifest ancestry"));
+            }
+            let version = lake
+                .get_version(&hash)
+                .ok_or_else(|| io::Error::other("missing ancestor"))?;
             chain.push(version);
             cursor = version.parents.first().cloned();
         }
-        if chain.iter().all(|v| v.parents.len() <= 1) && chain.iter().any(|v| v.toc.iter().any(|s| s.kind == IndexKind::Lex)) {
+        if chain.iter().all(|v| v.parents.len() <= 1)
+            && chain
+                .iter()
+                .any(|v| v.toc.iter().any(|s| s.kind == IndexKind::Lex))
+        {
             let flattened = crate::Version {
                 parents: Vec::new(),
-                chunk_hashes: chain.iter().flat_map(|v| v.chunk_hashes.iter().cloned()).collect(),
+                chunk_hashes: chain
+                    .iter()
+                    .flat_map(|v| v.chunk_hashes.iter().cloned())
+                    .collect(),
                 total_bytes: chain.iter().map(|v| v.total_bytes).sum(),
                 toc: chain.iter().flat_map(|v| v.toc.iter().cloned()).collect(),
             };
@@ -1527,24 +1628,51 @@ fn compact_lake_dir_with<F: crate::durable_fs::FsOps>(dir: &std::path::Path, fs:
             pending.push(head);
         }
     }
-    if let Some((version, _)) = crate::ontology_manifest::read_file(dir)? { pending.push(version); }
+    if let Some((version, _)) = crate::ontology_manifest::read_file(dir)? {
+        pending.push(version);
+    }
     while let Some(hash) = pending.pop() {
-        if live.contains_key(&hash) { continue; }
-        let version = lake.get_version(&hash).ok_or_else(|| io::Error::other("missing live version"))?;
+        if live.contains_key(&hash) {
+            continue;
+        }
+        let version = lake
+            .get_version(&hash)
+            .ok_or_else(|| io::Error::other("missing live version"))?;
         pending.extend(version.parents.iter().cloned());
         live.insert(hash, version.clone());
     }
-    let after: String = live.iter().map(|(h, v)| crate::s3_loop::manifest_to_tsv(h, v)).collect();
+    let after: String = live
+        .iter()
+        .map(|(h, v)| crate::s3_loop::manifest_to_tsv(h, v))
+        .collect();
     let mut dirty = std::collections::BTreeSet::new();
     // Three durable phases: old refs always resolve, even if power fails between
     // the two index-file renames. No chunk files are deleted.
     let union = format!("{before}\n{after}");
-    let refs_text: String = refs.iter().map(|(n,h)| format!("{}\t{h}\n", crate::esc(n))).collect();
-    for (name, bytes) in [("manifests", union.as_bytes()), ("refs", refs_text.as_bytes()), ("manifests", after.as_bytes())] {
-        crate::durable_fs::write_file_staged(fs, &dir.join(name), bytes, crate::durable_fs::Defect::None, &mut dirty)?;
+    let refs_text: String = refs
+        .iter()
+        .map(|(n, h)| format!("{}\t{h}\n", crate::esc(n)))
+        .collect();
+    for (name, bytes) in [
+        ("manifests", union.as_bytes()),
+        ("refs", refs_text.as_bytes()),
+        ("manifests", after.as_bytes()),
+    ] {
+        crate::durable_fs::write_file_staged(
+            fs,
+            &dir.join(name),
+            bytes,
+            crate::durable_fs::Defect::None,
+            &mut dirty,
+        )?;
         crate::durable_fs::sync_dirs(fs, &mut dirty, crate::durable_fs::Defect::None)?;
     }
-    Ok(CompactionReport { manifests_before: before.lines().count(), manifests_after: live.len(), bytes_before: before.len(), bytes_after: after.len() })
+    Ok(CompactionReport {
+        manifests_before: before.lines().count(),
+        manifests_after: live.len(),
+        bytes_before: before.len(),
+        bytes_after: after.len(),
+    })
 }
 
 /// A ranked search hit returned from sharded `LXS3` search.
@@ -1561,9 +1689,17 @@ pub struct ShardedSearchResult {
     pub shard: String,
 }
 
-fn wanted_metadata(line: &[u8], wanted: &std::collections::HashSet<u64>) -> Option<DocMetadataRecord> {
-    let id = std::str::from_utf8(line.split(|b| *b == b'\t').next()?).ok()?.parse::<u64>().ok()?;
-    if !wanted.contains(&id) { return None; }
+fn wanted_metadata(
+    line: &[u8],
+    wanted: &std::collections::HashSet<u64>,
+) -> Option<DocMetadataRecord> {
+    let id = std::str::from_utf8(line.split(|b| *b == b'\t').next()?)
+        .ok()?
+        .parse::<u64>()
+        .ok()?;
+    if !wanted.contains(&id) {
+        return None;
+    }
     decode_metadata_tsv(line).into_iter().next()
 }
 
@@ -1620,7 +1756,13 @@ pub fn commit_shard_posting_pack(
     let upper_bound: u64 = lake
         .resolve_ref(&term_dir_ref(shard_ref))
         .and_then(|dir_head| lake.get_version(&dir_head).cloned())
-        .and_then(|version| version.toc.iter().find(|s| s.kind == IndexKind::TermDir).map(|s| s.hash.clone()))
+        .and_then(|version| {
+            version
+                .toc
+                .iter()
+                .find(|s| s.kind == IndexKind::TermDir)
+                .map(|s| s.hash.clone())
+        })
         .and_then(|top_hash| {
             let mut bytes = Vec::new();
             lake.read_chunk_into(&top_hash, &mut bytes).then_some(bytes)
@@ -1628,7 +1770,14 @@ pub fn commit_shard_posting_pack(
         .and_then(|bytes| crate::term_dir::TermDirectory::from_bytes(&bytes))
         .filter(|d| d.head == segments.head)
         .map(|d| d.segments.iter().map(|s| s.terms).sum::<u64>())
-        .unwrap_or_else(|| segments.segments.iter().map(|(_, b)| b.len() as u64 / 64).sum::<u64>().max(1));
+        .unwrap_or_else(|| {
+            segments
+                .segments
+                .iter()
+                .map(|(_, b)| b.len() as u64 / 64)
+                .sum::<u64>()
+                .max(1)
+        });
     let bucket_count = pack_bucket_count(upper_bound);
     let built = crate::posting_pack::build(
         &segments.head,
@@ -1638,7 +1787,8 @@ pub fn commit_shard_posting_pack(
     )
     .ok_or_else(|| io::Error::other("a segment could not be opened, a key collided, or a run overflowed; posting pack refused"))?;
 
-    let mut chunks: Vec<Vec<u8>> = Vec::with_capacity(1 + built.buckets.len() + built.pack_chunks.len());
+    let mut chunks: Vec<Vec<u8>> =
+        Vec::with_capacity(1 + built.buckets.len() + built.pack_chunks.len());
     chunks.push(built.top.clone());
     chunks.extend(built.buckets.iter().cloned());
     chunks.extend(built.pack_chunks.iter().cloned());
@@ -1647,17 +1797,28 @@ pub fn commit_shard_posting_pack(
         .map(|bytes| crate::IndexInput {
             kind: IndexKind::PostPack,
             bytes: bytes.as_slice(),
-            zone: crate::partition::PartitionStats { min: 0, max: 0, rows: 0 },
+            zone: crate::partition::PartitionStats {
+                min: 0,
+                max: 0,
+                rows: 0,
+            },
         })
         .collect();
     let version_hash = lake.commit_indexed(&post_pack_ref(shard_ref), b"", &inputs);
     let version = lake
         .get_version(&version_hash)
         .ok_or_else(|| io::Error::other("posting pack version missing after commit"))?;
-    let hashes: Vec<String> = version.toc.iter().filter(|s| s.kind == IndexKind::PostPack).map(|s| s.hash.clone()).collect();
+    let hashes: Vec<String> = version
+        .toc
+        .iter()
+        .filter(|s| s.kind == IndexKind::PostPack)
+        .map(|s| s.hash.clone())
+        .collect();
     let bucket_count = built.directory.bucket_count as usize;
     if hashes.len() != 1 + bucket_count + built.pack_chunks.len() {
-        return Err(io::Error::other("posting pack commit did not file every chunk"));
+        return Err(io::Error::other(
+            "posting pack commit did not file every chunk",
+        ));
     }
     let mut directory = built.directory.clone();
     directory.buckets = hashes[1..1 + bucket_count].to_vec();
@@ -1686,14 +1847,30 @@ pub struct ShardPackState {
 #[must_use]
 pub fn posting_pack_health(lake: &Lorelake, shard_prefix: &str) -> Vec<ShardPackState> {
     let mut out = Vec::new();
-    for shard in lake.list_refs().into_iter().filter(|r| r.starts_with(shard_prefix)) {
-        let Some(head) = lake.resolve_ref(&shard) else { continue };
-        let Some(pack_head) = lake.resolve_ref(&post_pack_ref(&shard)) else {
-            out.push(ShardPackState { shard, pack_present: false, bound_to_current_head: false });
+    for shard in lake
+        .list_refs()
+        .into_iter()
+        .filter(|r| r.starts_with(shard_prefix))
+    {
+        let Some(head) = lake.resolve_ref(&shard) else {
             continue;
         };
-        let present_and_current = lake.get_version(&pack_head)
-            .and_then(|v| v.toc.iter().find(|s| s.kind == IndexKind::PostPack).map(|s| s.hash.clone()))
+        let Some(pack_head) = lake.resolve_ref(&post_pack_ref(&shard)) else {
+            out.push(ShardPackState {
+                shard,
+                pack_present: false,
+                bound_to_current_head: false,
+            });
+            continue;
+        };
+        let present_and_current = lake
+            .get_version(&pack_head)
+            .and_then(|v| {
+                v.toc
+                    .iter()
+                    .find(|s| s.kind == IndexKind::PostPack)
+                    .map(|s| s.hash.clone())
+            })
             .map(|top_hash| {
                 let mut bytes = Vec::new();
                 lake.read_chunk_into(&top_hash, &mut bytes)
@@ -1701,7 +1878,11 @@ pub fn posting_pack_health(lake: &Lorelake, shard_prefix: &str) -> Vec<ShardPack
                         .is_some_and(|d| d.head == head)
             })
             .unwrap_or(false);
-        out.push(ShardPackState { shard, pack_present: true, bound_to_current_head: present_and_current });
+        out.push(ShardPackState {
+            shard,
+            pack_present: true,
+            bound_to_current_head: present_and_current,
+        });
     }
     out
 }
@@ -1779,7 +1960,10 @@ pub fn commit_shard_term_directory(
 ) -> io::Result<crate::term_dir::TermDirectory> {
     let built = crate::term_dir::build(
         &segments.head,
-        segments.segments.iter().map(|(hash, bytes)| (hash.clone(), bytes.as_slice())),
+        segments
+            .segments
+            .iter()
+            .map(|(hash, bytes)| (hash.clone(), bytes.as_slice())),
     )
     .ok_or_else(|| io::Error::other("a segment could not be opened; term directory refused"))?;
 
@@ -1791,7 +1975,11 @@ pub fn commit_shard_term_directory(
         .map(|bytes| crate::IndexInput {
             kind: IndexKind::TermDir,
             bytes: bytes.as_slice(),
-            zone: crate::partition::PartitionStats { min: 0, max: 0, rows: 0 },
+            zone: crate::partition::PartitionStats {
+                min: 0,
+                max: 0,
+                rows: 0,
+            },
         })
         .collect();
     let version_hash = lake.commit_indexed(&term_dir_ref(shard_ref), b"", &inputs);
@@ -1830,14 +2018,30 @@ pub struct ShardDirectoryState {
 #[must_use]
 pub fn term_directory_health(lake: &Lorelake, shard_prefix: &str) -> Vec<ShardDirectoryState> {
     let mut out = Vec::new();
-    for shard in lake.list_refs().into_iter().filter(|r| r.starts_with(shard_prefix)) {
-        let Some(head) = lake.resolve_ref(&shard) else { continue };
-        let Some(dir_head) = lake.resolve_ref(&term_dir_ref(&shard)) else {
-            out.push(ShardDirectoryState { shard, directory_present: false, bound_to_current_head: false });
+    for shard in lake
+        .list_refs()
+        .into_iter()
+        .filter(|r| r.starts_with(shard_prefix))
+    {
+        let Some(head) = lake.resolve_ref(&shard) else {
             continue;
         };
-        let present_and_current = lake.get_version(&dir_head)
-            .and_then(|v| v.toc.iter().find(|s| s.kind == IndexKind::TermDir).map(|s| s.hash.clone()))
+        let Some(dir_head) = lake.resolve_ref(&term_dir_ref(&shard)) else {
+            out.push(ShardDirectoryState {
+                shard,
+                directory_present: false,
+                bound_to_current_head: false,
+            });
+            continue;
+        };
+        let present_and_current = lake
+            .get_version(&dir_head)
+            .and_then(|v| {
+                v.toc
+                    .iter()
+                    .find(|s| s.kind == IndexKind::TermDir)
+                    .map(|s| s.hash.clone())
+            })
             .map(|top_hash| {
                 let mut bytes = Vec::new();
                 lake.read_chunk_into(&top_hash, &mut bytes)
@@ -1845,7 +2049,11 @@ pub fn term_directory_health(lake: &Lorelake, shard_prefix: &str) -> Vec<ShardDi
                         .is_some_and(|d| d.head == head)
             })
             .unwrap_or(false);
-        out.push(ShardDirectoryState { shard, directory_present: true, bound_to_current_head: present_and_current });
+        out.push(ShardDirectoryState {
+            shard,
+            directory_present: true,
+            bound_to_current_head: present_and_current,
+        });
     }
     out
 }
@@ -2116,7 +2324,14 @@ fn index_row(
         return;
     }
     let (chunk, offset) = acc.start.unwrap_or((0, 0));
-    rows.insert(id, Some(crate::doc_index::DocEntry::span(chunk, offset, acc.len as u32)));
+    rows.insert(
+        id,
+        Some(crate::doc_index::DocEntry::span(
+            chunk,
+            offset,
+            acc.len as u32,
+        )),
+    );
 }
 
 /// Resolve the segments a query must read through the shards' term directories.
@@ -2162,8 +2377,11 @@ fn addressed_plan(
         let Some(version) = lake.get_version(&dir_head) else {
             return Err(FALLBACK_DIRECTORY_DAMAGED);
         };
-        let dirs: Vec<&crate::IndexSegment> =
-            version.toc.iter().filter(|s| s.kind == IndexKind::TermDir).collect();
+        let dirs: Vec<&crate::IndexSegment> = version
+            .toc
+            .iter()
+            .filter(|s| s.kind == IndexKind::TermDir)
+            .collect();
         let Some(top) = dirs.first() else {
             return Err(FALLBACK_DIRECTORY_DAMAGED);
         };
@@ -2250,7 +2468,10 @@ fn addressed_plan(
             }
         }
     }
-    Ok(Some((crate::lex_bm25::Bm25CorpusStats::from_parts(n_docs, total_tokens, df), candidates)))
+    Ok(Some((
+        crate::lex_bm25::Bm25CorpusStats::from_parts(n_docs, total_tokens, df),
+        candidates,
+    )))
 }
 
 /// Reconstruct every hit's metadata through the shards' doc-id indexes.
@@ -2543,7 +2764,14 @@ pub fn search_sharded_lake(
     limit: usize,
     s3_client: Option<&crate::s3_loop::Client>,
 ) -> io::Result<Vec<ShardedSearchResult>> {
-    search_sharded_lake_measured(lake, collection_or_prefix, query, limit, s3_client, &mut SearchMemoryStats::default())
+    search_sharded_lake_measured(
+        lake,
+        collection_or_prefix,
+        query,
+        limit,
+        s3_client,
+        &mut SearchMemoryStats::default(),
+    )
 }
 
 /// The reasons a search walks every segment instead of dereferencing a term directory.
@@ -2624,7 +2852,9 @@ fn pack_search(
         if let Some(client) = s3_client {
             let whole = crate::s3_loop::fetch_chunk(client, hash)?;
             let start = usize::try_from(offset).ok().filter(|s| *s <= whole.len());
-            let Some(start) = start else { return Err(io::Error::other("pack range out of bounds")) };
+            let Some(start) = start else {
+                return Err(io::Error::other("pack range out of bounds"));
+            };
             let end = start
                 .checked_add(len)
                 .filter(|e| *e <= whole.len())
@@ -2639,11 +2869,17 @@ fn pack_search(
     let mut df: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut per_term: Vec<Vec<(u64, u32, u32)>> = vec![Vec::new(); term_refs.len()];
     for (ref_name, head, start, len) in ref_spans {
-        let pack_head = lake.resolve_ref(&post_pack_ref(ref_name)).ok_or(FALLBACK_PACK_NO_PACK)?;
+        let pack_head = lake
+            .resolve_ref(&post_pack_ref(ref_name))
+            .ok_or(FALLBACK_PACK_NO_PACK)?;
         let Some(version) = lake.get_version(&pack_head) else {
             return Err(FALLBACK_PACK_DAMAGED);
         };
-        let toc: Vec<&crate::IndexSegment> = version.toc.iter().filter(|s| s.kind == IndexKind::PostPack).collect();
+        let toc: Vec<&crate::IndexSegment> = version
+            .toc
+            .iter()
+            .filter(|s| s.kind == IndexKind::PostPack)
+            .collect();
         let Some(top) = toc.first() else {
             return Err(FALLBACK_PACK_DAMAGED);
         };
@@ -2653,14 +2889,16 @@ fn pack_search(
         memory.pack_chunk_reads += 1;
         memory.pack_bytes_read += top_bytes.len() as u64;
         let Some(directory) = crate::posting_pack::PackDirectory::from_bytes(&top_bytes) else {
-                return Err(FALLBACK_PACK_DAMAGED);
+            return Err(FALLBACK_PACK_DAMAGED);
         };
         if &directory.head != head {
             return Err(FALLBACK_PACK_STALE_HEAD);
         }
         if directory.segments.len() != *len
             || toc.len() != 1 + directory.bucket_count as usize + directory.pack_chunks.len()
-            || start.checked_add(*len).map_or(true, |end| end > segment_locations.len())
+            || start
+                .checked_add(*len)
+                .map_or(true, |end| end > segment_locations.len())
         {
             return Err(FALLBACK_PACK_SEGMENT_TABLE_MISMATCH);
         }
@@ -2675,7 +2913,8 @@ fn pack_search(
         // fold iterates `terms` verbatim, so `cyclone cyclone` contributes its score twice
         // (with df counted once); the pack must mirror that exactly, or a duplicate query gives
         // the pack path half the scan's score - the M-A review finding.
-        let mut first_for_key: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut first_for_key: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         for (term_idx, term) in term_refs.iter().enumerate() {
             let key = term.to_lowercase();
             if let Some(&first) = first_for_key.get(&key) {
@@ -2703,11 +2942,14 @@ fn pack_search(
             // The pack chunk address comes from the version's TOC, in the order the commit filed
             // them (top, buckets, packs) — the top chunk's own hash fields are filled by the lake
             // only after it has named the chunks, exactly as the term directory's are.
-            let Some(pack_segment) = toc.get(1 + directory.bucket_count as usize + entry.chunk as usize) else {
+            let Some(pack_segment) =
+                toc.get(1 + directory.bucket_count as usize + entry.chunk as usize)
+            else {
                 return Err(FALLBACK_PACK_DAMAGED);
             };
             let chunk_hash = &pack_segment.hash;
-            let Ok(run) = read_range(chunk_hash, u64::from(entry.offset), entry.len as usize) else {
+            let Ok(run) = read_range(chunk_hash, u64::from(entry.offset), entry.len as usize)
+            else {
                 return Err(FALLBACK_PACK_DAMAGED);
             };
             memory.pack_range_reads += 1;
@@ -2729,7 +2971,11 @@ fn pack_search(
     // The scorer, identical to `Bm25Searcher::search_filtered`'s union fold: corpus idf, corpus
     // avgdl, raw document length, contributions accumulated in query-term order.
     let n = n_docs.max(1) as f32;
-    let avgdl = if n_docs == 0 { 1.0 } else { total_tokens as f32 / n_docs as f32 };
+    let avgdl = if n_docs == 0 {
+        1.0
+    } else {
+        total_tokens as f32 / n_docs as f32
+    };
     let mut scores: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
     for (term_idx, term) in term_refs.iter().enumerate() {
         let hits = &per_term[term_idx];
@@ -2740,7 +2986,10 @@ fn pack_search(
         }
         for (doc_id, tf, dl) in hits {
             let s = crate::lex_bm25::bm25_term_score(*tf as f32, *dl as f32, avgdl, idf);
-            scores.entry(*doc_id).and_modify(|acc| *acc += s).or_insert(s);
+            scores
+                .entry(*doc_id)
+                .and_modify(|acc| *acc += s)
+                .or_insert(s);
         }
     }
     let mut out: Vec<(u64, f32)> = scores.into_iter().collect();
@@ -2802,19 +3051,54 @@ pub struct SearchMemoryStats {
 }
 
 pub fn search_sharded_lake_measured(
-    lake: &Lorelake, collection_or_prefix: &str, query: &str, limit: usize,
-    s3_client: Option<&crate::s3_loop::Client>, memory: &mut SearchMemoryStats,
+    lake: &Lorelake,
+    collection_or_prefix: &str,
+    query: &str,
+    limit: usize,
+    s3_client: Option<&crate::s3_loop::Client>,
+    memory: &mut SearchMemoryStats,
 ) -> io::Result<Vec<ShardedSearchResult>> {
-    search_sharded_lake_filtered_measured(lake,collection_or_prefix,query,limit,s3_client,memory,None)
+    search_sharded_lake_filtered_measured(
+        lake,
+        collection_or_prefix,
+        query,
+        limit,
+        s3_client,
+        memory,
+        None,
+    )
 }
 /// Metadata membership is applied before top-k, retaining at most 16 MiB of IDs per batch.
-pub fn search_sharded_lake_filtered(lake:&Lorelake,collection:&str,query:&str,limit:usize,s3:Option<&crate::s3_loop::Client>,predicate:&dyn Fn(&DocMetadataRecord)->bool)->io::Result<Vec<ShardedSearchResult>> {
-    search_sharded_lake_filtered_measured(lake,collection,query,limit,s3,&mut SearchMemoryStats::default(),Some(predicate))
+pub fn search_sharded_lake_filtered(
+    lake: &Lorelake,
+    collection: &str,
+    query: &str,
+    limit: usize,
+    s3: Option<&crate::s3_loop::Client>,
+    predicate: &dyn Fn(&DocMetadataRecord) -> bool,
+) -> io::Result<Vec<ShardedSearchResult>> {
+    search_sharded_lake_filtered_measured(
+        lake,
+        collection,
+        query,
+        limit,
+        s3,
+        &mut SearchMemoryStats::default(),
+        Some(predicate),
+    )
 }
 /// [`search_sharded_lake_filtered`] with the [`SearchMemoryStats`] face a caller needs to see
 /// which path ran and what it read. The server's `/lake/search` uses this one so a scan fallback
 /// is observable instead of silent.
-pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix:&str,query:&str,limit:usize,s3_client:Option<&crate::s3_loop::Client>,memory:&mut SearchMemoryStats,predicate:Option<&dyn Fn(&DocMetadataRecord)->bool>)->io::Result<Vec<ShardedSearchResult>> {
+pub fn search_sharded_lake_filtered_measured(
+    lake: &Lorelake,
+    collection_or_prefix: &str,
+    query: &str,
+    limit: usize,
+    s3_client: Option<&crate::s3_loop::Client>,
+    memory: &mut SearchMemoryStats,
+    predicate: Option<&dyn Fn(&DocMetadataRecord) -> bool>,
+) -> io::Result<Vec<ShardedSearchResult>> {
     let query_terms = lex_bm25_tokenize(query);
     if query_terms.is_empty() || limit == 0 {
         return Ok(Vec::new());
@@ -2843,8 +3127,8 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
     let mut segment_locations = Vec::new();
     let mut shard_versions: Vec<(String, String)> = Vec::new(); // (ref_name, version_hash)
     let mut version_zones: Vec<Vec<(u64, u64)>> = Vec::new(); // parallel to shard_versions: Lex doc-id zones
-    // (ref_name, head version, first index into `segment_locations`, segment count) — the span a
-    // term directory is bound to.
+                                                              // (ref_name, head version, first index into `segment_locations`, segment count) — the span a
+                                                              // term directory is bound to.
     let mut ref_spans: Vec<(String, String, usize, usize)> = Vec::new();
 
     for ref_name in &matching_refs {
@@ -2869,11 +3153,20 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
 
             // Find IndexKind::Lex in TOC for this version
             for seg in &version.toc {
-                if seg.kind == IndexKind::Lex { segment_locations.push((seg.hash.clone(),version_hash.clone())); }
+                if seg.kind == IndexKind::Lex {
+                    segment_locations.push((seg.hash.clone(), version_hash.clone()));
+                }
             }
             // The metadata of a document sits in the version that holds its segment, so a
             // version whose Lex zones are empty cannot hold a hit; remember the zones.
-            version_zones.push(version.toc.iter().filter(|s| s.kind == IndexKind::Lex && s.zone.rows > 0).map(|s| (s.zone.min, s.zone.max)).collect());
+            version_zones.push(
+                version
+                    .toc
+                    .iter()
+                    .filter(|s| s.kind == IndexKind::Lex && s.zone.rows > 0)
+                    .map(|s| (s.zone.min, s.zone.max))
+                    .collect(),
+            );
 
             // Walk to parent version (incremental multi-segment batch commit)
             curr = version.parents.first().cloned();
@@ -2888,8 +3181,12 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
 
     let read_chunk = |hash: &str| -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        if lake.read_chunk_into(hash, &mut bytes) { return Ok(bytes); }
-        if let Some(client) = s3_client { return crate::s3_loop::fetch_chunk(client, hash); }
+        if lake.read_chunk_into(hash, &mut bytes) {
+            return Ok(bytes);
+        }
+        if let Some(client) = s3_client {
+            return crate::s3_loop::fetch_chunk(client, hash);
+        }
         Err(io::Error::other("missing or corrupt search chunk"))
     };
     let scoring_started = std::time::Instant::now();
@@ -2897,7 +3194,15 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
     // opens a segment. A metadata-filtered query keeps the directory path (the pack carries no
     // metadata), so it never reports a pack fallback.
     let pack_hits = if predicate.is_none() {
-        match pack_search(lake, s3_client, &ref_spans, &segment_locations, &term_refs, limit, memory) {
+        match pack_search(
+            lake,
+            s3_client,
+            &ref_spans,
+            &segment_locations,
+            &term_refs,
+            limit,
+            memory,
+        ) {
             Ok(Some(hits)) => {
                 memory.pack = true;
                 Some(hits)
@@ -2913,69 +3218,120 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
     };
     let mut hits = Vec::new();
     if pack_hits.is_none() {
-    let mut corpus_stats = crate::lex_bm25::Bm25CorpusStats::default();
-    // The addressed path: when every shard ref carries a term directory bound to the head this
-    // walk resolved, the query terms name the segments to read and the corpus statistics come
-    // from the directory. Nothing else is opened.
-    let mut has_term = match addressed_plan(lake, &read_chunk, &ref_spans, &segment_locations, &term_refs, memory) {
-        Ok(Some((stats, candidates))) => {
-            memory.addressed = true;
-            corpus_stats = stats;
-            candidates
-        }
-        // A fallback is correct but slow, and it must never be silent: the reason is surfaced
-        // by the caller (server log line and /lake/search response field).
-        Err(reason) => {
-            memory.fallback_reason = Some(reason);
-            Vec::new()
-        }
-        Ok(None) => Vec::new(), // no shard to search at all; nothing to accelerate
-    };
-    if !memory.addressed {
-        // Pass 1 also records which segments carry a query term at all (a binary search in the term
-        // directory). A segment without one cannot score a hit, so pass 2 does not read it again.
-        has_term = Vec::with_capacity(segment_locations.len());
-        for (hash,_) in &segment_locations {
-            let bytes = read_chunk(hash)?;
-            memory.peak_segment_bytes = memory.peak_segment_bytes.max(bytes.len());
-            memory.segment_reads += 1;
-            memory.segment_bytes_read += bytes.len() as u64;
-            let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
-            corpus_stats.observe(&segment, &term_refs);
-            has_term.push(term_refs.iter().any(|t| segment.find(t).is_some()));
-        }
-    }
-    if std::env::var("IOTADB_SEARCH_DEBUG").is_ok() {
-        let (n, t) = corpus_stats.totals();
-        let dfs = term_refs.iter().map(|t| format!("{}={}", t, corpus_stats.df_of(t))).collect::<Vec<_>>().join(",");
-        eprintln!("[search-debug] addressed={} pack={} pack_fallback={:?} n_docs={n} total_tokens={t} df={dfs}", memory.addressed, memory.pack, memory.pack_fallback_reason);
-    }
-    let mut allowed_for: Option<(String, Vec<u64>)> = None;
-    for (seg_idx,(hash,version_hash)) in segment_locations.iter().enumerate() {
-        if !has_term[seg_idx] { continue; }
-        let mut allowed=Vec::new();
-        if let Some(predicate)=predicate {
-            if let Some((v, ids)) = &allowed_for { if v == version_hash { allowed = ids.clone(); } }
-            if allowed_for.as_ref().is_none_or(|(v,_)| v != version_hash) {
-            let version=lake.get_version(version_hash).ok_or_else(||io::Error::other("missing filter metadata"))?;
-            let mut line=Vec::new();
-            let mut retain=|line:&[u8]|->io::Result<()> {for record in decode_metadata_tsv(line) {if predicate(&record) {if allowed.len()>=2_000_000 {return Err(io::Error::other("filter metadata batch exceeds two million IDs"));}allowed.push(record.doc_id);}}Ok(())};
-            for h in &version.chunk_hashes {let bytes=read_chunk(h)?;memory.metadata_chunk_reads += 1;for part in bytes.split_inclusive(|b|*b==b'\n') {if line.len().saturating_add(part.len())>8*1024*1024{return Err(io::Error::other("metadata row exceeds 8 MiB"));}line.extend_from_slice(part);if part.last()==Some(&b'\n'){retain(&line)?;line.clear();}}}retain(&line)?;allowed.sort_unstable();
-            allowed_for = Some((version_hash.clone(), allowed.clone()));
+        let mut corpus_stats = crate::lex_bm25::Bm25CorpusStats::default();
+        // The addressed path: when every shard ref carries a term directory bound to the head this
+        // walk resolved, the query terms name the segments to read and the corpus statistics come
+        // from the directory. Nothing else is opened.
+        let mut has_term = match addressed_plan(
+            lake,
+            &read_chunk,
+            &ref_spans,
+            &segment_locations,
+            &term_refs,
+            memory,
+        ) {
+            Ok(Some((stats, candidates))) => {
+                memory.addressed = true;
+                corpus_stats = stats;
+                candidates
+            }
+            // A fallback is correct but slow, and it must never be silent: the reason is surfaced
+            // by the caller (server log line and /lake/search response field).
+            Err(reason) => {
+                memory.fallback_reason = Some(reason);
+                Vec::new()
+            }
+            Ok(None) => Vec::new(), // no shard to search at all; nothing to accelerate
+        };
+        if !memory.addressed {
+            // Pass 1 also records which segments carry a query term at all (a binary search in the term
+            // directory). A segment without one cannot score a hit, so pass 2 does not read it again.
+            has_term = Vec::with_capacity(segment_locations.len());
+            for (hash, _) in &segment_locations {
+                let bytes = read_chunk(hash)?;
+                memory.peak_segment_bytes = memory.peak_segment_bytes.max(bytes.len());
+                memory.segment_reads += 1;
+                memory.segment_bytes_read += bytes.len() as u64;
+                let segment = LexBm25Segment::open(&bytes)
+                    .ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
+                corpus_stats.observe(&segment, &term_refs);
+                has_term.push(term_refs.iter().any(|t| segment.find(t).is_some()));
             }
         }
-        let bytes = read_chunk(hash)?;
-        memory.segment_reads += 1;
-        memory.segment_bytes_read += bytes.len() as u64;
-        let segment = LexBm25Segment::open(&bytes).ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
-        if let crate::lex_bm25::SearchOutput::Hits(batch) = corpus_stats.search_segment_filtered(segment, &term_refs, limit,&|id|predicate.is_none() || allowed.binary_search(&id).is_ok())
-            .map_err(|e| io::Error::other(format!("BM25 search error: {e}")))? {
-            hits.extend(batch);
-            hits.sort_by(|a,b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            hits.truncate(limit);
+        if std::env::var("IOTADB_SEARCH_DEBUG").is_ok() {
+            let (n, t) = corpus_stats.totals();
+            let dfs = term_refs
+                .iter()
+                .map(|t| format!("{}={}", t, corpus_stats.df_of(t)))
+                .collect::<Vec<_>>()
+                .join(",");
+            eprintln!("[search-debug] addressed={} pack={} pack_fallback={:?} n_docs={n} total_tokens={t} df={dfs}", memory.addressed, memory.pack, memory.pack_fallback_reason);
         }
-    }
-
+        let mut allowed_for: Option<(String, Vec<u64>)> = None;
+        for (seg_idx, (hash, version_hash)) in segment_locations.iter().enumerate() {
+            if !has_term[seg_idx] {
+                continue;
+            }
+            let mut allowed = Vec::new();
+            if let Some(predicate) = predicate {
+                if let Some((v, ids)) = &allowed_for {
+                    if v == version_hash {
+                        allowed = ids.clone();
+                    }
+                }
+                if allowed_for.as_ref().is_none_or(|(v, _)| v != version_hash) {
+                    let version = lake
+                        .get_version(version_hash)
+                        .ok_or_else(|| io::Error::other("missing filter metadata"))?;
+                    let mut line = Vec::new();
+                    let mut retain = |line: &[u8]| -> io::Result<()> {
+                        for record in decode_metadata_tsv(line) {
+                            if predicate(&record) {
+                                if allowed.len() >= 2_000_000 {
+                                    return Err(io::Error::other(
+                                        "filter metadata batch exceeds two million IDs",
+                                    ));
+                                }
+                                allowed.push(record.doc_id);
+                            }
+                        }
+                        Ok(())
+                    };
+                    for h in &version.chunk_hashes {
+                        let bytes = read_chunk(h)?;
+                        memory.metadata_chunk_reads += 1;
+                        for part in bytes.split_inclusive(|b| *b == b'\n') {
+                            if line.len().saturating_add(part.len()) > 8 * 1024 * 1024 {
+                                return Err(io::Error::other("metadata row exceeds 8 MiB"));
+                            }
+                            line.extend_from_slice(part);
+                            if part.last() == Some(&b'\n') {
+                                retain(&line)?;
+                                line.clear();
+                            }
+                        }
+                    }
+                    retain(&line)?;
+                    allowed.sort_unstable();
+                    allowed_for = Some((version_hash.clone(), allowed.clone()));
+                }
+            }
+            let bytes = read_chunk(hash)?;
+            memory.segment_reads += 1;
+            memory.segment_bytes_read += bytes.len() as u64;
+            let segment = LexBm25Segment::open(&bytes)
+                .ok_or_else(|| io::Error::other("invalid LXS3 segment"))?;
+            if let crate::lex_bm25::SearchOutput::Hits(batch) = corpus_stats
+                .search_segment_filtered(segment, &term_refs, limit, &|id| {
+                    predicate.is_none() || allowed.binary_search(&id).is_ok()
+                })
+                .map_err(|e| io::Error::other(format!("BM25 search error: {e}")))?
+            {
+                hits.extend(batch);
+                hits.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                hits.truncate(limit);
+            }
+        }
     }
     if let Some(pack_hits) = pack_hits {
         hits = pack_hits;
@@ -2998,7 +3354,14 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
             }
             Err(reason) => {
                 memory.doc_index_fallback_reason = Some(reason);
-                scan_hit_metadata(lake, &read_chunk, &shard_versions, &version_zones, &hits, memory)?
+                scan_hit_metadata(
+                    lake,
+                    &read_chunk,
+                    &shard_versions,
+                    &version_zones,
+                    &hits,
+                    memory,
+                )?
             }
         };
 
@@ -3011,12 +3374,24 @@ pub fn search_sharded_lake_filtered_measured(lake:&Lorelake,collection_or_prefix
             None => (None, fallback_shard),
         };
 
-        let canonical_url = rec.as_ref().map(|m| m.canonical_url.clone()).unwrap_or_default();
+        let canonical_url = rec
+            .as_ref()
+            .map(|m| m.canonical_url.clone())
+            .unwrap_or_default();
         let title = rec.as_ref().map(|m| m.title.clone()).unwrap_or_default();
         let excerpt = rec.as_ref().map(|m| m.excerpt.clone()).unwrap_or_default();
-        let content_sha256 = rec.as_ref().map(|m| m.content_sha256.clone()).unwrap_or_default();
-        let warc_record_id = rec.as_ref().map(|m| m.warc_record_id.clone()).unwrap_or_default();
-        let warc_date = rec.as_ref().map(|m| m.warc_date.clone()).unwrap_or_default();
+        let content_sha256 = rec
+            .as_ref()
+            .map(|m| m.content_sha256.clone())
+            .unwrap_or_default();
+        let warc_record_id = rec
+            .as_ref()
+            .map(|m| m.warc_record_id.clone())
+            .unwrap_or_default();
+        let warc_date = rec
+            .as_ref()
+            .map(|m| m.warc_date.clone())
+            .unwrap_or_default();
 
         results.push(ShardedSearchResult {
             doc_id,
@@ -3210,10 +3585,16 @@ mod tests {
         // 119 ASCII bytes, then a 2-byte 'e-acute' (bytes 119..121): byte 120 is
         // INSIDE that character, so a naive truncate(120) panics on it.
         let title = format!("{}\u{00e9}x", "a".repeat(119));
-        assert!(!title.is_char_boundary(120), "the test input must straddle the boundary");
+        assert!(
+            !title.is_char_boundary(120),
+            "the test input must straddle the boundary"
+        );
         let cut = truncate_at_char_boundary(&title, 120);
         assert!(cut.len() <= 120, "cut is {} bytes", cut.len());
-        assert!(title.is_char_boundary(cut.len()), "cut is not on a char boundary");
+        assert!(
+            title.is_char_boundary(cut.len()),
+            "cut is not on a char boundary"
+        );
         assert_eq!(cut, "a".repeat(119));
 
         // 499 ASCII bytes, then a 3-byte euro sign (bytes 499..502): byte 500 is
@@ -3222,12 +3603,18 @@ mod tests {
         assert!(body.len() > 500);
         let cut2 = truncate_at_char_boundary(&body, 500);
         assert!(cut2.len() <= 500, "cut is {} bytes", cut2.len());
-        assert!(body.is_char_boundary(cut2.len()), "cut is not on a char boundary");
+        assert!(
+            body.is_char_boundary(cut2.len()),
+            "cut is not on a char boundary"
+        );
         assert_eq!(cut2, "b".repeat(499));
 
         // ASCII input is unchanged, and a string already inside the limit is returned whole.
         assert_eq!(truncate_at_char_boundary("hello", 120), "hello");
-        assert_eq!(truncate_at_char_boundary(&"x".repeat(120), 120), "x".repeat(120));
+        assert_eq!(
+            truncate_at_char_boundary(&"x".repeat(120), 120),
+            "x".repeat(120)
+        );
     }
 
     use super::*;
@@ -3235,33 +3622,75 @@ mod tests {
     #[test]
     fn corpus_batches_bound_chunk_fsyncs_and_resume_preserves_old_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let config = IngestConfig { n_shards: 4, ..IngestConfig::default() };
-        let records = |start: u64| (start..start + 256).map(|i| {
-            let mut seed = i + 1;
-            let text = (0..80).map(|_| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1); format!("word{seed:x} ") }).collect::<String>();
-            RawRecord { url: format!("https://host{i}.au/page"), warc_record_id: format!("urn:{i}"), warc_date: "2026-12-03".into(), html_or_text: text, is_html: false, title: None }
-        });
+        let config = IngestConfig {
+            n_shards: 4,
+            ..IngestConfig::default()
+        };
+        let records = |start: u64| {
+            (start..start + 256).map(|i| {
+                let mut seed = i + 1;
+                let text = (0..80)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        format!("word{seed:x} ")
+                    })
+                    .collect::<String>();
+                RawRecord {
+                    url: format!("https://host{i}.au/page"),
+                    warc_record_id: format!("urn:{i}"),
+                    warc_date: "2026-12-03".into(),
+                    html_or_text: text,
+                    is_html: false,
+                    title: None,
+                }
+            })
+        };
         let mut ingest = StreamingIngester::new(config.clone(), 64, None, None);
-        for doc in records(0) { ingest.process_record(doc); }
+        for doc in records(0) {
+            ingest.process_record(doc);
+        }
         let corpus = ingest.finish();
         assert_eq!(corpus.stats.docs_indexed, 256);
         let first = corpus.seal_to(dir.path()).unwrap();
         // Regression control: the old 256-byte CDC policy writes hundreds of metadata files.
-        assert!(first.chunks_written < 70, "{} per-chunk fsyncs", first.chunks_written);
-        let old: Vec<_> = corpus.lake.chunks.chunks.iter().map(|(h, b)| (h.clone(), b.clone())).collect();
-        let loaded = crate::load_from_dir(64, 256, 1024, dir.path()).unwrap().unwrap();
+        assert!(
+            first.chunks_written < 70,
+            "{} per-chunk fsyncs",
+            first.chunks_written
+        );
+        let old: Vec<_> = corpus
+            .lake
+            .chunks
+            .chunks
+            .iter()
+            .map(|(h, b)| (h.clone(), b.clone()))
+            .collect();
+        let loaded = crate::load_from_dir(64, 256, 1024, dir.path())
+            .unwrap()
+            .unwrap();
         let mut ingest = StreamingIngester::new(config, 64, None, Some(loaded));
-        for doc in records(256) { ingest.process_record(doc); }
+        for doc in records(256) {
+            ingest.process_record(doc);
+        }
         let resumed = ingest.finish();
         assert_eq!(resumed.stats.docs_indexed, 256);
         let next = resumed.seal_to(dir.path()).unwrap();
         assert!(next.chunks_written < 70);
-        for (h, bytes) in old { assert_eq!(std::fs::read(crate::chunk_path(dir.path(), &h)).unwrap(), bytes); }
+        for (h, bytes) in old {
+            assert_eq!(
+                std::fs::read(crate::chunk_path(dir.path(), &h)).unwrap(),
+                bytes
+            );
+        }
         let unchanged = resumed.seal_to(dir.path()).unwrap();
         assert_eq!(unchanged.chunks_written, 0);
-        let loaded = crate::load_from_dir(64, 256, 1024, dir.path()).unwrap().unwrap();
+        let loaded = crate::load_from_dir(64, 256, 1024, dir.path())
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.list_refs(), resumed.lake.list_refs());
-        for name in loaded.list_refs() { assert_eq!(loaded.resolve_ref(&name), resumed.lake.resolve_ref(&name)); }
+        for name in loaded.list_refs() {
+            assert_eq!(loaded.resolve_ref(&name), resumed.lake.resolve_ref(&name));
+        }
     }
 
     #[test]
@@ -3270,7 +3699,8 @@ mod tests {
         assert_eq!(h1, "example.com.au");
         assert_eq!(u1, "http://example.com.au/path/to/page.html?a=1&b=2");
 
-        let (u2, h2) = canonicalize_url("https://sydney.edu.au:443/research/?fbclid=1234&gclid=5678").unwrap();
+        let (u2, h2) =
+            canonicalize_url("https://sydney.edu.au:443/research/?fbclid=1234&gclid=5678").unwrap();
         assert_eq!(h2, "sydney.edu.au");
         assert_eq!(u2, "https://sydney.edu.au/research/");
     }
@@ -3288,13 +3718,26 @@ mod tests {
         let d12 = simhash_hamming(h1, h2);
         let d13 = simhash_hamming(h1, h3);
 
-        assert!(d12 <= 3, "Near duplicates must have Hamming distance <= 3, got {d12}");
-        assert!(d13 > 10, "Completely different text must have large Hamming distance, got {d13}");
+        assert!(
+            d12 <= 3,
+            "Near duplicates must have Hamming distance <= 3, got {d12}"
+        );
+        assert!(
+            d13 > 10,
+            "Completely different text must have large Hamming distance, got {d13}"
+        );
 
         let mut filter = SimHashFilter::new();
-        assert!(filter.check_or_insert(h1, "https://example.com.au/doc1").is_none());
-        assert_eq!(filter.check_or_insert(h2, "https://example.com.au/doc2"), Some("https://example.com.au/doc1".to_string()));
-        assert!(filter.check_or_insert(h3, "https://example.com.au/doc3").is_none());
+        assert!(filter
+            .check_or_insert(h1, "https://example.com.au/doc1")
+            .is_none());
+        assert_eq!(
+            filter.check_or_insert(h2, "https://example.com.au/doc2"),
+            Some("https://example.com.au/doc1".to_string())
+        );
+        assert!(filter
+            .check_or_insert(h3, "https://example.com.au/doc3")
+            .is_none());
     }
 
     #[test]
@@ -3333,16 +3776,50 @@ mod tests {
         assert!(!doc.clean_text.contains("<p>"));
         assert!(!doc.clean_text.contains("<div>"));
         assert!(doc.clean_text.contains("# Australian Oceanic Observations"));
-        assert!(doc.clean_text.contains("The Southern Ocean plays a vital role in global heat distribution & carbon cycles."));
+        assert!(doc.clean_text.contains(
+            "The Southern Ocean plays a vital role in global heat distribution & carbon cycles."
+        ));
         assert_eq!(doc.content_sha256.len(), 64);
     }
 
     #[test]
     fn filtered_search_applies_membership_before_top_one() {
-        let records=vec![RawRecord{url:"https://first.com.au/a".into(),warc_record_id:"first".into(),warc_date:String::new(),html_or_text:"climate climate climate research".into(),is_html:false,title:Some("Climate".into())},RawRecord{url:"https://second.gov.au/b".into(),warc_record_id:"second".into(),warc_date:String::new(),html_or_text:"climate weather ocean forecast science research temperature".into(),is_html:false,title:Some("Weather".into())}];
-        let corpus=ingest_records(records,&IngestConfig{tld:Some(".au".into()),host_allowlist:None,n_shards:1,shard_prefix:"crawl_shard".into()});
-        let first=search_sharded_lake(&corpus.lake,"crawl_shard","climate",1,None).unwrap();assert_eq!(first.len(),1);
-        let filtered=search_sharded_lake_filtered(&corpus.lake,"crawl_shard","climate",1,None,&|r|r.canonical_url!=first[0].canonical_url).unwrap();assert_eq!(filtered.len(),1);assert_ne!(filtered[0].canonical_url,first[0].canonical_url);
+        let records = vec![
+            RawRecord {
+                url: "https://first.com.au/a".into(),
+                warc_record_id: "first".into(),
+                warc_date: String::new(),
+                html_or_text: "climate climate climate research".into(),
+                is_html: false,
+                title: Some("Climate".into()),
+            },
+            RawRecord {
+                url: "https://second.gov.au/b".into(),
+                warc_record_id: "second".into(),
+                warc_date: String::new(),
+                html_or_text: "climate weather ocean forecast science research temperature".into(),
+                is_html: false,
+                title: Some("Weather".into()),
+            },
+        ];
+        let corpus = ingest_records(
+            records,
+            &IngestConfig {
+                tld: Some(".au".into()),
+                host_allowlist: None,
+                n_shards: 1,
+                shard_prefix: "crawl_shard".into(),
+            },
+        );
+        let first = search_sharded_lake(&corpus.lake, "crawl_shard", "climate", 1, None).unwrap();
+        assert_eq!(first.len(), 1);
+        let filtered =
+            search_sharded_lake_filtered(&corpus.lake, "crawl_shard", "climate", 1, None, &|r| {
+                r.canonical_url != first[0].canonical_url
+            })
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_ne!(filtered[0].canonical_url, first[0].canonical_url);
     }
     #[test]
     fn test_tsv_metadata_serialization_round_trip() {
@@ -3350,16 +3827,19 @@ mod tests {
             DocMetadataRecord {
                 doc_id: 1,
                 canonical_url: "https://anu.edu.au/research".to_string(),
-                content_sha256: "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890".to_string(),
+                content_sha256: "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+                    .to_string(),
                 warc_record_id: "urn:uuid:abc-123".to_string(),
                 warc_date: "2026-11-28T02:00:00Z".to_string(),
                 title: "Research\tANU\nAustralian National University".to_string(),
-                excerpt: "ANU leads world-class research in astronomical and space sciences.".to_string(),
+                excerpt: "ANU leads world-class research in astronomical and space sciences."
+                    .to_string(),
             },
             DocMetadataRecord {
                 doc_id: 2,
                 canonical_url: "https://unimelb.edu.au/science".to_string(),
-                content_sha256: "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef".to_string(),
+                content_sha256: "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+                    .to_string(),
                 warc_record_id: "urn:uuid:def-456".to_string(),
                 warc_date: "2026-11-28T02:30:00Z".to_string(),
                 title: "Melbourne Science".to_string(),
@@ -3430,7 +3910,10 @@ mod tests {
         // Search for "quantum"
         let q_hits = search_sharded_lake(&corpus.lake, "crawl_shard", "quantum", 10, None).unwrap();
         assert!(!q_hits.is_empty());
-        assert_eq!(q_hits[0].canonical_url, "https://unsw.edu.au/quantum/computing");
+        assert_eq!(
+            q_hits[0].canonical_url,
+            "https://unsw.edu.au/quantum/computing"
+        );
     }
 
     fn fixture_docs() -> Vec<RawRecord> {
@@ -3480,25 +3963,55 @@ mod tests {
         let mut corpus = directory_fixture();
 
         let mut scan = SearchMemoryStats::default();
-        let scanned = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut scan).unwrap();
+        let scanned = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut scan,
+        )
+        .unwrap();
         assert!(!scanned.is_empty());
         assert!(!scan.addressed);
-        assert_eq!(scan.fallback_reason, Some(crate::corpus_ingest::FALLBACK_NO_DIRECTORY));
+        assert_eq!(
+            scan.fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_NO_DIRECTORY)
+        );
 
         for shard in &corpus.shard_refs {
             build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
         }
 
         let mut addressed = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut addressed).unwrap();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut addressed,
+        )
+        .unwrap();
         assert!(addressed.addressed, "the directory must be used");
-        assert_eq!(hits, scanned, "the addressed path must answer exactly what the scan answers");
+        assert_eq!(
+            hits, scanned,
+            "the addressed path must answer exactly what the scan answers"
+        );
         assert!(addressed.segment_bytes_read < scan.segment_bytes_read);
         assert!(addressed.directory_chunk_reads > 0);
 
         // A term no document contains costs no segment read at all on the addressed path.
         let mut absent = SearchMemoryStats::default();
-        let none = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "zzzznotaword", 10, None, &mut absent).unwrap();
+        let none = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "zzzznotaword",
+            10,
+            None,
+            &mut absent,
+        )
+        .unwrap();
         assert!(none.is_empty());
         assert!(absent.addressed);
         assert_eq!(absent.segment_reads, 0);
@@ -3516,10 +4029,19 @@ mod tests {
         // twice (df once), and the pack must do exactly the same. It went red before the fix
         // because the pack de-duplicated the term and the scan did not (scan scores were
         // exactly 2.000000x the pack's).
-        let queries = ["cyclone", "tropical cyclone", "quantum", "zzzznotaword", "cyclone cyclone"];
+        let queries = [
+            "cyclone",
+            "tropical cyclone",
+            "quantum",
+            "zzzznotaword",
+            "cyclone cyclone",
+        ];
         let expected: Vec<Vec<ShardedSearchResult>> = queries
             .iter()
-            .map(|q| search_sharded_lake_measured(&corpus.lake, "crawl_shard", q, 10, None, &mut scan).unwrap())
+            .map(|q| {
+                search_sharded_lake_measured(&corpus.lake, "crawl_shard", q, 10, None, &mut scan)
+                    .unwrap()
+            })
             .collect();
         assert!(!expected[0].is_empty());
         assert!(!scan.pack);
@@ -3530,15 +4052,37 @@ mod tests {
 
         for (query, want) in queries.iter().zip(expected.iter()) {
             let mut packed = SearchMemoryStats::default();
-            let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", query, 10, None, &mut packed).unwrap();
+            let hits = search_sharded_lake_measured(
+                &corpus.lake,
+                "crawl_shard",
+                query,
+                10,
+                None,
+                &mut packed,
+            )
+            .unwrap();
             assert!(packed.pack, "query `{query}`: the pack must be used");
-            assert_eq!(packed.segment_reads, 0, "query `{query}`: the pack path must open no segment");
-            assert_eq!(&hits, want, "query `{query}`: the pack must answer exactly what the walk answers");
+            assert_eq!(
+                packed.segment_reads, 0,
+                "query `{query}`: the pack path must open no segment"
+            );
+            assert_eq!(
+                &hits, want,
+                "query `{query}`: the pack must answer exactly what the walk answers"
+            );
         }
 
         // An absent term costs one bucket read per shard and no range read at all.
         let mut absent = SearchMemoryStats::default();
-        let none = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "zzzznotaword", 10, None, &mut absent).unwrap();
+        let none = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "zzzznotaword",
+            10,
+            None,
+            &mut absent,
+        )
+        .unwrap();
         assert!(none.is_empty());
         assert!(absent.pack);
         assert_eq!(absent.pack_range_reads, 0);
@@ -3577,10 +4121,21 @@ mod tests {
         corpus.lake = next.lake;
 
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
         assert!(!hits.is_empty());
         assert!(!memory.pack, "a stale pack must fall back");
-        assert_eq!(memory.pack_fallback_reason, Some(crate::corpus_ingest::FALLBACK_PACK_STALE_HEAD));
+        assert_eq!(
+            memory.pack_fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_PACK_STALE_HEAD)
+        );
     }
 
     /// A pack on ONE shard of two is never used: a partial answer would miss hits.
@@ -3588,12 +4143,24 @@ mod tests {
     fn a_partial_pack_is_not_used() {
         let mut corpus = directory_fixture();
         let tmp = tempfile::tempdir().unwrap();
-        build_shard_posting_pack(&mut corpus.lake, &corpus.shard_refs[0], tmp.path()).expect("pack");
+        build_shard_posting_pack(&mut corpus.lake, &corpus.shard_refs[0], tmp.path())
+            .expect("pack");
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
         assert!(!hits.is_empty());
         assert!(!memory.pack);
-        assert_eq!(memory.pack_fallback_reason, Some(crate::corpus_ingest::FALLBACK_PACK_PARTIAL));
+        assert_eq!(
+            memory.pack_fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_PACK_PARTIAL)
+        );
     }
 
     /// Commit a pack version whose bucket for `term` was rewritten by `tamper`: the top chunk's
@@ -3606,20 +4173,29 @@ mod tests {
         tamper: impl Fn(&mut crate::posting_pack::PackBucket),
     ) {
         let blake3_hex = |bytes: &[u8]| -> String {
-            wirefold::crypto::blake3(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+            wirefold::crypto::blake3(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
         };
         let pack_ref = crate::corpus_ingest::post_pack_ref(shard_ref);
         let head = lake.resolve_ref(&pack_ref).expect("pack ref");
         let version = lake.get_version(&head).expect("pack version").clone();
-        let segs: Vec<&crate::IndexSegment> = version.toc.iter().filter(|s| s.kind == IndexKind::PostPack).collect();
+        let segs: Vec<&crate::IndexSegment> = version
+            .toc
+            .iter()
+            .filter(|s| s.kind == IndexKind::PostPack)
+            .collect();
         let mut top_bytes = Vec::new();
         assert!(lake.read_chunk_into(&segs[0].hash, &mut top_bytes));
-        let mut directory = crate::posting_pack::PackDirectory::from_bytes(&top_bytes).expect("top");
+        let mut directory =
+            crate::posting_pack::PackDirectory::from_bytes(&top_bytes).expect("top");
         let ordinal = directory.bucket_of(&crate::posting_pack::pack_key(term));
         let position = 1 + ordinal;
         let mut bucket_bytes = Vec::new();
         assert!(lake.read_chunk_into(&segs[position].hash, &mut bucket_bytes));
-        let mut bucket = crate::posting_pack::PackBucket::from_bytes(&bucket_bytes).expect("bucket");
+        let mut bucket =
+            crate::posting_pack::PackBucket::from_bytes(&bucket_bytes).expect("bucket");
         tamper(&mut bucket);
         let tampered = bucket.to_bytes();
         directory.buckets[ordinal] = blake3_hex(&tampered);
@@ -3640,7 +4216,11 @@ mod tests {
             .map(|bytes| crate::IndexInput {
                 kind: IndexKind::PostPack,
                 bytes: bytes.as_slice(),
-                zone: crate::partition::PartitionStats { min: 0, max: 0, rows: 0 },
+                zone: crate::partition::PartitionStats {
+                    min: 0,
+                    max: 0,
+                    rows: 0,
+                },
             })
             .collect();
         lake.commit_indexed(&pack_ref, b"", &inputs);
@@ -3653,25 +4233,52 @@ mod tests {
     fn an_unsorted_pack_bucket_falls_back_instead_of_narrowing() {
         let mut corpus = directory_fixture();
         let tmp = tempfile::tempdir().unwrap();
-        let baseline = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut SearchMemoryStats::default()).unwrap();
+        let baseline = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut SearchMemoryStats::default(),
+        )
+        .unwrap();
         assert!(!baseline.is_empty());
         for shard in &corpus.shard_refs {
             build_shard_posting_pack(&mut corpus.lake, shard, tmp.path()).expect("pack");
         }
-        commit_tampered_pack_bucket(&mut corpus.lake, &corpus.shard_refs[0], "cyclone", |bucket| {
-            if bucket.entries.len() >= 2 {
-                bucket.entries.swap(0, 1);
-            } else {
-                // Equal keys are refused too, so a one-term bucket still exercises the check.
-                let first = bucket.entries[0].clone();
-                bucket.entries.push(first);
-            }
-        });
+        commit_tampered_pack_bucket(
+            &mut corpus.lake,
+            &corpus.shard_refs[0],
+            "cyclone",
+            |bucket| {
+                if bucket.entries.len() >= 2 {
+                    bucket.entries.swap(0, 1);
+                } else {
+                    // Equal keys are refused too, so a one-term bucket still exercises the check.
+                    let first = bucket.entries[0].clone();
+                    bucket.entries.push(first);
+                }
+            },
+        );
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
-        assert_eq!(hits, baseline, "the tampered bucket must not narrow the result set");
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(
+            hits, baseline,
+            "the tampered bucket must not narrow the result set"
+        );
         assert!(!memory.pack, "an unsorted bucket must not be trusted");
-        assert_eq!(memory.pack_fallback_reason, Some(crate::corpus_ingest::FALLBACK_PACK_DAMAGED));
+        assert_eq!(
+            memory.pack_fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_PACK_DAMAGED)
+        );
     }
 
     /// M-D: a pre-pack reader drops the unknown `p` TOC entries, so its recomputed version hash
@@ -3686,9 +4293,16 @@ mod tests {
             build_shard_posting_pack(&mut corpus.lake, shard, tmp.path()).expect("pack");
         }
         for shard in &corpus.shard_refs {
-            let head = corpus.lake.resolve_ref(&crate::corpus_ingest::post_pack_ref(shard)).expect("pack ref");
+            let head = corpus
+                .lake
+                .resolve_ref(&crate::corpus_ingest::post_pack_ref(shard))
+                .expect("pack ref");
             let version = corpus.lake.get_version(&head).expect("version").clone();
-            assert_eq!(version.content_hash(), head, "the new reader validates the pack version");
+            assert_eq!(
+                version.content_hash(),
+                head,
+                "the new reader validates the pack version"
+            );
             let mut old_reader = version.clone();
             old_reader.toc.retain(|s| s.kind != IndexKind::PostPack);
             assert_ne!(
@@ -3791,21 +4405,41 @@ mod tests {
         let mut corpus = ingester.finish();
 
         let mut scan = SearchMemoryStats::default();
-        let baseline = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut scan)
-            .unwrap();
+        let baseline = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut scan,
+        )
+        .unwrap();
         assert!(!baseline.is_empty());
 
         let mut entries = 0u64;
         for shard in &corpus.shard_refs {
-            entries += build_shard_doc_index(&mut corpus.lake, shard).expect("doc index").entries;
+            entries += build_shard_doc_index(&mut corpus.lake, shard)
+                .expect("doc index")
+                .entries;
         }
         assert_eq!(entries, 3, "every metadata row must be addressable");
 
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory)
-            .unwrap();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
         assert_eq!(hits, baseline, "the index must not change the answer");
-        assert!(memory.doc_index, "fallback: {:?}", memory.doc_index_fallback_reason);
+        assert!(
+            memory.doc_index,
+            "fallback: {:?}",
+            memory.doc_index_fallback_reason
+        );
         assert_eq!(memory.doc_index_fallback_reason, None);
     }
 
@@ -3974,7 +4608,12 @@ mod tests {
         parsed.buckets.set_hex(used, &"00".repeat(32));
         let tampered = parsed.to_bytes();
         let mut buffers: Vec<Vec<u8>> = vec![tampered];
-        for seg in version.toc.iter().filter(|s| s.kind == IndexKind::DocIndex).skip(1) {
+        for seg in version
+            .toc
+            .iter()
+            .filter(|s| s.kind == IndexKind::DocIndex)
+            .skip(1)
+        {
             let mut bytes = Vec::new();
             assert!(corpus.lake.read_chunk_into(&seg.hash, &mut bytes));
             buffers.push(bytes);
@@ -4039,7 +4678,10 @@ mod tests {
         malformed.extend_from_slice(crate::doc_index::DOC_INDEX_BUCKET_MAGIC);
         malformed.extend_from_slice(&crate::doc_index::DOC_INDEX_VERSION.to_le_bytes());
         malformed.extend_from_slice(&u64::MAX.to_le_bytes());
-        let malformed_hash: String = wirefold::crypto::blake3(&malformed).iter().map(|b| format!("{b:02x}")).collect();
+        let malformed_hash: String = wirefold::crypto::blake3(&malformed)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let mut parsed = crate::doc_index::DocIndexTop::from_bytes(&buffers[0]).expect("top");
         let used = parsed.bucket_of(baseline[0].doc_id);
         parsed.buckets.set_hex(used, &malformed_hash);
@@ -4135,18 +4777,12 @@ mod tests {
         assert_eq!(memory.pack_fallback_reason, None);
     }
 
-
     /// Commit a tampered term-directory version for one shard: a top chunk whose declared
     /// bucket hash names the TAMPERED bucket, plus the tampered bucket bytes at their TOC
     /// position. This is how a wrongly-written directory reaches a reader: every chunk is
     /// validly content-addressed and internally consistent — the bytes ARE what was committed —
     /// so only reader-side structural validation can catch a wrong writer.
-    fn commit_tampered_bucket(
-        lake: &mut Lorelake,
-        shard_ref: &str,
-        term: &str,
-        tampered: &[u8],
-    ) {
+    fn commit_tampered_bucket(lake: &mut Lorelake, shard_ref: &str, term: &str, tampered: &[u8]) {
         let blake3_hex = |bytes: &[u8]| -> String {
             wirefold::crypto::blake3(bytes)
                 .iter()
@@ -4155,7 +4791,10 @@ mod tests {
         };
         let dir_ref = crate::corpus_ingest::term_dir_ref(shard_ref);
         let dir_head = lake.resolve_ref(&dir_ref).expect("termdir ref");
-        let version = lake.get_version(&dir_head).expect("termdir version").clone();
+        let version = lake
+            .get_version(&dir_head)
+            .expect("termdir version")
+            .clone();
         let dirs: Vec<&crate::IndexSegment> = version
             .toc
             .iter()
@@ -4185,7 +4824,11 @@ mod tests {
             .map(|bytes| crate::IndexInput {
                 kind: IndexKind::TermDir,
                 bytes: bytes.as_slice(),
-                zone: crate::partition::PartitionStats { min: 0, max: 0, rows: 0 },
+                zone: crate::partition::PartitionStats {
+                    min: 0,
+                    max: 0,
+                    rows: 0,
+                },
             })
             .collect();
         lake.commit_indexed(&dir_ref, b"", &inputs);
@@ -4196,7 +4839,15 @@ mod tests {
     #[test]
     fn an_out_of_range_bucket_ordinal_falls_back_not_panics() {
         let mut corpus = directory_fixture();
-        let baseline = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut SearchMemoryStats::default()).unwrap();
+        let baseline = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut SearchMemoryStats::default(),
+        )
+        .unwrap();
         assert!(!baseline.is_empty());
         for shard in &corpus.shard_refs {
             build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
@@ -4204,19 +4855,32 @@ mod tests {
         // A validly-written but wrongly-built bucket: the term is present with df 1 and a
         // wildly out-of-range segment ordinal (the reviewer's repro: len 128, index 1000047).
         let forged = crate::term_dir::Bucket {
-            entries: vec![(
-                crate::term_dir::term_key("cyclone"),
-                1,
-                vec![1_000_047u32],
-            )],
+            entries: vec![(crate::term_dir::term_key("cyclone"), 1, vec![1_000_047u32])],
         }
         .to_bytes();
         commit_tampered_bucket(&mut corpus.lake, &corpus.shard_refs[0], "cyclone", &forged);
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
-        assert_eq!(hits, baseline, "the tampered directory must not change the answer");
-        assert!(!memory.addressed, "an out-of-range ordinal must not be trusted");
-        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_DIRECTORY_DAMAGED));
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(
+            hits, baseline,
+            "the tampered directory must not change the answer"
+        );
+        assert!(
+            !memory.addressed,
+            "an out-of-range ordinal must not be trusted"
+        );
+        assert_eq!(
+            memory.fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_DIRECTORY_DAMAGED)
+        );
     }
 
     /// M2: a deliberately UNSORTED bucket (validly content-addressed bytes whose writer broke
@@ -4225,7 +4889,15 @@ mod tests {
     #[test]
     fn an_unsorted_bucket_falls_back_instead_of_narrowing() {
         let mut corpus = directory_fixture();
-        let baseline = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut SearchMemoryStats::default()).unwrap();
+        let baseline = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut SearchMemoryStats::default(),
+        )
+        .unwrap();
         assert!(!baseline.is_empty());
         for shard in &corpus.shard_refs {
             build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
@@ -4242,10 +4914,24 @@ mod tests {
         .to_bytes();
         commit_tampered_bucket(&mut corpus.lake, &corpus.shard_refs[0], "cyclone", &forged);
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
-        assert_eq!(hits, baseline, "the tampered bucket must not narrow the result set");
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(
+            hits, baseline,
+            "the tampered bucket must not narrow the result set"
+        );
         assert!(!memory.addressed, "an unsorted bucket must not be trusted");
-        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_DIRECTORY_DAMAGED));
+        assert_eq!(
+            memory.fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_DIRECTORY_DAMAGED)
+        );
     }
 
     /// The negative control: a directory built for an older head must NOT be used once the shard
@@ -4281,10 +4967,24 @@ mod tests {
         corpus.lake = next.lake;
 
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
         assert!(!hits.is_empty());
-        assert!(!memory.addressed, "a stale directory must fall back to the walk");
-        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_STALE_HEAD));
+        assert!(
+            !memory.addressed,
+            "a stale directory must fall back to the walk"
+        );
+        assert_eq!(
+            memory.fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_STALE_HEAD)
+        );
     }
 
     /// The fallback must never be silent: every reason a search walks instead of dereferencing
@@ -4295,17 +4995,39 @@ mod tests {
         // No directory anywhere.
         let mut corpus = directory_fixture();
         let mut memory = SearchMemoryStats::default();
-        search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
-        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_NO_DIRECTORY));
+        search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(
+            memory.fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_NO_DIRECTORY)
+        );
 
         // A directory on one shard only: the lake is partial, whatever the walk order.
         let mut corpus = directory_fixture();
         build_shard_term_directory(&mut corpus.lake, &corpus.shard_refs[0]).expect("directory");
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
         assert!(!hits.is_empty());
         assert!(!memory.addressed);
-        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_PARTIAL_DIRECTORY));
+        assert_eq!(
+            memory.fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_PARTIAL_DIRECTORY)
+        );
 
         // Directories on every shard, then a NEW batch lands on ONE shard: the lake has a
         // directory for every ref, so the reason is the stale head, not absence or partiality.
@@ -4313,14 +5035,24 @@ mod tests {
             build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
         }
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
         assert!(!hits.is_empty());
         assert!(memory.addressed);
         let extra = RawRecord {
             url: "https://bom.gov.au/climate/cyclone".to_string(),
             warc_record_id: "urn:uuid:warc-bom-9".to_string(),
             warc_date: "2026-11-28T04:00:00Z".to_string(),
-            html_or_text: "<html><body><p>Cyclone watch issued for the tropical coast.</p></body></html>".to_string(),
+            html_or_text:
+                "<html><body><p>Cyclone watch issued for the tropical coast.</p></body></html>"
+                    .to_string(),
             is_html: true,
             title: None,
         };
@@ -4338,10 +5070,21 @@ mod tests {
         ingester.process_record(extra);
         corpus.lake = ingester.finish().lake;
         let mut memory = SearchMemoryStats::default();
-        let hits = search_sharded_lake_measured(&corpus.lake, "crawl_shard", "cyclone", 10, None, &mut memory).unwrap();
+        let hits = search_sharded_lake_measured(
+            &corpus.lake,
+            "crawl_shard",
+            "cyclone",
+            10,
+            None,
+            &mut memory,
+        )
+        .unwrap();
         assert!(!hits.is_empty());
         assert!(!memory.addressed);
-        assert_eq!(memory.fallback_reason, Some(crate::corpus_ingest::FALLBACK_STALE_HEAD));
+        assert_eq!(
+            memory.fallback_reason,
+            Some(crate::corpus_ingest::FALLBACK_STALE_HEAD)
+        );
     }
 
     /// `/lake/stats`'s health probe: absent before the build, bound to the current head after
@@ -4349,26 +5092,31 @@ mod tests {
     #[test]
     fn term_directory_health_tracks_absent_current_and_stale() {
         let mut corpus = directory_fixture();
-    fn health_of(lake: &Lorelake) -> Vec<(String, bool, bool)> {
-        term_directory_health(lake, "crawl_shard")
-            .into_iter()
-            .map(|s| (s.shard, s.directory_present, s.bound_to_current_head))
-            .collect()
-    }
-    assert!(health_of(&corpus.lake).iter().all(|(_, present, _)| !present));
+        fn health_of(lake: &Lorelake) -> Vec<(String, bool, bool)> {
+            term_directory_health(lake, "crawl_shard")
+                .into_iter()
+                .map(|s| (s.shard, s.directory_present, s.bound_to_current_head))
+                .collect()
+        }
+        assert!(health_of(&corpus.lake)
+            .iter()
+            .all(|(_, present, _)| !present));
         for shard in &corpus.shard_refs {
             build_shard_term_directory(&mut corpus.lake, shard).expect("directory");
         }
         let after = health_of(&corpus.lake);
         assert_eq!(after.len(), 2);
-        assert!(after.iter().all(|(_, present, current)| *present && *current));
+        assert!(after
+            .iter()
+            .all(|(_, present, current)| *present && *current));
 
         // One more batch on one shard: that shard's directory is stale, the other still current.
         let extra = RawRecord {
             url: "https://bom.gov.au/climate/warning-2".to_string(),
             warc_record_id: "urn:uuid:warc-bom-10".to_string(),
             warc_date: "2026-11-28T05:00:00Z".to_string(),
-            html_or_text: "<html><body><p>Follow-up tropical warning details.</p></body></html>".to_string(),
+            html_or_text: "<html><body><p>Follow-up tropical warning details.</p></body></html>"
+                .to_string(),
             is_html: true,
             title: None,
         };
@@ -4386,7 +5134,11 @@ mod tests {
         ingester.process_record(extra);
         corpus.lake = ingester.finish().lake;
         let stale = health_of(&corpus.lake);
-        assert_eq!(stale.iter().filter(|(_, _, current)| !*current).count(), 1, "exactly the re-fed shard went stale");
+        assert_eq!(
+            stale.iter().filter(|(_, _, current)| !*current).count(),
+            1,
+            "exactly the re-fed shard went stale"
+        );
     }
 
     fn make_warc_response_record(uri: &str, record_id: &str, date: &str, html: &str) -> Vec<u8> {
@@ -4494,7 +5246,11 @@ mod tests {
         while let Some(r) = warc_reader.next_record().unwrap() {
             raw_records.push(r);
         }
-        assert_eq!(raw_records.len(), 4, "Must parse all 4 response records from gzip stream");
+        assert_eq!(
+            raw_records.len(),
+            4,
+            "Must parse all 4 response records from gzip stream"
+        );
 
         let config = IngestConfig {
             tld: Some(".au".to_string()),
@@ -4508,9 +5264,18 @@ mod tests {
         let ingest_elapsed = t_ingest_start.elapsed();
 
         assert_eq!(corpus.stats.docs_seen, 4);
-        assert_eq!(corpus.stats.docs_tld_filtered, 1, "USGS must be filtered by .au TLD");
-        assert_eq!(corpus.stats.docs_simhash_deduped, 1, "Near-duplicate must be suppressed by SimHash <= 3");
-        assert_eq!(corpus.stats.docs_indexed, 2, "Exactly 2 sovereign AU docs must be indexed");
+        assert_eq!(
+            corpus.stats.docs_tld_filtered, 1,
+            "USGS must be filtered by .au TLD"
+        );
+        assert_eq!(
+            corpus.stats.docs_simhash_deduped, 1,
+            "Near-duplicate must be suppressed by SimHash <= 3"
+        );
+        assert_eq!(
+            corpus.stats.docs_indexed, 2,
+            "Exactly 2 sovereign AU docs must be indexed"
+        );
         assert!(corpus.stats.raw_html_bytes_dropped > 0);
 
         // 3. Seal Lorelake to disk and ASSERT 0 BYTES OF RAW HTML PERSISTED
@@ -4519,9 +5284,24 @@ mod tests {
         assert!(seal_report.chunks_written > 0);
 
         let forbidden_html_patterns = [
-            "<html", "</html>", "<body", "</body>", "<script", "</script>",
-            "<style", "</style>", "<!--", "<p>", "</p>", "<div>", "</div>",
-            "<nav>", "</nav>", "<footer>", "window.tracker", "console.log"
+            "<html",
+            "</html>",
+            "<body",
+            "</body>",
+            "<script",
+            "</script>",
+            "<style",
+            "</style>",
+            "<!--",
+            "<p>",
+            "</p>",
+            "<div>",
+            "</div>",
+            "<nav>",
+            "</nav>",
+            "<footer>",
+            "window.tracker",
+            "console.log",
         ];
 
         // Recursively inspect every file in sealed Lorelake directory
@@ -4568,18 +5348,23 @@ mod tests {
             "ingest-secret",
             "us-east-1",
             2,
-        ).unwrap();
+        )
+        .unwrap();
 
         // 5. Publish chunks/manifest/ref via iotadb::s3_loop::publish
         let mut publish_stats = crate::s3_loop::Stats::default();
-        let pub_reports = corpus.publish_to_s3(&s3_client, &mut publish_stats).unwrap();
+        let pub_reports = corpus
+            .publish_to_s3(&s3_client, &mut publish_stats)
+            .unwrap();
         assert_eq!(pub_reports.len(), 2, "Must publish both shards");
         assert!(publish_stats.bytes_uploaded > 0);
 
         // 6. Cold-start a fresh reader against that S3 endpoint
         let mut cold_stats = crate::s3_loop::Stats::default();
-        let cold_report_0 = crate::s3_loop::cold_start(&s3_client, "crawl_shard_0", &mut cold_stats).unwrap();
-        let cold_report_1 = crate::s3_loop::cold_start(&s3_client, "crawl_shard_1", &mut cold_stats).unwrap();
+        let cold_report_0 =
+            crate::s3_loop::cold_start(&s3_client, "crawl_shard_0", &mut cold_stats).unwrap();
+        let cold_report_1 =
+            crate::s3_loop::cold_start(&s3_client, "crawl_shard_1", &mut cold_stats).unwrap();
         assert_eq!(cold_report_0.chunks_pulled_at_start, 0);
         assert_eq!(cold_report_1.chunks_pulled_at_start, 0);
 
@@ -4589,10 +5374,23 @@ mod tests {
 
         // 7. Execute BM25 search queries across cold-started shards via query_serve
         let t_query_start = Instant::now();
-        let hits_seismic = search_sharded_lake(&cold_lake, "crawl_shard", "seismic hazard", 10, Some(&s3_client)).unwrap();
-        assert!(!hits_seismic.is_empty(), "Must find seismic hits on cold reader");
+        let hits_seismic = search_sharded_lake(
+            &cold_lake,
+            "crawl_shard",
+            "seismic hazard",
+            10,
+            Some(&s3_client),
+        )
+        .unwrap();
+        assert!(
+            !hits_seismic.is_empty(),
+            "Must find seismic hits on cold reader"
+        );
         let first_seismic = &hits_seismic[0];
-        assert_eq!(first_seismic.canonical_url, "https://geoscience.gov.au/seismic/hazard");
+        assert_eq!(
+            first_seismic.canonical_url,
+            "https://geoscience.gov.au/seismic/hazard"
+        );
         assert!(first_seismic.title.contains("Geoscience Australia"));
         assert!(first_seismic.excerpt.contains("seismic hazard models"));
         assert_eq!(first_seismic.warc_record_id, "urn:uuid:geoscience-rec-001");
@@ -4600,10 +5398,23 @@ mod tests {
         assert_eq!(first_seismic.content_sha256.len(), 64);
         assert!(first_seismic.score > 0.0);
 
-        let hits_solar = search_sharded_lake(&cold_lake, "crawl_shard", "perovskite solar photovoltaic", 10, Some(&s3_client)).unwrap();
-        assert!(!hits_solar.is_empty(), "Must find solar hits on cold reader");
+        let hits_solar = search_sharded_lake(
+            &cold_lake,
+            "crawl_shard",
+            "perovskite solar photovoltaic",
+            10,
+            Some(&s3_client),
+        )
+        .unwrap();
+        assert!(
+            !hits_solar.is_empty(),
+            "Must find solar hits on cold reader"
+        );
         let first_solar = &hits_solar[0];
-        assert_eq!(first_solar.canonical_url, "https://csiro.au/energy/solar/pv/");
+        assert_eq!(
+            first_solar.canonical_url,
+            "https://csiro.au/energy/solar/pv/"
+        );
         assert!(first_solar.title.contains("CSIRO Solar Photovoltaics"));
         assert_eq!(first_solar.warc_record_id, "urn:uuid:csiro-rec-004");
         assert_eq!(first_solar.warc_date, "2026-11-28T04:15:00Z");
@@ -4612,26 +5423,54 @@ mod tests {
         let warm_iters = 100;
         let t_warm_start = Instant::now();
         for _ in 0..warm_iters {
-            let _ = search_sharded_lake(&cold_lake, "crawl_shard", "seismic solar", 10, Some(&s3_client)).unwrap();
+            let _ = search_sharded_lake(
+                &cold_lake,
+                "crawl_shard",
+                "seismic solar",
+                10,
+                Some(&s3_client),
+            )
+            .unwrap();
         }
         let warm_duration = t_warm_start.elapsed();
         let avg_warm_latency_us = warm_duration.as_micros() as f64 / warm_iters as f64;
 
         // Metrics breakdown
         let lxs3_bytes_per_doc = corpus.stats.lxs3_bytes as f64 / corpus.stats.docs_indexed as f64;
-        let metadata_bytes_per_doc = corpus.stats.metadata_bytes as f64 / corpus.stats.docs_indexed as f64;
-        let dropped_html_bytes_per_doc = corpus.stats.raw_html_bytes_dropped as f64 / corpus.stats.docs_indexed as f64;
-        let ingest_docs_per_sec = corpus.stats.docs_indexed as f64 / ingest_elapsed.as_secs_f64().max(0.0001);
+        let metadata_bytes_per_doc =
+            corpus.stats.metadata_bytes as f64 / corpus.stats.docs_indexed as f64;
+        let dropped_html_bytes_per_doc =
+            corpus.stats.raw_html_bytes_dropped as f64 / corpus.stats.docs_indexed as f64;
+        let ingest_docs_per_sec =
+            corpus.stats.docs_indexed as f64 / ingest_elapsed.as_secs_f64().max(0.0001);
 
         println!("\n=== Measured Benchmark Proof ===");
         println!("  Ingested docs:           {}", corpus.stats.docs_indexed);
-        println!("  Raw HTML dropped:        {} bytes ({:.1} bytes/doc)", corpus.stats.raw_html_bytes_dropped, dropped_html_bytes_per_doc);
-        println!("  LXS3 segment storage:    {} bytes ({:.1} bytes/doc)", corpus.stats.lxs3_bytes, lxs3_bytes_per_doc);
-        println!("  Metadata chunk storage:  {} bytes ({:.1} bytes/doc)", corpus.stats.metadata_bytes, metadata_bytes_per_doc);
+        println!(
+            "  Raw HTML dropped:        {} bytes ({:.1} bytes/doc)",
+            corpus.stats.raw_html_bytes_dropped, dropped_html_bytes_per_doc
+        );
+        println!(
+            "  LXS3 segment storage:    {} bytes ({:.1} bytes/doc)",
+            corpus.stats.lxs3_bytes, lxs3_bytes_per_doc
+        );
+        println!(
+            "  Metadata chunk storage:  {} bytes ({:.1} bytes/doc)",
+            corpus.stats.metadata_bytes, metadata_bytes_per_doc
+        );
         println!("  Raw HTML persisted:      0 bytes (ZERO raw HTML stored)");
-        println!("  Ingest throughput:       {:.1} docs/s", ingest_docs_per_sec);
-        println!("  Cold query latency:      {:.2} ms", t_query_start.elapsed().as_secs_f64() * 1000.0);
-        println!("  Warm query latency:      {:.2} µs (over {} iters)", avg_warm_latency_us, warm_iters);
+        println!(
+            "  Ingest throughput:       {:.1} docs/s",
+            ingest_docs_per_sec
+        );
+        println!(
+            "  Cold query latency:      {:.2} ms",
+            t_query_start.elapsed().as_secs_f64() * 1000.0
+        );
+        println!(
+            "  Warm query latency:      {:.2} µs (over {} iters)",
+            avg_warm_latency_us, warm_iters
+        );
     }
 
     #[test]
@@ -4642,7 +5481,9 @@ mod tests {
 
         let mut rng = 0xdeadbeef_cafebabe_u64;
         let next_u64 = |state: &mut u64| -> u64 {
-            *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             *state
         };
 
@@ -4660,13 +5501,19 @@ mod tests {
                 test_hashes.push((h ^ (1 << (i % 64)), format!("{url}-flip1")));
             }
             if i % 10 == 0 {
-                test_hashes.push((h ^ (1 << (i % 16)) ^ (1 << ((i + 1) % 16)), format!("{url}-flip2")));
+                test_hashes.push((
+                    h ^ (1 << (i % 16)) ^ (1 << ((i + 1) % 16)),
+                    format!("{url}-flip2"),
+                ));
             }
             if i % 15 == 0 {
                 test_hashes.push((h ^ (1 << 5) ^ (1 << 20) ^ (1 << 35), format!("{url}-flip3")));
             }
             if i % 20 == 0 {
-                test_hashes.push((h ^ (1 << 1) ^ (1 << 17) ^ (1 << 33) ^ (1 << 49), format!("{url}-flip4")));
+                test_hashes.push((
+                    h ^ (1 << 1) ^ (1 << 17) ^ (1 << 33) ^ (1 << 49),
+                    format!("{url}-flip4"),
+                ));
             }
         }
 
@@ -4711,40 +5558,78 @@ mod tests {
             dedup_count,
             bench_filter.len()
         );
-        assert!(elapsed.as_secs() < 3, "50k inserts must complete in < 3s, took {:?}", elapsed);
+        assert!(
+            elapsed.as_secs() < 3,
+            "50k inserts must complete in < 3s, took {:?}",
+            elapsed
+        );
     }
 
     #[test]
     fn compaction_interruption_at_each_publication_phase_keeps_searchable_refs() {
         use crate::durable_fs::{FsOps, RealFs};
         use std::path::Path;
-        struct FailRename { real: RealFs, calls: usize, fail: usize }
+        struct FailRename {
+            real: RealFs,
+            calls: usize,
+            fail: usize,
+        }
         impl FsOps for FailRename {
-            fn create_dir_all(&mut self,p: &Path)->io::Result<()> { self.real.create_dir_all(p) }
-            fn write_file(&mut self,p: &Path,b: &[u8])->io::Result<()> { self.real.write_file(p,b) }
-            fn sync_file(&mut self,p: &Path)->io::Result<()> { self.real.sync_file(p) }
-            fn rename(&mut self,a: &Path,b: &Path)->io::Result<()> {
-                self.calls += 1;
-                if self.calls == self.fail { return Err(io::Error::other("injected crash before rename")); }
-                self.real.rename(a,b)
+            fn create_dir_all(&mut self, p: &Path) -> io::Result<()> {
+                self.real.create_dir_all(p)
             }
-            fn sync_dir(&mut self,p: &Path)->io::Result<()> { self.real.sync_dir(p) }
-            fn file_len(&self,p: &Path)->Option<u64> { self.real.file_len(p) }
+            fn write_file(&mut self, p: &Path, b: &[u8]) -> io::Result<()> {
+                self.real.write_file(p, b)
+            }
+            fn sync_file(&mut self, p: &Path) -> io::Result<()> {
+                self.real.sync_file(p)
+            }
+            fn rename(&mut self, a: &Path, b: &Path) -> io::Result<()> {
+                self.calls += 1;
+                if self.calls == self.fail {
+                    return Err(io::Error::other("injected crash before rename"));
+                }
+                self.real.rename(a, b)
+            }
+            fn sync_dir(&mut self, p: &Path) -> io::Result<()> {
+                self.real.sync_dir(p)
+            }
+            fn file_len(&self, p: &Path) -> Option<u64> {
+                self.real.file_len(p)
+            }
         }
         for fail in 1..=3 {
             let dir = tempfile::tempdir().unwrap();
-            let config = IngestConfig { n_shards: 1, ..IngestConfig::default() };
+            let config = IngestConfig {
+                n_shards: 1,
+                ..IngestConfig::default()
+            };
             let mut ingest = StreamingIngester::new(config, 1, None, None);
             for i in 0..3 {
-                ingest.process_record(RawRecord { url: format!("https://example.au/{i}"), html_or_text: format!("cyclone unique{i} forecast"),
-                    title: None, is_html: false, warc_record_id: format!("urn:{i}"), warc_date: "2026-12-03".into() });
+                ingest.process_record(RawRecord {
+                    url: format!("https://example.au/{i}"),
+                    html_or_text: format!("cyclone unique{i} forecast"),
+                    title: None,
+                    is_html: false,
+                    warc_record_id: format!("urn:{i}"),
+                    warc_date: "2026-12-03".into(),
+                });
             }
-            let corpus = ingest.finish(); corpus.seal_to(dir.path()).unwrap();
-            let before = search_sharded_lake(&corpus.lake, "crawl_shard", "cyclone", 10, None).unwrap();
-            let mut fs = FailRename { real: RealFs, calls: 0, fail };
+            let corpus = ingest.finish();
+            corpus.seal_to(dir.path()).unwrap();
+            let before =
+                search_sharded_lake(&corpus.lake, "crawl_shard", "cyclone", 10, None).unwrap();
+            let mut fs = FailRename {
+                real: RealFs,
+                calls: 0,
+                fail,
+            };
             assert!(compact_lake_dir_with(dir.path(), &mut fs).is_err());
             let restored = validate_lake_dir(dir.path()).unwrap();
-            assert_eq!(before, search_sharded_lake(&restored, "crawl_shard", "cyclone", 10, None).unwrap());
+            assert_eq!(
+                before,
+                search_sharded_lake(&restored, "crawl_shard", "cyclone", 10, None).unwrap()
+            );
             // Retrying after an interrupted union/refs/prune sequence is safe.
             compact_lake_dir(dir.path()).unwrap();
         }
@@ -4799,7 +5684,9 @@ mod tests {
         corpus1.seal_to(&lake_dir).unwrap();
 
         // Phase 2: Resume from lake_dir, add batch 2
-        let loaded = crate::load_from_dir(64, 256, 1024, &lake_dir).unwrap().expect("must load existing lake");
+        let loaded = crate::load_from_dir(64, 256, 1024, &lake_dir)
+            .unwrap()
+            .expect("must load existing lake");
         let mut ingester2 = StreamingIngester::new(config.clone(), 2, None, Some(loaded));
         let docs2 = vec![
             RawRecord {
@@ -4828,90 +5715,232 @@ mod tests {
         corpus2.seal_to(&lake_dir).unwrap();
 
         // Phase 3: Search across the combined multi-batch, multi-segment lake
-        let combined_lake = crate::load_from_dir(64, 256, 1024, &lake_dir).unwrap().expect("must load combined lake");
+        let combined_lake = crate::load_from_dir(64, 256, 1024, &lake_dir)
+            .unwrap()
+            .expect("must load combined lake");
 
         // Search for doc from batch 1
-        let hits1 = search_sharded_lake(&combined_lake, "crawl_shard", "silicon cleanrooms", 5, None).unwrap();
+        let hits1 =
+            search_sharded_lake(&combined_lake, "crawl_shard", "silicon cleanrooms", 5, None)
+                .unwrap();
         assert!(!hits1.is_empty(), "must find batch 1 doc");
         assert_eq!(hits1[0].canonical_url, "https://csiro.au/quantum/silicon");
 
         // Search for doc from batch 2
-        let hits2 = search_sharded_lake(&combined_lake, "crawl_shard", "renewable solar", 5, None).unwrap();
+        let hits2 =
+            search_sharded_lake(&combined_lake, "crawl_shard", "renewable solar", 5, None).unwrap();
         assert!(!hits2.is_empty(), "must find batch 2 doc");
         assert_eq!(hits2[0].canonical_url, "https://csiro.au/energy/batteries");
 
         // Search for weather from batch 1
-        let hits_weather = search_sharded_lake(&combined_lake, "crawl_shard", "melbourne forecast", 5, None).unwrap();
+        let hits_weather =
+            search_sharded_lake(&combined_lake, "crawl_shard", "melbourne forecast", 5, None)
+                .unwrap();
         assert!(!hits_weather.is_empty(), "must find weather doc");
-        assert_eq!(hits_weather[0].canonical_url, "https://bom.gov.au/forecast/melbourne");
+        assert_eq!(
+            hits_weather[0].canonical_url,
+            "https://bom.gov.au/forecast/melbourne"
+        );
 
         // An orphan is safe to prune; batch parents are NOT. Include duplicate manifest
         // lines to demonstrate shrinking an append-heavy manifest without changing refs.
-        let before_hits = search_sharded_lake(&combined_lake, "crawl_shard", "weather silicon neural solar", 100, None).unwrap();
+        let before_hits = search_sharded_lake(
+            &combined_lake,
+            "crawl_shard",
+            "weather silicon neural solar",
+            100,
+            None,
+        )
+        .unwrap();
         assert_eq!(before_hits.len(), 5);
-        let orphan = crate::Version { parents: Vec::new(), chunk_hashes: Vec::new(), total_bytes: 0, toc: Vec::new() };
+        let orphan = crate::Version {
+            parents: Vec::new(),
+            chunk_hashes: Vec::new(),
+            total_bytes: 0,
+            toc: Vec::new(),
+        };
         let path = lake_dir.join("manifests");
         let original = std::fs::read_to_string(&path).unwrap();
         let orphan_line = crate::s3_loop::manifest_to_tsv(&orphan.content_hash(), &orphan);
         std::fs::write(&path, format!("{original}{original}{orphan_line}")).unwrap();
         let report = compact_lake_dir(&lake_dir).unwrap();
-        eprintln!("COMPACTION: {} -> {} lines; {} -> {} bytes; {} docs unchanged", report.manifests_before, report.manifests_after, report.bytes_before, report.bytes_after, before_hits.len());
+        eprintln!(
+            "COMPACTION: {} -> {} lines; {} -> {} bytes; {} docs unchanged",
+            report.manifests_before,
+            report.manifests_after,
+            report.bytes_before,
+            report.bytes_after,
+            before_hits.len()
+        );
         assert!(report.manifests_after < report.manifests_before);
         let compacted = validate_lake_dir(&lake_dir).unwrap();
-        assert_eq!(before_hits, search_sharded_lake(&compacted, "crawl_shard", "weather silicon neural solar", 100, None).unwrap());
+        assert_eq!(
+            before_hits,
+            search_sharded_lake(
+                &compacted,
+                "crawl_shard",
+                "weather silicon neural solar",
+                100,
+                None
+            )
+            .unwrap()
+        );
         // Compare the bounded two-pass route with the original all-segments scorer,
         // not with a private reference ranker or just the route against itself.
         let mut buffers = Vec::new();
-        for name in compacted.list_refs().iter().filter(|r| r.starts_with("crawl_shard")) {
+        for name in compacted
+            .list_refs()
+            .iter()
+            .filter(|r| r.starts_with("crawl_shard"))
+        {
             let head = compacted.resolve_ref(name).unwrap();
             let version = compacted.get_version(&head).unwrap();
-            assert!(version.parents.is_empty(), "compacted search reads heads only");
+            assert!(
+                version.parents.is_empty(),
+                "compacted search reads heads only"
+            );
             for seg in version.toc.iter().filter(|s| s.kind == IndexKind::Lex) {
-                let mut bytes = Vec::new(); assert!(compacted.read_chunk_into(&seg.hash, &mut bytes)); buffers.push(bytes);
+                let mut bytes = Vec::new();
+                assert!(compacted.read_chunk_into(&seg.hash, &mut bytes));
+                buffers.push(bytes);
             }
         }
-        let searcher = Bm25Searcher::with_parity(buffers.iter().map(|b| LexBm25Segment::open(b).unwrap()).collect(), ScoringParity::RawDl);
+        let searcher = Bm25Searcher::with_parity(
+            buffers
+                .iter()
+                .map(|b| LexBm25Segment::open(b).unwrap())
+                .collect(),
+            ScoringParity::RawDl,
+        );
         let terms = ["weather", "silicon", "neural", "solar"];
-        let reference = match searcher.search(&terms, SearchMode::Union, TopK::Hits(3)).unwrap() {
-            crate::lex_bm25::SearchOutput::Hits(h) => h, _ => unreachable!(),
+        let reference = match searcher
+            .search(&terms, SearchMode::Union, TopK::Hits(3))
+            .unwrap()
+        {
+            crate::lex_bm25::SearchOutput::Hits(h) => h,
+            _ => unreachable!(),
         };
         let mut memory = SearchMemoryStats::default();
-        let bounded = search_sharded_lake_measured(&compacted, "crawl_shard", "weather silicon neural solar", 3, None, &mut memory).unwrap();
-        assert_eq!(bounded.iter().map(|h| (h.doc_id,h.score)).collect::<Vec<_>>(), reference);
+        let bounded = search_sharded_lake_measured(
+            &compacted,
+            "crawl_shard",
+            "weather silicon neural solar",
+            3,
+            None,
+            &mut memory,
+        )
+        .unwrap();
+        assert_eq!(
+            bounded
+                .iter()
+                .map(|h| (h.doc_id, h.score))
+                .collect::<Vec<_>>(),
+            reference
+        );
         assert!(memory.peak_segment_bytes < buffers.iter().map(Vec::len).sum::<usize>());
         assert!(memory.metadata_records_retained <= 3);
         // Pass 1 opens every segment; pass 2 re-reads only those that carry a query term.
-        let carrying = buffers.iter().filter(|b| { let s = LexBm25Segment::open(b).unwrap(); terms.iter().any(|t| s.find(t).is_some()) }).count();
+        let carrying = buffers
+            .iter()
+            .filter(|b| {
+                let s = LexBm25Segment::open(b).unwrap();
+                terms.iter().any(|t| s.find(t).is_some())
+            })
+            .count();
         assert_eq!(memory.segment_reads, buffers.len() + carrying);
         // Metadata resolution stops at the versions that hold a hit, not every chunk of every version.
-        let all_meta_chunks: usize = compacted.list_refs().iter().filter(|r| r.starts_with("crawl_shard")).map(|n| compacted.get_version(&compacted.resolve_ref(n).unwrap()).unwrap().chunk_hashes.len()).sum();
-        assert!(memory.metadata_chunk_reads <= all_meta_chunks, "{} > {}", memory.metadata_chunk_reads, all_meta_chunks);
+        let all_meta_chunks: usize = compacted
+            .list_refs()
+            .iter()
+            .filter(|r| r.starts_with("crawl_shard"))
+            .map(|n| {
+                compacted
+                    .get_version(&compacted.resolve_ref(n).unwrap())
+                    .unwrap()
+                    .chunk_hashes
+                    .len()
+            })
+            .sum();
+        assert!(
+            memory.metadata_chunk_reads <= all_meta_chunks,
+            "{} > {}",
+            memory.metadata_chunk_reads,
+            all_meta_chunks
+        );
         // A 128 MiB sparse orphan blob and malformed whole-lake row table must not
         // be read or indexed by a dedicated search snapshot.
         let orphan_hash = "a".repeat(64);
         let orphan_path = lake_dir.join("chunks/aa").join("a".repeat(62));
         std::fs::create_dir_all(orphan_path.parent().unwrap()).unwrap();
-        std::fs::File::create(&orphan_path).unwrap().set_len(128 * 1024 * 1024).unwrap();
-        let rows = lake_dir.join("rows"); let saved_rows = std::fs::read(&rows).ok();
+        std::fs::File::create(&orphan_path)
+            .unwrap()
+            .set_len(128 * 1024 * 1024)
+            .unwrap();
+        let rows = lake_dir.join("rows");
+        let saved_rows = std::fs::read(&rows).ok();
         std::fs::write(&rows, "ignored whole-lake table").unwrap();
         let head_manifests = std::fs::read_to_string(&path).unwrap();
-        let orphan_version = crate::Version { parents: Vec::new(), chunk_hashes: vec![orphan_hash.clone()], total_bytes: 128 * 1024 * 1024, toc: Vec::new() };
+        let orphan_version = crate::Version {
+            parents: Vec::new(),
+            chunk_hashes: vec![orphan_hash.clone()],
+            total_bytes: 128 * 1024 * 1024,
+            toc: Vec::new(),
+        };
         let orphan_version_hash = orphan_version.content_hash();
-        std::fs::write(&path, format!("{}{}", head_manifests, crate::s3_loop::manifest_to_tsv(&orphan_version_hash, &orphan_version))).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "{}{}",
+                head_manifests,
+                crate::s3_loop::manifest_to_tsv(&orphan_version_hash, &orphan_version)
+            ),
+        )
+        .unwrap();
         let search_only = crate::load_search_from_dir(&lake_dir).unwrap().unwrap();
         assert!(!search_only.has_chunk(&orphan_hash));
-        assert!(search_only.get_version(&orphan_version_hash).is_none(), "orphan versions are not materialized");
-        assert_eq!(bounded, search_sharded_lake(&search_only, "crawl_shard", "weather silicon neural solar", 3, None).unwrap());
+        assert!(
+            search_only.get_version(&orphan_version_hash).is_none(),
+            "orphan versions are not materialized"
+        );
+        assert_eq!(
+            bounded,
+            search_sharded_lake(
+                &search_only,
+                "crawl_shard",
+                "weather silicon neural solar",
+                3,
+                None
+            )
+            .unwrap()
+        );
         for buffer in &buffers {
-            assert!(search_only.get_chunk_bytes(&crate::chunk_hash(buffer)).is_none(), "disk-backed chunks stay nonresident");
+            assert!(
+                search_only
+                    .get_chunk_bytes(&crate::chunk_hash(buffer))
+                    .is_none(),
+                "disk-backed chunks stay nonresident"
+            );
         }
         eprintln!("BOUNDED SEARCH: {} segment reads, peak {} index bytes ({} total), {} retained metadata records; 128 MiB orphan ignored", memory.segment_reads, memory.peak_segment_bytes, buffers.iter().map(Vec::len).sum::<usize>(), memory.metadata_records_retained);
         std::fs::remove_file(orphan_path).unwrap();
         std::fs::write(&path, head_manifests).unwrap();
-        if let Some(bytes) = saved_rows { std::fs::write(rows, bytes).unwrap(); } else { std::fs::remove_file(rows).unwrap(); }
-        assert_eq!(hits1, search_sharded_lake(&compacted, "crawl_shard", "silicon cleanrooms", 5, None).unwrap());
-        assert_eq!(hits2, search_sharded_lake(&compacted, "crawl_shard", "renewable solar", 5, None).unwrap());
-        assert_eq!(hits_weather, search_sharded_lake(&compacted, "crawl_shard", "melbourne forecast", 5, None).unwrap());
+        if let Some(bytes) = saved_rows {
+            std::fs::write(rows, bytes).unwrap();
+        } else {
+            std::fs::remove_file(rows).unwrap();
+        }
+        assert_eq!(
+            hits1,
+            search_sharded_lake(&compacted, "crawl_shard", "silicon cleanrooms", 5, None).unwrap()
+        );
+        assert_eq!(
+            hits2,
+            search_sharded_lake(&compacted, "crawl_shard", "renewable solar", 5, None).unwrap()
+        );
+        assert_eq!(
+            hits_weather,
+            search_sharded_lake(&compacted, "crawl_shard", "melbourne forecast", 5, None).unwrap()
+        );
         let healthy = std::fs::read(&path).unwrap();
         std::fs::write(&path, b"corrupt\n").unwrap();
         assert!(compact_lake_dir(&lake_dir).is_err());
@@ -4952,7 +5981,10 @@ mod tests {
                 assert!(line.starts_with(&s), "{name}: not a prefix at {max}");
                 // Maximal: the next char would not have fit.
                 if let Some(next) = line[s.len()..].chars().next() {
-                    assert!(s.len() + next.len_utf8() > max, "{name}: cut too early at {max}");
+                    assert!(
+                        s.len() + next.len_utf8() > max,
+                        "{name}: cut too early at {max}"
+                    );
                 }
             }
         }
@@ -4964,11 +5996,21 @@ mod tests {
             // No <title>: the fallback title is the first text line, cut at 120 bytes.
             let html = format!("<html><body><p>{line}</p><p>second</p></body></html>");
             let doc = extract_html(&html, "https://x.au/", "x.au", "id", "2026-11-29T00:00:00Z");
-            assert!(doc.title.len() <= MAX_FALLBACK_TITLE_BYTES, "{name}: title {} bytes", doc.title.len());
+            assert!(
+                doc.title.len() <= MAX_FALLBACK_TITLE_BYTES,
+                "{name}: title {} bytes",
+                doc.title.len()
+            );
             assert!(!doc.title.is_empty(), "{name}");
-            assert!(line.starts_with(&doc.title), "{name}: title is not a prefix of the line");
+            assert!(
+                line.starts_with(&doc.title),
+                "{name}: title is not a prefix of the line"
+            );
             // Whole scalars were kept: the cut lost fewer than 4 bytes.
-            assert!(MAX_FALLBACK_TITLE_BYTES - doc.title.len() < 4, "{name}: cut too early");
+            assert!(
+                MAX_FALLBACK_TITLE_BYTES - doc.title.len() < 4,
+                "{name}: cut too early"
+            );
             // The text itself survived intact (no mojibake).
             assert!(doc.clean_text.starts_with(&line), "{name}: text mangled");
         }
@@ -4977,7 +6019,13 @@ mod tests {
     #[test]
     fn extract_html_fallback_title_ascii_and_short_unchanged() {
         let exact = "x".repeat(120);
-        let doc = extract_html(&format!("<p>{exact}</p>"), "https://x.au/", "x.au", "i", "d");
+        let doc = extract_html(
+            &format!("<p>{exact}</p>"),
+            "https://x.au/",
+            "x.au",
+            "i",
+            "d",
+        );
         assert_eq!(doc.title, exact);
         let long = "y".repeat(121);
         let doc = extract_html(&format!("<p>{long}</p>"), "https://x.au/", "x.au", "i", "d");
@@ -5024,17 +6072,25 @@ mod tests {
         let t = Instant::now();
         let out = decode_html_entities(&hostile);
         assert_eq!(out.len(), hostile.len());
-        assert!(t.elapsed().as_secs() < 2, "entity decoder is not linear: {:?}", t.elapsed());
+        assert!(
+            t.elapsed().as_secs() < 2,
+            "entity decoder is not linear: {:?}",
+            t.elapsed()
+        );
     }
 
     #[test]
     fn warc_reader_skips_malformed_records_and_keeps_going() {
         let good1 = make_warc_response_record(
-            "https://one.au/a", "urn:uuid:g1", "2026-11-29T00:00:00Z",
+            "https://one.au/a",
+            "urn:uuid:g1",
+            "2026-11-29T00:00:00Z",
             "<html><head><title>One</title></head><body>first good page</body></html>",
         );
         let good2 = make_warc_response_record(
-            "https://two.au/日本", "urn:uuid:g2", "2026-11-29T00:00:01Z",
+            "https://two.au/日本",
+            "urn:uuid:g2",
+            "2026-11-29T00:00:01Z",
             "<html><body><p>日本語のページ 😀 second good page</p></body></html>",
         );
 
@@ -5043,7 +6099,9 @@ mod tests {
         // 1. Binary junk with invalid UTF-8 between records (read_line used to error out here).
         stream.extend_from_slice(b"\r\n\r\n\xff\xfe\x00\x80\xc3\x28junk\xf0\x28\x8c\xbc\n\n");
         // 2. A WARC header block with an invalid-UTF-8 header value.
-        stream.extend_from_slice(b"WARC/1.0\r\nWARC-Type: response\r\nX-Bad: \xff\xfe\r\nContent-Length: 0\r\n\r\n");
+        stream.extend_from_slice(
+            b"WARC/1.0\r\nWARC-Type: response\r\nX-Bad: \xff\xfe\r\nContent-Length: 0\r\n\r\n",
+        );
         // 3. A response with an absurd Content-Length (must not be allocated); its real body is
         //    shorter than claimed, so it is followed directly by the next record's bytes. Use a
         //    payload that matches the claimed size only for the *skippable* case below instead:
@@ -5066,7 +6124,8 @@ mod tests {
         );
         stream.extend_from_slice(no_term);
         // 5. Non-response record is skipped without being read into memory.
-        stream.extend_from_slice(b"WARC/1.0\r\nWARC-Type: request\r\nContent-Length: 5\r\n\r\nGET /");
+        stream
+            .extend_from_slice(b"WARC/1.0\r\nWARC-Type: request\r\nContent-Length: 5\r\n\r\nGET /");
         // 6. A header block that never ends (more than MAX_WARC_HEADER_LINES lines).
         stream.extend_from_slice(b"WARC/1.0\r\n");
         for i in 0..(MAX_WARC_HEADER_LINES + 10) {
@@ -5076,19 +6135,36 @@ mod tests {
         stream.extend_from_slice(&good2);
 
         for gz in [false, true] {
-            let bytes = if gz { gzip_compress(&stream) } else { stream.clone() };
+            let bytes = if gz {
+                gzip_compress(&stream)
+            } else {
+                stream.clone()
+            };
             let mut reader = WarcStreamReader::new(io::Cursor::new(bytes)).unwrap();
             let mut got = Vec::new();
-            while let Some(r) = reader.next_record().expect("malformed records must not be errors") {
+            while let Some(r) = reader
+                .next_record()
+                .expect("malformed records must not be errors")
+            {
                 got.push(r);
             }
-            assert_eq!(got.len(), 2, "gz={gz}: both good records must survive the bad ones");
+            assert_eq!(
+                got.len(),
+                2,
+                "gz={gz}: both good records must survive the bad ones"
+            );
             assert_eq!(got[0].url, "https://one.au/a");
             assert_eq!(got[1].url, "https://two.au/日本");
             // oversized + no-terminator + endless-header block
             assert_eq!(reader.skipped_records(), 3, "gz={gz}");
 
-            let corpus = ingest_records(got, &IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() });
+            let corpus = ingest_records(
+                got,
+                &IngestConfig {
+                    tld: Some(".au".into()),
+                    ..IngestConfig::default()
+                },
+            );
             assert_eq!(corpus.stats.docs_indexed, 2, "gz={gz}");
         }
     }
@@ -5096,16 +6172,25 @@ mod tests {
     #[test]
     fn warc_reader_truncated_payload_is_an_error_after_good_records() {
         let good = make_warc_response_record(
-            "https://one.au/a", "urn:uuid:g1", "2026-11-29T00:00:00Z", "<p>fine</p>",
+            "https://one.au/a",
+            "urn:uuid:g1",
+            "2026-11-29T00:00:00Z",
+            "<p>fine</p>",
         );
         let cut = make_warc_response_record(
-            "https://two.au/b", "urn:uuid:g2", "2026-11-29T00:00:01Z", "<p>this one is cut short</p>",
+            "https://two.au/b",
+            "urn:uuid:g2",
+            "2026-11-29T00:00:01Z",
+            "<p>this one is cut short</p>",
         );
         let mut stream = good.clone();
         stream.extend_from_slice(&cut[..cut.len() - 10]);
         let mut reader = WarcStreamReader::new(io::Cursor::new(stream)).unwrap();
         assert!(reader.next_record().unwrap().is_some());
-        assert!(reader.next_record().is_err(), "truncated payload is a stream error, not a panic");
+        assert!(
+            reader.next_record().is_err(),
+            "truncated payload is a stream error, not a panic"
+        );
     }
 
     /// The exact shape of the production crash: a page with no <title> whose first text line is
@@ -5115,12 +6200,20 @@ mod tests {
         let line = "澳大利亚".repeat(40); // 480 bytes, byte 120 is a boundary but 121 is not
         let line = format!("a{line}"); // shift by one so 120 lands mid-scalar
         let rec = make_warc_response_record(
-            "https://site.com.au/", "urn:uuid:cjk", "2026-11-06T12:00:00Z",
+            "https://site.com.au/",
+            "urn:uuid:cjk",
+            "2026-11-06T12:00:00Z",
             &format!("<html><body><p>{line}</p></body></html>"),
         );
         let mut reader = WarcStreamReader::new(io::Cursor::new(gzip_compress(&rec))).unwrap();
         let raw = reader.next_record().unwrap().unwrap();
-        let corpus = ingest_records(vec![raw], &IngestConfig { tld: Some(".au".into()), ..IngestConfig::default() });
+        let corpus = ingest_records(
+            vec![raw],
+            &IngestConfig {
+                tld: Some(".au".into()),
+                ..IngestConfig::default()
+            },
+        );
         assert_eq!(corpus.stats.docs_indexed, 1);
         assert_eq!(corpus.stats.docs_extract_panicked, 0);
     }
@@ -5132,21 +6225,37 @@ mod tests {
     #[test]
     fn wet_plain_text_title_dedup_metadata_and_search() {
         let title = format!("a{}", "澳大利亚".repeat(40));
-        let text = format!("\n  {title}  \nCyclone forecast warning coastal weather emergency shelters.");
+        let text =
+            format!("\n  {title}  \nCyclone forecast warning coastal weather emergency shelters.");
         let mut bytes = wet_record("https://BOM.GOV.AU:443/weather?utm_source=x", &text);
         bytes.extend(wet_record("https://bom.gov.au/copy", &text));
-        bytes.extend(wet_record("https://foreign.com/weather", "Foreign weather report"));
-        let config = IngestConfig { tld: Some("AU".into()), ..IngestConfig::default() };
-        let mut reader = WarcStreamReader::with_options(io::Cursor::new(gzip_compress(&bytes)),
-            WarcMode::Wet, WarcFilter::from_config(&config)).unwrap();
+        bytes.extend(wet_record(
+            "https://foreign.com/weather",
+            "Foreign weather report",
+        ));
+        let config = IngestConfig {
+            tld: Some("AU".into()),
+            ..IngestConfig::default()
+        };
+        let mut reader = WarcStreamReader::with_options(
+            io::Cursor::new(gzip_compress(&bytes)),
+            WarcMode::Wet,
+            WarcFilter::from_config(&config),
+        )
+        .unwrap();
         let mut ingest = StreamingIngester::new(config, 1, None, None);
         let first = reader.next_record().unwrap().unwrap();
         assert!(!first.is_html);
-        assert_eq!(first.title.as_deref(), Some(truncate_at_char_boundary(&title, 120)));
+        assert_eq!(
+            first.title.as_deref(),
+            Some(truncate_at_char_boundary(&title, 120))
+        );
         assert_eq!(first.html_or_text, text);
         assert_eq!(first.warc_record_id, "urn:uuid:wet");
         ingest.process_record(first);
-        while let Some(rec) = reader.next_record().unwrap() { ingest.process_record(rec); }
+        while let Some(rec) = reader.next_record().unwrap() {
+            ingest.process_record(rec);
+        }
         assert_eq!(reader.records_seen_early, 1);
         let corpus = ingest.finish();
         assert_eq!(corpus.stats.docs_indexed, 1);
@@ -5156,8 +6265,13 @@ mod tests {
         assert_eq!(hits.len(), 1);
         let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
         corpus.seal_to(dir.path()).unwrap();
-        let restored = crate::load_from_dir(64, 256, 1024, dir.path()).unwrap().unwrap();
-        assert_eq!(hits, search_sharded_lake(&restored, "crawl_shard", "cyclone", 10, None).unwrap());
+        let restored = crate::load_from_dir(64, 256, 1024, dir.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            hits,
+            search_sharded_lake(&restored, "crawl_shard", "cyclone", 10, None).unwrap()
+        );
         for (_, chunk) in restored.chunks.chunks.iter() {
             let data = String::from_utf8_lossy(chunk);
             assert!(!data.contains("<html"));
@@ -5170,18 +6284,44 @@ mod tests {
         for wet in [false, true] {
             let mut bytes = Vec::new();
             for (url, text) in [
-                ("https://BoM.gov.au:443/weather", "Cyclone coastal weather emergency shelters"),
-                ("https://elsewhere.au/", "Solar photovoltaic energy renewable research"),
-                ("https://foreign.com/", "Glaciers polar frozen tundra expedition"),
+                (
+                    "https://BoM.gov.au:443/weather",
+                    "Cyclone coastal weather emergency shelters",
+                ),
+                (
+                    "https://elsewhere.au/",
+                    "Solar photovoltaic energy renewable research",
+                ),
+                (
+                    "https://foreign.com/",
+                    "Glaciers polar frozen tundra expedition",
+                ),
                 ("https://notau/", "Deep ocean submarine maritime navigation"),
             ] {
-                bytes.extend(if wet { wet_record(url, text) } else {
-                    make_warc_response_record(url, "urn:uuid:parity", "2026-11-06T00:00:00Z", &format!("<p>{text}</p>"))
+                bytes.extend(if wet {
+                    wet_record(url, text)
+                } else {
+                    make_warc_response_record(
+                        url,
+                        "urn:uuid:parity",
+                        "2026-11-06T00:00:00Z",
+                        &format!("<p>{text}</p>"),
+                    )
                 });
             }
             if !wet {
-                let not_found = make_warc_response_record("https://foreign.com/404", "urn:uuid:404", "date", "<p>missing</p>");
-                bytes.extend(String::from_utf8(not_found).unwrap().replace("200 OK", "404 XX").as_bytes());
+                let not_found = make_warc_response_record(
+                    "https://foreign.com/404",
+                    "urn:uuid:404",
+                    "date",
+                    "<p>missing</p>",
+                );
+                bytes.extend(
+                    String::from_utf8(not_found)
+                        .unwrap()
+                        .replace("200 OK", "404 XX")
+                        .as_bytes(),
+                );
                 bytes.extend(b"WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: https://foreign.com/bad\r\nContent-Length: 4\r\n\r\njunk");
             }
             let config = IngestConfig {
@@ -5191,10 +6331,20 @@ mod tests {
             };
             let mode = if wet { WarcMode::Wet } else { WarcMode::Warc };
             let run = |early| {
-                let mut reader = WarcStreamReader::with_options(io::Cursor::new(gzip_compress(&bytes)), mode,
-                    if early { WarcFilter::from_config(&config) } else { WarcFilter::default() }).unwrap();
+                let mut reader = WarcStreamReader::with_options(
+                    io::Cursor::new(gzip_compress(&bytes)),
+                    mode,
+                    if early {
+                        WarcFilter::from_config(&config)
+                    } else {
+                        WarcFilter::default()
+                    },
+                )
+                .unwrap();
                 let mut ingest = StreamingIngester::new(config.clone(), 10, None, None);
-                while let Some(rec) = reader.next_record().unwrap() { ingest.process_record(rec); }
+                while let Some(rec) = reader.next_record().unwrap() {
+                    ingest.process_record(rec);
+                }
                 ingest.stats.docs_seen += reader.records_seen_early;
                 ingest.stats.docs_tld_filtered += reader.tld_filtered_early;
                 ingest.stats.docs_host_filtered += reader.host_filtered_early;
@@ -5208,22 +6358,47 @@ mod tests {
             assert_eq!(early.stats.docs_tld_filtered, 2);
             assert_eq!(early.stats.docs_host_filtered, 1);
             assert_eq!(early.stats.docs_tld_filtered, full.stats.docs_tld_filtered);
-            assert_eq!(early.stats.docs_host_filtered, full.stats.docs_host_filtered);
+            assert_eq!(
+                early.stats.docs_host_filtered,
+                full.stats.docs_host_filtered
+            );
             assert_eq!(early.stats.docs_indexed, full.stats.docs_indexed);
-            assert_eq!(early.stats.warc_records_skipped, full.stats.warc_records_skipped);
-            assert_eq!(early.shard_refs.iter().map(|r| early.lake.resolve_ref(r)).collect::<Vec<_>>(),
-                full.shard_refs.iter().map(|r| full.lake.resolve_ref(r)).collect::<Vec<_>>());
+            assert_eq!(
+                early.stats.warc_records_skipped,
+                full.stats.warc_records_skipped
+            );
+            assert_eq!(
+                early
+                    .shard_refs
+                    .iter()
+                    .map(|r| early.lake.resolve_ref(r))
+                    .collect::<Vec<_>>(),
+                full.shard_refs
+                    .iter()
+                    .map(|r| full.lake.resolve_ref(r))
+                    .collect::<Vec<_>>()
+            );
         }
     }
 
     #[test]
     fn reader_default_response_only_and_auto_accepts_both() {
         let mut bytes = wet_record("https://one.au", "Wet title\ntext");
-        bytes.extend(make_warc_response_record("https://two.au", "id", "date", "<p>html</p>"));
+        bytes.extend(make_warc_response_record(
+            "https://two.au",
+            "id",
+            "date",
+            "<p>html</p>",
+        ));
         let mut legacy = WarcStreamReader::new(io::Cursor::new(bytes.clone())).unwrap();
         assert!(legacy.next_record().unwrap().unwrap().is_html);
         assert!(legacy.next_record().unwrap().is_none());
-        let mut auto = WarcStreamReader::with_options(io::Cursor::new(bytes), WarcMode::Auto, WarcFilter::default()).unwrap();
+        let mut auto = WarcStreamReader::with_options(
+            io::Cursor::new(bytes),
+            WarcMode::Auto,
+            WarcFilter::default(),
+        )
+        .unwrap();
         assert!(!auto.next_record().unwrap().unwrap().is_html);
         assert!(auto.next_record().unwrap().unwrap().is_html);
         assert!(auto.next_record().unwrap().is_none());
@@ -5233,14 +6408,29 @@ mod tests {
     fn early_filtered_truncated_payload_still_errors() {
         let mut bytes = wet_record("https://foreign.com/", "Title\nPayload");
         bytes.truncate(bytes.len() - 8);
-        let mut reader = WarcStreamReader::with_options(io::Cursor::new(bytes), WarcMode::Wet,
-            WarcFilter { tld: Some(".au".into()), ..WarcFilter::default() }).unwrap();
+        let mut reader = WarcStreamReader::with_options(
+            io::Cursor::new(bytes),
+            WarcMode::Wet,
+            WarcFilter {
+                tld: Some(".au".into()),
+                ..WarcFilter::default()
+            },
+        )
+        .unwrap();
         assert!(reader.next_record().is_err());
     }
 
     #[test]
     fn jsonl_hostile_lines_do_not_panic() {
-        for l in ["", "{", "[]", "null", "{\"url\": 5}", "{\"url\":\"http://x.au\"}", "\u{0}\u{1}"] {
+        for l in [
+            "",
+            "{",
+            "[]",
+            "null",
+            "{\"url\": 5}",
+            "{\"url\":\"http://x.au\"}",
+            "\u{0}\u{1}",
+        ] {
             assert!(parse_jsonl_line(l).is_none(), "{l:?}");
         }
     }
@@ -5248,8 +6438,18 @@ mod tests {
     #[test]
     fn canonicalize_url_hostile_inputs_do_not_panic() {
         for u in [
-            "http://", "http://:", "http://:80", "://", "日本://x", "http://[::1", "http://@@@/", "http://x.au:99999/",
-            "http://x.au:/?&&&=&=#", "http://ex\u{301}ample.au/\u{1F600}?q=日本", "\u{0}", "http://a:b:c:d",
+            "http://",
+            "http://:",
+            "http://:80",
+            "://",
+            "日本://x",
+            "http://[::1",
+            "http://@@@/",
+            "http://x.au:99999/",
+            "http://x.au:/?&&&=&=#",
+            "http://ex\u{301}ample.au/\u{1F600}?q=日本",
+            "\u{0}",
+            "http://a:b:c:d",
         ] {
             let _ = canonicalize_url(u);
         }
@@ -5287,7 +6487,12 @@ mod tests {
                 }
             })
             .collect();
-        let config = IngestConfig { tld: Some(".au".to_string()), host_allowlist: None, n_shards: 4, shard_prefix: "crawl_shard".to_string() };
+        let config = IngestConfig {
+            tld: Some(".au".to_string()),
+            host_allowlist: None,
+            n_shards: 4,
+            shard_prefix: "crawl_shard".to_string(),
+        };
         let corpus = ingest_records(docs, &config);
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("lake");
@@ -5311,33 +6516,82 @@ static int cb(const char *p, const struct stat *s, int t, struct FTW *f) {
 }
 int main(int c, char **v) { if (c < 2) return 2; sync(); return nftw(v[1], cb, 16, FTW_PHYS); }
 "#).unwrap();
-        let cc = std::process::Command::new("cc").arg("-O2").arg("-o").arg(&helper).arg(&source).status().unwrap();
-        assert!(cc.success(), "the measurement needs a C compiler for the fadvise helper");
+        let cc = std::process::Command::new("cc")
+            .arg("-O2")
+            .arg("-o")
+            .arg(&helper)
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(
+            cc.success(),
+            "the measurement needs a C compiler for the fadvise helper"
+        );
         let evict = |dir: &std::path::Path| {
-            assert!(std::process::Command::new(&helper).arg(dir).status().unwrap().success());
+            assert!(std::process::Command::new(&helper)
+                .arg(dir)
+                .status()
+                .unwrap()
+                .success());
         };
         let io = || -> (u64, u64) {
             let s = std::fs::read_to_string("/proc/self/io").unwrap_or_default();
-            let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.split_whitespace().next()?.parse().ok()).unwrap_or(0);
+            let get = |k: &str| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix(k))
+                    .and_then(|v| v.split_whitespace().next()?.parse().ok())
+                    .unwrap_or(0)
+            };
             (get("rchar:"), get("read_bytes:"))
         };
 
-        let run = |query: &str, limit: usize, evict: &dyn Fn(&std::path::Path), io: &dyn Fn() -> (u64, u64)| {
+        let run = |query: &str,
+                   limit: usize,
+                   evict: &dyn Fn(&std::path::Path),
+                   io: &dyn Fn() -> (u64, u64)| {
             let lake = crate::load_search_from_dir(&dir).unwrap().expect("lake");
             evict(&dir);
             let before = io();
             let mut memory = SearchMemoryStats::default();
-            let hits = search_sharded_lake_measured(&lake, "crawl_shard", query, limit, None, &mut memory).unwrap();
+            let hits =
+                search_sharded_lake_measured(&lake, "crawl_shard", query, limit, None, &mut memory)
+                    .unwrap();
             let after = io();
-            (hits.len(), memory.metadata_micros, memory.metadata_chunk_reads, memory.doc_index, memory.doc_index_chunk_reads, memory.doc_index_range_reads, memory.doc_index_bytes_read, memory.doc_index_fallback_reason, after.0 - before.0, after.1 - before.1)
+            (
+                hits.len(),
+                memory.metadata_micros,
+                memory.metadata_chunk_reads,
+                memory.doc_index,
+                memory.doc_index_chunk_reads,
+                memory.doc_index_range_reads,
+                memory.doc_index_bytes_read,
+                memory.doc_index_fallback_reason,
+                after.0 - before.0,
+                after.1 - before.1,
+            )
         };
-        let report = |label: &str, r: &(usize, u128, usize, bool, usize, usize, u64, Option<&'static str>, u64, u64)| {
-            println!("{}", serde_json::json!({
-                "label": label, "hits": r.0, "metadata_micros": r.1, "metadata_chunk_reads": r.2,
-                "doc_index": r.3, "doc_index_chunk_reads": r.4, "doc_index_range_reads": r.5,
-                "doc_index_bytes_read": r.6, "doc_index_fallback_reason": r.7,
-                "rchar": r.8, "read_bytes": r.9,
-            }));
+        let report = |label: &str,
+                      r: &(
+            usize,
+            u128,
+            usize,
+            bool,
+            usize,
+            usize,
+            u64,
+            Option<&'static str>,
+            u64,
+            u64,
+        )| {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "label": label, "hits": r.0, "metadata_micros": r.1, "metadata_chunk_reads": r.2,
+                    "doc_index": r.3, "doc_index_chunk_reads": r.4, "doc_index_range_reads": r.5,
+                    "doc_index_bytes_read": r.6, "doc_index_fallback_reason": r.7,
+                    "rchar": r.8, "read_bytes": r.9,
+                })
+            );
         };
         for query in ["quokka", "cyclone", "zzzznotaword"] {
             report(&format!("cold scan {query}"), &run(query, 10, &evict, &io));
@@ -5346,14 +6600,23 @@ int main(int c, char **v) { if (c < 2) return 2; sync(); return nftw(v[1], cb, 1
         {
             let lake = crate::load_search_from_dir(&dir).unwrap().expect("lake");
             let mut memory = SearchMemoryStats::default();
-            let hits = search_sharded_lake_measured(&lake, "crawl_shard", "quokka", 10, None, &mut memory).unwrap();
-            println!("{}", serde_json::json!({"label":"warm scan quokka","hits":hits.len(),"metadata_micros":memory.metadata_micros,"metadata_chunk_reads":memory.metadata_chunk_reads}));
+            let hits =
+                search_sharded_lake_measured(&lake, "crawl_shard", "quokka", 10, None, &mut memory)
+                    .unwrap();
+            println!(
+                "{}",
+                serde_json::json!({"label":"warm scan quokka","hits":hits.len(),"metadata_micros":memory.metadata_micros,"metadata_chunk_reads":memory.metadata_chunk_reads})
+            );
         }
         let mut lake = crate::load_search_from_dir(&dir).unwrap().expect("lake");
         let status_kb = |key: &str| -> Option<u64> {
             std::fs::read_to_string("/proc/self/status")
                 .ok()
-                .and_then(|s| s.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()))
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.strip_prefix(key))
+                        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+                })
         };
         let rss_before = status_kb("VmRSS:");
         let build_started = Instant::now();
@@ -5364,17 +6627,23 @@ int main(int c, char **v) { if (c < 2) return 2; sync(); return nftw(v[1], cb, 1
         // VmHWM is the process high-water mark, already reached before the build (the loaded
         // lake and the ingest that produced it): it is NOT the build's memory. Report the RSS
         // delta, which is what the build actually adds.
-        println!("{}", serde_json::json!({
-            "label":"doc index build 500k", "shards":shard_refs.len(),
-            "ms":build_started.elapsed().as_millis() as u64,
-            "rss_before_kb":rss_before, "rss_after_kb":rss_after,
-            "rss_delta_kb":rss_after.zip(rss_before).map(|(a,b)| a.saturating_sub(b)),
-            "vm_hwm_kb":status_kb("VmHWM:"),
-        }));
+        println!(
+            "{}",
+            serde_json::json!({
+                "label":"doc index build 500k", "shards":shard_refs.len(),
+                "ms":build_started.elapsed().as_millis() as u64,
+                "rss_before_kb":rss_before, "rss_after_kb":rss_after,
+                "rss_delta_kb":rss_after.zip(rss_before).map(|(a,b)| a.saturating_sub(b)),
+                "vm_hwm_kb":status_kb("VmHWM:"),
+            })
+        );
         crate::seal_to_dir(&lake, &dir).unwrap();
         drop(lake);
         for query in ["quokka", "cyclone", "zzzznotaword"] {
-            report(&format!("cold indexed {query}"), &run(query, 10, &evict, &io));
+            report(
+                &format!("cold indexed {query}"),
+                &run(query, 10, &evict, &io),
+            );
         }
         let _ = std::io::stdout().flush();
     }

@@ -196,7 +196,16 @@ fn walk_with_counter(counter_kind: &str, path: &Path) -> u32 {
         // Walk the in-memory buffer and validate every frame's CRC.
         let mut pos: usize = 0;
         while pos + 8 <= all.len() {
-            let h = [all[pos], all[pos + 1], all[pos + 2], all[pos + 3], all[pos + 4], all[pos + 5], all[pos + 6], all[pos + 7]];
+            let h = [
+                all[pos],
+                all[pos + 1],
+                all[pos + 2],
+                all[pos + 3],
+                all[pos + 4],
+                all[pos + 5],
+                all[pos + 6],
+                all[pos + 7],
+            ];
             let len = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize;
             if len > 0x4000_0000 {
                 break;
@@ -683,15 +692,20 @@ fn trickle_window(policy: FsyncPolicy, gap: u64, n: u64, quiet_ms: u64) -> (Wind
     .unwrap();
     let mut stamped: Vec<u64> = Vec::with_capacity(n as usize);
     let mut w = Window::default();
-    let observe = |log: &SdbLog<FaultyWriter, ManualClock>, stamped: &[u64], now: u64, w: &mut Window| {
-        let durable = (log_writer_committed_len(log) / rec_len) as usize;
-        let unsynced = stamped.len() - durable;
-        let age = if unsynced > 0 { now - stamped[durable] } else { 0 };
-        w.max_records = w.max_records.max(unsynced as u64);
-        w.max_ms = w.max_ms.max(age);
-        w.sum_records += unsynced as u64;
-        w.steps += 1;
-    };
+    let observe =
+        |log: &SdbLog<FaultyWriter, ManualClock>, stamped: &[u64], now: u64, w: &mut Window| {
+            let durable = (log_writer_committed_len(log) / rec_len) as usize;
+            let unsynced = stamped.len() - durable;
+            let age = if unsynced > 0 {
+                now - stamped[durable]
+            } else {
+                0
+            };
+            w.max_records = w.max_records.max(unsynced as u64);
+            w.max_ms = w.max_ms.max(age);
+            w.sum_records += unsynced as u64;
+            w.steps += 1;
+        };
     let mut i: u64 = 0;
     while i < n {
         // Sample BEFORE the owner acts this tick: that is the peak (a record has aged a
@@ -712,7 +726,11 @@ fn trickle_window(policy: FsyncPolicy, gap: u64, n: u64, quiet_ms: u64) -> (Wind
     }
     let durable = (log_writer_committed_len(&log) / rec_len) as usize;
     let unsynced = stamped.len() - durable;
-    let age = if unsynced > 0 { clock.now() - stamped[durable] } else { 0 };
+    let age = if unsynced > 0 {
+        clock.now() - stamped[durable]
+    } else {
+        0
+    };
     (w, unsynced as u64, age)
 }
 
@@ -723,8 +741,16 @@ fn log_writer_committed_len(log: &SdbLog<FaultyWriter, ManualClock>) -> u64 {
 #[test]
 #[ignore]
 fn bench_unsynced_window_trickle() {
-    let old = FsyncPolicy::GroupCommit { max_records: 256, max_bytes: 1024 * 1024, max_delay: None };
-    let new = FsyncPolicy::GroupCommit { max_records: 256, max_bytes: 1024 * 1024, max_delay: Some(50) };
+    let old = FsyncPolicy::GroupCommit {
+        max_records: 256,
+        max_bytes: 1024 * 1024,
+        max_delay: None,
+    };
+    let new = FsyncPolicy::GroupCommit {
+        max_records: 256,
+        max_bytes: 1024 * 1024,
+        max_delay: Some(50),
+    };
     for gap in [1u64, 10, 100] {
         let n = 5_000u64;
         for (label, p) in [("old(no delay)", old), ("new(max_delay=50ms)", new)] {
@@ -750,14 +776,21 @@ fn bench_unsynced_window_trickle() {
 fn bench_unsynced_window_trickle_real_clock() {
     use crate::clock::SystemClock;
     let rec_len = (HEADER_LEN + 128) as u64;
-    for (label, delay) in [("old(no delay)", None), ("new(max_delay=50ms)", Some(50u64))] {
+    for (label, delay) in [
+        ("old(no delay)", None),
+        ("new(max_delay=50ms)", Some(50u64)),
+    ] {
         let mut max_ms_runs: Vec<f64> = Vec::new();
         let mut max_rec_runs: Vec<f64> = Vec::new();
         for _ in 0..3 {
             let (mut log, _) = SdbLog::open_with_clock(
                 FaultyWriter::new(),
                 PathBuf::from("(in-memory)"),
-                FsyncPolicy::GroupCommit { max_records: 256, max_bytes: 1024 * 1024, max_delay: delay },
+                FsyncPolicy::GroupCommit {
+                    max_records: 256,
+                    max_bytes: 1024 * 1024,
+                    max_delay: delay,
+                },
                 SystemClock::new(),
             )
             .unwrap();
@@ -782,7 +815,17 @@ fn bench_unsynced_window_trickle_real_clock() {
             max_ms_runs.push(max_ms);
             max_rec_runs.push(max_rec as f64);
         }
-        print_bench_row(&format!("unsynced-window {label}"), "real clock, 300 appends 2ms apart, max age", "ms", &max_ms_runs);
-        print_bench_row(&format!("unsynced-window {label}"), "real clock, 300 appends 2ms apart, max records", "records", &max_rec_runs);
+        print_bench_row(
+            &format!("unsynced-window {label}"),
+            "real clock, 300 appends 2ms apart, max age",
+            "ms",
+            &max_ms_runs,
+        );
+        print_bench_row(
+            &format!("unsynced-window {label}"),
+            "real clock, 300 appends 2ms apart, max records",
+            "records",
+            &max_rec_runs,
+        );
     }
 }

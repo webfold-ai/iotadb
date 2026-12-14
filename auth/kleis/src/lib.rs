@@ -47,7 +47,6 @@
 
 #![forbid(unsafe_code)]
 
-
 pub mod anchor;
 pub mod crypto;
 #[cfg(feature = "delegation")]
@@ -231,7 +230,9 @@ fn unhex(s: &str) -> Option<String> {
     if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
-    let bytes: Option<Vec<u8>> = (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect();
+    let bytes: Option<Vec<u8>> = (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok())
+        .collect();
     String::from_utf8(bytes?).ok()
 }
 
@@ -330,15 +331,15 @@ impl KeyMeta {
 /// The credential store — every face over one directory, tenant-scoped by key prefix (the same
 /// coordinate `Iotadb.lean §5`'s rel API calls `ns`).
 pub struct CredentialStore {
-    keys: Kvlog,        // h:{hash}→meta ; id:{tenant}:{id}→hash ; gen:{hash}→platform generation
+    keys: Kvlog,  // h:{hash}→meta ; id:{tenant}:{id}→hash ; gen:{hash}→platform generation
     rel: Kvlog, // key:{id}#perm / secret:{path}#read / group:{g}#member → space-joined subjects (tenant-prefixed by rel.rs)
     rl: Kvlog,  // {id}:{window} → count
     sec: Kvlog, // secret:{tenant}:{path} → sealed value
     lease: Kvlog, // lease:{tenant}:{path} → expiry
     seal: Option<Seal>, // the master Seed once unsealed (None = sealed) — one seal for the whole store, like Vault's own unseal-key-per-cluster (namespaces share it; only the secret PATH is tenant-scoped)
-    accounts: Kvlog,    // acct:{tenant}:{user}:{field} → the identity GET ; gone:{tenant}:{user} → deletion tombstone
-    sessions: Kvlog,    // sess:{hash(token)}:tenant|user|exp ; code:{code} ; atok:{hash}
-    meta: Kvlog,        // id / epoch / head / gen / ev:{epoch} audit chain / rolled_back_from:{epoch}
+    accounts: Kvlog, // acct:{tenant}:{user}:{field} → the identity GET ; gone:{tenant}:{user} → deletion tombstone
+    sessions: Kvlog, // sess:{hash(token)}:tenant|user|exp ; code:{code} ; atok:{hash}
+    meta: Kvlog,     // id / epoch / head / gen / ev:{epoch} audit chain / rolled_back_from:{epoch}
     pub(crate) st: EpochState,
     repairs: Vec<RepairReport>,
     perm_fixes: Vec<kvlog::PermFix>,
@@ -442,7 +443,10 @@ impl CredentialStore {
             Err(e) => return Err(e),
         };
         let mut repairs: Vec<RepairReport> = Vec::new();
-        let mut perm_fixes: Vec<kvlog::PermFix> = lock.as_ref().map(|l| l.perm_fixes().to_vec()).unwrap_or_default();
+        let mut perm_fixes: Vec<kvlog::PermFix> = lock
+            .as_ref()
+            .map(|l| l.perm_fixes().to_vec())
+            .unwrap_or_default();
         let mut open = |coll: &str| -> Result<Kvlog, KvlogError> {
             let log = if opts.repair {
                 let (log, report) = Kvlog::open_repairing(dir, coll)?;
@@ -574,7 +578,8 @@ impl CredentialStore {
                 ));
             }
         }
-        if key_meta.account_bound && self.account_state(tenant, &owner_sub) != AccountState::Active {
+        if key_meta.account_bound && self.account_state(tenant, &owner_sub) != AccountState::Active
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "an account-bound key needs an existing, active account",
@@ -629,7 +634,11 @@ impl CredentialStore {
     #[must_use]
     pub fn verify_detailed(&self, key: &str, now: u64) -> KeyCheck {
         let hash = sha256::sha256_hex(key.as_bytes());
-        let Some(mut meta) = self.keys.get(&format!("h:{hash}")).and_then(KeyMeta::decode) else {
+        let Some(mut meta) = self
+            .keys
+            .get(&format!("h:{hash}"))
+            .and_then(KeyMeta::decode)
+        else {
             return KeyCheck::Unknown;
         };
         if meta.revoked {
@@ -765,7 +774,12 @@ impl CredentialStore {
     /// # Errors
     /// `InvalidInput` without a named admin; `NotFound` for an unknown key; `PermissionDenied` for a
     /// revoked one.
-    pub fn reattest_key(&mut self, admin: &AdminAction, tenant: &str, id: &str) -> std::io::Result<()> {
+    pub fn reattest_key(
+        &mut self,
+        admin: &AdminAction,
+        tenant: &str,
+        id: &str,
+    ) -> std::io::Result<()> {
         admin.validate()?;
         self.guard_security_write()?;
         let not_found = || std::io::Error::new(std::io::ErrorKind::NotFound, "no such key");
@@ -789,7 +803,8 @@ impl CredentialStore {
             "key_reattested",
             &format!("tenant={tenant} id={id} {}", admin.detail()),
         )?;
-        self.keys.set(&format!("gen:{hash}"), &self.st.gen.to_string())?;
+        self.keys
+            .set(&format!("gen:{hash}"), &self.st.gen.to_string())?;
         self.complete_mutation(n)
     }
 
@@ -920,7 +935,10 @@ impl CredentialStore {
         self.guard_security_write()?;
         let n = self.security_mutation(
             "rel_delete_unchecked",
-            &format!("tenant={tenant} {object}#{relation} @ {subject} {}", admin.detail()),
+            &format!(
+                "tenant={tenant} {object}#{relation} @ {subject} {}",
+                admin.detail()
+            ),
             &Intent::RelRemove {
                 key: rel::tuple_key(tenant, object, relation),
                 subject: subject.to_string(),
@@ -1081,13 +1099,25 @@ impl CredentialStore {
     /// quarantined; a tombstone is checked first so a half-finished deletion already denies).
     #[must_use]
     pub fn account_state(&self, tenant: &str, username: &str) -> AccountState {
-        if self.accounts.get(&format!("gone:{tenant}:{username}")).is_some() {
+        if self
+            .accounts
+            .get(&format!("gone:{tenant}:{username}"))
+            .is_some()
+        {
             return AccountState::Deleted;
         }
-        if self.accounts.get(&format!("acct:{tenant}:{username}:hash")).is_none() {
+        if self
+            .accounts
+            .get(&format!("acct:{tenant}:{username}:hash"))
+            .is_none()
+        {
             return AccountState::Missing;
         }
-        if self.accounts.get(&format!("acct:{tenant}:{username}:disabled")).is_some() {
+        if self
+            .accounts
+            .get(&format!("acct:{tenant}:{username}:disabled"))
+            .is_some()
+        {
             return AccountState::Disabled;
         }
         let gen: u64 = self
@@ -1123,7 +1153,11 @@ impl CredentialStore {
         {
             return Ok(false);
         }
-        if self.accounts.get(&format!("gone:{tenant}:{username}")).is_some_and(|v| v.starts_with("pending")) {
+        if self
+            .accounts
+            .get(&format!("gone:{tenant}:{username}"))
+            .is_some_and(|v| v.starts_with("pending"))
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WouldBlock,
                 "a deletion of this account is still in progress",
@@ -1139,7 +1173,11 @@ impl CredentialStore {
             format!("gone:{tenant}:{username}"),
         );
         let (hash, gen_s) = (Self::cred_hash(&salt, password), self.st.gen.to_string());
-        let mut ops = vec![Op::Set(&ksalt, &salt), Op::Set(&kemail, email), Op::Set(&kname, name)];
+        let mut ops = vec![
+            Op::Set(&ksalt, &salt),
+            Op::Set(&kemail, email),
+            Op::Set(&kname, name),
+        ];
         if self.st.gen > 0 {
             ops.push(Op::Set(&kgen, &gen_s));
         }
@@ -1173,7 +1211,10 @@ impl CredentialStore {
         let stored = self
             .accounts
             .get(&format!("acct:{tenant}:{username}:hash"))?;
-        if ct_eq(Self::cred_hash(salt, password).as_bytes(), stored.as_bytes()) {
+        if ct_eq(
+            Self::cred_hash(salt, password).as_bytes(),
+            stored.as_bytes(),
+        ) {
             self.account(tenant, username)
         } else {
             None
@@ -1246,20 +1287,40 @@ impl CredentialStore {
     ///
     /// # Errors
     /// `InvalidInput` without a named admin, `NotFound` if there is no such account; any I/O failure.
-    pub fn delete_account_legacy(&mut self, admin: &AdminAction, tenant: &str, username: &str) -> std::io::Result<()> {
+    pub fn delete_account_legacy(
+        &mut self,
+        admin: &AdminAction,
+        tenant: &str,
+        username: &str,
+    ) -> std::io::Result<()> {
         admin.validate()?;
-        if matches!(self.account_state(tenant, username), AccountState::Missing | AccountState::Deleted) {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such account"));
+        if matches!(
+            self.account_state(tenant, username),
+            AccountState::Missing | AccountState::Deleted
+        ) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such account",
+            ));
         }
         let note = format!(
             "legacy-identifier {}{}",
             admin.detail(),
-            if tenant.contains(':') { " tuples-not-cascaded" } else { "" }
+            if tenant.contains(':') {
+                " tuples-not-cascaded"
+            } else {
+                ""
+            }
         );
         self.delete_account_inner(tenant, username, &note)
     }
 
-    fn delete_account_inner(&mut self, tenant: &str, username: &str, note: &str) -> std::io::Result<()> {
+    fn delete_account_inner(
+        &mut self,
+        tenant: &str,
+        username: &str,
+        note: &str,
+    ) -> std::io::Result<()> {
         self.guard_security_write()?;
         let gone = format!("gone:{tenant}:{username}");
         // The tombstone carries the exact identity (hex), because `tenant:user` cannot be split back
@@ -1268,7 +1329,11 @@ impl CredentialStore {
         let n = self.security_mutation(
             "account_deleted",
             &format!("tenant={tenant} user={username} {note}"),
-            &Intent::set(LogId::Accounts, gone.clone(), format!("pending:{}:{}", hex_of(tenant), hex_of(username))),
+            &Intent::set(
+                LogId::Accounts,
+                gone.clone(),
+                format!("pending:{}:{}", hex_of(tenant), hex_of(username)),
+            ),
         )?;
         self.cascade_account(tenant, username)?;
         self.accounts.set(&gone, "done")?;
@@ -1315,7 +1380,8 @@ impl CredentialStore {
             .filter(|(k, _)| k.starts_with(&id_prefix))
             .filter_map(|(k, hash)| {
                 let meta = KeyMeta::decode(self.keys.get(&format!("h:{hash}"))?)?;
-                (meta.owner_sub == username && meta.tenant == tenant).then(|| (k.clone(), hash.clone()))
+                (meta.owner_sub == username && meta.tenant == tenant)
+                    .then(|| (k.clone(), hash.clone()))
             })
             .collect();
         if !owned.is_empty() {
@@ -1342,16 +1408,26 @@ impl CredentialStore {
             let prefix = format!("{tenant}:");
             let mut rewrites: Vec<(String, Option<String>)> = Vec::new();
             for (k, v) in self.rel.iter() {
-                let Some(rest) = k.strip_prefix(&prefix) else { continue };
-                let Some((object, relation)) = rest.rsplit_once('#') else { continue };
+                let Some(rest) = k.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let Some((object, relation)) = rest.rsplit_once('#') else {
+                    continue;
+                };
                 if self.is_monotone(object, relation) {
                     continue;
                 }
                 if object == subject {
                     rewrites.push((k.clone(), None));
                 } else if v.split(' ').any(|m| m == subject) {
-                    let remaining: Vec<&str> = v.split(' ').filter(|m| !m.is_empty() && *m != subject).collect();
-                    rewrites.push((k.clone(), (!remaining.is_empty()).then(|| remaining.join(" "))));
+                    let remaining: Vec<&str> = v
+                        .split(' ')
+                        .filter(|m| !m.is_empty() && *m != subject)
+                        .collect();
+                    rewrites.push((
+                        k.clone(),
+                        (!remaining.is_empty()).then(|| remaining.join(" ")),
+                    ));
                 }
             }
             if !rewrites.is_empty() {
@@ -1387,9 +1463,16 @@ impl CredentialStore {
         };
         let mut doomed: Vec<String> = Vec::new();
         for (k, v) in self.sessions.iter() {
-            if let Some(h) = k.strip_prefix("sess:").and_then(|r| r.strip_suffix(":user")) {
+            if let Some(h) = k
+                .strip_prefix("sess:")
+                .and_then(|r| r.strip_suffix(":user"))
+            {
                 if v == username && self.sessions.get(&format!("sess:{h}:tenant")) == Some(tenant) {
-                    doomed.extend(["tenant", "user", "exp"].iter().map(|f| format!("sess:{h}:{f}")));
+                    doomed.extend(
+                        ["tenant", "user", "exp"]
+                            .iter()
+                            .map(|f| format!("sess:{h}:{f}")),
+                    );
                 }
             } else if (k.starts_with("atok:") || k.starts_with("code:")) && owned(v) {
                 doomed.push(k.clone());
@@ -1414,19 +1497,40 @@ impl CredentialStore {
     ///
     /// # Errors
     /// `InvalidInput` without a named admin; any I/O failure.
-    pub fn disable_account_legacy(&mut self, admin: &AdminAction, tenant: &str, username: &str) -> std::io::Result<bool> {
+    pub fn disable_account_legacy(
+        &mut self,
+        admin: &AdminAction,
+        tenant: &str,
+        username: &str,
+    ) -> std::io::Result<bool> {
         admin.validate()?;
-        self.disable_account_inner(tenant, username, &format!("legacy-identifier {}", admin.detail()))
+        self.disable_account_inner(
+            tenant,
+            username,
+            &format!("legacy-identifier {}", admin.detail()),
+        )
     }
 
-    fn disable_account_inner(&mut self, tenant: &str, username: &str, note: &str) -> std::io::Result<bool> {
-        if matches!(self.account_state(tenant, username), AccountState::Missing | AccountState::Deleted) {
+    fn disable_account_inner(
+        &mut self,
+        tenant: &str,
+        username: &str,
+        note: &str,
+    ) -> std::io::Result<bool> {
+        if matches!(
+            self.account_state(tenant, username),
+            AccountState::Missing | AccountState::Deleted
+        ) {
             return Ok(false);
         }
         // The marker alone is NOT evidence that the disable finished: a crash or I/O error between
         // writing it and the end of the purge leaves the account's credentials on disk. So a retry
         // finishes whatever is left (idempotent; a no-op when the purge already completed).
-        if self.accounts.get(&format!("acct:{tenant}:{username}:disabled")).is_some() {
+        if self
+            .accounts
+            .get(&format!("acct:{tenant}:{username}:disabled"))
+            .is_some()
+        {
             self.finish_disable_purge(tenant, username)?;
             return Ok(true);
         }
@@ -1441,7 +1545,11 @@ impl CredentialStore {
             &Intent::set(
                 LogId::Accounts,
                 format!("acct:{tenant}:{username}:disabled"),
-                format!("{DISABLE_PURGE_PENDING}{}:{}", hex_of(tenant), hex_of(username)),
+                format!(
+                    "{DISABLE_PURGE_PENDING}{}:{}",
+                    hex_of(tenant),
+                    hex_of(username)
+                ),
             ),
         )?;
         self.finish_disable_purge(tenant, username)?;
@@ -1483,7 +1591,12 @@ impl CredentialStore {
     ///
     /// # Errors
     /// `InvalidInput` without a named admin; any I/O failure.
-    pub fn enable_account_unchecked(&mut self, admin: &AdminAction, tenant: &str, username: &str) -> std::io::Result<()> {
+    pub fn enable_account_unchecked(
+        &mut self,
+        admin: &AdminAction,
+        tenant: &str,
+        username: &str,
+    ) -> std::io::Result<()> {
         admin.validate()?;
         self.guard_security_write()?;
         // Never lift the marker over leftover credentials: finish (or redo — it is idempotent and
@@ -1495,7 +1608,8 @@ impl CredentialStore {
             "account_enabled",
             &format!("tenant={tenant} user={username} {}", admin.detail()),
         )?;
-        self.accounts.del(&format!("acct:{tenant}:{username}:disabled"))?;
+        self.accounts
+            .del(&format!("acct:{tenant}:{username}:disabled"))?;
         self.complete_mutation(n)
     }
 
@@ -1504,18 +1618,31 @@ impl CredentialStore {
     ///
     /// # Errors
     /// `InvalidInput` without a named admin; `NotFound` if there is no such account.
-    pub fn reattest_account(&mut self, admin: &AdminAction, tenant: &str, username: &str) -> std::io::Result<()> {
+    pub fn reattest_account(
+        &mut self,
+        admin: &AdminAction,
+        tenant: &str,
+        username: &str,
+    ) -> std::io::Result<()> {
         admin.validate()?;
         self.guard_security_write()?;
-        if matches!(self.account_state(tenant, username), AccountState::Missing | AccountState::Deleted) {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such account"));
+        if matches!(
+            self.account_state(tenant, username),
+            AccountState::Missing | AccountState::Deleted
+        ) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no such account",
+            ));
         }
         let n = self.security_event(
             "account_reattested",
             &format!("tenant={tenant} user={username} {}", admin.detail()),
         )?;
-        self.accounts
-            .set(&format!("acct:{tenant}:{username}:gen"), &self.st.gen.to_string())?;
+        self.accounts.set(
+            &format!("acct:{tenant}:{username}:gen"),
+            &self.st.gen.to_string(),
+        )?;
         self.complete_mutation(n)
     }
 
@@ -1644,10 +1771,17 @@ impl CredentialStore {
         }
         let token = format!("se_{}", &urandom_hex(20)?[..32]);
         let h = sha256::sha256_hex(token.as_bytes());
-        let (kt, ku, ke) = (format!("sess:{h}:tenant"), format!("sess:{h}:user"), format!("sess:{h}:exp"));
+        let (kt, ku, ke) = (
+            format!("sess:{h}:tenant"),
+            format!("sess:{h}:user"),
+            format!("sess:{h}:exp"),
+        );
         let exp = (now + ttl_secs).to_string();
-        self.sessions
-            .apply(&[Op::Set(&kt, tenant), Op::Set(&ke, &exp), Op::Set(&ku, username)])?;
+        self.sessions.apply(&[
+            Op::Set(&kt, tenant),
+            Op::Set(&ke, &exp),
+            Op::Set(&ku, username),
+        ])?;
         Ok(token)
     }
 
@@ -1655,7 +1789,8 @@ impl CredentialStore {
     /// owning account still exists and is active (not disabled, deleted or quarantined). O(1).
     #[must_use]
     pub fn verify_session(&self, token: &str, now: u64) -> Option<(String, String)> {
-        self.verify_session_stamped(token, now).map(|s| (s.tenant, s.user))
+        self.verify_session_stamped(token, now)
+            .map(|s| (s.tenant, s.user))
     }
 
     /// [`Self::verify_session`], stamped with the epoch the verdict was made at.
@@ -1678,13 +1813,19 @@ impl CredentialStore {
     /// Close a session (logout). Bumps the epoch (a closed session must stay closed across a restore).
     pub fn close_session(&mut self, token: &str) -> std::io::Result<()> {
         let h = sha256::sha256_hex(token.as_bytes());
-        let (kt, ku, ke) = (format!("sess:{h}:tenant"), format!("sess:{h}:user"), format!("sess:{h}:exp"));
+        let (kt, ku, ke) = (
+            format!("sess:{h}:tenant"),
+            format!("sess:{h}:user"),
+            format!("sess:{h}:exp"),
+        );
         let (Some(tenant), Some(user)) = (
             self.sessions.get(&kt).map(str::to_string),
             self.sessions.get(&ku).map(str::to_string),
         ) else {
             // Nothing (complete) to close; still clear any stray fragment.
-            return self.sessions.apply(&[Op::Del(&kt), Op::Del(&ku), Op::Del(&ke)]);
+            return self
+                .sessions
+                .apply(&[Op::Del(&kt), Op::Del(&ku), Op::Del(&ke)]);
         };
         self.guard_security_write()?;
         let n = self.security_mutation(
@@ -1753,7 +1894,8 @@ impl CredentialStore {
             challenge: f.next()?.to_string(),
         };
         let exp: u64 = f.next()?.parse().ok()?;
-        (now < exp && self.account_state(&grant.tenant, &grant.user) == AccountState::Active).then_some(grant)
+        (now < exp && self.account_state(&grant.tenant, &grant.user) == AccountState::Active)
+            .then_some(grant)
     }
 
     /// Store an access token → `(tenant, user)` (for `/userinfo`).
@@ -1781,7 +1923,8 @@ impl CredentialStore {
         let tenant = f.next()?.to_string();
         let user = f.next()?.to_string();
         let exp: u64 = f.next()?.parse().ok()?;
-        (now < exp && self.account_state(&tenant, &user) == AccountState::Active).then_some((tenant, user))
+        (now < exp && self.account_state(&tenant, &user) == AccountState::Active)
+            .then_some((tenant, user))
     }
 }
 
@@ -1850,7 +1993,9 @@ mod tests {
         let b = s.create("tenant_b", "acme", "b", None, 0).unwrap();
         assert_eq!(s.key_by_id(&a.id).unwrap().tenant, "tenant_a");
         assert!(s.revoke("tenant_a", &a.id).unwrap());
-        let after = s.key_by_id(&a.id).expect("a revoked key stays findable for the admin tool");
+        let after = s
+            .key_by_id(&a.id)
+            .expect("a revoked key stays findable for the admin tool");
         assert_eq!(after.tenant, "tenant_a");
         assert!(after.revoked);
         assert_eq!(s.key_by_id(&b.id).unwrap().tenant, "tenant_b");

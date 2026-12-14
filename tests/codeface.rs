@@ -77,9 +77,17 @@ fn commit_round_trips_paths_and_lists_the_tree() {
 fn unchanged_content_is_never_stored_twice_and_an_empty_commit_is_declined() {
     let mut lake = new_lake();
     let first: Vec<(String, Vec<u8>)> = (0..10)
-        .map(|i| (format!("f{i}.txt"), format!("contents of file {i}\n").into_bytes()))
+        .map(|i| {
+            (
+                format!("f{i}.txt"),
+                format!("contents of file {i}\n").into_bytes(),
+            )
+        })
         .collect();
-    let files: Vec<(&str, &[u8])> = first.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let files: Vec<(&str, &[u8])> = first
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
     codeface::commit_paths(&mut lake, "main", &files, note("first", "a", 1))
         .unwrap()
         .unwrap();
@@ -151,9 +159,16 @@ fn a_rename_costs_one_tree_and_is_reported() {
         vec![("old/name.txt".to_string(), "new/name.txt".to_string())]
     );
     // Only the tree changed: the moved bytes are the same object.
-    assert_eq!(lake.chunk_count(), before + 1, "a rename must not copy the blob");
+    assert_eq!(
+        lake.chunk_count(),
+        before + 1,
+        "a rename must not copy the blob"
+    );
     let head = iotadb::codeface::head(&lake, "main").unwrap().0;
-    assert_eq!(codeface::checkout_path(&lake, &head, "new/name.txt").unwrap(), body);
+    assert_eq!(
+        codeface::checkout_path(&lake, &head, "new/name.txt").unwrap(),
+        body
+    );
     assert!(matches!(
         codeface::checkout_path(&lake, &head, "old/name.txt"),
         Err(CodeError::NoSuchPath(_))
@@ -204,7 +219,11 @@ fn a_subtree_can_be_replaced_and_the_delta_is_exact() {
     assert_eq!(delta.modified, vec!["top.md".to_string()]);
     assert!(delta.renamed.is_empty());
     assert_eq!(
-        codeface::tree_at(&lake, &v2).unwrap().get("src/new/c.rs").unwrap().mode,
+        codeface::tree_at(&lake, &v2)
+            .unwrap()
+            .get("src/new/c.rs")
+            .unwrap()
+            .mode,
         MODE_EXEC
     );
 }
@@ -220,12 +239,22 @@ fn blame_names_the_commit_and_author_that_last_changed_a_path() {
     )
     .unwrap()
     .unwrap();
-    codeface::commit_paths(&mut lake, "main", &[("a.txt", b"two\n")], note("touch a", "lucas", 20))
-        .unwrap()
-        .unwrap();
-    codeface::commit_paths(&mut lake, "main", &[("b.txt", b"b2\n")], note("touch b", "kia", 30))
-        .unwrap()
-        .unwrap();
+    codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("a.txt", b"two\n")],
+        note("touch a", "lucas", 20),
+    )
+    .unwrap()
+    .unwrap();
+    codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("b.txt", b"b2\n")],
+        note("touch b", "kia", 30),
+    )
+    .unwrap()
+    .unwrap();
 
     let a = codeface::blame_path(&lake, "main", "a.txt").unwrap();
     assert_eq!(
@@ -240,12 +269,22 @@ fn blame_names_the_commit_and_author_that_last_changed_a_path() {
 
     // A path created mid-history: one change, and no invented entry for the versions before it.
     let mut lake2 = new_lake();
-    codeface::commit_paths(&mut lake2, "main", &[("a.txt", b"a\n")], note("one", "x", 1))
-        .unwrap()
-        .unwrap();
-    codeface::commit_paths(&mut lake2, "main", &[("late.txt", b"late\n")], note("two", "y", 2))
-        .unwrap()
-        .unwrap();
+    codeface::commit_paths(
+        &mut lake2,
+        "main",
+        &[("a.txt", b"a\n")],
+        note("one", "x", 1),
+    )
+    .unwrap()
+    .unwrap();
+    codeface::commit_paths(
+        &mut lake2,
+        "main",
+        &[("late.txt", b"late\n")],
+        note("two", "y", 2),
+    )
+    .unwrap()
+    .unwrap();
     let late = codeface::blame_path(&lake2, "main", "late.txt").unwrap();
     assert_eq!(late.len(), 1, "late.txt was created once, never edited");
     assert_eq!(late[0].author, "y");
@@ -263,7 +302,10 @@ fn blame_names_the_commit_and_author_that_last_changed_a_path() {
     let gone = codeface::blame_path(&lake2, "main", "late.txt").unwrap();
     assert_eq!(gone.len(), 2);
     assert_eq!(gone[0].author, "z");
-    assert_eq!(gone[0].blob, None, "the deleting commit has no blob for the path");
+    assert_eq!(
+        gone[0].blob, None,
+        "the deleting commit has no blob for the path"
+    );
     assert!(gone[1].blob.is_some());
     assert!(matches!(
         codeface::blame_path(&lake2, "nope", "late.txt"),
@@ -277,7 +319,11 @@ fn two_branches_merge_at_path_granularity_and_a_conflict_writes_nothing() {
     codeface::commit_paths(
         &mut lake,
         "main",
-        &[("shared.txt", b"base\n"), ("only_main.txt", b"m\n"), ("only_feat.txt", b"f\n")],
+        &[
+            ("shared.txt", b"base\n"),
+            ("only_main.txt", b"m\n"),
+            ("only_feat.txt", b"f\n"),
+        ],
         note("base", "a", 1),
     )
     .unwrap()
@@ -304,8 +350,8 @@ fn two_branches_merge_at_path_granularity_and_a_conflict_writes_nothing() {
     .unwrap()
     .version;
 
-    let outcome = codeface::merge_branches(&mut lake, "main", &main, &feat, note("merge", "a", 4))
-        .unwrap();
+    let outcome =
+        codeface::merge_branches(&mut lake, "main", &main, &feat, note("merge", "a", 4)).unwrap();
     assert!(outcome.conflicts.is_empty());
     let merged = outcome.version.expect("a clean merge is a version");
     // Both sides' additions are present, and the merge descends from both.
@@ -317,21 +363,36 @@ fn two_branches_merge_at_path_granularity_and_a_conflict_writes_nothing() {
 
     // A second lake: both sides edit the same path differently. Nothing is written.
     let mut lake = new_lake();
-    codeface::commit_paths(&mut lake, "main", &[("f.txt", b"base\n")], note("base", "a", 1))
-        .unwrap()
-        .unwrap();
+    codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("f.txt", b"base\n")],
+        note("base", "a", 1),
+    )
+    .unwrap()
+    .unwrap();
     let base = codeface::head(&lake, "main").unwrap().0;
     assert!(lake.fork_ref("feature", &base));
-    let feat = codeface::commit_paths(&mut lake, "feature", &[("f.txt", b"theirs\n")], note("b", "b", 2))
-        .unwrap()
-        .unwrap()
-        .version;
-    let main = codeface::commit_paths(&mut lake, "main", &[("f.txt", b"ours\n")], note("c", "c", 3))
-        .unwrap()
-        .unwrap()
-        .version;
-    let outcome = codeface::merge_branches(&mut lake, "main", &main, &feat, note("merge", "a", 4))
-        .unwrap();
+    let feat = codeface::commit_paths(
+        &mut lake,
+        "feature",
+        &[("f.txt", b"theirs\n")],
+        note("b", "b", 2),
+    )
+    .unwrap()
+    .unwrap()
+    .version;
+    let main = codeface::commit_paths(
+        &mut lake,
+        "main",
+        &[("f.txt", b"ours\n")],
+        note("c", "c", 3),
+    )
+    .unwrap()
+    .unwrap()
+    .version;
+    let outcome =
+        codeface::merge_branches(&mut lake, "main", &main, &feat, note("merge", "a", 4)).unwrap();
     assert_eq!(outcome.conflicts, vec!["f.txt".to_string()]);
     assert_eq!(outcome.version, None);
     assert_eq!(
@@ -356,7 +417,10 @@ fn a_thousand_file_tree_round_trips_and_the_numbers_are_reported() {
             )
         })
         .collect();
-    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
 
     let started = std::time::Instant::now();
     let commit = codeface::commit_paths(&mut lake, "main", &refs, note("bulk", "a", 1))
@@ -427,14 +491,26 @@ fn an_index_ships_with_the_version_and_is_content_addressed() {
     assert_eq!(version.toc.len(), 1, "one co-located segment");
     assert_eq!(version.toc[0].kind, IndexKind::Lex);
     assert_eq!(version.toc[0].len, lex.len());
-    assert_eq!(lake.read_segment(&committed.version, 0).unwrap().as_slice(), lex);
-    assert!(lake.has_chunk(&version.toc[0].hash), "a segment is a chunk like any other");
+    assert_eq!(
+        lake.read_segment(&committed.version, 0).unwrap().as_slice(),
+        lex
+    );
+    assert!(
+        lake.has_chunk(&version.toc[0].hash),
+        "a segment is a chunk like any other"
+    );
     assert_eq!(version.artifact_len(), version.total_bytes + lex.len());
-    assert_eq!(lake.artifact(&committed.version).unwrap().len(), version.artifact_len());
+    assert_eq!(
+        lake.artifact(&committed.version).unwrap().len(),
+        version.artifact_len()
+    );
 
     // Re-committing the same artifact stores nothing new: same tree bytes, same segment bytes, so
     // every chunk already exists and the content address resolves to the same version.
-    let tree_bytes = codeface::tree_at(&lake, &committed.version).unwrap().encode(&mut lake).unwrap();
+    let tree_bytes = codeface::tree_at(&lake, &committed.version)
+        .unwrap()
+        .encode(&mut lake)
+        .unwrap();
     let before = lake.chunk_count();
     let x = lake.commit_indexed_onto(
         "x",
@@ -448,7 +524,10 @@ fn an_index_ships_with_the_version_and_is_content_addressed() {
         &[IndexInput::new(IndexKind::Lex, lex, 0, 0, 2)],
         Vec::new(),
     );
-    assert_eq!(x, y, "same content, same parents, same index => one version hash");
+    assert_eq!(
+        x, y,
+        "same content, same parents, same index => one version hash"
+    );
     assert_eq!(lake.chunk_count(), before, "and nothing new is stored");
 
     // Tree unchanged *and* index unchanged is an empty commit; the index alone still moves it.
@@ -476,8 +555,14 @@ fn an_index_ships_with_the_version_and_is_content_addressed() {
     )
     .unwrap()
     .unwrap();
-    assert_ne!(v2.version, committed.version, "a re-tuned index is a new version");
-    assert_eq!(lake.read_segment(&v2.version, 0).unwrap().as_slice(), reindexed);
+    assert_ne!(
+        v2.version, committed.version,
+        "a re-tuned index is a new version"
+    );
+    assert_eq!(
+        lake.read_segment(&v2.version, 0).unwrap().as_slice(),
+        reindexed
+    );
     assert_eq!(
         lake.read_segment(&committed.version, 0).unwrap().as_slice(),
         lex,
@@ -539,20 +624,26 @@ fn checkout_to_materialises_a_worktree_and_skips_when_the_marker_matches() {
         );
     }
     assert_eq!(
-        std::fs::read_to_string(dir.path().join(MARKER)).unwrap().trim(),
+        std::fs::read_to_string(dir.path().join(MARKER))
+            .unwrap()
+            .trim(),
         committed.version
     );
 
     // A second call is a stat, not a copy of the tree.
-    assert!(codeface::checkout_to(&lake, &committed.version, dir.path(), false)
-        .unwrap()
-        .skipped);
+    assert!(
+        codeface::checkout_to(&lake, &committed.version, dir.path(), false)
+            .unwrap()
+            .skipped
+    );
 
     // An agent may be mid-edit: without overwrite, a drifted worktree is left exactly as it is.
     std::fs::write(dir.path().join("README.md"), "edited by an agent\n").unwrap();
-    assert!(codeface::checkout_to(&lake, &committed.version, dir.path(), false)
-        .unwrap()
-        .skipped);
+    assert!(
+        codeface::checkout_to(&lake, &committed.version, dir.path(), false)
+            .unwrap()
+            .skipped
+    );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("README.md")).unwrap(),
         "edited by an agent\n"
@@ -579,16 +670,28 @@ fn checkout_to_materialises_a_worktree_and_skips_when_the_marker_matches() {
 fn a_one_file_commit_writes_one_file_into_a_large_worktree() {
     let mut lake = new_lake();
     let base: Vec<(String, Vec<u8>)> = (0..1_000)
-        .map(|i| (format!("src/mod{}/f{i}.rs", i % 20), format!("// {i}\n").into_bytes()))
+        .map(|i| {
+            (
+                format!("src/mod{}/f{i}.rs", i % 20),
+                format!("// {i}\n").into_bytes(),
+            )
+        })
         .collect();
-    let refs: Vec<(&str, &[u8])> = base.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let refs: Vec<(&str, &[u8])> = base
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
     let v1 = codeface::commit_paths(&mut lake, "main", &refs, note("bulk", "a", 1))
         .unwrap()
         .unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let first = codeface::checkout_to(&lake, &v1.version, dir.path(), false).unwrap();
-    assert_eq!(first.written.len(), 1_000, "the first materialisation writes the tree");
+    assert_eq!(
+        first.written.len(),
+        1_000,
+        "the first materialisation writes the tree"
+    );
 
     // One file changes: exactly one file is written.
     let v2 = codeface::commit_paths(
@@ -600,9 +703,16 @@ fn a_one_file_commit_writes_one_file_into_a_large_worktree() {
     .unwrap()
     .unwrap();
     let second = codeface::checkout_to(&lake, &v2.version, dir.path(), false).unwrap();
-    assert_eq!(second.written, vec!["src/mod3/f3.rs".to_string()], "one file changed, one written");
+    assert_eq!(
+        second.written,
+        vec!["src/mod3/f3.rs".to_string()],
+        "one file changed, one written"
+    );
     assert!(second.removed.is_empty());
-    assert_eq!(std::fs::read_to_string(dir.path().join("src/mod3/f3.rs")).unwrap(), "// changed\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("src/mod3/f3.rs")).unwrap(),
+        "// changed\n"
+    );
 
     // One file deleted and one added: one write, one delete, and nothing else touched.
     let v3 = codeface::commit_changes(
@@ -619,7 +729,10 @@ fn a_one_file_commit_writes_one_file_into_a_large_worktree() {
     let third = codeface::checkout_to(&lake, &v3.version, dir.path(), false).unwrap();
     assert_eq!(third.written, vec!["src/mod4/new.rs".to_string()]);
     assert_eq!(third.removed, vec!["src/mod4/f4.rs".to_string()]);
-    assert!(!dir.path().join("src/mod4/f4.rs").exists(), "a removed path is gone, not stale");
+    assert!(
+        !dir.path().join("src/mod4/f4.rs").exists(),
+        "a removed path is gone, not stale"
+    );
     assert!(dir.path().join("src/mod4/new.rs").exists());
 }
 
@@ -632,13 +745,21 @@ fn a_long_history_exports_proportionally_to_its_content() {
     let files: Vec<(String, Vec<u8>)> = (0..200)
         .map(|i| (format!("src/f{i}.rs"), format!("// {i}\n").into_bytes()))
         .collect();
-    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
     codeface::commit_paths(&mut lake, "main", &refs, note("c0", "a", 0)).unwrap();
     for c in 1..20 {
         let path = format!("src/f{}.rs", c * 7 % 200);
         let body = format!("// changed {c}\n").into_bytes();
-        codeface::commit_paths(&mut lake, "main", &[(path.as_str(), body.as_slice())], note("cn", "a", c as i64))
-            .unwrap();
+        codeface::commit_paths(
+            &mut lake,
+            "main",
+            &[(path.as_str(), body.as_slice())],
+            note("cn", "a", c as i64),
+        )
+        .unwrap();
     }
 
     let started = std::time::Instant::now();
@@ -648,16 +769,26 @@ fn a_long_history_exports_proportionally_to_its_content() {
     // 200 initial blobs + 19 changed blobs + one commit object per version + the trees that
     // changed. Not 20 x 200: the store's content address is what collapses the unchanged files.
     let blobs = export.objects.values().filter(|o| o.kind == "blob").count();
-    let commits = export.objects.values().filter(|o| o.kind == "commit").count();
+    let commits = export
+        .objects
+        .values()
+        .filter(|o| o.kind == "commit")
+        .count();
     let trees = export.objects.values().filter(|o| o.kind == "tree").count();
-    assert_eq!(blobs, 219, "unchanged files are shared across commits, not re-emitted");
+    assert_eq!(
+        blobs, 219,
+        "unchanged files are shared across commits, not re-emitted"
+    );
     assert_eq!(commits, 20, "one commit object per version");
     assert!(trees >= 20, "at least one tree per commit: {trees}");
     eprintln!(
         "codeface_git: 20 commits x 200 files -> {} objects ({blobs} blobs, {trees} trees, {commits} commits), {elapsed_ms:.1} ms",
         export.objects.len()
     );
-    assert!(elapsed_ms < 2_000.0, "export took {elapsed_ms:.0} ms for 20 commits");
+    assert!(
+        elapsed_ms < 2_000.0,
+        "export took {elapsed_ms:.0} ms for 20 commits"
+    );
 }
 
 /// The listing, measured on the same tree: what the flat manifest cost, and what a directory node
@@ -669,10 +800,16 @@ fn listing_one_directory_does_not_cost_the_whole_tree() {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for d in 0..200 {
         for f in 0..10 {
-            files.push((format!("src/d{d}/f{f}.rs"), format!("// {d}/{f}\n").into_bytes()));
+            files.push((
+                format!("src/d{d}/f{f}.rs"),
+                format!("// {d}/{f}\n").into_bytes(),
+            ));
         }
     }
-    let refs: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
     let commit = codeface::commit_paths(&mut lake, "main", &refs, note("bulk", "a", 1))
         .unwrap()
         .unwrap();

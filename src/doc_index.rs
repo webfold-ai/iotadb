@@ -568,10 +568,22 @@ mod tests {
             out.extend_from_slice(payload);
             out
         };
-        assert!(DocIndexTop::from_bytes(&top(u64::MAX, &[])).is_none(), "u64::MAX chunks");
-        assert!(DocIndexTop::from_bytes(&top(1_000_000, &[])).is_none(), "too large for the payload");
-        assert!(DocIndexTop::from_bytes(&top(1, &[])).is_none(), "one past the buffer");
-        assert!(DocIndexTop::from_bytes(&top((usize::MAX as u64 / 32) + 1, &[])).is_none(), "count * 32 overflows usize");
+        assert!(
+            DocIndexTop::from_bytes(&top(u64::MAX, &[])).is_none(),
+            "u64::MAX chunks"
+        );
+        assert!(
+            DocIndexTop::from_bytes(&top(1_000_000, &[])).is_none(),
+            "too large for the payload"
+        );
+        assert!(
+            DocIndexTop::from_bytes(&top(1, &[])).is_none(),
+            "one past the buffer"
+        );
+        assert!(
+            DocIndexTop::from_bytes(&top((usize::MAX as u64 / 32) + 1, &[])).is_none(),
+            "count * 32 overflows usize"
+        );
 
         let bucket = |n: u64, payload: &[u8]| {
             let mut out = Vec::new();

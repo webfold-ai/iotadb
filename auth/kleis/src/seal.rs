@@ -76,7 +76,9 @@ pub struct Seal {
 impl Seal {
     /// Derive the master from any-length seed material.
     pub fn from_seed(seed: &[u8]) -> Self {
-        Self { master: sha256(seed) }
+        Self {
+            master: sha256(seed),
+        }
     }
 
     /// Derive the path-bound subkey. Public so platform consumers (e.g. ai-gateway

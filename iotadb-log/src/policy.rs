@@ -140,9 +140,11 @@ pub struct GroupTracker {
 impl GroupTracker {
     pub fn new(policy: FsyncPolicy) -> Self {
         let (max_records, max_bytes, max_delay) = match policy {
-            FsyncPolicy::GroupCommit { max_records, max_bytes, max_delay } => {
-                (max_records, max_bytes, max_delay)
-            }
+            FsyncPolicy::GroupCommit {
+                max_records,
+                max_bytes,
+                max_delay,
+            } => (max_records, max_bytes, max_delay),
             // EveryRecord: close after the first append. max_bytes is set to
             // u64::MAX so the byte count is irrelevant — only max_records=1
             // matters.
@@ -252,7 +254,10 @@ mod tests {
     fn every_record_closes_after_one() {
         let mut t = GroupTracker::new(FsyncPolicy::EveryRecord);
         assert!(!t.should_close());
-        assert!(t.record_append(100), "EveryRecord must close after the first append");
+        assert!(
+            t.record_append(100),
+            "EveryRecord must close after the first append"
+        );
     }
 
     #[test]

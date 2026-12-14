@@ -38,14 +38,21 @@ fn cleanup(p: &PathBuf) {
 
 /// A timer id of `n` bytes (alphanumeric: it rides in a `|`-separated text line).
 fn timer(n: usize, salt: usize) -> String {
-    (0..n).map(|i| (b'a' + ((i * 7 + salt) % 26) as u8) as char).collect()
+    (0..n)
+        .map(|i| (b'a' + ((i * 7 + salt) % 26) as u8) as char)
+        .collect()
 }
 
 fn same(label: &str, got: &Event, want: &Event) {
     assert_eq!(got.event_id, want.event_id, "{label}: event_id");
     assert_eq!(got.kind, want.kind, "{label}: kind");
     assert_eq!(got.ref_id, want.ref_id, "{label}: ref_id");
-    assert!(got.timer_id == want.timer_id, "{label}: timer_id ({} vs {} bytes)", got.timer_id.len(), want.timer_id.len());
+    assert!(
+        got.timer_id == want.timer_id,
+        "{label}: timer_id ({} vs {} bytes)",
+        got.timer_id.len(),
+        want.timer_id.len()
+    );
 }
 
 /// small, big, small, big, small — appended, synced, dropped, reopened twice
@@ -54,9 +61,13 @@ fn big_case(label: &str, timer_len: usize) {
     let path = scratch(&format!("store_big_{label}.kvlog"));
     let events: Vec<Event> = vec![
         Event::new(1, EventType::WorkflowExecutionStarted),
-        Event::new(2, EventType::TimerStarted).refer(7).timer(&timer(timer_len, 1)),
+        Event::new(2, EventType::TimerStarted)
+            .refer(7)
+            .timer(&timer(timer_len, 1)),
         Event::new(3, EventType::WorkflowExecutionStarted),
-        Event::new(4, EventType::TimerStarted).refer(9).timer(&timer(timer_len, 2)),
+        Event::new(4, EventType::TimerStarted)
+            .refer(9)
+            .timer(&timer(timer_len, 2)),
         Event::new(5, EventType::WorkflowExecutionStarted),
     ];
     {
@@ -70,7 +81,11 @@ fn big_case(label: &str, timer_len: usize) {
     for pass in 0..2 {
         let label = format!("{label} reopen#{pass}");
         let s = DurableStore::open(&path).unwrap_or_else(|e| panic!("{label}: open: {e}"));
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), len, "{label}: file truncated by recovery");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            len,
+            "{label}: file truncated by recovery"
+        );
         let h = s.history("wf-big");
         assert_eq!(h.len(), events.len(), "{label}: events lost on reopen");
         for (i, (g, w)) in h.iter().zip(&events).enumerate() {

@@ -53,7 +53,12 @@ pub fn memory_rows(dir: &Path, collection: &str) -> Result<Vec<Row>, String> {
     let mut out = Vec::new();
     for event in events {
         match event {
-            JournalEvent::Doc { doc_id, text, path, format } => {
+            JournalEvent::Doc {
+                doc_id,
+                text,
+                path,
+                format,
+            } => {
                 let mut row = Row::new();
                 row.insert("kind".to_string(), Value::String("doc".to_string()));
                 row.insert("doc_id".to_string(), Value::String(doc_id));
@@ -62,17 +67,33 @@ pub fn memory_rows(dir: &Path, collection: &str) -> Result<Vec<Row>, String> {
                 row.insert("format".to_string(), Value::String(format));
                 out.push(row);
             }
-            JournalEvent::Record { id, decision, text, scope, source, session, metadata } => {
+            JournalEvent::Record {
+                id,
+                decision,
+                text,
+                scope,
+                source,
+                session,
+                metadata,
+            } => {
                 let mut row = Row::new();
                 row.insert("kind".to_string(), Value::String("record".to_string()));
                 row.insert("id".to_string(), Value::from(id as u64));
-                row.insert("decision".to_string(), Value::String(decision.name().to_string()));
+                row.insert(
+                    "decision".to_string(),
+                    Value::String(decision.name().to_string()),
+                );
                 row.insert("text".to_string(), Value::String(text));
                 row.insert("scope".to_string(), Value::String(scope));
-                row.insert("source".to_string(), source.map_or(Value::Null, Value::String));
+                row.insert(
+                    "source".to_string(),
+                    source.map_or(Value::Null, Value::String),
+                );
                 row.insert("session".to_string(), Value::from(session as u64));
-                let meta: serde_json::Map<String, Value> =
-                    metadata.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+                let meta: serde_json::Map<String, Value> = metadata
+                    .into_iter()
+                    .map(|(k, v)| (k, Value::String(v)))
+                    .collect();
                 row.insert("metadata".to_string(), Value::Object(meta));
                 out.push(row);
             }

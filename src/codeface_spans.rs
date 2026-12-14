@@ -70,7 +70,10 @@ impl std::fmt::Display for ColumnError {
             Self::NotAColumn => write!(f, "not a span column"),
             Self::Truncated => write!(f, "the column ends early or has trailing bytes"),
             Self::OutOfRange(what) => write!(f, "a column field is out of range: {what}"),
-            Self::BadRun(i) => write!(f, "run {i} is empty, out of order, overlapping or past the end"),
+            Self::BadRun(i) => write!(
+                f,
+                "run {i} is empty, out of order, overlapping or past the end"
+            ),
             Self::BadStyle(i) => write!(f, "run {i} names a style the palette does not have"),
             Self::NotCovering => write!(f, "the runs do not cover the blob exactly"),
             Self::NotCanonical => write!(f, "the column does not re-encode to its own bytes"),
@@ -203,7 +206,13 @@ impl Column {
         if covered != blob_len as u64 {
             return Err(ColumnError::NotCovering);
         }
-        let column = Column { blob_len, lang, theme, palette, runs };
+        let column = Column {
+            blob_len,
+            lang,
+            theme,
+            palette,
+            runs,
+        };
         // Canonical form, stated rather than assumed: a run never repeats the previous run's style, the palette
         // holds distinct styles, and every entry in it is used. Together those make the encoding a function of
         // the highlighting rather than of how a producer happened to group its runs, so two producers that agree
@@ -212,7 +221,9 @@ impl Column {
             return Err(ColumnError::NotCanonical);
         }
         for (i, style) in column.palette.iter().enumerate() {
-            if column.palette[..i].contains(style) || !column.runs.iter().any(|r| r.style as usize == i) {
+            if column.palette[..i].contains(style)
+                || !column.runs.iter().any(|r| r.style as usize == i)
+            {
                 return Err(ColumnError::NotCanonical);
             }
         }
@@ -318,12 +329,18 @@ impl Cursor<'_> {
         Ok(v)
     }
     fn u16(&mut self) -> Result<u16, ColumnError> {
-        let lo = self.bytes.get(self.at..self.at + 2).ok_or(ColumnError::Truncated)?;
+        let lo = self
+            .bytes
+            .get(self.at..self.at + 2)
+            .ok_or(ColumnError::Truncated)?;
         self.at += 2;
         Ok(u16::from_le_bytes([lo[0], lo[1]]))
     }
     fn u32(&mut self) -> Result<u32, ColumnError> {
-        let b = self.bytes.get(self.at..self.at + 4).ok_or(ColumnError::Truncated)?;
+        let b = self
+            .bytes
+            .get(self.at..self.at + 4)
+            .ok_or(ColumnError::Truncated)?;
         self.at += 4;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
@@ -332,7 +349,10 @@ impl Cursor<'_> {
         if len > max {
             return Err(ColumnError::OutOfRange("language or theme"));
         }
-        let bytes = self.bytes.get(self.at..self.at + len).ok_or(ColumnError::Truncated)?;
+        let bytes = self
+            .bytes
+            .get(self.at..self.at + len)
+            .ok_or(ColumnError::Truncated)?;
         self.at += len;
         if !bytes.is_ascii() {
             return Err(ColumnError::OutOfRange("language or theme is not ASCII"));

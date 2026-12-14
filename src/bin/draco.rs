@@ -31,11 +31,12 @@ struct Metrics {
 }
 
 fn main() {
-    let draco_repo = arg_value("--draco-repo").unwrap_or_else(|| {
-        "./agent-bench-repos/draco".to_string()
-    });
+    let draco_repo =
+        arg_value("--draco-repo").unwrap_or_else(|| "./agent-bench-repos/draco".to_string());
     let task = arg_value("--task").unwrap_or_default();
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
@@ -53,11 +54,28 @@ fn main() {
 
     // Run DRACO via its Python entrypoint; pull metrics from output
     let mut cmd = Command::new("uv");
-    cmd.args(["run", "--project", &draco_repo, "python", "-m", "draco.run", "--task", &task]);
-    if limit > 0 { cmd.args(["--limit", &limit.to_string()]); }
-    if let Ok(k) = env::var("PERPLEXITY_API_KEY") { cmd.env("PERPLEXITY_API_KEY", k); }
-    if let Ok(k) = env::var("OPENAI_API_KEY") { cmd.env("OPENAI_API_KEY", k); }
-    if let Ok(k) = env::var("ANTHROPIC_API_KEY") { cmd.env("ANTHROPIC_API_KEY", k); }
+    cmd.args([
+        "run",
+        "--project",
+        &draco_repo,
+        "python",
+        "-m",
+        "draco.run",
+        "--task",
+        &task,
+    ]);
+    if limit > 0 {
+        cmd.args(["--limit", &limit.to_string()]);
+    }
+    if let Ok(k) = env::var("PERPLEXITY_API_KEY") {
+        cmd.env("PERPLEXITY_API_KEY", k);
+    }
+    if let Ok(k) = env::var("OPENAI_API_KEY") {
+        cmd.env("OPENAI_API_KEY", k);
+    }
+    if let Ok(k) = env::var("ANTHROPIC_API_KEY") {
+        cmd.env("ANTHROPIC_API_KEY", k);
+    }
 
     if let Ok(out) = cmd.output() {
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -110,5 +128,9 @@ fn accumulate(m: &mut Metrics, v: &Value) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }

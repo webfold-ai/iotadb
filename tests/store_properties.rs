@@ -109,7 +109,10 @@ impl BackendMutations for MutantOverTruncate {
         // a recovery that wrongly drops the last record.
         let len = std::fs::metadata(path).expect("stat").len();
         assert!(len >= 24, "file too small for the mutant to make sense");
-        let f = OpenOptions::new().write(true).open(path).expect("open truncate");
+        let f = OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open truncate");
         f.set_len(len - 24).expect("truncate one frame");
         f.sync_all().ok();
     }
@@ -165,8 +168,12 @@ fn check_r7<B: BackendMutations>(path: &Path, n: u64) -> Result<(), String> {
         // last 25% — equivalent to "the kernel lost un-synced bytes."
         let keep = len - len / 4;
         if keep > 0 {
-            let f = OpenOptions::new().write(true).open(path).expect("open truncate");
-            f.set_len(keep).expect("truncate for fsync-skipped simulation");
+            let f = OpenOptions::new()
+                .write(true)
+                .open(path)
+                .expect("open truncate");
+            f.set_len(keep)
+                .expect("truncate for fsync-skipped simulation");
             f.sync_all().ok();
         }
     }
@@ -201,7 +208,10 @@ fn check_r8<B: BackendMutations>(path: &Path, n: u64) -> Result<(), String> {
         let len = std::fs::metadata(path).expect("stat").len();
         let keep = len - len / 4;
         if keep > 0 {
-            let f = OpenOptions::new().write(true).open(path).expect("open truncate");
+            let f = OpenOptions::new()
+                .write(true)
+                .open(path)
+                .expect("open truncate");
             f.set_len(keep).expect("truncate");
             f.sync_all().ok();
         }
@@ -243,7 +253,10 @@ fn check_r9<B: BackendMutations>(path: &Path, n: u64) -> Result<(), String> {
     // Write a torn tail: a frame header claiming 4 bytes, CRC=DEADBEEF, payload
     // that's clearly corrupt. No fsync — simulate a crash mid-append.
     {
-        let mut f = OpenOptions::new().append(true).open(path).expect("open torn");
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open torn");
         f.write_all(&4u32.to_be_bytes()).unwrap();
         f.write_all(&0xDEAD_BEEFu32.to_be_bytes()).unwrap();
         f.write_all(b"torn").unwrap();
@@ -258,8 +271,12 @@ fn check_r9<B: BackendMutations>(path: &Path, n: u64) -> Result<(), String> {
         let len = std::fs::metadata(path).expect("stat").len();
         let keep = len - len / 4;
         if keep > 0 {
-            let f = OpenOptions::new().write(true).open(path).expect("open truncate");
-            f.set_len(keep).expect("truncate for fsync-skipped simulation");
+            let f = OpenOptions::new()
+                .write(true)
+                .open(path)
+                .expect("open truncate");
+            f.set_len(keep)
+                .expect("truncate for fsync-skipped simulation");
             f.sync_all().ok();
         }
     }
@@ -323,7 +340,10 @@ fn open_with_skip_fsync<B: BackendMutations>(path: &Path) -> std::io::Result<Che
     // vanish after a simulated power loss.)
     let _ = B::SKIP_FSYNC;
     let store = DurableStore::open(path)?;
-    Ok(CheckBackend { store, _phantom: std::marker::PhantomData })
+    Ok(CheckBackend {
+        store,
+        _phantom: std::marker::PhantomData,
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -345,7 +365,10 @@ fn r7_mutant_compat_drops_record_caught() {
     let path = scratch("r7_m_compat.kvlog");
     let res = check_r7::<MutantCompatDropsRecord>(&path, SMALL_N);
     assert!(res.is_err(), "R7 must catch the compat-drops-record mutant");
-    eprintln!("[caught] R7 caught compat-drops-record mutant: {:?}", res.err());
+    eprintln!(
+        "[caught] R7 caught compat-drops-record mutant: {:?}",
+        res.err()
+    );
     let _ = std::fs::remove_file(&path);
 }
 
@@ -379,7 +402,10 @@ fn r8_mutant_compat_drops_record_caught() {
     let path = scratch("r8_m_compat.kvlog");
     let res = check_r8::<MutantCompatDropsRecord>(&path, SMALL_N);
     assert!(res.is_err(), "R8 must catch the compat-drops-record mutant");
-    eprintln!("[caught] R8 caught compat-drops-record mutant: {:?}", res.err());
+    eprintln!(
+        "[caught] R8 caught compat-drops-record mutant: {:?}",
+        res.err()
+    );
     let _ = std::fs::remove_file(&path);
 }
 
@@ -449,7 +475,10 @@ fn r9_mutant_fsync_skipped_caught() {
     // the truncate point, which has fewer records. R9 expects SMALL_N, gets less.
     let path = scratch("r9_m_fsync.kvlog");
     let res = check_r9::<MutantFsyncSkipped>(&path, SMALL_N);
-    assert!(res.is_err(), "R9 must catch the fsync-skipped mutant via truncate");
+    assert!(
+        res.is_err(),
+        "R9 must catch the fsync-skipped mutant via truncate"
+    );
     eprintln!("[caught] R9 caught fsync-skipped mutant: {:?}", res.err());
     let _ = std::fs::remove_file(&path);
 }

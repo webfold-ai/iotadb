@@ -47,7 +47,8 @@ fn build(path: &PathBuf, n: usize, payload_len: usize) -> u64 {
     let w = FileWriter::open_append(path).unwrap();
     let (mut log, _) = Log::open(w, path.clone(), FsyncPolicy::Manual).unwrap();
     for i in 0..n {
-        log.append(&vec![(i as u8).wrapping_add(1); payload_len]).unwrap();
+        log.append(&vec![(i as u8).wrapping_add(1); payload_len])
+            .unwrap();
     }
     log.sync().unwrap();
     let cp = log.end_offset();
@@ -117,7 +118,11 @@ fn zero_bytes_inside_a_payload_are_not_frames() {
     let w = FileWriter::open_append(&path).unwrap();
     let (mut log, _) = Log::open(w, path.clone(), FsyncPolicy::Manual).unwrap();
     for i in 0..80usize {
-        let p = if i % 3 == 0 { vec![0u8; 3000] } else { vec![(i as u8) | 1; 100] };
+        let p = if i % 3 == 0 {
+            vec![0u8; 3000]
+        } else {
+            vec![(i as u8) | 1; 100]
+        };
         log.append(&p).unwrap();
     }
     log.sync().unwrap();
@@ -144,10 +149,17 @@ fn hot_open_does_not_trust_a_checkpoint_over_a_zeroed_record() {
 
     let w = FileWriter::open_append(&path).unwrap();
     let (log, rep) = Log::open_at_hot(w, path.clone(), FsyncPolicy::Manual).unwrap();
-    assert_eq!(rep.valid_bytes, 12 * frame, "valid prefix ends at the zeroed record");
+    assert_eq!(
+        rep.valid_bytes,
+        12 * frame,
+        "valid prefix ends at the zeroed record"
+    );
     assert_eq!(rep.bytes_dropped, cp - 12 * frame);
     let got: Vec<_> = log.read_from(0).collect();
     assert_eq!(got.len(), 12);
-    assert!(got.iter().all(|r| r.is_ok()), "read path must be error-free after a clean-reported open");
+    assert!(
+        got.iter().all(|r| r.is_ok()),
+        "read path must be error-free after a clean-reported open"
+    );
     cleanup(&path);
 }

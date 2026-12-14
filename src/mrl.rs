@@ -68,7 +68,9 @@
 //!   `raw_bytes_per_vector = D_full * 4 + prefix_quant_bytes` and not `D_full * 4` alone;
 //!   this is intentional, because the fine re-rank needs the full precision.
 
-use crate::vector::{CodeBits, Hit, Metric, QuantIndex, QuantMeta, QuantQuery, ReadMode, ScoreBound};
+use crate::vector::{
+    CodeBits, Hit, Metric, QuantIndex, QuantMeta, QuantQuery, ReadMode, ScoreBound,
+};
 use std::cmp::Ordering;
 use std::time::Instant;
 
@@ -217,7 +219,11 @@ impl<P: Clone> MrlIndex<P> {
             coarse.put(id, &prefix);
             full.put(id, vector, payload);
         }
-        Ok(MrlIndex { full, coarse, profile })
+        Ok(MrlIndex {
+            full,
+            coarse,
+            profile,
+        })
     }
 
     /// The profile the coarse column was built at.
@@ -288,11 +294,8 @@ impl<P: Clone> MrlIndex<P> {
     ) -> (Vec<Hit<'_, P>>, MrlReport) {
         // 1. Prep — truncate + renormalise the query at the coarse dim.
         let prep_start = Instant::now();
-        let query_prefix = truncate_and_renormalize(
-            query,
-            self.profile.prefix_dim,
-            self.profile.renormalize,
-        );
+        let query_prefix =
+            truncate_and_renormalize(query, self.profile.prefix_dim, self.profile.renormalize);
         let prep_ms = prep_start.elapsed().as_secs_f64() * 1000.0;
 
         // 2. Coarse — quantised prefix scan. The coarse column is the existing
@@ -395,8 +398,15 @@ pub fn truncate_and_renormalize(v: &[f32], prefix_dim: usize, renormalize: bool)
 #[derive(Debug)]
 pub enum MrlError {
     ZeroPrefix,
-    PrefixExceedsFull { prefix: usize, full: usize },
-    DimensionMismatch { id: u64, expected: usize, got: usize },
+    PrefixExceedsFull {
+        prefix: usize,
+        full: usize,
+    },
+    DimensionMismatch {
+        id: u64,
+        expected: usize,
+        got: usize,
+    },
 }
 
 impl std::fmt::Display for MrlError {
@@ -407,7 +417,11 @@ impl std::fmt::Display for MrlError {
                 write!(f, "MRL profile: prefix_dim {} > full dim {}", prefix, full)
             }
             MrlError::DimensionMismatch { id, expected, got } => {
-                write!(f, "MRL build: id {} has dim {}, expected {}", id, got, expected)
+                write!(
+                    f,
+                    "MRL build: id {} has dim {}, expected {}",
+                    id, got, expected
+                )
             }
         }
     }
@@ -445,7 +459,10 @@ mod tests {
         let q = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let (hits, report) = idx.search(&q, 1);
         assert_eq!(hits.len(), 1, "fine re-rank must return k=1 hit");
-        assert_eq!(hits[0].id, 1, "fine re-rank must pick id 1 (cosine=1 with q)");
+        assert_eq!(
+            hits[0].id, 1,
+            "fine re-rank must pick id 1 (cosine=1 with q)"
+        );
         assert!(
             report.coarse_recall_at_k >= 0.99,
             "prefix=4 must be a usable embedding on a separable corpus: recall = {}",
@@ -488,7 +505,11 @@ mod tests {
         let p_no_renorm = truncate_and_renormalize(&v, 4, false);
         assert_eq!(p_no_renorm.len(), 4);
         // First coord dominates in both; with renorm it's exactly 1.0.
-        assert!((p[0] - 1.0).abs() < 1e-5, "renorm makes first coord 1.0, got {}", p[0]);
+        assert!(
+            (p[0] - 1.0).abs() < 1e-5,
+            "renorm makes first coord 1.0, got {}",
+            p[0]
+        );
     }
 
     #[test]
@@ -568,7 +589,10 @@ mod tests {
         // not corrupt the fine re-rank, even when it has no signal. The fine
         // re-rank returns the full-dim top-1, regardless of the prefix.
         let (hits2, _report2) = idx.search(&q, 1);
-        assert_eq!(hits2[0].id, 4, "fine re-rank: full cosine picks row 4 (the only row with coord 4 = 1.0)");
+        assert_eq!(
+            hits2[0].id, 4,
+            "fine re-rank: full cosine picks row 4 (the only row with coord 4 = 1.0)"
+        );
         // The negative control: a non-MRL prefix (one whose first 2 coordinates
         // are random with respect to coord 4) will have coarse recall below 1
         // on AVERAGE. We measure that on a larger random corpus in
@@ -638,8 +662,14 @@ mod tests {
         let q = vec![1.0, 0.0, 0.0, 0.0];
         let (hits, report) = idx.search_with_predicate(&q, 1, |p| *p == "keep");
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].id, 1, "the drop payload must be filtered before fine scoring");
-        assert!(report.predicate_filtered, "report must record that the predicate ran");
+        assert_eq!(
+            hits[0].id, 1,
+            "the drop payload must be filtered before fine scoring"
+        );
+        assert!(
+            report.predicate_filtered,
+            "report must record that the predicate ran"
+        );
     }
 
     #[test]
@@ -711,9 +741,14 @@ mod tests {
         assert_eq!(idx.full_dim(), dim);
 
         // Each modality is retrievable by its own vector, and the payload says which it was.
-        for (i, want) in [Modality::Text, Modality::Image, Modality::Audio, Modality::Graph]
-            .into_iter()
-            .enumerate()
+        for (i, want) in [
+            Modality::Text,
+            Modality::Image,
+            Modality::Audio,
+            Modality::Graph,
+        ]
+        .into_iter()
+        .enumerate()
         {
             let (hits, _report) = idx.search(&basis(i), 1);
             assert_eq!(*hits[0].payload, want, "the payload survives the index");

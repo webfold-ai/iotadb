@@ -32,7 +32,10 @@ fn run_git(args: &[&str]) -> std::process::Output {
 async fn wait_for_port(port: u16) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -96,11 +99,20 @@ async fn git_clone_gets_the_repository() {
     // 2b. `info/refs` must name both branches before git is asked to clone, so a failure here is
     //     reported as this test's own assertion rather than as an empty clone.
     let mut probe_router = Router::new().nest("/code", codeface_http::router(state.clone()));
-    let refs_req = Request::new(Method::GET, format!("{url_path}/info/refs").parse().unwrap());
-    let refs = oneshot(&mut probe_router, refs_req).await.expect("the router answers");
+    let refs_req = Request::new(
+        Method::GET,
+        format!("{url_path}/info/refs").parse().unwrap(),
+    );
+    let refs = oneshot(&mut probe_router, refs_req)
+        .await
+        .expect("the router answers");
     let refs_body = String::from_utf8_lossy(&refs.body).to_string();
     assert_eq!(refs.status(), StatusCode::OK);
-    assert_eq!(refs_body.lines().count(), 2, "info/refs must list both branches: {refs_body:?}");
+    assert_eq!(
+        refs_body.lines().count(),
+        2,
+        "info/refs must list both branches: {refs_body:?}"
+    );
     assert!(refs_body.contains("\trefs/heads/main\n"), "{refs_body:?}");
 
     // 3. A real clone, then a real working tree.
@@ -122,10 +134,18 @@ async fn git_clone_gets_the_repository() {
     );
 
     let log = run_git(&["-C", &dest_str, "log", "--format=%s|%an"]);
-    assert!(log.status.success(), "git log failed:\n{}", String::from_utf8_lossy(&log.stderr));
+    assert!(
+        log.status.success(),
+        "git log failed:\n{}",
+        String::from_utf8_lossy(&log.stderr)
+    );
     let log = String::from_utf8_lossy(&log.stdout).to_string();
     let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(lines.len(), 2, "two commits should be in the history: {log}");
+    assert_eq!(
+        lines.len(),
+        2,
+        "two commits should be in the history: {log}"
+    );
     assert_eq!(lines[0], "second|agent:lucas");
     assert_eq!(lines[1], "initial|agent:clay");
 
@@ -154,7 +174,10 @@ async fn git_clone_gets_the_repository() {
         export.objects.len(),
         export.head
     );
-    assert!(export.objects.len() >= 8, "the closure must include every commit, tree and blob");
+    assert!(
+        export.objects.len() >= 8,
+        "the closure must include every commit, tree and blob"
+    );
 
     server.abort();
 }

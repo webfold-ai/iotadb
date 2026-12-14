@@ -55,7 +55,11 @@ fn type_matches(want: &str, value: &Value) -> bool {
         "object" => value.is_object(),
         "array" => value.is_array(),
         "number" => value.is_number(),
-        "integer" => value.as_i64().is_some() || value.as_u64().is_some() || value.as_f64().is_some_and(|x| x.fract() == 0.0),
+        "integer" => {
+            value.as_i64().is_some()
+                || value.as_u64().is_some()
+                || value.as_f64().is_some_and(|x| x.fract() == 0.0)
+        }
         "string" => value.is_string(),
         _ => false,
     }
@@ -84,7 +88,10 @@ fn check_object(
             _ => Vec::new(),
         };
         if !wanted.is_empty() && !wanted.iter().any(|w| type_matches(w, value)) {
-            out.push(format!("{path}: expected type {wanted:?}, found {}", kind(value)));
+            out.push(format!(
+                "{path}: expected type {wanted:?}, found {}",
+                kind(value)
+            ));
         }
     }
     if let Some(Value::Array(values)) = schema.get("enum") {
@@ -121,7 +128,9 @@ fn check_object(
                     .unwrap_or_default();
                 for key in obj.keys() {
                     if !allowed.contains(&key) {
-                        out.push(format!("{path}: additional property `{key}` is not allowed"));
+                        out.push(format!(
+                            "{path}: additional property `{key}` is not allowed"
+                        ));
                     }
                 }
             }
@@ -183,7 +192,9 @@ fn check_object(
             }
             if let Some(Value::String(p)) = schema.get("pattern") {
                 match regex::Regex::new(p) {
-                    Ok(re) if !re.is_match(s) => out.push(format!("{path}: string does not match `{p}`")),
+                    Ok(re) if !re.is_match(s) => {
+                        out.push(format!("{path}: string does not match `{p}`"))
+                    }
                     Err(e) => out.push(format!("{path}: the pattern `{p}` does not compile: {e}")),
                     _ => {}
                 }
@@ -207,7 +218,12 @@ fn check_object(
     }
 }
 
-fn numeric_bounds(schema: &serde_json::Map<String, Value>, x: f64, path: &str, out: &mut Vec<String>) {
+fn numeric_bounds(
+    schema: &serde_json::Map<String, Value>,
+    x: f64,
+    path: &str,
+    out: &mut Vec<String>,
+) {
     let num = |k: &str| schema.get(k).and_then(Value::as_f64);
     if let Some(min) = num("minimum") {
         if x < min {
@@ -221,12 +237,16 @@ fn numeric_bounds(schema: &serde_json::Map<String, Value>, x: f64, path: &str, o
     }
     if let Some(min) = num("exclusiveMinimum") {
         if x <= min {
-            out.push(format!("{path}: {x} is not above the exclusive minimum {min}"));
+            out.push(format!(
+                "{path}: {x} is not above the exclusive minimum {min}"
+            ));
         }
     }
     if let Some(max) = num("exclusiveMaximum") {
         if x >= max {
-            out.push(format!("{path}: {x} is not below the exclusive maximum {max}"));
+            out.push(format!(
+                "{path}: {x} is not below the exclusive maximum {max}"
+            ));
         }
     }
 }

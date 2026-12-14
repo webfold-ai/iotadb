@@ -114,7 +114,11 @@ impl SimWriter {
                 std::fs::create_dir_all(dir)?;
             }
         }
-        let file = OpenOptions::new().create(true).read(true).append(true).open(&path)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
         let file_bytes = file.metadata()?.len();
         let control = ControlHandle(Arc::new(Mutex::new(Control {
             armed: Armed::None,

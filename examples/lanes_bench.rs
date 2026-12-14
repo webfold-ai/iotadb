@@ -47,9 +47,7 @@
 //!                                                [--ontology-rows 2000]
 //! ```
 
-use iotadb::lex_bm25::{
-    Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK,
-};
+use iotadb::lex_bm25::{Bm25Index, Bm25Searcher, LexBm25Segment, SearchMode, SearchOutput, TopK};
 use iotadb::mrl::{MrlIndex, MrlProfile};
 use iotadb::vector::{CodeBits, Metric};
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,7 +131,9 @@ fn splitmix(mut s: u64) -> impl FnMut() -> f32 {
 /// belongs to, so the word appears in exactly eight documents and nowhere else.
 fn doc_text(i: u64) -> String {
     let lex = i / LEX_GROUP;
-    let filler = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"];
+    let filler = [
+        "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta",
+    ];
     let mut s = format!("document {i} about lex{lex} on the topic of australian public data");
     for (k, f) in filler.iter().enumerate() {
         if (i + k as u64) % 5 == 0 {
@@ -256,7 +256,12 @@ fn main() {
 
     // ---- the lexical lane -------------------------------------------------
     let t = Instant::now();
-    let bm25 = Bm25Index::build(texts.iter().enumerate().map(|(i, s)| (i as u64, s.as_str())));
+    let bm25 = Bm25Index::build(
+        texts
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i as u64, s.as_str())),
+    );
     let lex_build_ms = t.elapsed().as_secs_f64() * 1000.0;
     let lex_bytes = bm25.segment_bytes().len();
     let lex_bytes_on_disk = bm25.segment_bytes();
@@ -294,8 +299,15 @@ fn main() {
         .map(|(i, v)| (i as u64, v.clone(), ()))
         .collect();
 
-    let mut dense_lanes: Vec<(usize, Vec<Vec<u64>>, Vec<Vec<(u64, f32)>>, f64, f64, f64, f64)> =
-        Vec::new();
+    let mut dense_lanes: Vec<(
+        usize,
+        Vec<Vec<u64>>,
+        Vec<Vec<(u64, f32)>>,
+        f64,
+        f64,
+        f64,
+        f64,
+    )> = Vec::new();
     let mut dense_bytes = Vec::new();
     for &prefix_dim in &args.truncations {
         if prefix_dim > args.dim {
@@ -388,7 +400,10 @@ fn main() {
     let ontology_bytes = dir_bytes(&dir);
     let mut ontology_lat: Vec<f64> = Vec::with_capacity(args.queries);
     for q in 0..args.queries as u64 {
-        let token = format!("lex{}", (q * 7 + 3) % (args.ontology_rows as u64 / LEX_GROUP).max(1));
+        let token = format!(
+            "lex{}",
+            (q * 7 + 3) % (args.ontology_rows as u64 / LEX_GROUP).max(1)
+        );
         let t = Instant::now();
         let hits = store.search_by_token("document", &token);
         ontology_lat.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -510,7 +525,13 @@ fn main() {
                     "{{\"mrl_dim\":{},\"rrf_recall_at_10\":{:.4},\"rrf_p50_ms\":{:.4},\
                      \"rrf_p95_ms\":{:.4},\"raw_sum_recall_at_10\":{:.4},\
                      \"raw_sum_p50_ms\":{:.4},\"delta\":{:.4}}}",
-                    d, rec, p50, p95, raw_rec, raw_p50, rec - raw_rec
+                    d,
+                    rec,
+                    p50,
+                    p95,
+                    raw_rec,
+                    raw_p50,
+                    rec - raw_rec
                 )
             })
             .unwrap_or_else(|| "null".to_string()),

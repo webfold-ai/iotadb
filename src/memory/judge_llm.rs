@@ -57,7 +57,8 @@ mod llm {
 
     const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
     const DEFAULT_MODEL: &str = "gpt-4o-mini";
-    const SYSTEM_PROMPT: &str = "You are an evaluation judge for a memory-augmented question-answering \
+    const SYSTEM_PROMPT: &str =
+        "You are an evaluation judge for a memory-augmented question-answering \
 system. Given a candidate answer and a gold reference answer, classify the candidate as follows \
 and reply with EXACTLY one token on its own line: YES if the candidate matches the gold reference \
 for the relevant facts, PARTIAL if some facts match but key detail is missing or wrong, NO if the \
@@ -65,8 +66,7 @@ candidate contradicts or omits the gold reference. Reply with ONLY the token. No
 punctuation.";
 
     pub(super) fn llm_judge(candidate: &str, gold: &str, api_key: &str) -> Option<Verdict> {
-        let base_url =
-            env::var("OPENAI_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_string());
+        let base_url = env::var("OPENAI_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_string());
         let model = env::var("OPENAI_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
         let (host, port, prefix) = parse_base_url(&base_url)?;
         let path = format!("{prefix}/chat/completions");
@@ -114,9 +114,7 @@ punctuation.";
             return None;
         }
         let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port))
-                if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
-            {
+            Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
                 (host, port.parse::<u16>().ok()?)
             }
             _ => (authority, default_port),
@@ -135,10 +133,16 @@ punctuation.";
             (
                 "messages",
                 jarr(vec![
-                    jobj(vec![("role", jstr("system")), ("content", jstr(SYSTEM_PROMPT))]),
+                    jobj(vec![
+                        ("role", jstr("system")),
+                        ("content", jstr(SYSTEM_PROMPT)),
+                    ]),
                     jobj(vec![
                         ("role", jstr("user")),
-                        ("content", jstr(format!("Candidate:\n{candidate}\n\nGold:\n{gold}"))),
+                        (
+                            "content",
+                            jstr(format!("Candidate:\n{candidate}\n\nGold:\n{gold}")),
+                        ),
                     ]),
                 ]),
             ),
@@ -164,9 +168,18 @@ punctuation.";
             .next()?
             .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
         match token.to_ascii_uppercase().as_str() {
-            "YES" => Some(Verdict { supported: true, f1: 1.0 }),
-            "PARTIAL" => Some(Verdict { supported: true, f1: 0.5 }),
-            "NO" => Some(Verdict { supported: false, f1: 0.0 }),
+            "YES" => Some(Verdict {
+                supported: true,
+                f1: 1.0,
+            }),
+            "PARTIAL" => Some(Verdict {
+                supported: true,
+                f1: 0.5,
+            }),
+            "NO" => Some(Verdict {
+                supported: false,
+                f1: 0.0,
+            }),
             _ => None,
         }
     }

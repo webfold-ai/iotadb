@@ -3,7 +3,9 @@
 //! Git owns the checkpoint and native agent stores own transcripts. This module
 //! files only bounded provenance coordinates through the existing room drawer.
 
-use crate::memory::json_compat::{jarr, jnum, jobj, jopt, jstr, parse_json, to_json, TermExt, Value};
+use crate::memory::json_compat::{
+    jarr, jnum, jobj, jopt, jstr, parse_json, to_json, TermExt, Value,
+};
 use crate::memory::room::core::{Drawer, RoomError, RoomStore};
 
 fn invalid(reason: &str) -> RoomError {

@@ -30,7 +30,9 @@
 //! Everything it reads is read-only. Nothing outside the configured root is
 //! opened and nothing is written anywhere.
 
-use iotadb::memory::json_compat::{jarr, jbool, jobj, jstr, num_to_term, parse_json, to_json, TermExt, Value};
+use iotadb::memory::json_compat::{
+    jarr, jbool, jobj, jstr, num_to_term, parse_json, to_json, TermExt, Value,
+};
 use iotadb::memory::landscape_tree::{RepoTree, TreeConfig, TreeHit};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
@@ -59,7 +61,10 @@ struct IndexHandle {
 
 impl IndexHandle {
     fn new() -> Self {
-        Self { slot: std::sync::Mutex::new(None), cond: std::sync::Condvar::new() }
+        Self {
+            slot: std::sync::Mutex::new(None),
+            cond: std::sync::Condvar::new(),
+        }
     }
 
     fn publish(&self, idx: RepoTree) {
@@ -100,7 +105,8 @@ fn cache_path(root: &std::path::Path) -> std::path::PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "root".to_string());
-    base.join("memoryfold").join(format!("landscape-tree-{slug}.idxt"))
+    base.join("memoryfold")
+        .join(format!("landscape-tree-{slug}.idxt"))
 }
 
 fn main() {
@@ -150,8 +156,7 @@ fn main() {
         let cache = cache_path(&root);
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
-            if let Some(idx) = RepoTree::load_from(&cache, started.elapsed().as_millis() as u64)
-            {
+            if let Some(idx) = RepoTree::load_from(&cache, started.elapsed().as_millis() as u64) {
                 eprintln!(
                     "landscape-mcp: warm from cache {} ({} nodes, {} repos) in {} ms",
                     cache.display(),
@@ -176,7 +181,11 @@ fn main() {
                 idx.stats().scratch_excluded,
             );
             match idx.save_to(&cache) {
-                Ok(n) => eprintln!("landscape-mcp: cached {} KB to {}", n / 1024, cache.display()),
+                Ok(n) => eprintln!(
+                    "landscape-mcp: cached {} KB to {}",
+                    n / 1024,
+                    cache.display()
+                ),
                 Err(e) => eprintln!("landscape-mcp: cache write failed: {e}"),
             }
             handle.publish(idx);
@@ -218,7 +227,11 @@ fn main() {
             }
         };
         let id = request.get("id").cloned().unwrap_or(Value::Nb);
-        let method = request.get("method").and_then(TermExt::as_str).unwrap_or("").to_string();
+        let method = request
+            .get("method")
+            .and_then(TermExt::as_str)
+            .unwrap_or("")
+            .to_string();
         let params = request.get("params").cloned().unwrap_or(Value::Nb);
 
         let response = match method.as_str() {
@@ -269,7 +282,11 @@ fn emit(out: &mut impl Write, line: &str) {
 }
 
 fn ok(id: Value, result: Value) -> Value {
-    jobj(vec![("jsonrpc", jstr("2.0")), ("id", id), ("result", result)])
+    jobj(vec![
+        ("jsonrpc", jstr("2.0")),
+        ("id", id),
+        ("result", result),
+    ])
 }
 
 fn err(id: Value, code: i64, message: String) -> Value {
@@ -278,7 +295,10 @@ fn err(id: Value, code: i64, message: String) -> Value {
         ("id", id),
         (
             "error",
-            jobj(vec![("code", num_to_term(code)), ("message", jstr(message))]),
+            jobj(vec![
+                ("code", num_to_term(code)),
+                ("message", jstr(message)),
+            ]),
         ),
     ])
 }
@@ -371,7 +391,10 @@ fn stats_result(stats: &iotadb::memory::landscape_tree::TreeStats, index: &RepoT
         ("files_read", num_to_term(stats.files_read)),
         ("nodes", num_to_term(stats.nodes)),
         ("bytes_read", num_to_term(stats.bytes_read)),
-        ("corpus_mb", num_to_term(format!("{:.2}", stats.corpus_mb()))),
+        (
+            "corpus_mb",
+            num_to_term(format!("{:.2}", stats.corpus_mb())),
+        ),
         ("build_ms", num_to_term(stats.build_ms)),
         ("skipped_oversize", num_to_term(stats.skipped_oversize)),
         ("memory_files", num_to_term(stats.memory_files)),
@@ -387,8 +410,16 @@ fn stats_result(stats: &iotadb::memory::landscape_tree::TreeStats, index: &RepoT
 /// instead of hanging — a silent 60 s stall reads to an MCP client as a dead
 /// server, which is how this whole failure started.
 fn warming_result(args: &Value) -> (String, Value) {
-    let query = args.get("query").and_then(TermExt::as_str).unwrap_or("").to_string();
-    let k = args.get("k").and_then(TermExt::as_u64).unwrap_or(10).clamp(1, 100) as usize;
+    let query = args
+        .get("query")
+        .and_then(TermExt::as_str)
+        .unwrap_or("")
+        .to_string();
+    let k = args
+        .get("k")
+        .and_then(TermExt::as_u64)
+        .unwrap_or(10)
+        .clamp(1, 100) as usize;
     let structured = jobj(vec![
         ("query", jstr(&query)),
         ("k", num_to_term(k)),
@@ -413,8 +444,16 @@ fn warming_result(args: &Value) -> (String, Value) {
 /// Run `landscape_search`. Returns `(text, structured)` — MCP carries the human
 /// text in `content[].text` and the machine payload in `structuredContent`.
 fn call_search(index: &RepoTree, args: &Value) -> (String, Value) {
-    let query = args.get("query").and_then(TermExt::as_str).unwrap_or("").to_string();
-    let k = args.get("k").and_then(TermExt::as_u64).unwrap_or(10).clamp(1, 100) as usize;
+    let query = args
+        .get("query")
+        .and_then(TermExt::as_str)
+        .unwrap_or("")
+        .to_string();
+    let k = args
+        .get("k")
+        .and_then(TermExt::as_u64)
+        .unwrap_or(10)
+        .clamp(1, 100) as usize;
     let beam = args
         .get("beam")
         .and_then(TermExt::as_u64)
@@ -431,14 +470,8 @@ fn call_search(index: &RepoTree, args: &Value) -> (String, Value) {
         ("count", num_to_term(hits.len())),
         ("nodes_visited", num_to_term(trace.nodes_visited)),
         ("nodes_total", num_to_term(trace.nodes_total)),
-        (
-            "hits",
-            jarr(hits.iter().map(TreeHit::to_value).collect()),
-        ),
-        (
-            "notes",
-            jarr(notes.iter().map(TreeHit::to_value).collect()),
-        ),
+        ("hits", jarr(hits.iter().map(TreeHit::to_value).collect())),
+        ("notes", jarr(notes.iter().map(TreeHit::to_value).collect())),
     ]);
     let text = if hits.is_empty() {
         format!("no existing home found for: {query}")

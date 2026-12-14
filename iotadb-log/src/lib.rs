@@ -41,10 +41,10 @@
 //! are monotonic `u64` and survive across reopens (a fresh `Log::open`
 //! recomputes `end` by replay).
 
-pub mod clock;
-pub mod compat;
-pub mod compact;
 pub mod checkpoint;
+pub mod clock;
+pub mod compact;
+pub mod compat;
 pub mod crc32;
 pub mod frame;
 pub mod log;
@@ -62,8 +62,8 @@ pub mod bench;
 
 // ─── re-exports ──────────────────────────────────────────────────────────────
 
+pub use crate::clock::{Clock, ManualClock, SystemClock, TICKS_PER_SECOND};
 pub use crate::frame::{build_record, decode_at, FrameError, Record, HEADER_LEN, MAX_LEN};
 pub use crate::log::{IterRecord, Log, Offset, ReadFrom, RecoveryReport, Tail};
-pub use crate::clock::{Clock, ManualClock, SystemClock, TICKS_PER_SECOND};
 pub use crate::policy::{FsyncPolicy, GroupTracker};
 pub use crate::writer::{FaultyWriter, FileWriter, Reader, Writer, WriterError};

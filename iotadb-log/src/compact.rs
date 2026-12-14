@@ -187,7 +187,10 @@ mod tests {
         // re-open and verify
         let w = FileWriter::open_append(&path).unwrap();
         let (log2, rep) = Log::open(w, path.clone(), FsyncPolicy::Manual).unwrap();
-        assert_eq!(rep.bytes_dropped, 0, "post-compact open must see a clean segment");
+        assert_eq!(
+            rep.bytes_dropped, 0,
+            "post-compact open must see a clean segment"
+        );
         let mut payloads: Vec<Vec<u8>> = log2.read_from(0).map(|r| r.unwrap().payload).collect();
         // snapshot is first
         assert_eq!(payloads.remove(0), snap.to_vec());
@@ -212,6 +215,9 @@ mod tests {
         let after = std::fs::metadata(&path).unwrap().len();
         assert!(after < before, "new segment is smaller than old");
         assert!(report.new_segment_bytes <= before);
-        assert!(!path.with_extension("bak").exists(), "no stale .bak after a clean compaction");
+        assert!(
+            !path.with_extension("bak").exists(),
+            "no stale .bak after a clean compaction"
+        );
     }
 }

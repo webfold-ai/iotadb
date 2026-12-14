@@ -17,8 +17,8 @@
 //!     "context_documents": [str], "ingestion_time_ms": int,
 //!     "retrieval_time_ms": int, "generation_time_ms": int }
 
-use iotadb::memory::qa::judge;
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
+use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -38,7 +38,9 @@ fn main() {
         eprintln!("usage: amb --dataset <jsonl> [--limit N] [--dry-run]");
         std::process::exit(2);
     });
-    let limit = arg_value("--limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = arg_value("--limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
     let dry_run = env::args().any(|a| a == "--dry-run");
 
     let started = Instant::now();
@@ -101,7 +103,11 @@ fn process_case(row: &Value, m: &mut Metrics) {
 }
 
 fn arg_value(flag: &str) -> Option<String> {
-    env::args().collect::<Vec<_>>().windows(2).find(|pair| pair[0] == flag).map(|pair| pair[1].clone())
+    env::args()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
 }
 
 fn fail(path: &str, e: impl std::fmt::Display) -> ! {

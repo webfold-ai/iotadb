@@ -15,9 +15,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use iotadb::s3_loop::{
-    cold_start, publish, query_serve, replicate, Client, Config, Stats,
-};
+use iotadb::s3_loop::{cold_start, publish, query_serve, replicate, Client, Config, Stats};
 use iotadb::Lorelake;
 
 fn main() -> io::Result<()> {
@@ -25,7 +23,9 @@ fn main() -> io::Result<()> {
     if args.len() != 6 {
         eprintln!(
             "usage: {} <s3_endpoint> <bucket> <access_key> <secret_key> <data_dir>",
-            args.first().map(String::as_str).unwrap_or("g4_s3_loop_bench")
+            args.first()
+                .map(String::as_str)
+                .unwrap_or("g4_s3_loop_bench")
         );
         std::process::exit(2);
     }
@@ -42,7 +42,9 @@ fn main() -> io::Result<()> {
     let (lake, total_bytes, files_count) = build_lake_from_dir(Path::new(data_dir))?;
     eprintln!(
         "loaded {} files ({} bytes) into a local Lorelake; {} chunks",
-        files_count, total_bytes, lake.chunk_count()
+        files_count,
+        total_bytes,
+        lake.chunk_count()
     );
 
     let client = Client::new(&host, port, access, secret, bucket, Config::default())?;
@@ -77,7 +79,10 @@ fn main() -> io::Result<()> {
     std::fs::create_dir_all(&extra_path)?;
     let extra_data = simulate_recrawl(&extra_path)?;
     let (lake2, extra_bytes, _extra_files) = build_lake_from_dir(&extra_path)?;
-    eprintln!("incremental: {} new files ({} bytes)", extra_data, extra_bytes);
+    eprintln!(
+        "incremental: {} new files ({} bytes)",
+        extra_data, extra_bytes
+    );
     // The new commit's data is (original concat) ++ (new concat). The chunker
     // will redraw boundaries at the append point, so the first ~all_bytes.len()
     // of the chunk hash sequence is identical to the original commit's — the
@@ -95,7 +100,11 @@ fn main() -> io::Result<()> {
         }
     }
     // Append the new segment's bytes.
-    let v2_chunks = lake2.get_version(&lake2.resolve_ref("main").unwrap()).unwrap().chunk_hashes.clone();
+    let v2_chunks = lake2
+        .get_version(&lake2.resolve_ref("main").unwrap())
+        .unwrap()
+        .chunk_hashes
+        .clone();
     for hash in &v2_chunks {
         if lake2.read_chunk_into(hash, &mut buf) {
             all_bytes.extend_from_slice(&buf);
@@ -110,8 +119,12 @@ fn main() -> io::Result<()> {
         }
     }
     let added_commit = combined.commit("main", &all_bytes);
-    eprintln!("incremental: v1 had {} chunks, combined now has {}, added commit={}",
-        v1_chunks.len(), combined.chunk_count(), added_commit);
+    eprintln!(
+        "incremental: v1 had {} chunks, combined now has {}, added commit={}",
+        v1_chunks.len(),
+        combined.chunk_count(),
+        added_commit
+    );
     let mut stats_b = Stats::default();
     let t0 = Instant::now();
     let pub_report_b = publish(&client, &combined, "main", &mut stats_b)?;
@@ -275,8 +288,14 @@ fn main() -> io::Result<()> {
     // sequentially. The store's behaviour is the same.
     let mut lake_a = lake.clone();
     let mut lake_b = lake.clone();
-    let va = lake_a.commit("race", b"a-side commit for the race test bytes are different here");
-    let vb = lake_b.commit("race", b"b-side commit for the race test different bytes yet other");
+    let va = lake_a.commit(
+        "race",
+        b"a-side commit for the race test bytes are different here",
+    );
+    let vb = lake_b.commit(
+        "race",
+        b"b-side commit for the race test different bytes yet other",
+    );
     // Publish A so the ref exists. Then attempt to publish B with a stale ETag
     // (the etag BEFORE A's publish): the second PUT should be REJECTED.
     let mut stats_a = Stats::default();
@@ -299,9 +318,8 @@ fn main() -> io::Result<()> {
         } else {
             format!("{}:{}", client.s3().host, client.s3().port)
         };
-        let mut req = format!(
-            "HEAD {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\n\r\n"
-        );
+        let mut req =
+            format!("HEAD {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\n\r\n");
         for (k, v) in &headers {
             req.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -380,7 +398,10 @@ fn main() -> io::Result<()> {
     } else {
         "OTHER"
     };
-    println!("SCENARIO_F race_neg_control first_status={} second_status={} outcome={}", status, status2, race_outcome);
+    println!(
+        "SCENARIO_F race_neg_control first_status={} second_status={} outcome={}",
+        status, status2, race_outcome
+    );
 
     // Final probe report for the table.
     println!(

@@ -60,14 +60,15 @@
 
 use super::s3::SharedLake;
 use super::{
-    bad_request, json_str, ndjson, query_param, Method, PathParams, Request, Response, Router, StatusCode,
+    bad_request, json_str, ndjson, query_param, Method, PathParams, Request, Response, Router,
+    StatusCode,
 };
 use crate::codeface::{self, Change, CodeError, MODE_FILE};
-use crate::codeface_spans;
 use crate::codeface_git;
+use crate::codeface_spans;
 use crate::Lorelake;
-use std::path::PathBuf;
 use crate::Note;
+use std::path::PathBuf;
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 10_000;
@@ -89,7 +90,11 @@ fn param(req: &Request, name: &str) -> Option<String> {
 /// bound, because it becomes half of a ref name that a caller will later read back.
 fn repo_of(req: &Request) -> Option<String> {
     let repo = param(req, "repo")?;
-    if repo.is_empty() || repo.len() > 200 || repo.contains(['/', '\\', '\t', '\n', '\r']) || repo.chars().any(char::is_control) {
+    if repo.is_empty()
+        || repo.len() > 200
+        || repo.contains(['/', '\\', '\t', '\n', '\r'])
+        || repo.chars().any(char::is_control)
+    {
         return None;
     }
     Some(repo)
@@ -103,14 +108,19 @@ fn json(status: StatusCode, body: String) -> Response {
 /// the request was well-formed, so retrying it is right and fixing it is ours.
 fn fail(e: CodeError) -> Response {
     let status = match &e {
-        CodeError::NoSuchRef(_) | CodeError::NoSuchVersion(_) | CodeError::NoSuchPath(_) => StatusCode::NOT_FOUND,
+        CodeError::NoSuchRef(_) | CodeError::NoSuchVersion(_) | CodeError::NoSuchPath(_) => {
+            StatusCode::NOT_FOUND
+        }
         CodeError::BadPath(_) | CodeError::BadMode(_) => StatusCode::BAD_REQUEST,
         // A stored column that will not decode is ours; a column a caller handed us is refused at the door.
         CodeError::BadColumn(_) => StatusCode::INTERNAL_SERVER_ERROR,
         // A malformed stored tree or a worktree write is ours to fix, not the caller's.
         CodeError::Malformed(_) | CodeError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    ndjson(status, format!("{{\"error\":{}}}\n", json_str(&e.to_string())))
+    ndjson(
+        status,
+        format!("{{\"error\":{}}}\n", json_str(&e.to_string())),
+    )
 }
 
 fn missing_repo() -> Response {
@@ -124,13 +134,17 @@ fn require(req: &Request, name: &str) -> Result<String, String> {
 }
 
 async fn list_refs(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let lake = state.pin().await;
     let prefix = format!("{repo}/");
     let mut body = format!("{{\"repo\":{},\"refs\":[", json_str(&repo));
     let mut first = true;
     for name in lake.list_refs() {
-        let Some(branch) = name.strip_prefix(&prefix) else { continue };
+        let Some(branch) = name.strip_prefix(&prefix) else {
+            continue;
+        };
         let version = lake.resolve_ref(&name).unwrap_or_default();
         if !first {
             body.push(',');
@@ -147,21 +161,31 @@ async fn list_refs(state: SharedLake, req: Request) -> Response {
 }
 
 async fn read_ref(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
-    let Some(branch) = param(&req, "ref") else { return bad_request("missing ref name") };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
+    let Some(branch) = param(&req, "ref") else {
+        return bad_request("missing ref name");
+    };
     let name = ref_of(&repo, &branch);
     let lake = state.pin().await;
     match lake.resolve_ref(&name) {
         Some(version) => json(
             StatusCode::OK,
-            format!("{{\"ref\":{},\"version\":{}}}", json_str(&branch), json_str(&version)),
+            format!(
+                "{{\"ref\":{},\"version\":{}}}",
+                json_str(&branch),
+                json_str(&version)
+            ),
         ),
         None => fail(CodeError::NoSuchRef(name)),
     }
 }
 
 async fn list_commits(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let Some(branch) = query_param(&req, "ref") else {
         return bad_request("missing query parameter \"ref\"");
     };
@@ -194,10 +218,16 @@ async fn list_commits(state: SharedLake, req: Request) -> Response {
 }
 
 async fn read_commit(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
-    let Some(version) = param(&req, "version") else { return bad_request("missing version") };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
+    let Some(version) = param(&req, "version") else {
+        return bad_request("missing version");
+    };
     let lake = state.pin().await;
-    let Some(v) = lake.get_version(&version) else { return fail(CodeError::NoSuchVersion(version)) };
+    let Some(v) = lake.get_version(&version) else {
+        return fail(CodeError::NoSuchVersion(version));
+    };
     let note = lake.note(&version).cloned().unwrap_or_default();
     let parents: Vec<String> = v.parents.iter().map(|p| json_str(p)).collect();
     json(
@@ -216,8 +246,12 @@ async fn read_commit(state: SharedLake, req: Request) -> Response {
 }
 
 async fn read_tree(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
-    let Some(version) = param(&req, "version") else { return bad_request("missing version") };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
+    let Some(version) = param(&req, "version") else {
+        return bad_request("missing version");
+    };
     let lake = state.pin().await;
     let tree = match codeface::tree_at(&lake, &version) {
         Ok(t) => t,
@@ -256,13 +290,20 @@ async fn read_tree(state: SharedLake, req: Request) -> Response {
 /// [`codeface_spans::Column::decode`] decides whether the bytes are a column, so a producer cannot store
 /// something this server would later refuse to read.
 async fn post_spans(state: SharedLake, req: Request) -> Response {
-    let Some(_repo) = repo_of(&req) else { return missing_repo() };
+    let Some(_repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let bytes = req.body().to_vec();
     let column = match codeface_spans::Column::decode(&bytes) {
         Ok(c) => c,
         Err(e) => return bad_request(&format!("not a span column: {e}")),
     };
-    let summary = (column.blob_len, column.runs.len(), column.palette.len(), encoded_len(&column));
+    let summary = (
+        column.blob_len,
+        column.runs.len(),
+        column.palette.len(),
+        encoded_len(&column),
+    );
     // Stored from the bytes that were validated, not from a re-encode: what was checked is what is kept.
     let address = match state
         .write(move |lake| codeface_spans::put_column_bytes(lake, &bytes))
@@ -286,8 +327,12 @@ async fn post_spans(state: SharedLake, req: Request) -> Response {
 
 /// `GET /code/<repo>/spans/<hash>` — the column's own bytes, `application/octet-stream`.
 async fn read_spans(state: SharedLake, req: Request) -> Response {
-    let Some(_repo) = repo_of(&req) else { return missing_repo() };
-    let Some(hash) = param(&req, "hash") else { return bad_request("missing column address") };
+    let Some(_repo) = repo_of(&req) else {
+        return missing_repo();
+    };
+    let Some(hash) = param(&req, "hash") else {
+        return bad_request("missing column address");
+    };
     let lake = state.pin().await;
     match lake.get_chunk_bytes(&hash) {
         // Decoded before it is served: an address that holds something which is not a column is a 500, not a
@@ -316,14 +361,18 @@ fn encoded_len(column: &codeface_spans::Column) -> usize {
 /// the root plus one node per path component — never a file's bytes, and never the siblings of an
 /// ancestor. `len` comes from the node, which recorded it when the file was written.
 async fn read_dir(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let Some(branch) = query_param(&req, "ref") else {
         return bad_request("missing query parameter \"ref\"");
     };
     let dir = query_param(&req, "path").unwrap_or_default();
     let name = ref_of(&repo, &branch);
     let lake = state.pin().await;
-    let Some(version) = lake.resolve_ref(&name) else { return fail(CodeError::NoSuchRef(name)) };
+    let Some(version) = lake.resolve_ref(&name) else {
+        return fail(CodeError::NoSuchRef(name));
+    };
     let listing = match codeface::list_dir(&lake, &version, &dir) {
         Ok(l) => l,
         Err(e) => return fail(e),
@@ -357,34 +406,50 @@ async fn read_dir(state: SharedLake, req: Request) -> Response {
 }
 
 async fn read_blob(state: SharedLake, req: Request) -> Response {
-    let Some(_repo) = repo_of(&req) else { return missing_repo() };
-    let Some(blob) = param(&req, "blob") else { return bad_request("missing blob hash") };
+    let Some(_repo) = repo_of(&req) else {
+        return missing_repo();
+    };
+    let Some(blob) = param(&req, "blob") else {
+        return bad_request("missing blob hash");
+    };
     let lake = state.pin().await;
     match codeface::read_blob(&lake, &blob) {
-        Ok(bytes) => Response::new(StatusCode::OK, bytes).with_header("content-type", "application/octet-stream"),
+        Ok(bytes) => Response::new(StatusCode::OK, bytes)
+            .with_header("content-type", "application/octet-stream"),
         Err(e) => fail(e),
     }
 }
 
 async fn read_file(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
-    let Some(path) = query_param(&req, "path") else { return bad_request("missing query parameter \"path\"") };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
+    let Some(path) = query_param(&req, "path") else {
+        return bad_request("missing query parameter \"path\"");
+    };
     let branch = match require(&req, "ref") {
         Ok(b) => b,
         Err(msg) => return bad_request(&msg),
     };
     let lake = state.pin().await;
     let name = ref_of(&repo, &branch);
-    let Some(version) = lake.resolve_ref(&name) else { return fail(CodeError::NoSuchRef(name)) };
+    let Some(version) = lake.resolve_ref(&name) else {
+        return fail(CodeError::NoSuchRef(name));
+    };
     match codeface::checkout_path(&lake, &version, &path) {
-        Ok(bytes) => Response::new(StatusCode::OK, bytes).with_header("content-type", "text/plain; charset=utf-8"),
+        Ok(bytes) => Response::new(StatusCode::OK, bytes)
+            .with_header("content-type", "text/plain; charset=utf-8"),
         Err(e) => fail(e),
     }
 }
 
 async fn read_blame(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
-    let Some(path) = query_param(&req, "path") else { return bad_request("missing query parameter \"path\"") };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
+    let Some(path) = query_param(&req, "path") else {
+        return bad_request("missing query parameter \"path\"");
+    };
     let branch = match require(&req, "ref") {
         Ok(b) => b,
         Err(msg) => return bad_request(&msg),
@@ -411,13 +476,18 @@ async fn read_blame(state: SharedLake, req: Request) -> Response {
 }
 
 async fn read_diff(state: SharedLake, req: Request) -> Response {
-    let Some(_repo) = repo_of(&req) else { return missing_repo() };
+    let Some(_repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let (from, to) = match (require(&req, "from"), require(&req, "to")) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(msg), _) | (_, Err(msg)) => return bad_request(&msg),
     };
     let lake = state.pin().await;
-    let (a, b) = match (codeface::tree_at(&lake, &from), codeface::tree_at(&lake, &to)) {
+    let (a, b) = match (
+        codeface::tree_at(&lake, &from),
+        codeface::tree_at(&lake, &to),
+    ) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => return fail(e),
     };
@@ -443,7 +513,9 @@ async fn read_diff(state: SharedLake, req: Request) -> Response {
 }
 
 async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let Ok(body) = std::str::from_utf8(req.body()) else {
         return bad_request("the body is not valid UTF-8");
     };
@@ -457,9 +529,16 @@ async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request
     if branch.is_empty() || branch.contains(['/', '\t', '\n', '\r']) {
         return bad_request("\"ref\" must be one segment");
     }
-    let note = Note::new(body.get("message").and_then(|v| v.as_str()).unwrap_or_default())
-        .by(body.get("author").and_then(|v| v.as_str()).unwrap_or_default())
-        .at(body.get("time").and_then(|v| v.as_i64()).unwrap_or(0));
+    let note = Note::new(
+        body.get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default(),
+    )
+    .by(body
+        .get("author")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default())
+    .at(body.get("time").and_then(|v| v.as_i64()).unwrap_or(0));
 
     let mut puts: Vec<(String, Vec<u8>, u32, Option<String>)> = Vec::new();
     match body.get("put") {
@@ -480,7 +559,9 @@ async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request
                             None => None,
                             Some(serde_json::Value::String(hash)) => Some(hash.clone()),
                             Some(_) => {
-                                return bad_request(&format!("put[{path:?}].spans must be a column address"))
+                                return bad_request(&format!(
+                                    "put[{path:?}].spans must be a column address"
+                                ))
                             }
                         };
                         (text, mode, spans)
@@ -517,15 +598,20 @@ async fn post_commit(state: SharedLake, worktrees: Option<PathBuf>, req: Request
             mode: *mode,
             spans: spans.as_deref(),
         })
-        .chain(deletes.iter().map(|path| Change::Delete { path: path.as_str() }))
+        .chain(deletes.iter().map(|path| Change::Delete {
+            path: path.as_str(),
+        }))
         .collect();
 
-    let result = state.write(|lake| codeface::commit_changes(lake, &name, &changes, note)).await;
+    let result = state
+        .write(|lake| codeface::commit_changes(lake, &name, &changes, note))
+        .await;
     match result {
         Err(e) => fail(e),
         Ok(None) => json(
             StatusCode::OK,
-            "{\"version\":null,\"changed\":[],\"renames\":[],\"note\":\"nothing to commit\"}".to_string(),
+            "{\"version\":null,\"changed\":[],\"renames\":[],\"note\":\"nothing to commit\"}"
+                .to_string(),
         ),
         Ok(Some(commit)) => {
             // Materialise the branch the commit just moved, so the folder indexer's next refresh
@@ -596,7 +682,9 @@ async fn search_text(state: SharedLake, socket: Option<PathBuf>, req: Request) -
             ),
         );
     };
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let Some(query) = query_param(&req, "q") else {
         return bad_request("missing query parameter \"q\"");
     };
@@ -626,11 +714,17 @@ async fn search_text(state: SharedLake, socket: Option<PathBuf>, req: Request) -
             .with_header("content-type", "application/json"),
         Ok(Err(e)) => ndjson(
             StatusCode::BAD_GATEWAY,
-            format!("{{\"error\":{}}}\n", json_str(&format!("the search engine did not answer: {e}"))),
+            format!(
+                "{{\"error\":{}}}\n",
+                json_str(&format!("the search engine did not answer: {e}"))
+            ),
         ),
         Err(e) => ndjson(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{{\"error\":{}}}\n", json_str(&format!("joining the search task: {e}"))),
+            format!(
+                "{{\"error\":{}}}\n",
+                json_str(&format!("joining the search task: {e}"))
+            ),
         ),
     }
 }
@@ -647,10 +741,14 @@ fn ask_search_socket(socket: &std::path::Path, line: &str) -> Result<String, Str
         stream.set_read_timeout(timeout).ok();
         stream.set_write_timeout(timeout).ok();
         let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
-        writer.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        writer
+            .write_all(line.as_bytes())
+            .map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())?;
         let mut answer = String::new();
-        BufReader::new(stream).read_line(&mut answer).map_err(|e| e.to_string())?;
+        BufReader::new(stream)
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
         if answer.trim().is_empty() {
             return Err("the search server closed the connection without an answer".to_string());
         }
@@ -671,7 +769,9 @@ fn ask_search_socket(socket: &std::path::Path, line: &str) -> Result<String, Str
 /// line's text at the version, because a review question is about a line even when the attribution
 /// is per path.
 async fn why_line(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let Some(path) = query_param(&req, "path") else {
         return bad_request("missing query parameter \"path\"");
     };
@@ -728,7 +828,11 @@ async fn why_line(state: SharedLake, req: Request) -> Response {
 // is a content address, so the cache key is `(ref, version)` — it is valid until the ref moves and
 // needs no invalidation, no TTL and no lock held across a build.
 
-type ExportCache = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (String, std::sync::Arc<codeface_git::GitExport>)>>>;
+type ExportCache = std::sync::Arc<
+    std::sync::Mutex<
+        std::collections::BTreeMap<String, (String, std::sync::Arc<codeface_git::GitExport>)>,
+    >,
+>;
 
 /// The projection for `ref_name`, built once per version. Bounded: a server holding thousands of
 /// refs keeps the pieces it is actually serving rather than every ref it has ever seen.
@@ -740,13 +844,19 @@ fn export_cached(
     let version = lake
         .resolve_ref(ref_name)
         .ok_or_else(|| CodeError::NoSuchRef(ref_name.to_string()))?;
-    if let Some((held, export)) = cache.lock().map_err(|_| CodeError::Io("the export cache is poisoned".into()))?.get(ref_name) {
+    if let Some((held, export)) = cache
+        .lock()
+        .map_err(|_| CodeError::Io("the export cache is poisoned".into()))?
+        .get(ref_name)
+    {
         if *held == version {
             return Ok(export.clone());
         }
     }
     let export = std::sync::Arc::new(codeface_git::export(lake, ref_name)?);
-    let mut guard = cache.lock().map_err(|_| CodeError::Io("the export cache is poisoned".into()))?;
+    let mut guard = cache
+        .lock()
+        .map_err(|_| CodeError::Io("the export cache is poisoned".into()))?;
     if guard.len() >= 256 {
         guard.clear();
     }
@@ -784,7 +894,9 @@ fn default_branch(branches: &[String]) -> Option<String> {
 }
 
 async fn git_info_refs(state: SharedLake, cache: ExportCache, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let lake = state.pin().await;
     let mut body = String::new();
     for branch in branches_of(&lake, &repo) {
@@ -796,7 +908,9 @@ async fn git_info_refs(state: SharedLake, cache: ExportCache, req: Request) -> R
 }
 
 async fn git_head(state: SharedLake, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let lake = state.pin().await;
     match default_branch(&branches_of(&lake, &repo)) {
         Some(branch) => Response::new(StatusCode::OK, format!("ref: refs/heads/{branch}\n"))
@@ -808,7 +922,9 @@ async fn git_head(state: SharedLake, req: Request) -> Response {
 /// `objects/<2>/<38>` — the loose object, or `objects/info/<anything>` as an empty file, which is
 /// how a dumb client is told there are no packs and no alternates.
 async fn git_object(state: SharedLake, cache: ExportCache, req: Request) -> Response {
-    let Some(repo) = repo_of(&req) else { return missing_repo() };
+    let Some(repo) = repo_of(&req) else {
+        return missing_repo();
+    };
     let (Some(dir), Some(rest)) = (param(&req, "dir"), param(&req, "file")) else {
         return bad_request("missing object path");
     };
@@ -819,7 +935,9 @@ async fn git_object(state: SharedLake, cache: ExportCache, req: Request) -> Resp
     let id = format!("{dir}{rest}");
     let lake = state.pin().await;
     for branch in branches_of(&lake, &repo) {
-        let Ok(export) = export_cached(&cache, &lake, &ref_of(&repo, &branch)) else { continue };
+        let Ok(export) = export_cached(&cache, &lake, &ref_of(&repo, &branch)) else {
+            continue;
+        };
         if let Some(object) = export.objects.get(&id) {
             return Response::new(StatusCode::OK, object.loose())
                 .with_header("content-type", "application/x-git-loose-object");
@@ -860,7 +978,8 @@ pub struct CodeConfig {
 pub fn router_with(state: SharedLake, config: CodeConfig) -> Router {
     let socket = config.search_socket.clone();
     let worktrees = config.worktrees.clone();
-    let exports: ExportCache = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let exports: ExportCache =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
     macro_rules! bind {
         ($handler:path) => {{
             let state = state.clone();

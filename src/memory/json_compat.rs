@@ -5,10 +5,10 @@
 //! to read like `serde_json::Value` (`row.get("k").and_then(Value::as_str)`) an equivalent surface
 //! over `SyntaxTerm` so the conversion is mechanical rather than a full rewrite per call site.
 
+use std::collections::HashMap;
 use wirefold::codec::syntax::{
     parse_surface, render_surface, AsTerm, Atom, Surface, SyntaxError, SyntaxTerm,
 };
-use std::collections::HashMap;
 
 pub type Value = SyntaxTerm;
 

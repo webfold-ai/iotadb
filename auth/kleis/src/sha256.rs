@@ -61,6 +61,8 @@ mod tests {
     fn the_hex_form_is_lowercase_and_fixed_width() {
         let h = sha256_hex(b"x");
         assert_eq!(h.len(), 64);
-        assert!(h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(h
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 }

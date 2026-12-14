@@ -72,22 +72,39 @@ pub fn parse_span(v: &Value) -> Option<SpanRecord> {
     }
     let trace_id = v.get("trace_id").or_else(|| v.get("traceId"))?.as_str()?;
     let span_id = v.get("span_id").or_else(|| v.get("spanId"))?.as_str()?;
-    let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+    let name = v
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("")
+        .to_string();
     let start = v
         .get("start_unix_nano")
         .or_else(|| v.get("startTimeUnixNano"))
-        .and_then(|n| n.as_str().and_then(|s| s.parse().ok()).or_else(|| n.as_u64()))?;
+        .and_then(|n| {
+            n.as_str()
+                .and_then(|s| s.parse().ok())
+                .or_else(|| n.as_u64())
+        })?;
     let end = v
         .get("end_unix_nano")
         .or_else(|| v.get("endTimeUnixNano"))
-        .and_then(|n| n.as_str().and_then(|s| s.parse().ok()).or_else(|| n.as_u64()))?;
+        .and_then(|n| {
+            n.as_str()
+                .and_then(|s| s.parse().ok())
+                .or_else(|| n.as_u64())
+        })?;
     if end < start {
         return None; // a span that ends before it starts is poison
     }
     let status_code = v
         .get("status_code")
         .and_then(|s| s.as_u64())
-        .unwrap_or_else(|| v.get("status").and_then(|s| s.get("code")).and_then(|c| c.as_u64()).unwrap_or(0)) as u8;
+        .unwrap_or_else(|| {
+            v.get("status")
+                .and_then(|s| s.get("code"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(0)
+        }) as u8;
     let mut attributes = Vec::new();
     if let Some(attrs) = v.get("attributes") {
         if let Some(obj) = attrs.as_object() {
@@ -97,10 +114,18 @@ pub fn parse_span(v: &Value) -> Option<SpanRecord> {
         } else if let Some(arr) = attrs.as_array() {
             // OTLP shape: [{"key": "k", "value": {"stringValue": "v"}}]
             for item in arr {
-                let k = item.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let k = item
+                    .get("key")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let val = item
                     .get("value")
-                    .and_then(|x| x.get("stringValue").cloned().or_else(|| x.get("intValue").cloned()))
+                    .and_then(|x| {
+                        x.get("stringValue")
+                            .cloned()
+                            .or_else(|| x.get("intValue").cloned())
+                    })
                     .unwrap_or(Value::Null);
                 if !k.is_empty() {
                     attributes.push((k, val));
@@ -178,7 +203,10 @@ mod tests {
 
     #[test]
     fn backward_timing_is_poison() {
-        let v: Value = serde_json::from_str(r#"{"trace_id":"t","span_id":"s","start_unix_nano":"9","end_unix_nano":"1"}"#).unwrap();
+        let v: Value = serde_json::from_str(
+            r#"{"trace_id":"t","span_id":"s","start_unix_nano":"9","end_unix_nano":"1"}"#,
+        )
+        .unwrap();
         assert!(parse_span(&v).is_none());
         assert!(!SpanLaw.valid(&v));
     }

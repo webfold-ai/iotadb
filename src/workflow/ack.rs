@@ -21,7 +21,10 @@ pub struct AckTreemap {
 
 impl AckTreemap {
     pub fn new(initial: i64) -> Self {
-        Self { outstanding: BTreeMap::new(), ack_level: initial }
+        Self {
+            outstanding: BTreeMap::new(),
+            ack_level: initial,
+        }
     }
     pub fn add_task(&mut self, task_id: i64) {
         self.outstanding.entry(task_id).or_insert(false); // O(log N)
@@ -65,7 +68,12 @@ pub struct AckRing {
 
 impl AckRing {
     pub fn new(initial: i64) -> Self {
-        Self { acked: Vec::new(), base: initial + 1, front: 0, ack_level: initial }
+        Self {
+            acked: Vec::new(),
+            base: initial + 1,
+            front: 0,
+            ack_level: initial,
+        }
     }
     #[inline]
     pub fn add_task(&mut self, task_id: i64) {

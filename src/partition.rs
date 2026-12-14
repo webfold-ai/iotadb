@@ -113,7 +113,11 @@ impl PartitionStats {
     fn from_values(values: &[u64]) -> Option<Self> {
         let min = *values.iter().min()?;
         let max = *values.iter().max()?;
-        Some(PartitionStats { min, max, rows: values.len() })
+        Some(PartitionStats {
+            min,
+            max,
+            rows: values.len(),
+        })
     }
 
     /// Can this partition possibly hold a row where `col <op> lit`? `false` is a PROOF the
@@ -187,7 +191,11 @@ impl PartitionedColumn {
             start = aligned;
         }
 
-        PartitionedColumn { chunks, order, stats }
+        PartitionedColumn {
+            chunks,
+            order,
+            stats,
+        }
     }
 
     #[must_use]
@@ -214,9 +222,15 @@ impl PartitionedColumn {
     /// [`matching_partitions`](Self::matching_partitions) did not prune.
     #[must_use]
     pub fn scan_partition(&self, partition: usize) -> Vec<u64> {
-        let Some(hash) = self.order.get(partition) else { return Vec::new() };
-        let Some(bytes) = self.chunks.get_chunk(hash) else { return Vec::new() };
-        (0..row_count(bytes)).map(|r| unpack_u64(bytes, r)).collect()
+        let Some(hash) = self.order.get(partition) else {
+            return Vec::new();
+        };
+        let Some(bytes) = self.chunks.get_chunk(hash) else {
+            return Vec::new();
+        };
+        (0..row_count(bytes))
+            .map(|r| unpack_u64(bytes, r))
+            .collect()
     }
 
     /// The full pruned predicate scan — the query-path wiring: prune first
@@ -227,7 +241,11 @@ impl PartitionedColumn {
     pub fn scan_where(&self, op: Op, lit: u64) -> Vec<u64> {
         let mut out = Vec::new();
         for i in self.matching_partitions(op, lit) {
-            out.extend(self.scan_partition(i).into_iter().filter(|&v| op_test(op, v, lit)));
+            out.extend(
+                self.scan_partition(i)
+                    .into_iter()
+                    .filter(|&v| op_test(op, v, lit)),
+            );
         }
         out
     }
@@ -248,7 +266,11 @@ mod tests {
     #[test]
     fn partitioning_splits_a_column_into_multiple_chunks() {
         let col = build_fixed(&[10, 20, 30, 40, 50, 60]);
-        assert_eq!(col.partition_count(), 3, "6 rows at 2 rows/partition = 3 partitions");
+        assert_eq!(
+            col.partition_count(),
+            3,
+            "6 rows at 2 rows/partition = 3 partitions"
+        );
         assert_eq!(col.scan_partition(0), vec![10, 20]);
         assert_eq!(col.scan_partition(1), vec![30, 40]);
         assert_eq!(col.scan_partition(2), vec![50, 60]);
@@ -257,9 +279,30 @@ mod tests {
     #[test]
     fn stats_reflect_the_actual_rows_each_partition_holds() {
         let col = build_fixed(&[10, 20, 30, 40, 50, 60]);
-        assert_eq!(col.stats_of(0), Some(&PartitionStats { min: 10, max: 20, rows: 2 }));
-        assert_eq!(col.stats_of(1), Some(&PartitionStats { min: 30, max: 40, rows: 2 }));
-        assert_eq!(col.stats_of(2), Some(&PartitionStats { min: 50, max: 60, rows: 2 }));
+        assert_eq!(
+            col.stats_of(0),
+            Some(&PartitionStats {
+                min: 10,
+                max: 20,
+                rows: 2
+            })
+        );
+        assert_eq!(
+            col.stats_of(1),
+            Some(&PartitionStats {
+                min: 30,
+                max: 40,
+                rows: 2
+            })
+        );
+        assert_eq!(
+            col.stats_of(2),
+            Some(&PartitionStats {
+                min: 50,
+                max: 60,
+                rows: 2
+            })
+        );
     }
 
     #[test]
@@ -267,14 +310,21 @@ mod tests {
         // min/avg/max sizes far larger than the data: never a forced cut, one partition.
         let col = PartitionedColumn::build(&[5, 1, 9, 3], 4096, 4096, 4096);
         assert_eq!(col.partition_count(), 1);
-        assert_eq!(col.stats_of(0), Some(&PartitionStats { min: 1, max: 9, rows: 4 }));
+        assert_eq!(
+            col.stats_of(0),
+            Some(&PartitionStats {
+                min: 1,
+                max: 9,
+                rows: 4
+            })
+        );
     }
 
     #[test]
     fn equality_pruning_proves_out_of_range_partitions_impossible() {
         let col = build_fixed(&[10, 20, 30, 40, 50, 60]); // partitions: [10,20] [30,40] [50,60]
-        // 35 can only live in the middle partition (min 30, max 40) — the other two are PROVEN
-        // impossible from stats alone, never scanned.
+                                                          // 35 can only live in the middle partition (min 30, max 40) — the other two are PROVEN
+                                                          // impossible from stats alone, never scanned.
         assert_eq!(col.matching_partitions(Op::Eq, 35), vec![1]);
         // 100 is outside every partition's range — every partition is pruned, none scanned.
         assert_eq!(col.matching_partitions(Op::Eq, 100), Vec::<usize>::new());
@@ -302,12 +352,29 @@ mod tests {
 
     #[test]
     fn not_equal_is_provably_skippable_only_for_a_singleton_partition() {
-        let uniform = PartitionStats { min: 5, max: 5, rows: 3 };
-        assert!(!uniform.can_match(Op::Ne, 5), "every row is 5, so `!= 5` is provably impossible");
-        assert!(uniform.can_match(Op::Ne, 6), "every row is 5, so `!= 6` cannot be ruled out");
+        let uniform = PartitionStats {
+            min: 5,
+            max: 5,
+            rows: 3,
+        };
+        assert!(
+            !uniform.can_match(Op::Ne, 5),
+            "every row is 5, so `!= 5` is provably impossible"
+        );
+        assert!(
+            uniform.can_match(Op::Ne, 6),
+            "every row is 5, so `!= 6` cannot be ruled out"
+        );
 
-        let spread = PartitionStats { min: 5, max: 10, rows: 4 };
-        assert!(spread.can_match(Op::Ne, 7), "a mixed-value partition can never prove `!=` impossible");
+        let spread = PartitionStats {
+            min: 5,
+            max: 10,
+            rows: 4,
+        };
+        assert!(
+            spread.can_match(Op::Ne, 7),
+            "a mixed-value partition can never prove `!=` impossible"
+        );
     }
 
     #[test]

@@ -156,14 +156,26 @@ impl AgentUsageSink for LorelakeAuditSink {
         let tool_name = event.tool_name.clone();
         let client_family = event.client_family.clone();
         let _ = guard.fold_count(crate::memory::audit::QUADRANT_DIM_STATUS, &status, 1.0);
-        let _ = guard.fold_count(crate::memory::audit::QUADRANT_DIM_POLICY_DECISION, &policy, 1.0);
-        let _ = guard.fold_count(crate::memory::audit::QUADRANT_DIM_TOOL_NAME, &tool_name, 1.0);
+        let _ = guard.fold_count(
+            crate::memory::audit::QUADRANT_DIM_POLICY_DECISION,
+            &policy,
+            1.0,
+        );
+        let _ = guard.fold_count(
+            crate::memory::audit::QUADRANT_DIM_TOOL_NAME,
+            &tool_name,
+            1.0,
+        );
         let _ = guard.fold_count(
             crate::memory::audit::QUADRANT_DIM_CLIENT_FAMILY,
             &client_family,
             1.0,
         );
-        let _ = guard.fold_count(crate::memory::audit::QUADRANT_DIM_AGENT, &event.agent_name, 1.0);
+        let _ = guard.fold_count(
+            crate::memory::audit::QUADRANT_DIM_AGENT,
+            &event.agent_name,
+            1.0,
+        );
     }
 }
 

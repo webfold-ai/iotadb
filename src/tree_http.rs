@@ -390,10 +390,18 @@ async fn search(state: SharedLake, req: Request) -> Response {
         Err(e) => return e,
     };
     let Some(q) = query(&req, "q") else {
-        return error(StatusCode::BAD_REQUEST, "query_missing", "search needs ?q=<text>");
+        return error(
+            StatusCode::BAD_REQUEST,
+            "query_missing",
+            "search needs ?q=<text>",
+        );
     };
     let Some(tree) = lake.tree_at(&version) else {
-        return error(NOT_A_TREE, "not_a_tree", "this version is not a tree commit");
+        return error(
+            NOT_A_TREE,
+            "not_a_tree",
+            "this version is not a tree commit",
+        );
     };
     let Some(seg) = lake
         .get_version(&version)
@@ -407,7 +415,11 @@ async fn search(state: SharedLake, req: Request) -> Response {
     };
     let mut buf = Vec::new();
     if !lake.read_chunk_into(&seg.hash, &mut buf) {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "segment_missing", "TOC names a segment the store lacks");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "segment_missing",
+            "TOC names a segment the store lacks",
+        );
     }
     // `LXS3` is what every writer now files; a tree committed before the consolidation carries the
     // legacy `LXS2` segment, which stays readable.
@@ -416,7 +428,11 @@ async fn search(state: SharedLake, req: Request) -> Response {
     } else if let Some(s) = crate::LexSegment::open(&buf) {
         Box::new(move |t| s.search_prefix(t))
     } else {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "segment_unreadable", "the segment does not reopen");
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "segment_unreadable",
+            "the segment does not reopen",
+        );
     };
 
     let terms: Vec<String> = q
@@ -643,35 +659,67 @@ mod tests {
         let a = "pub struct PostingIndex;\nfn gram_matrix() {}\n";
         let b = "# readme\nnothing to see\n";
         let entries = vec![
-            TreeEntry { path: "README.md".into(), blob: blob_hash(b.as_bytes()), bytes: b.len(), mode: Mode::Blob },
-            TreeEntry { path: "src/lib.rs".into(), blob: blob_hash(a.as_bytes()), bytes: a.len(), mode: Mode::Blob },
+            TreeEntry {
+                path: "README.md".into(),
+                blob: blob_hash(b.as_bytes()),
+                bytes: b.len(),
+                mode: Mode::Blob,
+            },
+            TreeEntry {
+                path: "src/lib.rs".into(),
+                blob: blob_hash(a.as_bytes()),
+                bytes: a.len(),
+                mode: Mode::Blob,
+            },
         ];
         let tree = Tree::new(entries).expect("tree");
-        lake.put_tree(&tree, &[("README.md", b.as_bytes()), ("src/lib.rs", a.as_bytes())]);
+        lake.put_tree(
+            &tree,
+            &[("README.md", b.as_bytes()), ("src/lib.rs", a.as_bytes())],
+        );
         // ids are positions in the canonical listing, which sorts README.md before src/lib.rs
         let index = crate::lex_bm25::Bm25Index::build(vec![(0u64, b), (1u64, a)]);
         let segment = index.segment_bytes();
-        let zone = crate::lex_bm25::LexBm25Segment::open(&segment).expect("own segment").zone();
-        let input = crate::IndexInput { kind: IndexKind::Lex, bytes: &segment, zone };
+        let zone = crate::lex_bm25::LexBm25Segment::open(&segment)
+            .expect("own segment")
+            .zone();
+        let input = crate::IndexInput {
+            kind: IndexKind::Lex,
+            bytes: &segment,
+            zone,
+        };
         let version = lake.commit_tree_indexed("refs/heads/acme/main", &tree, &[input], Vec::new());
         // A byte commit under another repo, so "not a tree" is a real answer rather than a miss.
         lake.commit("refs/heads/docs/main", b"just bytes\n");
 
         let router = router(Versioned::new(lake));
-        let hit = router.handle(req(Method::GET, "http://x/acme/search?q=posting")).await;
+        let hit = router
+            .handle(req(Method::GET, "http://x/acme/search?q=posting"))
+            .await;
         assert_eq!(hit.status(), StatusCode::OK);
         let body = String::from_utf8(hit.body.clone()).expect("utf8");
         assert!(body.contains("src/lib.rs"), "{body}");
         assert!(body.contains("\"line\":1"), "{body}");
 
         // A prefix reaches the same posting, and a miss is empty rather than an error.
-        let prefix = router.handle(req(Method::GET, "http://x/acme/search?q=postin")).await;
-        assert!(String::from_utf8(prefix.body.clone()).expect("utf8").contains("src/lib.rs"));
-        let none = router.handle(req(Method::GET, "http://x/acme/search?q=zzzzzz")).await;
-        assert_eq!(String::from_utf8(none.body.clone()).expect("utf8").trim(), "");
+        let prefix = router
+            .handle(req(Method::GET, "http://x/acme/search?q=postin"))
+            .await;
+        assert!(String::from_utf8(prefix.body.clone())
+            .expect("utf8")
+            .contains("src/lib.rs"));
+        let none = router
+            .handle(req(Method::GET, "http://x/acme/search?q=zzzzzz"))
+            .await;
+        assert_eq!(
+            String::from_utf8(none.body.clone()).expect("utf8").trim(),
+            ""
+        );
 
         // A version with no segment says so by code, not by returning nothing.
-        let bare = router.handle(req(Method::GET, "http://x/docs/search?q=anything")).await;
+        let bare = router
+            .handle(req(Method::GET, "http://x/docs/search?q=anything"))
+            .await;
         let body = String::from_utf8(bare.body.clone()).expect("utf8");
         assert!(body.contains("not_a_tree"), "{body} version {version}");
     }

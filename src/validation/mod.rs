@@ -60,7 +60,7 @@ pub use generate::{AcceptedSuite, Proposal};
 pub use index::IndexView;
 pub use json_schema::JsonSchema;
 pub use profile::{ColumnProfile, TableProfile};
-pub use stability::{compare, rank_auc, psi, StabilityReport, StabilityVerdict, PSI_THRESHOLD};
+pub use stability::{compare, psi, rank_auc, StabilityReport, StabilityVerdict, PSI_THRESHOLD};
 
 /// One row of a table or one document of a collection: a column/value map.
 pub type Row = BTreeMap<String, Value>;
@@ -112,7 +112,10 @@ impl Target {
     /// A column target.
     #[must_use]
     pub fn column(table: impl Into<String>, column: impl Into<String>) -> Self {
-        Target::Column { table: table.into(), column: column.into() }
+        Target::Column {
+            table: table.into(),
+            column: column.into(),
+        }
     }
     /// An index target.
     #[must_use]
@@ -122,7 +125,9 @@ impl Target {
     /// A document target.
     #[must_use]
     pub fn document(collection: impl Into<String>) -> Self {
-        Target::Document { collection: collection.into() }
+        Target::Document {
+            collection: collection.into(),
+        }
     }
     /// The target's stable name, used in an expectation id: `column:table.column`.
     #[must_use]
@@ -357,12 +362,20 @@ impl Expectation {
     /// A failing expectation.
     #[must_use]
     pub fn new(target: Target, expr: Expr) -> Self {
-        Expectation { target, expr, severity: Severity::Fail }
+        Expectation {
+            target,
+            expr,
+            severity: Severity::Fail,
+        }
     }
     /// A warning expectation.
     #[must_use]
     pub fn warning(target: Target, expr: Expr) -> Self {
-        Expectation { target, expr, severity: Severity::Warn }
+        Expectation {
+            target,
+            expr,
+            severity: Severity::Warn,
+        }
     }
     /// The expectation's id: `<target slug>.<expr name>`. Stable across runs.
     #[must_use]
@@ -407,8 +420,16 @@ impl Expectation {
                     return out.refuse("a column expression needs a column target");
                 };
                 let total = ds.rows.len();
-                let present = ds.rows.iter().filter(|r| r.get(col).is_some_and(|v| !v.is_null())).count();
-                let frac = if total == 0 { 1.0 } else { present as f64 / total as f64 };
+                let present = ds
+                    .rows
+                    .iter()
+                    .filter(|r| r.get(col).is_some_and(|v| !v.is_null()))
+                    .count();
+                let frac = if total == 0 {
+                    1.0
+                } else {
+                    present as f64 / total as f64
+                };
                 out.measured = frac;
                 out.unit = "fraction".to_string();
                 out.passed = frac >= *min;
@@ -514,7 +535,11 @@ impl Expectation {
                 out.passed = bad == 0;
                 out.detail = format!("{seen} values in `{col}`, {bad} are not `{}`", ty.as_str());
             }
-            Expr::ReferentialIntegrity { left, right, min_hit_rate } => {
+            Expr::ReferentialIntegrity {
+                left,
+                right,
+                min_hit_rate,
+            } => {
                 let right_values: BTreeSet<String> = ds
                     .rows
                     .iter()
@@ -530,26 +555,44 @@ impl Expectation {
                         }
                     }
                 }
-                let rate = if checked == 0 { 1.0 } else { hit as f64 / checked as f64 };
+                let rate = if checked == 0 {
+                    1.0
+                } else {
+                    hit as f64 / checked as f64
+                };
                 out.measured = rate;
                 out.unit = "fraction".to_string();
                 out.passed = rate >= *min_hit_rate;
-                out.detail = format!("{hit}/{checked} `{left}` values found in `{right}` ({rate:.4})");
+                out.detail =
+                    format!("{hit}/{checked} `{left}` values found in `{right}` ({rate:.4})");
             }
-            Expr::Freshness { column, max_age_secs } => {
-                let newest = ds.rows.iter().filter_map(|r| r.get(column)).filter_map(timestamp).max();
+            Expr::Freshness {
+                column,
+                max_age_secs,
+            } => {
+                let newest = ds
+                    .rows
+                    .iter()
+                    .filter_map(|r| r.get(column))
+                    .filter_map(timestamp)
+                    .max();
                 match newest {
                     Some(ts) => {
                         let age = ds.now_unix.saturating_sub(ts);
                         out.measured = age as f64;
                         out.unit = "seconds".to_string();
                         out.passed = age <= *max_age_secs;
-                        out.detail = format!("newest `{column}` is {age}s old (max {max_age_secs}s)");
+                        out.detail =
+                            format!("newest `{column}` is {age}s old (max {max_age_secs}s)");
                     }
                     None => out.refuse(&format!("no timestamp value in `{column}`")),
                 }
             }
-            Expr::IndexTermExists { term, df_min, df_max } => {
+            Expr::IndexTermExists {
+                term,
+                df_min,
+                df_max,
+            } => {
                 let Some(index) = &ds.index else {
                     return out.refuse("no index view in this dataset");
                 };
@@ -570,7 +613,8 @@ impl Expectation {
                 let (docs, tokens) = index.segment_totals();
                 out.measured = index.directory.n_docs as f64;
                 out.unit = "documents".to_string();
-                out.passed = docs == index.directory.n_docs && tokens == index.directory.total_tokens;
+                out.passed =
+                    docs == index.directory.n_docs && tokens == index.directory.total_tokens;
                 out.detail = format!(
                     "directory says {} docs / {} tokens; segments say {docs} / {tokens}",
                     index.directory.n_docs, index.directory.total_tokens
@@ -585,7 +629,9 @@ impl Expectation {
                 out.measured = (missing + bad_ordinals) as f64;
                 out.unit = "defects".to_string();
                 out.passed = missing == 0 && bad_ordinals == 0;
-                out.detail = format!("{missing} missing segment chunks, {bad_ordinals} out-of-range ordinals");
+                out.detail = format!(
+                    "{missing} missing segment chunks, {bad_ordinals} out-of-range ordinals"
+                );
             }
             Expr::ManifestFaceDigestsMatchSealed => {
                 let Some(index) = &ds.index else {
@@ -599,7 +645,8 @@ impl Expectation {
                         out.measured = face_mismatches(sealed, now) as f64;
                         out.unit = "faces".to_string();
                         out.passed = *now == *sealed;
-                        out.detail = format!("sealed state {} vs recomputed {}", sealed.state, now.state);
+                        out.detail =
+                            format!("sealed state {} vs recomputed {}", sealed.state, now.state);
                     }
                     None => out.refuse("the index's refs could not be resolved"),
                 }
@@ -635,7 +682,10 @@ impl Expectation {
                     bad.join(" | ")
                 };
             }
-            Expr::DatasetUnchangedFrom { digest, max_distance } => {
+            Expr::DatasetUnchangedFrom {
+                digest,
+                max_distance,
+            } => {
                 let Some(base) = &ds.baseline else {
                     return out.refuse("no baseline profile in this dataset");
                 };
@@ -643,7 +693,8 @@ impl Expectation {
                 let report = drift::profile_diff_with_threshold(base, &now, *max_distance);
                 out.measured = report.max_distance();
                 out.unit = "distance".to_string();
-                out.passed = base.manifest_digest == *digest && report.verdict == DriftVerdict::Stable;
+                out.passed =
+                    base.manifest_digest == *digest && report.verdict == DriftVerdict::Stable;
                 out.detail = format!(
                     "baseline {} (expected {digest}), max distance {:.4}, threshold {max_distance}",
                     base.manifest_digest,
@@ -697,12 +748,16 @@ pub fn numeric(value: &Value) -> Option<f64> {
 #[must_use]
 pub fn timestamp(value: &Value) -> Option<u64> {
     match value {
-        Value::Number(n) => n.as_u64().or_else(|| n.as_f64().filter(|x| *x >= 0.0).map(|x| x as u64)),
+        Value::Number(n) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|x| *x >= 0.0).map(|x| x as u64)),
         Value::String(s) => {
             if let Ok(n) = s.parse::<u64>() {
                 return Some(n);
             }
-            chrono::DateTime::parse_from_rfc3339(s).ok().and_then(|d| u64::try_from(d.timestamp()).ok())
+            chrono::DateTime::parse_from_rfc3339(s)
+                .ok()
+                .and_then(|d| u64::try_from(d.timestamp()).ok())
         }
         _ => None,
     }
@@ -748,7 +803,11 @@ impl ExpectationSet {
     /// A suite with no type catalogue.
     #[must_use]
     pub fn new(name: impl Into<String>, expectations: Vec<Expectation>) -> Self {
-        ExpectationSet { name: name.into(), expectations, catalogue: TypeCatalogue::new() }
+        ExpectationSet {
+            name: name.into(),
+            expectations,
+            catalogue: TypeCatalogue::new(),
+        }
     }
 
     /// The same suite with a closed type catalogue attached.
@@ -796,7 +855,11 @@ impl ExpectationSet {
             target: ds.name.clone(),
             suite_name: self.name.clone(),
             config_digest: self.digest(),
-            dataset_digest: if ds.dataset_digest.is_empty() { "unknown".to_string() } else { ds.dataset_digest.clone() },
+            dataset_digest: if ds.dataset_digest.is_empty() {
+                "unknown".to_string()
+            } else {
+                ds.dataset_digest.clone()
+            },
             started_at,
             finished_at: started_at,
             outcomes,
@@ -832,7 +895,13 @@ impl ValidationRun {
     /// set's digest, the dataset's digest.
     #[must_use]
     pub fn fingerprint(&self) -> Fingerprint {
-        Fingerprint::new(SUITE, &self.target, INSTRUMENT, &self.config_digest, &self.dataset_digest)
+        Fingerprint::new(
+            SUITE,
+            &self.target,
+            INSTRUMENT,
+            &self.config_digest,
+            &self.dataset_digest,
+        )
     }
     /// The run id: `validation:<target>:<fingerprint key prefix>`.
     #[must_use]
@@ -849,14 +918,28 @@ impl ValidationRun {
     /// catalogue's `fail` anomalies.
     #[must_use]
     pub fn failed(&self) -> usize {
-        self.outcomes.iter().filter(|o| !o.passed && o.severity == Severity::Fail).count()
-            + self.type_anomalies.iter().filter(|a| a.severity == Severity::Fail).count()
+        self.outcomes
+            .iter()
+            .filter(|o| !o.passed && o.severity == Severity::Fail)
+            .count()
+            + self
+                .type_anomalies
+                .iter()
+                .filter(|a| a.severity == Severity::Fail)
+                .count()
     }
     /// How many findings failed at `warn` severity.
     #[must_use]
     pub fn warnings(&self) -> usize {
-        self.outcomes.iter().filter(|o| !o.passed && o.severity == Severity::Warn).count()
-            + self.type_anomalies.iter().filter(|a| a.severity == Severity::Warn).count()
+        self.outcomes
+            .iter()
+            .filter(|o| !o.passed && o.severity == Severity::Warn)
+            .count()
+            + self
+                .type_anomalies
+                .iter()
+                .filter(|a| a.severity == Severity::Warn)
+                .count()
     }
     /// The pass fraction of every finding, in `[0, 1]`: passed outcomes over outcomes plus the
     /// type catalogue's anomalies.
@@ -872,25 +955,38 @@ impl ValidationRun {
     /// catalogue's own.
     #[must_use]
     pub fn anomalies(&self) -> Vec<Anomaly> {
-        let mut anomalies: Vec<Anomaly> =
-            self.outcomes.iter().filter_map(Anomaly::from_outcome).collect();
+        let mut anomalies: Vec<Anomaly> = self
+            .outcomes
+            .iter()
+            .filter_map(Anomaly::from_outcome)
+            .collect();
         anomalies.extend(self.type_anomalies.iter().cloned());
         anomalies
     }
     /// The anomalies at one severity.
     #[must_use]
     pub fn anomalies_by_severity(&self, severity: Severity) -> Vec<Anomaly> {
-        self.anomalies().into_iter().filter(|a| a.severity == severity).collect()
+        self.anomalies()
+            .into_iter()
+            .filter(|a| a.severity == severity)
+            .collect()
     }
     /// The anomalies carrying one reason code.
     #[must_use]
     pub fn anomalies_by_reason(&self, reason: AnomalyReason) -> Vec<Anomaly> {
-        self.anomalies().into_iter().filter(|a| a.reason == reason).collect()
+        self.anomalies()
+            .into_iter()
+            .filter(|a| a.reason == reason)
+            .collect()
     }
     /// `completed` when no failing expectation failed, `failed` otherwise.
     #[must_use]
     pub fn status(&self) -> &'static str {
-        if self.failed() == 0 { "completed" } else { "failed" }
+        if self.failed() == 0 {
+            "completed"
+        } else {
+            "failed"
+        }
     }
 
     /// The experiment records this run is: one run plus two metrics per outcome.
@@ -983,7 +1079,11 @@ impl Dataset {
     /// A dataset of rows.
     #[must_use]
     pub fn rows(name: impl Into<String>, rows: Vec<Row>) -> Self {
-        Dataset { name: name.into(), rows, ..Dataset::default() }
+        Dataset {
+            name: name.into(),
+            rows,
+            ..Dataset::default()
+        }
     }
     /// Set the dataset version digest.
     #[must_use]
@@ -1023,7 +1123,10 @@ mod inline_tests {
     use serde_json::json;
 
     fn row(pairs: &[(&str, Value)]) -> Row {
-        pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
     }
 
     #[test]
@@ -1038,7 +1141,8 @@ mod inline_tests {
         );
         let count = Expectation::new(Target::table("t"), Expr::RowCountBetween { min: 2, max: 4 });
         assert!(count.evaluate(&ds).passed);
-        let too_many = Expectation::new(Target::table("t"), Expr::RowCountBetween { min: 4, max: 9 });
+        let too_many =
+            Expectation::new(Target::table("t"), Expr::RowCountBetween { min: 4, max: 9 });
         assert!(!too_many.evaluate(&ds).passed);
 
         let not_null = Expectation::new(
@@ -1053,12 +1157,19 @@ mod inline_tests {
         assert!(uniq.evaluate(&ds).passed);
         let set = Expectation::new(
             Target::column("t", "s"),
-            Expr::ColumnValuesInSet { values: ["a".to_string(), "b".to_string()].into() },
+            Expr::ColumnValuesInSet {
+                values: ["a".to_string(), "b".to_string()].into(),
+            },
         );
-        assert!(set.evaluate(&ds).passed, "null is not a member and not a violation");
+        assert!(
+            set.evaluate(&ds).passed,
+            "null is not a member and not a violation"
+        );
         let regex = Expectation::new(
             Target::column("t", "s"),
-            Expr::ColumnMatchesRegex { pattern: "^[ab]$".to_string() },
+            Expr::ColumnMatchesRegex {
+                pattern: "^[ab]$".to_string(),
+            },
         );
         assert!(regex.evaluate(&ds).passed);
     }
@@ -1068,7 +1179,10 @@ mod inline_tests {
         let ds = Dataset::rows("t", vec![row(&[("n", json!(1))])]);
         let warn = ExpectationSet::new(
             "warn",
-            vec![Expectation::warning(Target::table("t"), Expr::RowCountBetween { min: 5, max: 9 })],
+            vec![Expectation::warning(
+                Target::table("t"),
+                Expr::RowCountBetween { min: 5, max: 9 },
+            )],
         );
         let run = warn.validate(&ds, 1);
         assert_eq!(run.status(), "completed");
@@ -1077,7 +1191,10 @@ mod inline_tests {
 
         let fail = ExpectationSet::new(
             "fail",
-            vec![Expectation::new(Target::table("t"), Expr::RowCountBetween { min: 5, max: 9 })],
+            vec![Expectation::new(
+                Target::table("t"),
+                Expr::RowCountBetween { min: 5, max: 9 },
+            )],
         );
         assert_eq!(fail.validate(&ds, 1).status(), "failed");
     }
@@ -1106,7 +1223,10 @@ mod inline_tests {
     fn timestamps_parse_from_numbers_strings_and_rfc3339() {
         assert_eq!(timestamp(&json!(1_700_000_000)), Some(1_700_000_000));
         assert_eq!(timestamp(&json!("1700000000")), Some(1_700_000_000));
-        assert_eq!(timestamp(&json!("2023-11-14T22:13:20Z")), Some(1_700_000_000));
+        assert_eq!(
+            timestamp(&json!("2023-11-14T22:13:20Z")),
+            Some(1_700_000_000)
+        );
         assert_eq!(timestamp(&json!("not a time")), None);
     }
 }

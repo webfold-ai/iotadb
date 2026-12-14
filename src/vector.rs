@@ -114,11 +114,11 @@ use crate::partition::PartitionStats;
 // abomonation that holds all three. Everything persisted below routes through it. What used to be
 // here instead: a foreign JSON serializer for the store dump (3.62× on the packed codes alone) and two
 // hand-laid fixed-stride binary layouts for the segments — layout-only, predictor and coder at zero.
-use wirefold::codec;
-use wirefold::codec::syntax::{self, Atom, AsTerm, Surface, SyntaxTerm};
-use wirefold::Table;
 use std::io;
 use std::path::Path;
+use wirefold::codec;
+use wirefold::codec::syntax::{self, AsTerm, Atom, Surface, SyntaxTerm};
+use wirefold::Table;
 
 /// The metric — one law, the CosineRecall bridge `‖x−y‖² = 2(1−cosθ)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +185,11 @@ impl Est {
     /// A known cardinality: the interval is the point, so dispatch is always decisive
     /// (unless it lands exactly on the threshold).
     pub fn point(n: Card) -> Self {
-        Est { lo: n, exp: n, hi: n }
+        Est {
+            lo: n,
+            exp: n,
+            hi: n,
+        }
     }
 
     /// An unknown cardinality over a store of `n` points — the honest estimate for a read
@@ -195,7 +199,11 @@ impl Est {
     ///
     /// `exp = n` is the assume-all-pass prior. It is carried, reported, and never branched on.
     pub fn unknown(n: Card) -> Self {
-        Est { lo: 0, exp: n, hi: n }
+        Est {
+            lo: 0,
+            exp: n,
+            hi: n,
+        }
     }
 
     /// An explicit interval.
@@ -458,12 +466,22 @@ impl Rotation {
                     perm.swap(i, j);
                 }
                 let signs = (0..dim)
-                    .map(|_| if splitmix(&mut s) & 1 == 0 { 1.0f32 } else { -1.0 })
+                    .map(|_| {
+                        if splitmix(&mut s) & 1 == 0 {
+                            1.0f32
+                        } else {
+                            -1.0
+                        }
+                    })
                     .collect();
                 RotRound { perm, signs }
             })
             .collect();
-        Rotation { dim, blocks, rounds }
+        Rotation {
+            dim,
+            blocks,
+            rounds,
+        }
     }
 
     /// The dimension this rotation is defined on.
@@ -577,7 +595,11 @@ impl Codebook {
 
         let centroids: Vec<f32> = c.iter().map(|x| *x as f32).collect();
         let edges: Vec<f32> = centroids.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
-        Codebook { bits, centroids, edges }
+        Codebook {
+            bits,
+            centroids,
+            edges,
+        }
     }
 
     /// The symbol for a value already scaled to `N(0,1)`. `edges` ascend, so this is the
@@ -884,7 +906,14 @@ impl QuantIndex {
         let mut code = vec![0u8; self.code_len];
         let norm = v.iter().map(|x| *x as f64 * *x as f64).sum::<f64>().sqrt() as f32;
         if v.len() != self.dim || norm == 0.0 || !norm.is_finite() {
-            return (code, QuantMeta { norm: if norm.is_finite() { norm } else { 0.0 }, renorm: 0.0, resid: 0.0 });
+            return (
+                code,
+                QuantMeta {
+                    norm: if norm.is_finite() { norm } else { 0.0 },
+                    renorm: 0.0,
+                    resid: 0.0,
+                },
+            );
         }
 
         // 1. normalize — the direction is what gets quantized.
@@ -912,14 +941,25 @@ impl QuantIndex {
             let e = r[i] as f64 - renorm as f64 * q[i] as f64;
             resid += e * e;
         }
-        (code, QuantMeta { norm, renorm, resid: resid.sqrt() as f32 })
+        (
+            code,
+            QuantMeta {
+                norm,
+                renorm,
+                resid: resid.sqrt() as f32,
+            },
+        )
     }
 
     /// Rotate a query into the code domain and build its `dim × levels` lookup table —
     /// TurboQuant step 6's setup, paid once per query rather than once per row.
     pub fn prepare(&self, query: &[f32], metric: Metric) -> QuantQuery {
         let levels = self.book.centroids.len();
-        let q_norm = query.iter().map(|x| *x as f64 * *x as f64).sum::<f64>().sqrt() as f32;
+        let q_norm = query
+            .iter()
+            .map(|x| *x as f64 * *x as f64)
+            .sum::<f64>()
+            .sqrt() as f32;
         if query.len() != self.dim || q_norm == 0.0 || !q_norm.is_finite() {
             return QuantQuery {
                 lut: Vec::new(),
@@ -940,7 +980,14 @@ impl QuantIndex {
                 lut[i * levels + s] = r[i] * c / sd;
             }
         }
-        QuantQuery { lut, levels, rot_norm, q_norm, metric, degenerate: false }
+        QuantQuery {
+            lut,
+            levels,
+            rot_norm,
+            q_norm,
+            metric,
+            degenerate: false,
+        }
     }
 
     /// **Score row `row` straight out of the packed column** — TurboQuant step 6. No
@@ -961,7 +1008,11 @@ impl QuantIndex {
                 Metric::Cosine => 0.0,
                 Metric::L2 => -(q.q_norm * q.q_norm + m.norm * m.norm),
             };
-            return ScoreBound { lo: s, est: s, hi: s };
+            return ScoreBound {
+                lo: s,
+                est: s,
+                hi: s,
+            };
         }
 
         let code = self.row_bytes(row);
@@ -980,7 +1031,11 @@ impl QuantIndex {
         match q.metric {
             Metric::Cosine => {
                 let g = QUANT_FP_GUARD;
-                ScoreBound { lo: clo - g, est: cest, hi: chi + g }
+                ScoreBound {
+                    lo: clo - g,
+                    est: cest,
+                    hi: chi + g,
+                }
             }
             Metric::L2 => {
                 // `−‖a−b‖² = −(‖a‖² + ‖b‖² − 2‖a‖‖b‖cos)`, monotone INCREASING in cos because
@@ -989,7 +1044,11 @@ impl QuantIndex {
                 let c = q.q_norm * q.q_norm + m.norm * m.norm;
                 let k = 2.0 * q.q_norm * m.norm;
                 let g = QUANT_FP_GUARD * (1.0 + c);
-                ScoreBound { lo: -(c - k * clo) - g, est: -(c - k * cest), hi: -(c - k * chi) + g }
+                ScoreBound {
+                    lo: -(c - k * clo) - g,
+                    est: -(c - k * cest),
+                    hi: -(c - k * chi) + g,
+                }
             }
         }
     }
@@ -1001,7 +1060,9 @@ impl QuantIndex {
 
     /// Every row's bound, in row order — the code-only pass, `f32` column untouched.
     pub fn bounds(&self, q: &QuantQuery) -> Vec<(u64, ScoreBound)> {
-        (0..self.ids.len()).map(|r| (self.ids[r], self.bound(q, r))).collect()
+        (0..self.ids.len())
+            .map(|r| (self.ids[r], self.bound(q, r)))
+            .collect()
     }
 
     /// **The endpoint pass.** Bound every row from its code, then return the rows that survive
@@ -1018,11 +1079,17 @@ impl QuantIndex {
         let all = self.bounds(q);
         let mut los: Vec<f32> = all.iter().map(|(_, b)| b.lo).collect();
         los.sort_by(|a, b| b.total_cmp(a));
-        let tau = if k <= los.len() { los[k - 1] } else { f32::NEG_INFINITY };
-        let kept = all.into_iter().filter(|(_, b)| !can_prune(tau, b)).collect();
+        let tau = if k <= los.len() {
+            los[k - 1]
+        } else {
+            f32::NEG_INFINITY
+        };
+        let kept = all
+            .into_iter()
+            .filter(|(_, b)| !can_prune(tau, b))
+            .collect();
         (kept, tau)
     }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -1175,9 +1242,24 @@ impl QuantIndex {
     /// data asks for.
     fn pack_meta(meta: &[QuantMeta]) -> Vec<u8> {
         let cols = [
-            codec::bitpack_i64(&meta.iter().map(|m| i64::from(m.norm.to_bits())).collect::<Vec<_>>()),
-            codec::bitpack_i64(&meta.iter().map(|m| i64::from(m.renorm.to_bits())).collect::<Vec<_>>()),
-            codec::bitpack_i64(&meta.iter().map(|m| i64::from(m.resid.to_bits())).collect::<Vec<_>>()),
+            codec::bitpack_i64(
+                &meta
+                    .iter()
+                    .map(|m| i64::from(m.norm.to_bits()))
+                    .collect::<Vec<_>>(),
+            ),
+            codec::bitpack_i64(
+                &meta
+                    .iter()
+                    .map(|m| i64::from(m.renorm.to_bits()))
+                    .collect::<Vec<_>>(),
+            ),
+            codec::bitpack_i64(
+                &meta
+                    .iter()
+                    .map(|m| i64::from(m.resid.to_bits()))
+                    .collect::<Vec<_>>(),
+            ),
         ];
         let mut out = Vec::with_capacity(12 + cols.iter().map(Vec::len).sum::<usize>());
         for c in &cols {
@@ -1195,7 +1277,9 @@ impl QuantIndex {
         if block.len() < 12 {
             return None;
         }
-        let lens: Vec<usize> = (0..3).map(|i| le_u32(block, 4 * i).map(|v| v as usize)).collect::<Option<_>>()?;
+        let lens: Vec<usize> = (0..3)
+            .map(|i| le_u32(block, 4 * i).map(|v| v as usize))
+            .collect::<Option<_>>()?;
         let mut at = 12usize;
         let mut cols: Vec<Vec<i64>> = Vec::with_capacity(3);
         for l in lens {
@@ -1248,7 +1332,10 @@ impl QuantIndex {
             4 => CodeBits::Four,
             _ => return None,
         };
-        Some((VEC_SEGMENT_HEADER + 4 * bits.levels(), le_u64(bytes, 48)? as usize))
+        Some((
+            VEC_SEGMENT_HEADER + 4 * bits.levels(),
+            le_u64(bytes, 48)? as usize,
+        ))
     }
 
     /// Decode a segment written by [`segment_bytes`](Self::segment_bytes). Exact: codes, scalars,
@@ -1289,8 +1376,9 @@ impl QuantIndex {
             return None;
         }
 
-        let centroids: Vec<f32> =
-            (0..levels).map(|s| le_f32(bytes, VEC_SEGMENT_HEADER + 4 * s)).collect::<Option<_>>()?;
+        let centroids: Vec<f32> = (0..levels)
+            .map(|s| le_f32(bytes, VEC_SEGMENT_HEADER + 4 * s))
+            .collect::<Option<_>>()?;
         let edges: Vec<f32> = centroids.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
         // The id column decodes ONCE here; `segment_id_at` is the O(1) reader for a caller that
         // wants one row without materializing the column at all.
@@ -1310,7 +1398,11 @@ impl QuantIndex {
             bits,
             seed,
             rot: Rotation::new(dim, seed),
-            book: Codebook { bits, centroids, edges },
+            book: Codebook {
+                bits,
+                centroids,
+                edges,
+            },
             code_len,
             codes: bytes[codes_at..end].to_vec(),
             meta,
@@ -1331,7 +1423,11 @@ impl QuantIndex {
     pub fn zone(&self) -> PartitionStats {
         let min = self.ids.iter().copied().min().unwrap_or(u64::MAX);
         let max = self.ids.iter().copied().max().unwrap_or(0);
-        PartitionStats { min, max, rows: self.ids.len() }
+        PartitionStats {
+            min,
+            max,
+            rows: self.ids.len(),
+        }
     }
 
     /// The segment's zone map read back **out of its own bytes** — so a caller that received a
@@ -1371,7 +1467,11 @@ impl QuantIndex {
     #[must_use]
     pub fn segment_input(bytes: &[u8]) -> Option<IndexInput<'_>> {
         let zone = Self::segment_zone(bytes)?;
-        Some(IndexInput { kind: IndexKind::Vec, bytes, zone })
+        Some(IndexInput {
+            kind: IndexKind::Vec,
+            bytes,
+            zone,
+        })
     }
 }
 
@@ -1412,7 +1512,10 @@ pub enum ReadMode {
 
 impl Default for ReadMode {
     fn default() -> Self {
-        ReadMode::Dispatch { threshold: 4096, sample_budget: 256 }
+        ReadMode::Dispatch {
+            threshold: 4096,
+            sample_budget: 256,
+        }
     }
 }
 
@@ -1514,7 +1617,17 @@ macro_rules! payload_via_as_term {
     )*};
 }
 
-payload_via_as_term!(String, bool, i32, i64, u32, u64, f64, SyntaxTerm, std::net::IpAddr);
+payload_via_as_term!(
+    String,
+    bool,
+    i32,
+    i64,
+    u32,
+    u64,
+    f64,
+    SyntaxTerm,
+    std::net::IpAddr
+);
 
 impl<T: PayloadTerm> PayloadTerm for Vec<T> {
     fn to_payload_term(&self) -> SyntaxTerm {
@@ -1530,7 +1643,8 @@ impl<T: PayloadTerm> PayloadTerm for Vec<T> {
 
 impl<T: PayloadTerm> PayloadTerm for Option<T> {
     fn to_payload_term(&self) -> SyntaxTerm {
-        self.as_ref().map_or(SyntaxTerm::Nb, PayloadTerm::to_payload_term)
+        self.as_ref()
+            .map_or(SyntaxTerm::Nb, PayloadTerm::to_payload_term)
     }
     fn from_payload_term(term: &SyntaxTerm) -> Option<Self> {
         match term {
@@ -1549,7 +1663,13 @@ struct Sampled {
 impl<P: Clone> VectorCollection<P> {
     /// An empty collection ranking by `metric`, exact read.
     pub fn new(metric: Metric) -> Self {
-        Self { points: Table::new(), order: Vec::new(), metric, ann: None, quant: None }
+        Self {
+            points: Table::new(),
+            order: Vec::new(),
+            metric,
+            ann: None,
+            quant: None,
+        }
     }
 
     /// An empty collection whose approximate branch maintains the LSH agree-vote index.
@@ -1599,7 +1719,9 @@ impl<P: Clone> VectorCollection<P> {
     pub fn quantize(&mut self, dim: usize, bits: CodeBits, seed: u64) {
         let mut q = QuantIndex::new(dim, bits, seed);
         for id in &self.order {
-            let Some(p) = self.points.get(id) else { continue };
+            let Some(p) = self.points.get(id) else {
+                continue;
+            };
             if p.vector.len() != dim {
                 return;
             }
@@ -1726,7 +1848,11 @@ impl<P: Clone> VectorCollection<P> {
         exclude: u64,
     ) -> Vec<Hit<'_, P>> {
         let n = self.order.len() as Card;
-        let prior = Est::point(if self.contains(exclude) { n.saturating_sub(1) } else { n });
+        let prior = Est::point(if self.contains(exclude) {
+            n.saturating_sub(1)
+        } else {
+            n
+        });
         self.read(query, k, mode, &|_| true, Some(exclude), prior).0
     }
 
@@ -1799,7 +1925,10 @@ impl<P: Clone> VectorCollection<P> {
                 Self::finish(&mut hits, k);
                 return (hits, report);
             }
-            ReadMode::Dispatch { threshold, sample_budget } => (threshold, sample_budget),
+            ReadMode::Dispatch {
+                threshold,
+                sample_budget,
+            } => (threshold, sample_budget),
         };
 
         report.decision = dispatch(threshold, &prior);
@@ -1807,7 +1936,9 @@ impl<P: Clone> VectorCollection<P> {
             // `exact_branch_sound` — even the worst case is under the threshold.
             Decision::Exact => self.scan_all(query, k, keep, exclude, None, &mut hits, &mut report),
             // `approx_branch_sound` — even the best case is over it.
-            Decision::Approx => self.scan_approx(query, k, keep, exclude, None, &mut hits, &mut report),
+            Decision::Approx => {
+                self.scan_approx(query, k, keep, exclude, None, &mut hits, &mut report)
+            }
             // `undecided_band_needs_a_third_action` — go and count some.
             Decision::Sample => {
                 let s = self.sample(query, budget, keep, exclude, &mut hits, &mut report);
@@ -1815,11 +1946,27 @@ impl<P: Clone> VectorCollection<P> {
                 match dispatch(threshold, &s.tightened) {
                     Decision::Approx => {
                         report.decision = Decision::Approx;
-                        self.scan_approx(query, k, keep, exclude, Some(&s.seen), &mut hits, &mut report);
+                        self.scan_approx(
+                            query,
+                            k,
+                            keep,
+                            exclude,
+                            Some(&s.seen),
+                            &mut hits,
+                            &mut report,
+                        );
                     }
                     Decision::Exact => {
                         report.decision = Decision::Exact;
-                        self.scan_all(query, k, keep, exclude, Some(&s.seen), &mut hits, &mut report);
+                        self.scan_all(
+                            query,
+                            k,
+                            keep,
+                            exclude,
+                            Some(&s.seen),
+                            &mut hits,
+                            &mut report,
+                        );
                     }
                     // Still straddling: two cardinalities remain consistent with this interval
                     // on opposite sides of the threshold, so NO function of the interval is
@@ -1828,7 +1975,15 @@ impl<P: Clone> VectorCollection<P> {
                     Decision::Sample => {
                         report.decision = Decision::Exact;
                         report.undecided = true;
-                        self.scan_all(query, k, keep, exclude, Some(&s.seen), &mut hits, &mut report);
+                        self.scan_all(
+                            query,
+                            k,
+                            keep,
+                            exclude,
+                            Some(&s.seen),
+                            &mut hits,
+                            &mut report,
+                        );
                     }
                 }
             }
@@ -1887,7 +2042,14 @@ impl<P: Clone> VectorCollection<P> {
         } else {
             matches.saturating_mul(n as Card) / scanned as Card
         };
-        Sampled { seen, tightened: Est { lo: matches, exp, hi: matches + unscanned } }
+        Sampled {
+            seen,
+            tightened: Est {
+                lo: matches,
+                exp,
+                hi: matches + unscanned,
+            },
+        }
     }
 
     /// **The exact reader over every point not already scored — served the cheapest way available.**
@@ -1989,7 +2151,9 @@ impl<P: Clone> VectorCollection<P> {
             if skip.is_some_and(|s| s.get(id).is_some()) {
                 continue;
             }
-            let Some(p) = self.points.get(id) else { continue };
+            let Some(p) = self.points.get(id) else {
+                continue;
+            };
             if !keep(&p.payload) {
                 continue;
             }
@@ -2005,13 +2169,21 @@ impl<P: Clone> VectorCollection<P> {
                 None => {
                     let score = self.metric.score(query, &p.vector);
                     pool.push(score);
-                    hits.push(Hit { id: *id, score, payload: &p.payload });
+                    hits.push(Hit {
+                        id: *id,
+                        score,
+                        payload: &p.payload,
+                    });
                 }
             }
         }
 
         pool.sort_by(|a, b| b.total_cmp(a));
-        let tau = if k <= pool.len() { pool[k - 1] } else { f32::NEG_INFINITY };
+        let tau = if k <= pool.len() {
+            pool[k - 1]
+        } else {
+            f32::NEG_INFINITY
+        };
 
         let scanned = cand.len();
         let mut survived = 0usize;
@@ -2105,7 +2277,11 @@ impl<P: Clone> VectorCollection<P> {
     /// Returns `(id, bound)` best-estimate first, with the interval each row was bounded to, so
     /// a caller can see how much of its ordering the code actually warrants. `None` when no
     /// column is enabled or the query is the wrong width.
-    pub fn quantized_nearest_approx(&self, query: &[f32], k: usize) -> Option<Vec<(u64, ScoreBound)>> {
+    pub fn quantized_nearest_approx(
+        &self,
+        query: &[f32],
+        k: usize,
+    ) -> Option<Vec<(u64, ScoreBound)>> {
         let idx = self.quant.as_ref()?;
         if query.len() != idx.dim() {
             return None;
@@ -2165,7 +2341,8 @@ impl<P: Clone> VectorCollection<P> {
         mode: ReadMode,
         keep: impl Fn(&P) -> bool,
     ) -> Option<Vec<Hit<'_, P>>> {
-        self.quantized_filtered_nearest_reported(query, k, mode, keep).map(|(h, _)| h)
+        self.quantized_filtered_nearest_reported(query, k, mode, keep)
+            .map(|(h, _)| h)
     }
 
     /// [`quantized_filtered_nearest`](Self::quantized_filtered_nearest), plus the one report.
@@ -2222,10 +2399,16 @@ impl<P: Clone> VectorCollection<P> {
     where
         P: PayloadTerm,
     {
-        let rows: Vec<&u64> = self.order.iter().filter(|id| self.points.get(id).is_some()).collect();
+        let rows: Vec<&u64> = self
+            .order
+            .iter()
+            .filter(|id| self.points.get(id).is_some())
+            .collect();
         let ids: Vec<i64> = rows.iter().map(|id| **id as i64).collect();
-        let widths: Vec<i64> =
-            rows.iter().map(|id| self.points.get(id).unwrap().vector.len() as i64).collect();
+        let widths: Vec<i64> = rows
+            .iter()
+            .map(|id| self.points.get(id).unwrap().vector.len() as i64)
+            .collect();
         let id_col = codec::bitpack_i64(&ids);
         let width_col = codec::bitpack_i64(&widths);
 
@@ -2249,16 +2432,27 @@ impl<P: Clone> VectorCollection<P> {
             wirefold::codec::DEFAULT_ORDER,
             syntax::render_surface(
                 &SyntaxTerm::Fourth(
-                    rows.iter().map(|id| self.points.get(id).unwrap().payload.to_payload_term()).collect(),
+                    rows.iter()
+                        .map(|id| self.points.get(id).unwrap().payload.to_payload_term())
+                        .collect(),
                 ),
                 Surface::Json,
             )
             .as_bytes(),
         );
-        let quant = self.quant.as_ref().map(QuantIndex::segment_bytes).unwrap_or_default();
+        let quant = self
+            .quant
+            .as_ref()
+            .map(QuantIndex::segment_bytes)
+            .unwrap_or_default();
 
         let mut out = Vec::with_capacity(
-            VEC_DUMP_HEADER + id_col.len() + width_col.len() + vecs.len() + payload.len() + quant.len(),
+            VEC_DUMP_HEADER
+                + id_col.len()
+                + width_col.len()
+                + vecs.len()
+                + payload.len()
+                + quant.len(),
         );
         out.extend_from_slice(VEC_DUMP_MAGIC);
         out.extend_from_slice(&VEC_DUMP_VERSION.to_le_bytes());
@@ -2268,7 +2462,13 @@ impl<P: Clone> VectorCollection<P> {
         });
         out.extend_from_slice(&[0u8; 7]); // pad to the 8-byte grid
         out.extend_from_slice(&(rows.len() as u64).to_le_bytes());
-        for len in [id_col.len(), width_col.len(), vecs.len(), payload.len(), quant.len()] {
+        for len in [
+            id_col.len(),
+            width_col.len(),
+            vecs.len(),
+            payload.len(),
+            quant.len(),
+        ] {
             out.extend_from_slice(&(len as u64).to_le_bytes());
         }
         debug_assert_eq!(out.len(), VEC_DUMP_HEADER);
@@ -2327,16 +2527,21 @@ impl<P: Clone> VectorCollection<P> {
             return None;
         }
         let payload_text = codec::decompress_framed(bytes.get(p_lo..p_hi)?);
-        let terms = match syntax::parse_surface(Surface::Json, std::str::from_utf8(&payload_text).ok()?).ok()? {
-            SyntaxTerm::Fourth(items) if items.len() == rows => items,
-            _ => return None,
-        };
+        let terms =
+            match syntax::parse_surface(Surface::Json, std::str::from_utf8(&payload_text).ok()?)
+                .ok()?
+            {
+                SyntaxTerm::Fourth(items) if items.len() == rows => items,
+                _ => return None,
+            };
 
         let mut c = Self::new(metric);
         let mut cursor = v_lo;
         for r in 0..rows {
             let w = widths[r] as usize;
-            let vector: Vec<f32> = (0..w).map(|i| le_f32(bytes, cursor + 4 * i)).collect::<Option<_>>()?;
+            let vector: Vec<f32> = (0..w)
+                .map(|i| le_f32(bytes, cursor + 4 * i))
+                .collect::<Option<_>>()?;
             cursor += 4 * w;
             c.put(ids[r] as u64, vector, P::from_payload_term(&terms[r])?);
         }
@@ -2351,7 +2556,11 @@ impl<P: Clone> VectorCollection<P> {
     where
         P: PayloadTerm,
     {
-        self.save_to_with(&mut crate::durable_fs::RealFs, path, crate::durable_fs::Defect::None)
+        self.save_to_with(
+            &mut crate::durable_fs::RealFs,
+            path,
+            crate::durable_fs::Defect::None,
+        )
     }
 
     /// [`save_to`](Self::save_to) over an injectable filesystem; `defect` is the property
@@ -2374,8 +2583,9 @@ impl<P: Clone> VectorCollection<P> {
         P: PayloadTerm,
     {
         let bytes = std::fs::read(path)?;
-        Self::from_bytes(&bytes)
-            .ok_or_else(|| io::Error::other(format!("{}: not a iotadb vector dump", path.display())))
+        Self::from_bytes(&bytes).ok_or_else(|| {
+            io::Error::other(format!("{}: not a iotadb vector dump", path.display()))
+        })
     }
 }
 
@@ -2438,7 +2648,11 @@ mod tests {
         assert!(e.sound(card));
         assert!(e.exp < t);
         assert!(t < card);
-        assert_eq!(dispatch(t, &e), Decision::Sample, "it declines, which is correct");
+        assert_eq!(
+            dispatch(t, &e),
+            Decision::Sample,
+            "it declines, which is correct"
+        );
     }
 
     /// `point_estimate_can_misdispatch_downward` (:167) — the defect is not one-directional.
@@ -2472,7 +2686,10 @@ mod tests {
         assert!(e.straddles(t));
         let (c1, c2) = (e.lo, e.hi);
         assert!(e.sound(c1) && e.sound(c2));
-        assert!(c1 <= t && t <= c2, "two worlds the interval cannot tell apart");
+        assert!(
+            c1 <= t && t <= c2,
+            "two worlds the interval cannot tell apart"
+        );
         assert_eq!(dispatch(t, &e), Decision::Sample);
     }
 
@@ -2483,7 +2700,11 @@ mod tests {
             let d = dispatch(10, &Est::point(n));
             assert_ne!(d, Decision::Sample, "n = {n} is known, so it decides");
         }
-        assert_eq!(dispatch(10, &Est::point(10)), Decision::Sample, "exactly on T is the band");
+        assert_eq!(
+            dispatch(10, &Est::point(10)),
+            Decision::Sample,
+            "exactly on T is the band"
+        );
     }
 
     /// `emission_damage_le_width_times_violations` (:206) — the width is reported, and it is
@@ -2495,7 +2716,10 @@ mod tests {
         let vmax = 3u64;
         let violations = [1u64, 3, 2, 0];
         let total: u64 = violations.iter().sum();
-        assert!(total <= violations.len() as u64 * vmax, "sum ≤ width × vmax");
+        assert!(
+            total <= violations.len() as u64 * vmax,
+            "sum ≤ width × vmax"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2505,7 +2729,10 @@ mod tests {
     #[test]
     fn rrf_of_one_list_with_itself_preserves_its_order() {
         let l = [7u64, 3, 9, 1];
-        let got: Vec<u64> = rrf(&[&l, &l], RRF_DAMPING).into_iter().map(|(id, _)| id).collect();
+        let got: Vec<u64> = rrf(&[&l, &l], RRF_DAMPING)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         assert_eq!(got, vec![7, 3, 9, 1]);
     }
 
@@ -2635,7 +2862,10 @@ mod tests {
         let l2r = scores_only(l2.nearest(&[1.0, 0.0], 3, exact()));
         let cosine_order: Vec<u64> = cosine.iter().map(|(id, _)| *id).collect();
         let l2_order: Vec<u64> = l2r.iter().map(|(id, _)| *id).collect();
-        assert_eq!(cosine_order, l2_order, "the bridge makes the rankings equal");
+        assert_eq!(
+            cosine_order, l2_order,
+            "the bridge makes the rankings equal"
+        );
     }
 
     #[test]
@@ -2684,13 +2914,24 @@ mod tests {
             exact_c.put(i, p, ());
         }
         let q = vec![0.5f32, -0.5];
-        let mode = ReadMode::Dispatch { threshold: 8, sample_budget: 16 };
+        let mode = ReadMode::Dispatch {
+            threshold: 8,
+            sample_budget: 16,
+        };
         let (hits, report) = c.nearest_reported(&q, 5, mode);
-        assert_eq!(report.decision, Decision::Approx, "80 points, T = 8: lo > T decides");
+        assert_eq!(
+            report.decision,
+            Decision::Approx,
+            "80 points, T = 8: lo > T decides"
+        );
         assert_eq!(report.sampled, 0, "a point interval needs no third action");
         assert_eq!(report.estimate, Est::point(80));
         let b = scores_only(exact_c.nearest(&q, 5, exact()));
-        assert_eq!(scores_only(hits), b, "lsh::LshIndex is exact below its brute-force threshold");
+        assert_eq!(
+            scores_only(hits),
+            b,
+            "lsh::LshIndex is exact below its brute-force threshold"
+        );
     }
 
     /// The forced third action: an unmeasured predicate straddles, so the read samples,
@@ -2702,7 +2943,10 @@ mod tests {
             c.put(i, p, i % 4);
         }
         let q = vec![0.5f32, -0.5];
-        let mode = ReadMode::Dispatch { threshold: 50, sample_budget: 40 };
+        let mode = ReadMode::Dispatch {
+            threshold: 50,
+            sample_budget: 40,
+        };
         let (hits, report) = c.filtered_nearest_reported(&q, 5, mode, |p| *p == 0);
 
         assert!(report.sampled > 0, "the band forced a third action");
@@ -2715,7 +2959,10 @@ mod tests {
             "tightened {:?} must bracket the true count {truth}",
             report.estimate
         );
-        assert!(report.estimate.width() < Est::unknown(400).width(), "and it must be tighter");
+        assert!(
+            report.estimate.width() < Est::unknown(400).width(),
+            "and it must be tighter"
+        );
 
         // Soundness of the whole read: same answer as the forced exact reader.
         let truth_hits = scores_only(c.filtered_nearest(&q, 5, exact(), |p| *p == 0));
@@ -2730,10 +2977,16 @@ mod tests {
         for (i, p) in seeded(100) {
             c.put(i, p, 0);
         }
-        let mode = ReadMode::Dispatch { threshold: 50, sample_budget: 20 };
+        let mode = ReadMode::Dispatch {
+            threshold: 50,
+            sample_budget: 20,
+        };
         let (_, report) = c.filtered_nearest_reported(&[0.0, 0.0], 5, mode, |_| true);
         assert_eq!(report.sampled, 20);
-        assert_eq!(report.admitted, 100, "every point touched exactly once, sample included");
+        assert_eq!(
+            report.admitted, 100,
+            "every point touched exactly once, sample included"
+        );
     }
 
     /// When the tightened interval still straddles, the exact reader runs for soundness and
@@ -2746,9 +2999,15 @@ mod tests {
         }
         // T sits between the sound lo and hi even after sampling: ~100 match, and the
         // sample can only prove `lo ≈ 10` with `hi ≈ 110`, which still brackets T = 60.
-        let mode = ReadMode::Dispatch { threshold: 60, sample_budget: 20 };
+        let mode = ReadMode::Dispatch {
+            threshold: 60,
+            sample_budget: 20,
+        };
         let (hits, report) = c.filtered_nearest_reported(&[0.0, 0.0], 5, mode, |p| *p == 0);
-        assert!(report.estimate.straddles(60), "still in the band after counting");
+        assert!(
+            report.estimate.straddles(60),
+            "still in the band after counting"
+        );
         assert!(report.undecided, "no function of this interval decides");
         assert_eq!(report.decision, Decision::Exact, "so the sound reader runs");
         let truth = scores_only(c.filtered_nearest(&[0.0, 0.0], 5, exact(), |p| *p == 0));
@@ -2763,11 +3022,20 @@ mod tests {
         for (i, p) in seeded(50) {
             c.put(i, p, ());
         }
-        let mode = ReadMode::Dispatch { threshold: 4, sample_budget: 8 };
+        let mode = ReadMode::Dispatch {
+            threshold: 4,
+            sample_budget: 8,
+        };
         let (hits, report) = c.nearest_reported(&[0.0, 0.0], 5, mode);
         assert_eq!(report.decision, Decision::Approx);
-        assert!(report.escalated, "no ann index — the exact reader finished it");
-        assert_eq!(scores_only(hits), scores_only(c.nearest(&[0.0, 0.0], 5, exact())));
+        assert!(
+            report.escalated,
+            "no ann index — the exact reader finished it"
+        );
+        assert_eq!(
+            scores_only(hits),
+            scores_only(c.nearest(&[0.0, 0.0], 5, exact()))
+        );
     }
 
     #[test]
@@ -2780,7 +3048,10 @@ mod tests {
         assert_eq!(d.metric(), Metric::Cosine);
         assert_eq!(d.len(), 2);
         assert_eq!(d.get(1).unwrap().payload, "alpha");
-        assert_eq!(scores_only(d.nearest(&[0.0, 1.0], 1, exact())), vec![(2, 1.0)]);
+        assert_eq!(
+            scores_only(d.nearest(&[0.0, 1.0], 1, exact())),
+            vec![(2, 1.0)]
+        );
         assert!(d.remove(1));
     }
 
@@ -2827,7 +3098,11 @@ mod tests {
     fn orthogonal_preserves_iso_holds_for_the_rotation_we_actually_use() {
         for &dim in &[1usize, 2, 3, 5, 64, 768, 1536] {
             let rot = Rotation::new(dim, 0xC0FF_EE00);
-            assert_eq!(binary_blocks(dim).iter().sum::<usize>(), dim, "the blocks tile dim exactly");
+            assert_eq!(
+                binary_blocks(dim).iter().sum::<usize>(),
+                dim,
+                "the blocks tile dim exactly"
+            );
             let pts: Vec<Vec<f32>> = (0..5).map(|i| seeded_vec(300 + i, dim)).collect();
             for a in 0..pts.len() {
                 for b in a..pts.len() {
@@ -2858,10 +3133,20 @@ mod tests {
             plain.put(*i, v.clone(), ());
             rotated.put(*i, rot.apply(v), ());
         }
-        let a: Vec<u64> = plain.nearest(&query, 10, exact()).into_iter().map(|h| h.id).collect();
-        let b: Vec<u64> =
-            rotated.nearest(&rot.apply(&query), 10, exact()).into_iter().map(|h| h.id).collect();
-        assert_eq!(a, b, "orthogonal_preserves_iso: the rotate cannot move a margin, so it cannot move a rank");
+        let a: Vec<u64> = plain
+            .nearest(&query, 10, exact())
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        let b: Vec<u64> = rotated
+            .nearest(&rot.apply(&query), 10, exact())
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(
+            a, b,
+            "orthogonal_preserves_iso: the rotate cannot move a margin, so it cannot move a rank"
+        );
     }
 
     /// The codebook is Max's published Gaussian optimum, reached by construction rather than
@@ -2879,7 +3164,10 @@ mod tests {
         for (i, e) in cb.edges.iter().enumerate() {
             assert!((e - 0.5 * (cb.centroids[i] + cb.centroids[i + 1])).abs() < 1e-6);
         }
-        assert!(cb.edges[1].abs() < 3e-3, "the middle boundary of a symmetric book is zero");
+        assert!(
+            cb.edges[1].abs() < 3e-3,
+            "the middle boundary of a symmetric book is zero"
+        );
     }
 
     /// §7: the book is symmetric with ascending levels, so the HIGH bit of every symbol is its
@@ -2894,7 +3182,10 @@ mod tests {
             for s in 0..l {
                 let is_negative = cb.centroids[s] < 0.0;
                 assert_eq!(is_negative, (s as u8) & top == 0, "{bits:?} symbol {s}");
-                assert!((cb.centroids[s] + cb.centroids[l - 1 - s]).abs() < 3e-3, "symmetric about zero");
+                assert!(
+                    (cb.centroids[s] + cb.centroids[l - 1 - s]).abs() < 3e-3,
+                    "symmetric about zero"
+                );
             }
             assert!(cb.centroids.windows(2).all(|w| w[0] < w[1]), "ascending");
         }
@@ -2912,7 +3203,11 @@ mod tests {
         c.quantize(dim, CodeBits::Two, 0xA5A5);
         let q = c.quant().unwrap();
 
-        assert_eq!(q.code_len(), 384, "1536 dims at 2 bits is exactly TurboQuant's quoted 384 bytes");
+        assert_eq!(
+            q.code_len(),
+            384,
+            "1536 dims at 2 bits is exactly TurboQuant's quoted 384 bytes"
+        );
         assert_eq!(q.codes().len(), 8 * 384, "no padding, no per-row header");
         assert_eq!(q.meta().len(), 8);
 
@@ -2940,12 +3235,18 @@ mod tests {
             assert_eq!(q.raw_bytes_per_vector(), dim * 4);
 
             let code_only = q.raw_bytes_per_vector() as f32 / q.code_len() as f32;
-            assert!((code_only - want_factor).abs() < 1e-6, "dim {dim} {bits:?}: {code_only}×");
+            assert!(
+                (code_only - want_factor).abs() < 1e-6,
+                "dim {dim} {bits:?}: {code_only}×"
+            );
 
             // The honest total: the three f32 of fixed-width metadata are real bytes.
             assert_eq!(std::mem::size_of::<QuantMeta>(), 12);
             let total = q.raw_bytes_per_vector() as f32 / q.bytes_per_vector() as f32;
-            assert!(total > want_factor * 0.93, "dim {dim} {bits:?}: {total}× with scalars");
+            assert!(
+                total > want_factor * 0.93,
+                "dim {dim} {bits:?}: {total}× with scalars"
+            );
         }
     }
 
@@ -2987,12 +3288,26 @@ mod tests {
     #[test]
     fn can_prune_reads_the_upper_endpoint_and_never_the_estimate() {
         for est in [-1e6f32, -1.0, 0.0, 0.499, 1.0, 1e6] {
-            assert!(can_prune(0.5, &ScoreBound { lo: -1.0, est, hi: 0.4 }));
+            assert!(can_prune(
+                0.5,
+                &ScoreBound {
+                    lo: -1.0,
+                    est,
+                    hi: 0.4
+                }
+            ));
             assert!(
                 !can_prune(0.5, &ScoreBound { lo: -1.0, est, hi: 0.5 }),
                 "a tie survives — dropping a row is the only unrecoverable move, so the test is one-sided"
             );
-            assert!(!can_prune(0.5, &ScoreBound { lo: -1.0, est, hi: 0.9 }));
+            assert!(!can_prune(
+                0.5,
+                &ScoreBound {
+                    lo: -1.0,
+                    est,
+                    hi: 0.9
+                }
+            ));
         }
     }
 
@@ -3007,7 +3322,11 @@ mod tests {
                 let d = dot(&q, &noise) as f32;
                 let perp = unit(noise.iter().zip(&q).map(|(x, c)| x - d * c).collect());
                 let w = 0.95 - 0.12 * j as f32;
-                let v = q.iter().zip(&perp).map(|(a, b)| w * a + (1.0 - w * w).sqrt() * b).collect();
+                let v = q
+                    .iter()
+                    .zip(&perp)
+                    .map(|(a, b)| w * a + (1.0 - w * w).sqrt() * b)
+                    .collect();
                 (j as u64, v)
             })
             .collect();
@@ -3027,12 +3346,24 @@ mod tests {
         // The truth is taken BEFORE the column exists: with one enabled, the exact reader is served
         // through it, so comparing a quantized read against `nearest` on the same store would be
         // comparing a read with itself.
-        let want: Vec<u64> = c.nearest(&query, 8, exact()).into_iter().map(|h| h.id).collect();
+        let want: Vec<u64> = c
+            .nearest(&query, 8, exact())
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
         c.quantize(dim, CodeBits::Two, 0x5EED);
-        assert_eq!(want, (0..8u64).collect::<Vec<_>>(), "the corpus is built in rank order");
+        assert_eq!(
+            want,
+            (0..8u64).collect::<Vec<_>>(),
+            "the corpus is built in rank order"
+        );
 
-        let got: Vec<u64> =
-            c.quantized_nearest_approx(&query, 8).unwrap().into_iter().map(|(i, _)| i).collect();
+        let got: Vec<u64> = c
+            .quantized_nearest_approx(&query, 8)
+            .unwrap()
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
         assert_eq!(got, want, "16× smaller, same order, no decompression");
     }
 
@@ -3050,18 +3381,31 @@ mod tests {
         let queries: Vec<Vec<f32>> = (0..8u64).map(|t| seeded_vec(500_000 + t, dim)).collect();
         let wants: Vec<Vec<u64>> = queries
             .iter()
-            .map(|q| c.nearest(q, 10, exact()).into_iter().map(|h| h.id).collect())
+            .map(|q| {
+                c.nearest(q, 10, exact())
+                    .into_iter()
+                    .map(|h| h.id)
+                    .collect()
+            })
             .collect();
         c.quantize(dim, CodeBits::Two, 0x51EE_D001);
 
         for (t, query) in queries.iter().enumerate() {
             let (hits, rep) = c.quantized_nearest_reported(query, 10).unwrap();
             let got: Vec<u64> = hits.into_iter().map(|h| h.id).collect();
-            assert_eq!(got, wants[t], "trial {t}: the prune drops only rows proved outside the top k");
-            let q = rep.quant.expect("the column served the exact reader, so the read reports it");
+            assert_eq!(
+                got, wants[t],
+                "trial {t}: the prune drops only rows proved outside the top k"
+            );
+            let q = rep
+                .quant
+                .expect("the column served the exact reader, so the read reports it");
             assert_eq!(q.scanned, 300);
             assert_eq!(q.survived + q.pruned, 300);
-            assert_eq!(rep.admitted, 300, "the column narrows bytes per row, never the row count");
+            assert_eq!(
+                rep.admitted, 300,
+                "the column narrows bytes per row, never the row count"
+            );
         }
     }
 
@@ -3077,7 +3421,11 @@ mod tests {
             let center = unit(seeded_vec(70_000 + c, dim));
             for j in 0..per {
                 let noise = unit(seeded_vec(80_000 + c * 1_000 + j, dim));
-                let v = center.iter().zip(&noise).map(|(a, b)| a + spread * b).collect();
+                let v = center
+                    .iter()
+                    .zip(&noise)
+                    .map(|(a, b)| a + spread * b)
+                    .collect();
                 out.push((c * per + j, v));
             }
         }
@@ -3095,7 +3443,11 @@ mod tests {
             c.put(*i, v.clone(), *i);
         }
         let query = unit(seeded_vec(70_000, dim));
-        let want: Vec<u64> = c.nearest(&query, 10, exact()).into_iter().map(|h| h.id).collect();
+        let want: Vec<u64> = c
+            .nearest(&query, 10, exact())
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
         c.quantize(dim, CodeBits::Two, 0x9E37_79B9);
 
         let (hits, report) = c.quantized_nearest_reported(&query, 10).unwrap();
@@ -3105,9 +3457,22 @@ mod tests {
         assert_eq!(got, want, "endpoint-sound, so exact");
         // Measured: 280 pruned, 40 survived — the 8th of the corpus that shares the query's
         // cluster. 44_800 code bytes + 81_920 f32 bytes against the exact reader's 655_360.
-        assert_eq!((rep.pruned, rep.survived), (280, 40), "one cluster survives, seven are proved out");
-        assert!(rep.pruned > rep.survived, "pruned {} vs survived {}", rep.pruned, rep.survived);
-        assert_eq!(rep.code_bytes, 320 * (128 + 12), "the whole packed column, fixed width");
+        assert_eq!(
+            (rep.pruned, rep.survived),
+            (280, 40),
+            "one cluster survives, seven are proved out"
+        );
+        assert!(
+            rep.pruned > rep.survived,
+            "pruned {} vs survived {}",
+            rep.pruned,
+            rep.survived
+        );
+        assert_eq!(
+            rep.code_bytes,
+            320 * (128 + 12),
+            "the whole packed column, fixed width"
+        );
         let unpruned_raw = rep.scanned * dim * 4;
         assert!(
             rep.raw_bytes * 2 < unpruned_raw,
@@ -3128,13 +3493,18 @@ mod tests {
             c.put(i, v, ());
         }
         c.quantize(dim, CodeBits::Two, 11);
-        let (_, report) = c.quantized_nearest_reported(&seeded_vec(4_242, dim), 10).unwrap();
+        let (_, report) = c
+            .quantized_nearest_reported(&seeded_vec(4_242, dim), 10)
+            .unwrap();
         let rep = report.quant.unwrap();
         assert_eq!(
             rep.pruned, 0,
             "isotropic: every score is inside every bound, so no endpoint test can fire"
         );
-        assert_eq!(rep.survived, 300, "and the read costs a code scan ON TOP OF the full rerank");
+        assert_eq!(
+            rep.survived, 300,
+            "and the read costs a code scan ON TOP OF the full rerank"
+        );
     }
 
     /// §4: one insert is `O(Δ)`. A fitted codebook would have moved every row; a precomputed one
@@ -3147,8 +3517,9 @@ mod tests {
         for (i, v) in seeded_dim(30, dim) {
             c.put(i, v, ());
         }
-        let before: Vec<Vec<u8>> =
-            (0..30u64).map(|i| c.quant().unwrap().code_of(i).unwrap().to_vec()).collect();
+        let before: Vec<Vec<u8>> = (0..30u64)
+            .map(|i| c.quant().unwrap().code_of(i).unwrap().to_vec())
+            .collect();
 
         c.put(999, seeded_vec(4_242, dim), ());
         for i in 0..30u64 {
@@ -3178,8 +3549,15 @@ mod tests {
             rev.put(*i, v.clone(), ());
         }
         for (i, _) in &pts {
-            assert_eq!(fwd.quant().unwrap().code_of(*i), rev.quant().unwrap().code_of(*i), "id {i}");
-            assert_eq!(fwd.quant().unwrap().meta_of(*i), rev.quant().unwrap().meta_of(*i));
+            assert_eq!(
+                fwd.quant().unwrap().code_of(*i),
+                rev.quant().unwrap().code_of(*i),
+                "id {i}"
+            );
+            assert_eq!(
+                fwd.quant().unwrap().meta_of(*i),
+                rev.quant().unwrap().meta_of(*i)
+            );
         }
     }
 
@@ -3200,10 +3578,18 @@ mod tests {
         assert_eq!(q.len(), 5);
         assert_eq!(q.codes().len(), 5 * q.code_len(), "no hole left behind");
         assert!(q.code_of(1).is_none());
-        assert_eq!(q.code_of(5).unwrap(), &keep[..], "the relocated row kept its own bytes");
+        assert_eq!(
+            q.code_of(5).unwrap(),
+            &keep[..],
+            "the relocated row kept its own bytes"
+        );
         for row in 0..q.len() {
             let id = q.id_at(row).unwrap();
-            assert_eq!(q.code_of(id).unwrap(), q.row_bytes(row), "row {row} ↔ id {id}");
+            assert_eq!(
+                q.code_of(id).unwrap(),
+                q.row_bytes(row),
+                "row {row} ↔ id {id}"
+            );
         }
     }
 
@@ -3231,8 +3617,16 @@ mod tests {
         assert_eq!(q.codebook(), c.quant().unwrap().codebook());
         let query = seeded_vec(31_337, dim);
         assert_eq!(
-            d.quantized_nearest(&query, 5).unwrap().into_iter().map(|h| h.id).collect::<Vec<_>>(),
-            c.quantized_nearest(&query, 5).unwrap().into_iter().map(|h| h.id).collect::<Vec<_>>()
+            d.quantized_nearest(&query, 5)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.id)
+                .collect::<Vec<_>>(),
+            c.quantized_nearest(&query, 5)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.id)
+                .collect::<Vec<_>>()
         );
 
         // Rebuilt from (dim, bits, seed) alone.
@@ -3241,7 +3635,11 @@ mod tests {
             e.put(i, v, i as u32);
         }
         e.quantize(dim, CodeBits::Four, 0x1234_5678);
-        assert_eq!(e.quant().unwrap().codes(), &codes[..], "the rotation is deterministic in its seed");
+        assert_eq!(
+            e.quant().unwrap().codes(),
+            &codes[..],
+            "the rotation is deterministic in its seed"
+        );
     }
 
     /// A dump written before the column existed still loads, and a store with no column still
@@ -3252,8 +3650,14 @@ mod tests {
         c.put(1, v(0.0, 0.0), ());
         c.put(2, v(3.0, 4.0), ());
         assert!(c.quant().is_none());
-        assert!(c.quantized_nearest(&[0.0, 0.0], 1).is_none(), "no column, no quantized read");
-        assert_eq!(scores_only(c.nearest(&[0.0, 0.0], 1, exact())), vec![(1, -0.0)]);
+        assert!(
+            c.quantized_nearest(&[0.0, 0.0], 1).is_none(),
+            "no column, no quantized read"
+        );
+        assert_eq!(
+            scores_only(c.nearest(&[0.0, 0.0], 1, exact())),
+            vec![(1, -0.0)]
+        );
 
         // A dump with no column loads with no column — and the unit payload persists, which is what
         // `PayloadTerm for ()` exists for (`wirefold::codec::syntax` has no `impl AsTerm for ()`,
@@ -3279,7 +3683,10 @@ mod tests {
         c.quantize(32, CodeBits::Two, 5);
         assert!(c.quant().is_some());
         c.put(99, vec![1.0, 2.0, 3.0], ());
-        assert!(c.quant().is_none(), "a 3-wide row in a 32-wide column is a schema violation");
+        assert!(
+            c.quant().is_none(),
+            "a 3-wide row in a 32-wide column is a schema violation"
+        );
         assert_eq!(c.len(), 5, "and the f32 store is unharmed");
     }
 
@@ -3309,7 +3716,6 @@ mod tests {
         c.quantize(dim, bits, seed);
         c
     }
-
 
     /// The round trip is EXACT, not lossy-but-close: codes, per-row scalars, ids, seed and the
     /// codebook all come back bit-identical, so the decoded column bounds every row exactly as the
@@ -3342,7 +3748,10 @@ mod tests {
 
             // The bounds are the observable: identical intervals row for row, both endpoints.
             let query = seeded_vec(77_777, dim);
-            let (qa, qb) = (src.prepare(&query, Metric::Cosine), back.prepare(&query, Metric::Cosine));
+            let (qa, qb) = (
+                src.prepare(&query, Metric::Cosine),
+                back.prepare(&query, Metric::Cosine),
+            );
             for (id, a) in src.bounds(&qa) {
                 let b = back.bound_for(&qb, id).unwrap();
                 assert_eq!((a.lo, a.est, a.hi), (b.lo, b.est, b.hi), "id {id}");
@@ -3362,8 +3771,14 @@ mod tests {
         let seg = c.quant().unwrap().segment_bytes();
         assert!(QuantIndex::from_segment(&seg).is_some());
         assert!(QuantIndex::from_segment(b"not a segment at all").is_none());
-        assert!(QuantIndex::from_segment(&seg[..seg.len() - 1]).is_none(), "truncated");
-        assert!(QuantIndex::from_segment(&seg[..VEC_SEGMENT_HEADER - 1]).is_none(), "short header");
+        assert!(
+            QuantIndex::from_segment(&seg[..seg.len() - 1]).is_none(),
+            "truncated"
+        );
+        assert!(
+            QuantIndex::from_segment(&seg[..VEC_SEGMENT_HEADER - 1]).is_none(),
+            "short header"
+        );
         let mut bad = seg.clone();
         bad[32] = 3; // a bits value that is not 2 or 4
         assert!(QuantIndex::from_segment(&bad).is_none());
@@ -3394,7 +3809,8 @@ mod tests {
         let packed = &seg[codes_at..];
         assert_eq!(packed.len(), rows as usize * 384);
         assert!(
-            codec::compress_at(wirefold::codec::DEFAULT_ORDER, packed).len() * 100 > packed.len() * 95,
+            codec::compress_at(wirefold::codec::DEFAULT_ORDER, packed).len() * 100
+                > packed.len() * 95,
             "the code column is near-uniform; the coder has nothing to find"
         );
     }
@@ -3413,16 +3829,26 @@ mod tests {
         // The hand-rolled form: 8 bytes a row. The closed form: the seeds.
         let hand_rolled = rows as usize * 8;
         let coded = codec::bitpack_i64(
-            &(0..idx.len()).map(|r| idx.id_at(r).unwrap() as i64).collect::<Vec<_>>(),
+            &(0..idx.len())
+                .map(|r| idx.id_at(r).unwrap() as i64)
+                .collect::<Vec<_>>(),
         )
         .len();
-        assert_eq!((hand_rolled, coded), (512, 5), "512 B of stride → 5 B of seed, 102×");
+        assert_eq!(
+            (hand_rolled, coded),
+            (512, 5),
+            "512 B of stride → 5 B of seed, 102×"
+        );
 
         // O(1) random access, straight off the segment, no decode.
         for r in 0..idx.len() {
             assert_eq!(QuantIndex::segment_id_at(&seg, r), idx.id_at(r), "row {r}");
         }
-        assert_eq!(QuantIndex::segment_id_at(&seg, idx.len()), None, "past the end is a refusal");
+        assert_eq!(
+            QuantIndex::segment_id_at(&seg, idx.len()),
+            None,
+            "past the end is a refusal"
+        );
 
         // A GAPPED column is not an exact recurrence: it still codes far under the stride, and
         // `get_at` says so rather than guessing — the reader falls to the decoded column.
@@ -3433,15 +3859,28 @@ mod tests {
         gapped.quantize(dim, CodeBits::Two, 1);
         let gseg = gapped.quant_segment().unwrap();
         let gidx = gapped.quant().unwrap();
-        let gids: Vec<i64> = (0..gidx.len()).map(|r| gidx.id_at(r).unwrap() as i64).collect();
-        assert_eq!(codec::bitpack_i64(&gids).len(), 45, "gapped: 512 B → 45 B, still 11×");
+        let gids: Vec<i64> = (0..gidx.len())
+            .map(|r| gidx.id_at(r).unwrap() as i64)
+            .collect();
+        assert_eq!(
+            codec::bitpack_i64(&gids).len(),
+            45,
+            "gapped: 512 B → 45 B, still 11×"
+        );
         // What the ENTROPY face gives on the same column, for the record — 71 B under wirefold's static
         // coder (15 B under the adaptive coder wirefold had before 2026-11-09, whose measurements the
         // routing note on `segment_bytes` quotes). Either way the bit-pack face's 45 B is the cheaper
         // of the two to read, and now the smaller as well.
         assert_eq!(codec::encode_i64(&gids).len(), 71);
-        assert_eq!(QuantIndex::segment_id_at(&gseg, 3), None, "no closed form, no O(1) — said, not faked");
-        assert_eq!(QuantIndex::from_segment(&gseg).unwrap().id_at(3), gidx.id_at(3));
+        assert_eq!(
+            QuantIndex::segment_id_at(&gseg, 3),
+            None,
+            "no closed form, no O(1) — said, not faked"
+        );
+        assert_eq!(
+            QuantIndex::from_segment(&gseg).unwrap().id_at(3),
+            gidx.id_at(3)
+        );
     }
 
     /// The measurement the segment exists for: the packed column shipped whole against the raw
@@ -3467,7 +3906,10 @@ mod tests {
         let raw = rows as usize * dim * 4; // 393_216
         assert_eq!(raw, 393_216);
         let factor = raw as f32 / seg.len() as f32;
-        assert!(factor > 15.0, "{factor}× — the whole-segment figure, headers and ids included");
+        assert!(
+            factor > 15.0,
+            "{factor}× — the whole-segment figure, headers and ids included"
+        );
     }
 
     /// **REG-1, three columns on the same data** — the `Vec` segment against BOTH baselines it
@@ -3492,23 +3934,75 @@ mod tests {
 
         // ── baseline A: the JSON text form, rendered by hashtrinity's own grammar ─────────────
         // `QuantDump`'s exact shape as a term, so the real code does not have to carry it.
-        let nums = |vals: Vec<String>| SyntaxTerm::Fourth(vals.into_iter().map(|v| SyntaxTerm::B(Atom::Num(v))).collect());
+        let nums = |vals: Vec<String>| {
+            SyntaxTerm::Fourth(
+                vals.into_iter()
+                    .map(|v| SyntaxTerm::B(Atom::Num(v)))
+                    .collect(),
+            )
+        };
         let dump_term = SyntaxTerm::Bu(vec![
             ("dim".into(), SyntaxTerm::B(Atom::Num(dim.to_string()))),
-            ("seed".into(), SyntaxTerm::B(Atom::Num(idx.seed().to_string()))),
-            ("book".into(), nums(idx.codebook().centroids.iter().map(f32::to_string).collect())),
-            ("ids".into(), nums(order.iter().map(|r| idx.id_at(*r).unwrap().to_string()).collect())),
-            ("codes".into(), nums(order.iter().flat_map(|r| idx.row_bytes(*r).iter().map(u8::to_string).collect::<Vec<_>>()).collect())),
-            ("meta".into(), nums(order.iter().flat_map(|r| {
-                let m = idx.meta()[*r];
-                [m.norm.to_string(), m.renorm.to_string(), m.resid.to_string()]
-            }).collect())),
+            (
+                "seed".into(),
+                SyntaxTerm::B(Atom::Num(idx.seed().to_string())),
+            ),
+            (
+                "book".into(),
+                nums(
+                    idx.codebook()
+                        .centroids
+                        .iter()
+                        .map(f32::to_string)
+                        .collect(),
+                ),
+            ),
+            (
+                "ids".into(),
+                nums(
+                    order
+                        .iter()
+                        .map(|r| idx.id_at(*r).unwrap().to_string())
+                        .collect(),
+                ),
+            ),
+            (
+                "codes".into(),
+                nums(
+                    order
+                        .iter()
+                        .flat_map(|r| {
+                            idx.row_bytes(*r)
+                                .iter()
+                                .map(u8::to_string)
+                                .collect::<Vec<_>>()
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "meta".into(),
+                nums(
+                    order
+                        .iter()
+                        .flat_map(|r| {
+                            let m = idx.meta()[*r];
+                            [
+                                m.norm.to_string(),
+                                m.renorm.to_string(),
+                                m.resid.to_string(),
+                            ]
+                        })
+                        .collect(),
+                ),
+            ),
         ]);
         let t = Instant::now();
         let json = syntax::render_surface(&dump_term, Surface::Json).into_bytes();
         let json_enc = t.elapsed().as_nanos();
         let t = Instant::now();
-        let json_back = syntax::parse_surface(Surface::Json, std::str::from_utf8(&json).unwrap()).unwrap();
+        let json_back =
+            syntax::parse_surface(Surface::Json, std::str::from_utf8(&json).unwrap()).unwrap();
         let json_dec = t.elapsed().as_nanos();
         assert!(matches!(json_back, SyntaxTerm::Bu(ref f) if f.len() == 6));
 
@@ -3539,14 +4033,20 @@ mod tests {
         let t = Instant::now();
         let ids_at = 48 + 16;
         let meta_at = ids_at + rows as usize * 8;
-        let v1_ids: Vec<u64> = (0..rows as usize).map(|r| le_u64(&v1, ids_at + 8 * r).unwrap()).collect();
-        let v1_meta: Vec<f32> = (0..rows as usize * 3).map(|i| le_f32(&v1, meta_at + 4 * i).unwrap()).collect();
+        let v1_ids: Vec<u64> = (0..rows as usize)
+            .map(|r| le_u64(&v1, ids_at + 8 * r).unwrap())
+            .collect();
+        let v1_meta: Vec<f32> = (0..rows as usize * 3)
+            .map(|i| le_f32(&v1, meta_at + 4 * i).unwrap())
+            .collect();
         let mut v1_rows: Table<u64, usize> = Table::new();
         for (r, id) in v1_ids.iter().enumerate() {
             v1_rows.put(*id, r);
         }
         let v1_codes = v1[meta_at + rows as usize * 12..].to_vec();
-        let v1_dec = std::hint::black_box((&v1_ids, &v1_meta, &v1_rows, &v1_codes, t.elapsed())).4.as_nanos();
+        let v1_dec = std::hint::black_box((&v1_ids, &v1_meta, &v1_rows, &v1_codes, t.elapsed()))
+            .4
+            .as_nanos();
         assert_eq!(v1_ids.len() + v1_meta.len(), rows as usize * 4);
         assert_eq!(v1_codes.len(), rows as usize * 384);
 
@@ -3569,8 +4069,18 @@ mod tests {
             v1 = v1.len(),
             seg = seg.len(),
         );
-        assert!(seg.len() * 2 < json.len(), "codec {} vs json text {}", seg.len(), json.len());
-        assert!(seg.len() < v1.len(), "codec {} vs hand-rolled {}", seg.len(), v1.len());
+        assert!(
+            seg.len() * 2 < json.len(),
+            "codec {} vs json text {}",
+            seg.len(),
+            json.len()
+        );
+        assert!(
+            seg.len() < v1.len(),
+            "codec {} vs hand-rolled {}",
+            seg.len(),
+            v1.len()
+        );
     }
 
     /// The gap named honestly, and closed. The persisted column used to be written as
@@ -3584,12 +4094,22 @@ mod tests {
         let c = quantized(16, 512, CodeBits::Two, 3);
         let codes = c.quant().unwrap().codes().to_vec();
         let as_json = syntax::render_surface(
-            &SyntaxTerm::Fourth(codes.iter().map(|b| SyntaxTerm::B(Atom::Num(b.to_string()))).collect()),
+            &SyntaxTerm::Fourth(
+                codes
+                    .iter()
+                    .map(|b| SyntaxTerm::B(Atom::Num(b.to_string())))
+                    .collect(),
+            ),
             Surface::Json,
         );
         // 2_048 packed code bytes as a decimal text array.
         assert_eq!(codes.len(), 2_048);
-        assert!(as_json.len() > 3 * codes.len(), "json {} vs binary {}", as_json.len(), codes.len());
+        assert!(
+            as_json.len() > 3 * codes.len(),
+            "json {} vs binary {}",
+            as_json.len(),
+            codes.len()
+        );
 
         // The whole store, both ways, at dim 1536 × 64 rows: the JSON text form (hashtrinity's own
         // renderer, same term shape the old row-major dump had) against the codec dump.
@@ -3607,7 +4127,10 @@ mod tests {
                             (
                                 "vector".into(),
                                 SyntaxTerm::Fourth(
-                                    p.vector.iter().map(|x| SyntaxTerm::B(Atom::Num(x.to_string()))).collect(),
+                                    p.vector
+                                        .iter()
+                                        .map(|x| SyntaxTerm::B(Atom::Num(x.to_string())))
+                                        .collect(),
                                 ),
                             ),
                         ])
@@ -3641,7 +4164,11 @@ mod tests {
             b.put(i, v, i); // reverse insertion order — §3 says it cannot reach the bytes
         }
         b.quantize(dim, CodeBits::Four, 0x1234_5678);
-        assert_eq!(a.quant_segment(), b.quant_segment(), "same seed, same rows, same bytes");
+        assert_eq!(
+            a.quant_segment(),
+            b.quant_segment(),
+            "same seed, same rows, same bytes"
+        );
     }
 
     /// §6: the segment carries its own zone map, so a row-id window rules it out from the manifest
@@ -3661,8 +4188,19 @@ mod tests {
         let seg = idx.segment_bytes();
 
         let zone = idx.zone();
-        assert_eq!(zone, PartitionStats { min: 500, max: 509, rows: 10 });
-        assert_eq!(QuantIndex::segment_zone(&seg), Some(zone), "the zone reads out of the bytes");
+        assert_eq!(
+            zone,
+            PartitionStats {
+                min: 500,
+                max: 509,
+                rows: 10
+            }
+        );
+        assert_eq!(
+            QuantIndex::segment_zone(&seg),
+            Some(zone),
+            "the zone reads out of the bytes"
+        );
 
         // A window entirely below the segment is refuted from min/max alone.
         assert!(!(zone.can_match(Op::Ge, 0) && zone.can_match(Op::Le, 400)));
@@ -3688,7 +4226,12 @@ mod tests {
         let c = quantized(80, dim, CodeBits::Two, 0xFEED);
         let seg = c.quant_segment().unwrap();
         let query = seeded_vec(2_024, dim);
-        let want: Vec<u64> = c.quantized_nearest(&query, 5).unwrap().into_iter().map(|h| h.id).collect();
+        let want: Vec<u64> = c
+            .quantized_nearest(&query, 5)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
 
         let mut d: VectorCollection<u64> = VectorCollection::new(Metric::Cosine);
         for (i, v) in seeded_dim(80, dim) {
@@ -3696,7 +4239,12 @@ mod tests {
         }
         assert!(d.quant().is_none());
         assert!(d.attach_quant(QuantIndex::from_segment(&seg).unwrap()));
-        let got: Vec<u64> = d.quantized_nearest(&query, 5).unwrap().into_iter().map(|h| h.id).collect();
+        let got: Vec<u64> = d
+            .quantized_nearest(&query, 5)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
         assert_eq!(got, want);
 
         // A column that does not answer for the store is refused, not silently attached.
@@ -3725,20 +4273,29 @@ mod tests {
         // The SAME column re-committed onto different data adds only the data's chunks.
         let mut more = data.clone();
         more.extend_from_slice(&vec![9u8; 2000]);
-        let second = lake.commit_indexed("room", &more, &[QuantIndex::segment_input(&seg).unwrap()]);
+        let second =
+            lake.commit_indexed("room", &more, &[QuantIndex::segment_input(&seg).unwrap()]);
         let with_index = lake.chunk_count() - after_first;
 
         let mut bare = super::super::Lorelake::new(64, 256, 4096);
         bare.commit("room", &data);
         let bare_first = bare.chunk_count();
         bare.commit("room", &more);
-        assert_eq!(with_index, bare.chunk_count() - bare_first, "the repeated segment cost nothing");
+        assert_eq!(
+            with_index,
+            bare.chunk_count() - bare_first,
+            "the repeated segment cost nothing"
+        );
 
         let v = lake.get_version(&second).unwrap();
         assert_eq!(v.toc.len(), 1);
         assert_eq!(v.toc[0].kind, IndexKind::Vec);
         assert_eq!(v.toc[0].len, seg.len());
-        assert_eq!(v.toc[0].hash, lake.get_version(&first).unwrap().toc[0].hash, "one object, two commits");
+        assert_eq!(
+            v.toc[0].hash,
+            lake.get_version(&first).unwrap().toc[0].hash,
+            "one object, two commits"
+        );
 
         // The artifact IS one blob: data then the vector index, and the index decodes out of it.
         let blob = lake.artifact(&second).unwrap();
@@ -3769,14 +4326,25 @@ mod tests {
         let (without_hits, without) = c.nearest_reported(&query, 10, mode);
         let without_ids: Vec<u64> = without_hits.into_iter().map(|h| h.id).collect();
 
-        assert_eq!(with_ids, without_ids, "the answer is identical — the prune is endpoint-sound");
+        assert_eq!(
+            with_ids, without_ids,
+            "the answer is identical — the prune is endpoint-sound"
+        );
         assert_eq!(with.decision, without.decision);
         assert_eq!(with.estimate, without.estimate);
         assert_eq!(with.admitted, without.admitted, "row count is untouched");
         assert_eq!(with.sampled, without.sampled);
-        assert!(without.quant.is_none(), "no column, no byte saving to report");
-        let q = with.quant.expect("with a column the read reports what it saved");
-        assert_eq!(q.scanned, with.admitted, "every admitted candidate was bounded from its code");
+        assert!(
+            without.quant.is_none(),
+            "no column, no byte saving to report"
+        );
+        let q = with
+            .quant
+            .expect("with a column the read reports what it saved");
+        assert_eq!(
+            q.scanned, with.admitted,
+            "every admitted candidate was bounded from its code"
+        );
     }
 
     /// The rule the task states as a prohibition, tested as one: across every threshold the store
@@ -3789,16 +4357,25 @@ mod tests {
         let query = seeded_vec(4_321, dim);
         let mut with = Vec::new();
         for t in [1u64, 50, 119, 120, 121, 4096] {
-            let mode = ReadMode::Dispatch { threshold: t, sample_budget: 16 };
+            let mode = ReadMode::Dispatch {
+                threshold: t,
+                sample_budget: 16,
+            };
             with.push(c.nearest_reported(&query, 5, mode).1.decision);
         }
         c.drop_quant();
         let mut without = Vec::new();
         for t in [1u64, 50, 119, 120, 121, 4096] {
-            let mode = ReadMode::Dispatch { threshold: t, sample_budget: 16 };
+            let mode = ReadMode::Dispatch {
+                threshold: t,
+                sample_budget: 16,
+            };
             without.push(c.nearest_reported(&query, 5, mode).1.decision);
         }
-        assert_eq!(with, without, "the interval decides; the column only serves what it decided");
+        assert_eq!(
+            with, without,
+            "the interval decides; the column only serves what it decided"
+        );
     }
 
     /// One read, one report. The undecided-band path takes the third action, re-dispatches, lands
@@ -3813,15 +4390,25 @@ mod tests {
         }
         c.quantize(dim, CodeBits::Two, 0x5A5A);
         let query = seeded_vec(31_415, dim);
-        let mode = ReadMode::Dispatch { threshold: 60, sample_budget: 20 };
-        let (hits, rep) = c.quantized_filtered_nearest_reported(&query, 5, mode, |p| *p == 0).unwrap();
+        let mode = ReadMode::Dispatch {
+            threshold: 60,
+            sample_budget: 20,
+        };
+        let (hits, rep) = c
+            .quantized_filtered_nearest_reported(&query, 5, mode, |p| *p == 0)
+            .unwrap();
         let got: Vec<u64> = hits.into_iter().map(|h| h.id).collect();
 
         assert_eq!(rep.decision, Decision::Exact);
-        assert!(rep.undecided, "the interval never decided, so the sound reader ran");
+        assert!(
+            rep.undecided,
+            "the interval never decided, so the sound reader ran"
+        );
         assert_eq!(rep.sampled, 20, "the third action stayed inside its budget");
         assert!(rep.estimate.straddles(60));
-        let q = rep.quant.expect("and the exact reader it landed on was served by the column");
+        let q = rep
+            .quant
+            .expect("and the exact reader it landed on was served by the column");
         // 100 of the 200 rows match; the stride sampler landed on 20 of them and scored them
         // exactly, so the code pass bounded the remaining 80. The sampler's hits are kept, never
         // re-bounded and never re-scored — the same "counted once" rule the f32 reader follows.
@@ -3858,15 +4445,25 @@ mod tests {
             .into_iter()
             .map(|h| h.id)
             .collect();
-        assert_eq!(want.len(), 5, "the far cluster really does have five members to find");
+        assert_eq!(
+            want.len(),
+            5,
+            "the far cluster really does have five members to find"
+        );
 
         c.quantize(dim, CodeBits::Two, 0x9E37_79B9);
         let (hits, rep) = c
             .quantized_filtered_nearest_reported(&query, 5, ReadMode::Exact, |p| *p == 7)
             .unwrap();
         let got: Vec<u64> = hits.into_iter().map(|h| h.id).collect();
-        assert_eq!(got, want, "a threshold taken over all rows would have pruned every one of these");
-        assert_eq!(rep.admitted, 40, "only the admitted cluster was ever a candidate");
+        assert_eq!(
+            got, want,
+            "a threshold taken over all rows would have pruned every one of these"
+        );
+        assert_eq!(
+            rep.admitted, 40,
+            "only the admitted cluster was ever a candidate"
+        );
         let q = rep.quant.unwrap();
         assert_eq!(q.scanned, 40, "and only those 40 codes were read");
     }
@@ -3877,12 +4474,18 @@ mod tests {
     fn the_quantized_entry_points_refuse_rather_than_silently_pay_full_price() {
         let mut c = quantized(20, 64, CodeBits::Two, 2);
         assert!(c.quantized_nearest(&seeded_vec(1, 64), 3).is_some());
-        assert!(c.quantized_nearest(&seeded_vec(1, 32), 3).is_none(), "wrong width");
+        assert!(
+            c.quantized_nearest(&seeded_vec(1, 32), 3).is_none(),
+            "wrong width"
+        );
         assert!(c
             .quantized_filtered_nearest(&seeded_vec(1, 64), 3, ReadMode::Exact, |_| true)
             .is_some());
         c.drop_quant();
-        assert!(c.quantized_nearest(&seeded_vec(1, 64), 3).is_none(), "no column, no promise");
+        assert!(
+            c.quantized_nearest(&seeded_vec(1, 64), 3).is_none(),
+            "no column, no promise"
+        );
         assert!(c
             .quantized_filtered_nearest(&seeded_vec(1, 64), 3, ReadMode::Exact, |_| true)
             .is_none());

@@ -40,10 +40,7 @@ pub fn namespace_sql(
     prefix: &str,
     mut tables: Vec<crate::TableMeta>,
     mut fks: Vec<crate::ForeignKeyMeta>,
-) -> (
-    Vec<crate::TableMeta>,
-    Vec<crate::ForeignKeyMeta>,
-) {
+) -> (Vec<crate::TableMeta>, Vec<crate::ForeignKeyMeta>) {
     for t in &mut tables {
         t.name = format!("{prefix}.{}", t.name);
     }

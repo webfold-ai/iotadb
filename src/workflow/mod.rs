@@ -18,12 +18,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 pub mod ack;
-pub mod timer;
+pub mod api;
+pub mod engine;
 pub mod o1;
 pub mod replay;
-pub mod engine;
 pub mod store;
-pub mod api;
+pub mod timer;
 
 pub use api::Service;
 pub use engine::{Command, WorkflowExecution};
@@ -171,11 +171,19 @@ impl Matcher {
 
     pub fn add_task(&mut self, t: Task) {
         let cls = task_class(&t);
-        insert_with(&mut self.task_index, cls, BTreeMap::new(), |new, mut old| {
-            old.extend(new);
-            old
-        });
-        self.task_index.get_mut(&cls).unwrap().insert((t.eff_priority, t.seq), t.clone());
+        insert_with(
+            &mut self.task_index,
+            cls,
+            BTreeMap::new(),
+            |new, mut old| {
+                old.extend(new);
+                old
+            },
+        );
+        self.task_index
+            .get_mut(&cls)
+            .unwrap()
+            .insert((t.eff_priority, t.seq), t.clone());
         self.tasks.insert((t.eff_priority, t.seq), t);
     }
 
@@ -203,7 +211,8 @@ impl Matcher {
             for poller in &self.pollers {
                 if can_match(task, poller, allow_forwarding) {
                     match best {
-                        Some(b) if (b.heap_priority, b.seq) <= (poller.heap_priority, poller.seq) => {}
+                        Some(b)
+                            if (b.heap_priority, b.seq) <= (poller.heap_priority, poller.seq) => {}
                         _ => best = Some(poller),
                     }
                 }
@@ -257,7 +266,8 @@ impl Matcher {
                         continue; // priority-gated; the next poller in this class may accept
                     }
                     match &best {
-                        Some(b) if (b.heap_priority, b.seq) <= (poller.heap_priority, poller.seq) => {}
+                        Some(b)
+                            if (b.heap_priority, b.seq) <= (poller.heap_priority, poller.seq) => {}
                         _ => best = Some(poller.clone()),
                     }
                     break; // first accepting poller in this class is the class's best
@@ -281,7 +291,8 @@ impl Matcher {
         if let Some(tree) = self.index.get_mut(&cls) {
             tree.remove(&(p.heap_priority, p.seq));
         }
-        self.pollers.retain(|q| !(q.heap_priority == p.heap_priority && q.seq == p.seq));
+        self.pollers
+            .retain(|q| !(q.heap_priority == p.heap_priority && q.seq == p.seq));
     }
 }
 
@@ -316,10 +327,23 @@ mod tests {
     use super::*;
 
     fn normal_task(pri: i64, seq: u64) -> Task {
-        Task { eff_priority: pri, seq, is_query: false, is_poll_forwarder: false, has_forward_ctx: false }
+        Task {
+            eff_priority: pri,
+            seq,
+            is_query: false,
+            is_poll_forwarder: false,
+            has_forward_ctx: false,
+        }
     }
     fn normal_poller(pri: i64, seq: u64) -> Poller {
-        Poller { heap_priority: pri, seq, query_only: false, forwarder: Forwarder::None, has_forward_ctx: false, min_priority: 0 }
+        Poller {
+            heap_priority: pri,
+            seq,
+            query_only: false,
+            forwarder: Forwarder::None,
+            has_forward_ctx: false,
+            min_priority: 0,
+        }
     }
 
     #[test]
@@ -329,7 +353,10 @@ mod tests {
         for i in 0..50 {
             m.add_task(normal_task((i % 7) as i64, i));
         }
-        m.add_poller(Poller { query_only: true, ..normal_poller(5, 100) });
+        m.add_poller(Poller {
+            query_only: true,
+            ..normal_poller(5, 100)
+        });
         for i in 0..10 {
             m.add_poller(normal_poller((i % 3) as i64, 200 + i));
         }
@@ -348,9 +375,15 @@ mod tests {
         // task (a query) has no compatible poller and a lower-priority normal task does.
         let mut m = Matcher::new();
         m.add_task(normal_task(0, 1)); // best priority, normal — but only query-only pollers exist
-        m.add_task(Task { is_query: true, ..normal_task(3, 2) }); // lower priority, a query
+        m.add_task(Task {
+            is_query: true,
+            ..normal_task(3, 2)
+        }); // lower priority, a query
         for i in 0..200 {
-            m.add_poller(Poller { query_only: true, ..normal_poller((i % 5) as i64, i) }); // ALL query-only
+            m.add_poller(Poller {
+                query_only: true,
+                ..normal_poller((i % 5) as i64, i)
+            }); // ALL query-only
         }
         let a = m.find_match_scan(true);
         let b = m.find_match_get(true);
@@ -365,8 +398,14 @@ mod tests {
     fn query_only_law() {
         let mut m = Matcher::new();
         m.add_task(normal_task(0, 1)); // not a query
-        m.add_poller(Poller { query_only: true, ..normal_poller(0, 1) });
+        m.add_poller(Poller {
+            query_only: true,
+            ..normal_poller(0, 1)
+        });
         assert!(m.find_match_get(true).is_none()); // query-only poll can't take a normal task
-        assert_eq!(m.find_match_scan(true).is_none(), m.find_match_get(true).is_none());
+        assert_eq!(
+            m.find_match_scan(true).is_none(),
+            m.find_match_get(true).is_none()
+        );
     }
 }

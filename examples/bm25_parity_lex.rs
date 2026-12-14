@@ -53,7 +53,9 @@ fn main() {
     for (qi, q) in queries.iter().enumerate() {
         let lower = q.to_lowercase();
         let terms: Vec<&str> = lower.split_whitespace().collect();
-        if let Ok(SearchOutput::Hits(hits)) = searcher.search(&terms, SearchMode::Union, TopK::Hits(10)) {
+        if let Ok(SearchOutput::Hits(hits)) =
+            searcher.search(&terms, SearchMode::Union, TopK::Hits(10))
+        {
             for (rank, (id, s)) in hits.iter().enumerate() {
                 println!("lex\t{qi}\t{rank}\t{id}\t{:08x}", s.to_bits());
             }

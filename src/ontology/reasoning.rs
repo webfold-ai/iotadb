@@ -40,8 +40,8 @@
 //! prior art for the shape, not a proof that the shape is the right one.
 
 use super::{LinkType, Ontology};
-use wirefold::Table;
 use std::collections::VecDeque;
+use wirefold::Table;
 
 /// Every object-type id reachable from `start` by following the ontology's declared
 /// [`LinkType`]s transitively — the schema-level "what CAN reach what" question, paired with

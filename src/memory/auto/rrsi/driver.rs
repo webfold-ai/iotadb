@@ -678,11 +678,15 @@ impl<D: Domain> SearchLoop<D> {
                 crate::memory::auto::rrsi::critic::CriticOutcome::Reject { reasons } => {
                     format!("critic_reject: {}", reasons.join("; "))
                 }
-                crate::memory::auto::rrsi::critic::CriticOutcome::RegexScopeFail { reasons, .. } => {
+                crate::memory::auto::rrsi::critic::CriticOutcome::RegexScopeFail {
+                    reasons,
+                    ..
+                } => {
                     format!("regex_scope_fail: {}", reasons.join("; "))
                 }
                 crate::memory::auto::rrsi::critic::CriticOutcome::RegexScopeInconclusive {
-                    reason, ..
+                    reason,
+                    ..
                 } => {
                     format!("regex_scope_inconclusive: {reason}")
                 }
@@ -782,7 +786,10 @@ mod tests {
             "stub"
         }
         fn critic_patterns(&self) -> Vec<(String, String)> {
-            vec![(r"sample-task-[a-z0-9-]+".to_owned(), "task id hard-coded".to_owned())]
+            vec![(
+                r"sample-task-[a-z0-9-]+".to_owned(),
+                "task id hard-coded".to_owned(),
+            )]
         }
         fn harness_path(&self) -> &str {
             "."
@@ -839,7 +846,10 @@ mod tests {
                 ("delta", crate::memory::json_compat::jnum(0.005)),
                 ("alpha_milli", crate::memory::json_compat::jnum(alpha_milli)),
                 ("scores_n", crate::memory::json_compat::jnum(4)),
-                ("method", crate::memory::json_compat::jstr("split_conformal")),
+                (
+                    "method",
+                    crate::memory::json_compat::jstr("split_conformal"),
+                ),
             ]);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, crate::memory::json_compat::to_json(&body)).unwrap();

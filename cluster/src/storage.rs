@@ -196,7 +196,9 @@ impl Storage for DiskStorage {
     }
 
     fn first_log_index(&self) -> LogIndex {
-        self.snapshot.as_ref().map_or(1, |s| s.last_included_index + 1)
+        self.snapshot
+            .as_ref()
+            .map_or(1, |s| s.last_included_index + 1)
     }
 
     fn term_at(&self, index: LogIndex) -> Option<Term> {
@@ -211,7 +213,10 @@ impl Storage for DiskStorage {
                 return None;
             }
         }
-        self.entries.iter().find(|e| e.index == index).map(|e| e.term)
+        self.entries
+            .iter()
+            .find(|e| e.index == index)
+            .map(|e| e.term)
     }
 
     fn entries_from(&self, from: LogIndex, max: usize) -> io::Result<Vec<Entry>> {
@@ -446,7 +451,9 @@ mod tests {
             let (mut s, _) = DiskStorage::open(dir.path()).expect("open");
             s.append(&[entry(1, 1, "S\ta\t1\n"), entry(2, 1, "S\tb\t2\n")])
                 .expect("append");
-            let snap = s.take_snapshot(1, "S\ta\t1\n".to_string()).expect("snapshot");
+            let snap = s
+                .take_snapshot(1, "S\ta\t1\n".to_string())
+                .expect("snapshot");
             assert_eq!(snap.last_included_index, 1);
             assert_eq!(s.last_log_index(), 2);
         }

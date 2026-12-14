@@ -99,7 +99,13 @@ fn corrupt(msg: impl std::fmt::Display) -> io::Error {
 }
 
 fn encode_batch(first_rev: u64, ts_ms: u64, events: &[&NewEvent]) -> Vec<u8> {
-    let mut b = Vec::with_capacity(HEADER + events.iter().map(|e| 12 + e.stream.len() + e.id.len() + e.data.len()).sum::<usize>());
+    let mut b = Vec::with_capacity(
+        HEADER
+            + events
+                .iter()
+                .map(|e| 12 + e.stream.len() + e.id.len() + e.data.len())
+                .sum::<usize>(),
+    );
     b.push(MAGIC);
     b.push(VERSION);
     b.extend_from_slice(&first_rev.to_le_bytes());
@@ -126,17 +132,27 @@ fn decode_batch(payload: &[u8]) -> io::Result<Vec<Event>> {
     let ts_ms = u64::from_le_bytes(head[10..18].try_into().map_err(|_| corrupt("ts"))?);
     let count = u32::from_le_bytes(head[18..22].try_into().map_err(|_| corrupt("count"))?) as usize;
     if count == 0 || count > MAX_BATCH {
-        return Err(corrupt(format!("a record holds {count} events (1..={MAX_BATCH} allowed)")));
+        return Err(corrupt(format!(
+            "a record holds {count} events (1..={MAX_BATCH} allowed)"
+        )));
     }
     if first_rev == 0 {
         return Err(corrupt("a record starts at rev 0 (revs start at 1)"));
     }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let stream = String::from_utf8(take_bytes(&mut b)?).map_err(|_| corrupt("a stream name is not UTF-8"))?;
-        let id = String::from_utf8(take_bytes(&mut b)?).map_err(|_| corrupt("an event id is not UTF-8"))?;
+        let stream = String::from_utf8(take_bytes(&mut b)?)
+            .map_err(|_| corrupt("a stream name is not UTF-8"))?;
+        let id = String::from_utf8(take_bytes(&mut b)?)
+            .map_err(|_| corrupt("an event id is not UTF-8"))?;
         let data = take_bytes(&mut b)?;
-        out.push(Event { rev: first_rev + i as u64, ts_ms, stream, id, data });
+        out.push(Event {
+            rev: first_rev + i as u64,
+            ts_ms,
+            stream,
+            id,
+            data,
+        });
     }
     if !b.is_empty() {
         return Err(corrupt("trailing bytes after the last event of a record"));
@@ -146,7 +162,10 @@ fn decode_batch(payload: &[u8]) -> io::Result<Vec<Event>> {
 
 fn check_name(what: &str, s: &str) -> io::Result<()> {
     if s.is_empty() || s.len() > MAX_NAME_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{what} must be 1..={MAX_NAME_BYTES} bytes")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{what} must be 1..={MAX_NAME_BYTES} bytes"),
+        ));
     }
     Ok(())
 }
@@ -170,8 +189,20 @@ impl EventLog<FileWriter> {
             std::fs::create_dir_all(dir)?;
         }
         let lock_path = path.with_extension("lock");
-        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
-        lock.try_lock().map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, format!("event log {} is already open in another process ({e})", path.display())))?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)?;
+        lock.try_lock().map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "event log {} is already open in another process ({e})",
+                    path.display()
+                ),
+            )
+        })?;
         refuse_midfile_damage(path)?;
         let writer = FileWriter::open_append(path)?;
         let (log, _report) = Log::open(writer, path.to_path_buf(), FsyncPolicy::EveryRecord)?;
@@ -184,7 +215,14 @@ impl EventLog<FileWriter> {
 impl<W: Writer> EventLog<W> {
     /// Build the log over an already-open journal: replay it, refusing any history with a hole.
     pub fn over(log: Log<W>) -> io::Result<Self> {
-        let mut me = Self { log, locs: Vec::new(), ids: HashMap::new(), streams: BTreeMap::new(), poisoned: false, _lock: None };
+        let mut me = Self {
+            log,
+            locs: Vec::new(),
+            ids: HashMap::new(),
+            streams: BTreeMap::new(),
+            poisoned: false,
+            _lock: None,
+        };
         let mut records: Vec<(Offset, Vec<Event>)> = Vec::new();
         for rec in me.log.read_from(0) {
             let rec = rec.map_err(err)?;
@@ -204,10 +242,20 @@ impl<W: Writer> EventLog<W> {
     }
 
     fn index(&mut self, e: &Event, record: Offset) -> io::Result<()> {
-        if self.ids.insert((e.stream.clone(), e.id.clone()), e.rev).is_some() {
-            return Err(corrupt(format!("event id {:?} appears twice in stream {:?}", e.id, e.stream)));
+        if self
+            .ids
+            .insert((e.stream.clone(), e.id.clone()), e.rev)
+            .is_some()
+        {
+            return Err(corrupt(format!(
+                "event id {:?} appears twice in stream {:?}",
+                e.id, e.stream
+            )));
         }
-        self.streams.entry(e.stream.clone()).or_default().push(e.rev);
+        self.streams
+            .entry(e.stream.clone())
+            .or_default()
+            .push(e.rev);
         self.locs.push(Loc { record });
         Ok(())
     }
@@ -221,7 +269,10 @@ impl<W: Writer> EventLog<W> {
     /// Streams and their event counts.
     #[must_use]
     pub fn stream_counts(&self) -> Vec<(String, usize)> {
-        self.streams.iter().map(|(s, v)| (s.clone(), v.len())).collect()
+        self.streams
+            .iter()
+            .map(|(s, v)| (s.clone(), v.len()))
+            .collect()
     }
 
     /// Append `events` as one journal record. Each input gets an [`Appended`] in order: a new event gets the next rev; an
@@ -232,19 +283,28 @@ impl<W: Writer> EventLog<W> {
             return Err(io::Error::other("the event log hit a write error and must be reopened (restart the server) before it takes more writes"));
         }
         if events.is_empty() || events.len() > MAX_BATCH {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("an append takes 1..={MAX_BATCH} events")));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("an append takes 1..={MAX_BATCH} events"),
+            ));
         }
         let mut total = 0usize;
         for e in &events {
             check_name("stream", &e.stream)?;
             check_name("event id", &e.id)?;
             if e.data.len() > MAX_DATA_BYTES {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("an event's data is limited to {MAX_DATA_BYTES} bytes")));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("an event's data is limited to {MAX_DATA_BYTES} bytes"),
+                ));
             }
             total += e.data.len();
         }
         if total > MAX_BATCH_BYTES {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("one append is limited to {MAX_BATCH_BYTES} bytes of data")));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("one append is limited to {MAX_BATCH_BYTES} bytes of data"),
+            ));
         }
 
         let first = self.head() + 1;
@@ -253,14 +313,23 @@ impl<W: Writer> EventLog<W> {
         let mut out = Vec::with_capacity(events.len());
         for e in &events {
             if let Some(rev) = self.ids.get(&(e.stream.clone(), e.id.clone())) {
-                out.push(Appended { rev: *rev, duplicate: true });
+                out.push(Appended {
+                    rev: *rev,
+                    duplicate: true,
+                });
             } else if let Some(rev) = within.get(&(e.stream.as_str(), e.id.as_str())) {
-                out.push(Appended { rev: *rev, duplicate: true });
+                out.push(Appended {
+                    rev: *rev,
+                    duplicate: true,
+                });
             } else {
                 let rev = first + fresh.len() as u64;
                 within.insert((e.stream.as_str(), e.id.as_str()), rev);
                 fresh.push(e);
-                out.push(Appended { rev, duplicate: false });
+                out.push(Appended {
+                    rev,
+                    duplicate: false,
+                });
             }
         }
         if fresh.is_empty() {
@@ -279,14 +348,25 @@ impl<W: Writer> EventLog<W> {
             }
         };
         for (i, e) in fresh.iter().enumerate() {
-            let ev = Event { rev: first + i as u64, ts_ms: ts, stream: e.stream.clone(), id: e.id.clone(), data: Vec::new() };
+            let ev = Event {
+                rev: first + i as u64,
+                ts_ms: ts,
+                stream: e.stream.clone(),
+                id: e.id.clone(),
+                data: Vec::new(),
+            };
             self.index(&ev, offset)?;
         }
         Ok(out)
     }
 
     fn load_record(&self, offset: Offset) -> io::Result<Vec<Event>> {
-        let rec = self.log.read_from(offset).next().ok_or_else(|| corrupt(format!("no record at offset {offset}")))?.map_err(err)?;
+        let rec = self
+            .log
+            .read_from(offset)
+            .next()
+            .ok_or_else(|| corrupt(format!("no record at offset {offset}")))?
+            .map_err(err)?;
         decode_batch(&rec.payload)
     }
 
@@ -300,7 +380,11 @@ impl<W: Writer> EventLog<W> {
             None => (since + 1..=head).take(limit).collect(),
             Some(s) => match self.streams.get(s) {
                 None => return Ok(Vec::new()),
-                Some(v) => v[v.partition_point(|r| *r <= since)..].iter().copied().take(limit).collect(),
+                Some(v) => v[v.partition_point(|r| *r <= since)..]
+                    .iter()
+                    .copied()
+                    .take(limit)
+                    .collect(),
             },
         };
         let mut cache: BTreeMap<Offset, Vec<Event>> = BTreeMap::new();
@@ -311,7 +395,11 @@ impl<W: Writer> EventLog<W> {
                 cache.insert(off, self.load_record(off)?);
             }
             let batch = &cache[&off];
-            let ev = batch.iter().find(|e| e.rev == rev).ok_or_else(|| corrupt(format!("rev {rev} is not in the record the index points at")))?;
+            let ev = batch.iter().find(|e| e.rev == rev).ok_or_else(|| {
+                corrupt(format!(
+                    "rev {rev} is not in the record the index points at"
+                ))
+            })?;
             out.push(ev.clone());
         }
         Ok(out)
@@ -319,7 +407,10 @@ impl<W: Writer> EventLog<W> {
 }
 
 fn valid_table(t: &str) -> bool {
-    !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !t.is_empty()
+        && t.len() <= 64
+        && t.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// The face's tables, one [`EventLog`] each, over a data directory. Without a directory the face is **unavailable**,
@@ -333,7 +424,10 @@ impl EventStore {
     /// No data directory: every call says the face is unavailable.
     #[must_use]
     pub fn unavailable() -> Self {
-        Self { dir: None, tables: BTreeMap::new() }
+        Self {
+            dir: None,
+            tables: BTreeMap::new(),
+        }
     }
 
     /// Open every `<dir>/events/<table>.log` that exists. A damaged table is an error, not an empty one.
@@ -346,13 +440,22 @@ impl EventStore {
             if path.extension().and_then(|e| e.to_str()) != Some("log") {
                 continue;
             }
-            let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+            let Some(name) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
             if !valid_table(&name) {
                 continue;
             }
             tables.insert(name, EventLog::open(&path)?);
         }
-        Ok(Self { dir: Some(events), tables })
+        Ok(Self {
+            dir: Some(events),
+            tables,
+        })
     }
 
     #[must_use]
@@ -361,9 +464,17 @@ impl EventStore {
     }
 
     fn table_mut(&mut self, name: &str) -> io::Result<&mut EventLog> {
-        let Some(dir) = &self.dir else { return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (IOTADB_DATA_DIR)")) };
+        let Some(dir) = &self.dir else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the event log needs a data directory (IOTADB_DATA_DIR)",
+            ));
+        };
         if !valid_table(name) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a table name is 1..=64 of a-z, 0-9 and '-'"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a table name is 1..=64 of a-z, 0-9 and '-'",
+            ));
         }
         if !self.tables.contains_key(name) {
             let log = EventLog::open(&dir.join(format!("{name}.log")))?;
@@ -372,16 +483,29 @@ impl EventStore {
         Ok(self.tables.get_mut(name).expect("just inserted"))
     }
 
-    pub fn append(&mut self, table: &str, events: Vec<NewEvent>) -> io::Result<(Vec<Appended>, u64)> {
+    pub fn append(
+        &mut self,
+        table: &str,
+        events: Vec<NewEvent>,
+    ) -> io::Result<(Vec<Appended>, u64)> {
         let t = self.table_mut(table)?;
         let out = t.append(events)?;
         Ok((out, t.head()))
     }
 
     /// `(events, head)`; an unknown table reads as empty at head 0.
-    pub fn read(&self, table: &str, since: u64, stream: Option<&str>, limit: usize) -> io::Result<(Vec<Event>, u64)> {
+    pub fn read(
+        &self,
+        table: &str,
+        since: u64,
+        stream: Option<&str>,
+        limit: usize,
+    ) -> io::Result<(Vec<Event>, u64)> {
         if self.dir.is_none() {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (IOTADB_DATA_DIR)"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the event log needs a data directory (IOTADB_DATA_DIR)",
+            ));
         }
         match self.tables.get(table) {
             Some(t) => Ok((t.read(since, stream, limit)?, t.head())),
@@ -391,7 +515,10 @@ impl EventStore {
 
     pub fn head(&self, table: &str) -> io::Result<u64> {
         if self.dir.is_none() {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "the event log needs a data directory (IOTADB_DATA_DIR)"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the event log needs a data directory (IOTADB_DATA_DIR)",
+            ));
         }
         Ok(self.tables.get(table).map_or(0, EventLog::head))
     }
@@ -403,14 +530,20 @@ mod tests {
     use iotadb_log::writer::{FaultyWriter, WriterError};
 
     fn scratch(tag: &str) -> PathBuf {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-data").join(format!("evlog-{tag}-{}", std::process::id()));
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".test-data")
+            .join(format!("evlog-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
     }
 
     fn ev(stream: &str, id: &str, data: &str) -> NewEvent {
-        NewEvent { stream: stream.into(), id: id.into(), data: data.as_bytes().to_vec() }
+        NewEvent {
+            stream: stream.into(),
+            id: id.into(),
+            data: data.as_bytes().to_vec(),
+        }
     }
 
     fn revs(a: &[Appended]) -> Vec<(u64, bool)> {
@@ -424,14 +557,35 @@ mod tests {
         {
             let mut l = EventLog::open(&path).unwrap();
             assert_eq!(l.head(), 0);
-            assert_eq!(revs(&l.append(vec![ev("s1", "a", "1"), ev("s2", "b", "2")]).unwrap()), vec![(1, false), (2, false)]);
-            assert_eq!(revs(&l.append(vec![ev("s1", "c", "3")]).unwrap()), vec![(3, false)]);
+            assert_eq!(
+                revs(
+                    &l.append(vec![ev("s1", "a", "1"), ev("s2", "b", "2")])
+                        .unwrap()
+                ),
+                vec![(1, false), (2, false)]
+            );
+            assert_eq!(
+                revs(&l.append(vec![ev("s1", "c", "3")]).unwrap()),
+                vec![(3, false)]
+            );
         }
         let mut l = EventLog::open(&path).unwrap();
         assert_eq!(l.head(), 3);
         let all = l.read(0, None, 100).unwrap();
-        assert_eq!(all.iter().map(|e| (e.rev, e.stream.as_str(), e.id.as_str(), e.data.clone())).collect::<Vec<_>>(), vec![(1, "s1", "a", b"1".to_vec()), (2, "s2", "b", b"2".to_vec()), (3, "s1", "c", b"3".to_vec())]);
-        assert_eq!(revs(&l.append(vec![ev("s1", "d", "4")]).unwrap()), vec![(4, false)]);
+        assert_eq!(
+            all.iter()
+                .map(|e| (e.rev, e.stream.as_str(), e.id.as_str(), e.data.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, "s1", "a", b"1".to_vec()),
+                (2, "s2", "b", b"2".to_vec()),
+                (3, "s1", "c", b"3".to_vec())
+            ]
+        );
+        assert_eq!(
+            revs(&l.append(vec![ev("s1", "d", "4")]).unwrap()),
+            vec![(4, false)]
+        );
     }
 
     #[test]
@@ -441,16 +595,39 @@ mod tests {
         let mut l = EventLog::open(&path).unwrap();
         l.append(vec![ev("s", "e1", "x")]).unwrap();
         let size = std::fs::metadata(&path).unwrap().len();
-        assert_eq!(revs(&l.append(vec![ev("s", "e1", "DIFFERENT")]).unwrap()), vec![(1, true)]);
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), size, "a duplicate must not write");
+        assert_eq!(
+            revs(&l.append(vec![ev("s", "e1", "DIFFERENT")]).unwrap()),
+            vec![(1, true)]
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            size,
+            "a duplicate must not write"
+        );
         assert_eq!(l.head(), 1);
         // the same id in ANOTHER stream is a different event; a repeat inside one batch is a duplicate of its first
-        assert_eq!(revs(&l.append(vec![ev("other", "e1", "y"), ev("s", "e2", "z"), ev("s", "e2", "z")]).unwrap()), vec![(2, false), (3, false), (3, true)]);
+        assert_eq!(
+            revs(
+                &l.append(vec![
+                    ev("other", "e1", "y"),
+                    ev("s", "e2", "z"),
+                    ev("s", "e2", "z")
+                ])
+                .unwrap()
+            ),
+            vec![(2, false), (3, false), (3, true)]
+        );
         assert_eq!(l.head(), 3);
         // and a duplicate does not consume a rev
-        assert_eq!(revs(&l.append(vec![ev("s", "e3", "w")]).unwrap()), vec![(4, false)]);
+        assert_eq!(
+            revs(&l.append(vec![ev("s", "e3", "w")]).unwrap()),
+            vec![(4, false)]
+        );
         let again = EventLog::open(&path);
-        assert!(again.is_err(), "a second open in the same process must be refused while the first holds the lock");
+        assert!(
+            again.is_err(),
+            "a second open in the same process must be refused while the first holds the lock"
+        );
         drop(l);
         assert_eq!(EventLog::open(&path).unwrap().head(), 4);
     }
@@ -460,21 +637,45 @@ mod tests {
         let dir = scratch("since");
         let mut l = EventLog::open(&dir.join("t.log")).unwrap();
         for i in 0..10 {
-            l.append(vec![ev(if i % 2 == 0 { "even" } else { "odd" }, &format!("e{i}"), &format!("d{i}"))]).unwrap();
+            l.append(vec![ev(
+                if i % 2 == 0 { "even" } else { "odd" },
+                &format!("e{i}"),
+                &format!("d{i}"),
+            )])
+            .unwrap();
         }
-        l.append(vec![ev("even", "b1", "x"), ev("odd", "b2", "y"), ev("even", "b3", "z")]).unwrap();
+        l.append(vec![
+            ev("even", "b1", "x"),
+            ev("odd", "b2", "y"),
+            ev("even", "b3", "z"),
+        ])
+        .unwrap();
         let rv = |v: Vec<Event>| v.iter().map(|e| e.rev).collect::<Vec<_>>();
-        assert_eq!(rv(l.read(0, None, 100).unwrap()), (1..=13).collect::<Vec<_>>());
-        assert_eq!(rv(l.read(7, None, 100).unwrap()), (8..=13).collect::<Vec<_>>());
+        assert_eq!(
+            rv(l.read(0, None, 100).unwrap()),
+            (1..=13).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            rv(l.read(7, None, 100).unwrap()),
+            (8..=13).collect::<Vec<_>>()
+        );
         assert_eq!(rv(l.read(7, None, 2).unwrap()), vec![8, 9]);
         assert_eq!(rv(l.read(13, None, 100).unwrap()), Vec::<u64>::new());
         assert_eq!(rv(l.read(99, None, 100).unwrap()), Vec::<u64>::new());
-        assert_eq!(rv(l.read(0, Some("odd"), 100).unwrap()), vec![2, 4, 6, 8, 10, 12]);
+        assert_eq!(
+            rv(l.read(0, Some("odd"), 100).unwrap()),
+            vec![2, 4, 6, 8, 10, 12]
+        );
         assert_eq!(rv(l.read(6, Some("odd"), 100).unwrap()), vec![8, 10, 12]);
         assert_eq!(rv(l.read(0, Some("nope"), 100).unwrap()), Vec::<u64>::new());
         // a batch's events keep consecutive revs and are read back from the one record
         let tail = l.read(10, None, 100).unwrap();
-        assert_eq!(tail.iter().map(|e| (e.rev, e.id.as_str())).collect::<Vec<_>>(), vec![(11, "b1"), (12, "b2"), (13, "b3")]);
+        assert_eq!(
+            tail.iter()
+                .map(|e| (e.rev, e.id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(11, "b1"), (12, "b2"), (13, "b3")]
+        );
     }
 
     #[test]
@@ -484,7 +685,8 @@ mod tests {
         {
             let mut l = EventLog::open(&path).unwrap();
             l.append(vec![ev("s", "a", "1")]).unwrap();
-            l.append(vec![ev("s", "b", "2"), ev("s", "c", "3")]).unwrap();
+            l.append(vec![ev("s", "b", "2"), ev("s", "c", "3")])
+                .unwrap();
             l.append(vec![ev("s", "d", "4")]).unwrap();
         }
         let len = std::fs::metadata(&path).unwrap().len();
@@ -492,10 +694,24 @@ mod tests {
         f.set_len(len - 5).unwrap(); // a crash cut the last write short
         drop(f);
         let mut l = EventLog::open(&path).unwrap();
-        assert_eq!(l.head(), 3, "the torn batch (rev 4) is gone, the prefix is revs 1..=3");
-        assert_eq!(l.read(0, None, 100).unwrap().iter().map(|e| e.rev).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(
+            l.head(),
+            3,
+            "the torn batch (rev 4) is gone, the prefix is revs 1..=3"
+        );
+        assert_eq!(
+            l.read(0, None, 100)
+                .unwrap()
+                .iter()
+                .map(|e| e.rev)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
         // the retry of the lost event is a NEW event now, with the next rev: no gap, no duplicate
-        assert_eq!(revs(&l.append(vec![ev("s", "d", "4")]).unwrap()), vec![(4, false)]);
+        assert_eq!(
+            revs(&l.append(vec![ev("s", "d", "4")]).unwrap()),
+            vec![(4, false)]
+        );
     }
 
     #[test]
@@ -505,7 +721,8 @@ mod tests {
         {
             let mut l = EventLog::open(&path).unwrap();
             for i in 0..5 {
-                l.append(vec![ev("s", &format!("e{i}"), "payload-payload")]).unwrap();
+                l.append(vec![ev("s", &format!("e{i}"), "payload-payload")])
+                    .unwrap();
             }
         }
         let mut bytes = std::fs::read(&path).unwrap();
@@ -514,7 +731,11 @@ mod tests {
         let before = std::fs::read(&path).unwrap();
         let e = EventLog::open(&path).err().expect("must refuse");
         assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
-        assert_eq!(std::fs::read(&path).unwrap(), before, "refusing must not truncate");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before,
+            "refusing must not truncate"
+        );
     }
 
     /// Build a journal whose records are individually valid but whose revs jump: the history has a hole.
@@ -529,11 +750,18 @@ mod tests {
 
     #[test]
     fn a_history_with_a_hole_a_repeat_or_a_backwards_step_is_refused() {
-        for (tag, firsts) in [("hole", vec![1, 3]), ("repeat", vec![1, 1]), ("back", vec![1, 2, 1]), ("start", vec![2])] {
+        for (tag, firsts) in [
+            ("hole", vec![1, 3]),
+            ("repeat", vec![1, 1]),
+            ("back", vec![1, 2, 1]),
+            ("start", vec![2]),
+        ] {
             let dir = scratch(&format!("gap-{tag}"));
             let path = dir.join("t.log");
             journal_with_revs(&path, &firsts);
-            let e = EventLog::open(&path).err().unwrap_or_else(|| panic!("{tag}: must refuse"));
+            let e = EventLog::open(&path)
+                .err()
+                .unwrap_or_else(|| panic!("{tag}: must refuse"));
             assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{tag}: {e}");
         }
         let dir = scratch("gap-ok");
@@ -553,8 +781,15 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         let mut l = EventLog::open(&path).unwrap();
-        assert_eq!(l.head(), 0, "wiping the data directory loses the log; it must not come back");
-        assert_eq!(revs(&l.append(vec![ev("s", "a", "1")]).unwrap()), vec![(1, false)]);
+        assert_eq!(
+            l.head(),
+            0,
+            "wiping the data directory loses the log; it must not come back"
+        );
+        assert_eq!(
+            revs(&l.append(vec![ev("s", "a", "1")]).unwrap()),
+            vec![(1, false)]
+        );
     }
 
     /// A writer that fails on demand, over the crate's own fault-injecting writer.
@@ -586,15 +821,36 @@ mod tests {
     #[test]
     fn a_failed_journal_write_assigns_no_rev_and_poisons_the_log_so_no_rev_can_repeat() {
         let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (log, _) = Log::open(Flaky { inner: FaultyWriter::new(), fail_sync: fail.clone() }, PathBuf::from("(in-memory)"), FsyncPolicy::EveryRecord).unwrap();
+        let (log, _) = Log::open(
+            Flaky {
+                inner: FaultyWriter::new(),
+                fail_sync: fail.clone(),
+            },
+            PathBuf::from("(in-memory)"),
+            FsyncPolicy::EveryRecord,
+        )
+        .unwrap();
         let mut l = EventLog::over(log).unwrap();
-        assert_eq!(revs(&l.append(vec![ev("s", "a", "1")]).unwrap()), vec![(1, false)]);
+        assert_eq!(
+            revs(&l.append(vec![ev("s", "a", "1")]).unwrap()),
+            vec![(1, false)]
+        );
         fail.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(l.append(vec![ev("s", "b", "2")]).is_err());
-        assert_eq!(l.head(), 1, "the failed append must not have advanced the rev counter or the index");
-        assert!(l.read(0, None, 10).unwrap().iter().all(|e| e.id != "b"), "no phantom event for the failed write");
+        assert_eq!(
+            l.head(),
+            1,
+            "the failed append must not have advanced the rev counter or the index"
+        );
+        assert!(
+            l.read(0, None, 10).unwrap().iter().all(|e| e.id != "b"),
+            "no phantom event for the failed write"
+        );
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(l.append(vec![ev("s", "c", "3")]).is_err(), "poisoned: a retry in this process could repeat rev 2 after a half-written record");
+        assert!(
+            l.append(vec![ev("s", "c", "3")]).is_err(),
+            "poisoned: a retry in this process could repeat rev 2 after a half-written record"
+        );
     }
 
     #[test]
@@ -604,8 +860,20 @@ mod tests {
         assert!(l.append(vec![]).is_err());
         assert!(l.append(vec![ev("", "a", "x")]).is_err());
         assert!(l.append(vec![ev("s", "", "x")]).is_err());
-        assert!(l.append(vec![NewEvent { stream: "s".into(), id: "a".into(), data: vec![0; MAX_DATA_BYTES + 1] }]).is_err());
-        assert!(l.append((0..=MAX_BATCH).map(|i| ev("s", &format!("e{i}"), "x")).collect()).is_err());
+        assert!(l
+            .append(vec![NewEvent {
+                stream: "s".into(),
+                id: "a".into(),
+                data: vec![0; MAX_DATA_BYTES + 1]
+            }])
+            .is_err());
+        assert!(l
+            .append(
+                (0..=MAX_BATCH)
+                    .map(|i| ev("s", &format!("e{i}"), "x"))
+                    .collect()
+            )
+            .is_err());
         assert_eq!(l.head(), 0, "a refused append writes nothing");
     }
 
@@ -618,7 +886,11 @@ mod tests {
         let mut s = EventStore::open(&dir).unwrap();
         assert!(s.append("Bad_Name", vec![ev("s", "a", "x")]).is_err());
         assert_eq!(s.append("tenant-a", vec![ev("s", "a", "x")]).unwrap().1, 1);
-        assert_eq!(s.append("tenant-b", vec![ev("s", "a", "x")]).unwrap().1, 1, "each table has its own revs");
+        assert_eq!(
+            s.append("tenant-b", vec![ev("s", "a", "x")]).unwrap().1,
+            1,
+            "each table has its own revs"
+        );
         drop(s);
         let s = EventStore::open(&dir).unwrap();
         assert_eq!(s.head("tenant-a").unwrap(), 1);

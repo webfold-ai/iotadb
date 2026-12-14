@@ -27,8 +27,20 @@ fn gate() -> ResolveGate {
     ResolveGate::new(SVC, 300).unwrap()
 }
 
-fn resolve(s: &mut CredentialStore, g: &mut ResolveGate, bearer: Option<&str>, body: &str, now: u64) -> Response {
-    handle_with(s, "rootA", g, &req("POST", "/v1/keys.resolve", bearer, body), now)
+fn resolve(
+    s: &mut CredentialStore,
+    g: &mut ResolveGate,
+    bearer: Option<&str>,
+    body: &str,
+    now: u64,
+) -> Response {
+    handle_with(
+        s,
+        "rootA",
+        g,
+        &req("POST", "/v1/keys.resolve", bearer, body),
+        now,
+    )
 }
 
 fn resolve_ok(s: &mut CredentialStore, g: &mut ResolveGate, body: &str, now: u64) -> (u16, Json) {
@@ -48,7 +60,12 @@ fn flag(v: &Json, k: &str) -> Option<bool> {
 }
 
 fn create(s: &mut CredentialStore, root: &str, body: &str, now: u64) -> (String, String) {
-    let r = handle(s, root, &req("POST", "/v1/keys.createKey", Some(root), body), now);
+    let r = handle(
+        s,
+        root,
+        &req("POST", "/v1/keys.createKey", Some(root), body),
+        now,
+    );
     assert_eq!(r.status, 200, "{}", r.body);
     let v = parse(&r.body).unwrap();
     (text(&v, "key").unwrap(), text(&v, "keyId").unwrap())
@@ -67,7 +84,12 @@ fn the_route_is_off_unless_a_service_token_is_configured() {
     let (key, _) = create(&mut s, "rootA", r#"{"ownerId":"o"}"#, 0);
     let unknown = handle(&mut s, "rootA", &req("POST", "/v1/nothing", None, ""), 0);
     // plain `handle` has no such route at all
-    let r = handle(&mut s, "rootA", &req("POST", "/v1/keys.resolve", Some(SVC), &kbody(&key)), 0);
+    let r = handle(
+        &mut s,
+        "rootA",
+        &req("POST", "/v1/keys.resolve", Some(SVC), &kbody(&key)),
+        0,
+    );
     assert_eq!((r.status, &r.body), (404, &unknown.body));
     // a disabled gate answers identically, whatever the caller presents (even a tenant root)
     let mut off = ResolveGate::disabled();
@@ -86,14 +108,22 @@ fn only_the_service_token_opens_resolve_and_it_opens_nothing_else() {
     let mut s = CredentialStore::open(d.path()).unwrap();
     let (key, _) = create(&mut s, "rootA", r#"{"ownerId":"o"}"#, 0);
     let mut g = gate();
-    for bearer in [None, Some(""), Some("rootA"), Some("nope"), Some(&SVC[..SVC.len() - 1]), Some("svc-token-0123456789abcdef0123456789abcdeff")] {
+    for bearer in [
+        None,
+        Some(""),
+        Some("rootA"),
+        Some("nope"),
+        Some(&SVC[..SVC.len() - 1]),
+        Some("svc-token-0123456789abcdef0123456789abcdeff"),
+    ] {
         let r = resolve(&mut s, &mut g, bearer, &kbody(&key), 0);
         assert_eq!(r.status, 401, "{bearer:?}: {}", r.body);
         assert!(!r.body.contains(&key));
     }
     // not even a malformed Authorization scheme
     let mut raw = req("POST", "/v1/keys.resolve", None, &kbody(&key));
-    raw.headers.push(("Authorization".into(), format!("Basic {SVC}")));
+    raw.headers
+        .push(("Authorization".into(), format!("Basic {SVC}")));
     assert_eq!(handle_with(&mut s, "rootA", &mut g, &raw, 0).status, 401);
     // the service token is not a tenant root: every Unkey/Vault route refuses it
     for (m, p) in [
@@ -103,11 +133,23 @@ fn only_the_service_token_opens_resolve_and_it_opens_nothing_else() {
         ("POST", "/v1/keys.deleteKey"),
         ("GET", "/v1/sys/kleis-status"),
     ] {
-        let r = handle_with(&mut s, "rootA", &mut g, &req(m, p, Some(SVC), &kbody(&key)), 0);
+        let r = handle_with(
+            &mut s,
+            "rootA",
+            &mut g,
+            &req(m, p, Some(SVC), &kbody(&key)),
+            0,
+        );
         assert_eq!(r.status, 401, "{p}");
     }
     // other methods on the path are not the route
-    let r = handle_with(&mut s, "rootA", &mut g, &req("GET", "/v1/keys.resolve", Some(SVC), ""), 0);
+    let r = handle_with(
+        &mut s,
+        "rootA",
+        &mut g,
+        &req("GET", "/v1/keys.resolve", Some(SVC), ""),
+        0,
+    );
     assert_eq!(r.status, 404);
     // and the right token works
     assert_eq!(resolve_ok(&mut s, &mut g, &kbody(&key), 0).0, 200);
@@ -125,7 +167,12 @@ fn the_tenant_comes_from_the_stored_key_and_nothing_in_the_request() {
         r#"{"ownerId":"acme","name":"ci-a","ttl":1000,"meta":{"ownerSub":"user-a","scopes":["events.read","events.write"]}}"#,
         10,
     );
-    let (kb, idb) = create(&mut s, "rootB", r#"{"ownerId":"globex","name":"ci-b","meta":{"scopes":["events.read"]}}"#, 10);
+    let (kb, idb) = create(
+        &mut s,
+        "rootB",
+        r#"{"ownerId":"globex","name":"ci-b","meta":{"scopes":["events.read"]}}"#,
+        10,
+    );
     let mut g = gate();
 
     let (st, a) = resolve_ok(&mut s, &mut g, &kbody(&ka), 20);
@@ -136,9 +183,18 @@ fn the_tenant_comes_from_the_stored_key_and_nothing_in_the_request() {
     assert_eq!(text(&a, "ownerId").as_deref(), Some("acme"));
     assert_eq!(text(&a, "ownerSub").as_deref(), Some("user-a"));
     assert_eq!(text(&a, "name").as_deref(), Some("ci-a"));
-    assert_eq!(a.get("expires").and_then(Json::as_u64), Some(1_010_000), "unix ms");
-    let Some(Json::Arr(sc)) = a.get("scopes") else { panic!("scopes") };
-    assert_eq!(sc.iter().filter_map(Json::as_str).collect::<Vec<_>>(), ["events.read", "events.write"]);
+    assert_eq!(
+        a.get("expires").and_then(Json::as_u64),
+        Some(1_010_000),
+        "unix ms"
+    );
+    let Some(Json::Arr(sc)) = a.get("scopes") else {
+        panic!("scopes")
+    };
+    assert_eq!(
+        sc.iter().filter_map(Json::as_str).collect::<Vec<_>>(),
+        ["events.read", "events.write"]
+    );
     assert_eq!(a.get("ratelimit"), Some(&Json::Null));
     assert!(a.get("epoch").is_some());
 
@@ -149,7 +205,11 @@ fn the_tenant_comes_from_the_stored_key_and_nothing_in_the_request() {
     assert_eq!(text(&b, "ownerSub").as_deref(), Some("globex"));
 
     // a request that tries to name (or switch) the tenant gets the stored one
-    for extra in [r#","tenant":"rootB""#, r#","tenantId":"rootB""#, r#","ownerId":"globex""#] {
+    for extra in [
+        r#","tenant":"rootB""#,
+        r#","tenantId":"rootB""#,
+        r#","ownerId":"globex""#,
+    ] {
         let (_, v) = resolve_ok(&mut s, &mut g, &format!(r#"{{"key":"{ka}"{extra}}}"#), 20);
         assert_eq!(text(&v, "tenant").as_deref(), Some("rootA"), "{extra}");
     }
@@ -177,7 +237,10 @@ fn reason_codes_for_every_way_a_key_stops_being_valid() {
         assert!(v.get("tenant").is_none(), "a refused key reveals no tenant");
         (st, text(&v, "code").unwrap())
     };
-    assert_eq!(code(&mut s, &mut g, "tc_nope", 0), (200, "NOT_FOUND".into()));
+    assert_eq!(
+        code(&mut s, &mut g, "tc_nope", 0),
+        (200, "NOT_FOUND".into())
+    );
 
     let (k, id) = create(&mut s, "rootA", r#"{"ownerId":"o"}"#, 0);
     s.revoke("rootA", &id).unwrap();
@@ -187,35 +250,70 @@ fn reason_codes_for_every_way_a_key_stops_being_valid() {
     assert_eq!(resolve_ok(&mut s, &mut g, &kbody(&k), 9).0, 200);
     assert_eq!(code(&mut s, &mut g, &k, 10), (200, "EXPIRED".into()));
 
-    let (k, _) = create(&mut s, "rootA", r#"{"ownerId":"o","meta":{"ownerSub":"alice","accountBound":true}}"#, 0);
+    let (k, _) = create(
+        &mut s,
+        "rootA",
+        r#"{"ownerId":"o","meta":{"ownerSub":"alice","accountBound":true}}"#,
+        0,
+    );
     assert_eq!(resolve_ok(&mut s, &mut g, &kbody(&k), 0).0, 200);
     s.disable_account("rootA", "alice").unwrap();
-    assert_eq!(code(&mut s, &mut g, &k, 0), (200, "ACCOUNT_INACTIVE".into()));
+    assert_eq!(
+        code(&mut s, &mut g, &k, 0),
+        (200, "ACCOUNT_INACTIVE".into())
+    );
 }
 
 #[test]
 fn scopes_are_all_required_and_malformed_scope_lists_are_refused_not_ignored() {
     let d = TempDir::new("rs-scopes");
     let mut s = CredentialStore::open(d.path()).unwrap();
-    let (k, id) = create(&mut s, "rootA", r#"{"ownerId":"o","meta":{"scopes":["events.read","events.write"]}}"#, 0);
+    let (k, id) = create(
+        &mut s,
+        "rootA",
+        r#"{"ownerId":"o","meta":{"scopes":["events.read","events.write"]}}"#,
+        0,
+    );
     let mut g = gate();
     let with = |sc: &str| format!(r#"{{"key":"{k}","scopes":{sc}}}"#);
 
-    for ok in [r#"[]"#, "null", r#"["events.read"]"#, r#"["events.write","events.read"]"#] {
+    for ok in [
+        r#"[]"#,
+        "null",
+        r#"["events.read"]"#,
+        r#"["events.write","events.read"]"#,
+    ] {
         assert_eq!(resolve_ok(&mut s, &mut g, &with(ok), 0).0, 200, "{ok}");
     }
     // one missing scope denies the whole request, 403, naming the tenant/key (not the key material)
-    let (st, v) = resolve_ok(&mut s, &mut g, &with(r#"["events.read","events.delete"]"#), 0);
+    let (st, v) = resolve_ok(
+        &mut s,
+        &mut g,
+        &with(r#"["events.read","events.delete"]"#),
+        0,
+    );
     assert_eq!(st, 403);
     assert_eq!(flag(&v, "valid"), Some(false));
-    assert_eq!(text(&v, "code").as_deref(), Some("INSUFFICIENT_PERMISSIONS"));
-    assert_eq!((text(&v, "tenant").as_deref(), text(&v, "keyId")), (Some("rootA"), Some(id.clone())));
+    assert_eq!(
+        text(&v, "code").as_deref(),
+        Some("INSUFFICIENT_PERMISSIONS")
+    );
+    assert_eq!(
+        (text(&v, "tenant").as_deref(), text(&v, "keyId")),
+        (Some("rootA"), Some(id.clone()))
+    );
     // no wildcard / prefix matching
-    assert_eq!(resolve_ok(&mut s, &mut g, &with(r#"["events.*"]"#), 0).0, 403);
+    assert_eq!(
+        resolve_ok(&mut s, &mut g, &with(r#"["events.*"]"#), 0).0,
+        403
+    );
     assert_eq!(resolve_ok(&mut s, &mut g, &with(r#"["events"]"#), 0).0, 403);
     // a scope granted through the policy graph counts, as in verifyKey
     s.grant("rootA", &id, "events.delete").unwrap();
-    assert_eq!(resolve_ok(&mut s, &mut g, &with(r#"["events.delete"]"#), 0).0, 200);
+    assert_eq!(
+        resolve_ok(&mut s, &mut g, &with(r#"["events.delete"]"#), 0).0,
+        200
+    );
     // malformed lists: a dropped entry would weaken the check, so they are 400s
     let many: Vec<String> = (0..17).map(|i| format!("\"s{i}\"")).collect();
     let long = format!("[\"{}\"]", "x".repeat(129));
@@ -230,18 +328,36 @@ fn scopes_are_all_required_and_malformed_scope_lists_are_refused_not_ignored() {
         format!("[{}]", many.join(",")),
         long,
     ] {
-        assert_eq!(resolve_ok(&mut s, &mut g, &with(&bad), 0).0, 400, "{bad:.40}");
+        assert_eq!(
+            resolve_ok(&mut s, &mut g, &with(&bad), 0).0,
+            400,
+            "{bad:.40}"
+        );
     }
     // exactly at the bounds is fine
     let sixteen: Vec<String> = (0..16).map(|_| "\"events.read\"".to_string()).collect();
-    assert_eq!(resolve_ok(&mut s, &mut g, &with(&format!("[{}]", sixteen.join(","))), 0).0, 200);
+    assert_eq!(
+        resolve_ok(
+            &mut s,
+            &mut g,
+            &with(&format!("[{}]", sixteen.join(","))),
+            0
+        )
+        .0,
+        200
+    );
 }
 
 #[test]
 fn the_per_key_rate_limit_is_the_same_budget_as_verify_key() {
     let d = TempDir::new("rs-rl");
     let mut s = CredentialStore::open(d.path()).unwrap();
-    let (k, _) = create(&mut s, "rootA", r#"{"ownerId":"o","ratelimit":{"tokens":3,"refillRate":3,"refillInterval":60}}"#, 0);
+    let (k, _) = create(
+        &mut s,
+        "rootA",
+        r#"{"ownerId":"o","ratelimit":{"tokens":3,"refillRate":3,"refillInterval":60}}"#,
+        0,
+    );
     let mut g = gate();
     let (st, v) = resolve_ok(&mut s, &mut g, &kbody(&k), 120);
     assert_eq!(st, 200);
@@ -250,23 +366,59 @@ fn the_per_key_rate_limit_is_the_same_budget_as_verify_key() {
     assert_eq!(rl.get("limit").and_then(Json::as_u64), Some(3));
     assert_eq!(rl.get("reset").and_then(Json::as_u64), Some(180_000));
     // a verifyKey call spends from the same window
-    let vr = handle(&mut s, "rootA", &req("POST", "/v1/keys.verifyKey", Some("rootA"), &kbody(&k)), 121);
+    let vr = handle(
+        &mut s,
+        "rootA",
+        &req("POST", "/v1/keys.verifyKey", Some("rootA"), &kbody(&k)),
+        121,
+    );
     assert_eq!(vr.status, 200);
     let (st, v) = resolve_ok(&mut s, &mut g, &kbody(&k), 122);
-    assert_eq!((st, v.get("ratelimit").unwrap().get("remaining").and_then(Json::as_u64)), (200, Some(0)));
+    assert_eq!(
+        (
+            st,
+            v.get("ratelimit")
+                .unwrap()
+                .get("remaining")
+                .and_then(Json::as_u64)
+        ),
+        (200, Some(0))
+    );
     let (st, v) = resolve_ok(&mut s, &mut g, &kbody(&k), 130);
     assert_eq!(st, 429);
-    assert_eq!((flag(&v, "valid"), text(&v, "code").as_deref()), (Some(false), Some("RATE_LIMITED")));
+    assert_eq!(
+        (flag(&v, "valid"), text(&v, "code").as_deref()),
+        (Some(false), Some("RATE_LIMITED"))
+    );
     assert_eq!(v.get("retryAfter").and_then(Json::as_u64), Some(50));
     // and the other way round: verifyKey is limited by what resolve spent
-    let vr = handle(&mut s, "rootA", &req("POST", "/v1/keys.verifyKey", Some("rootA"), &kbody(&k)), 131);
+    let vr = handle(
+        &mut s,
+        "rootA",
+        &req("POST", "/v1/keys.verifyKey", Some("rootA"), &kbody(&k)),
+        131,
+    );
     assert_eq!(vr.status, 429);
     // the next window starts fresh
     assert_eq!(resolve_ok(&mut s, &mut g, &kbody(&k), 180).0, 200);
     // a scope-denied resolve does not burn tokens (checked before the limiter, as in verifyKey)
-    let (k2, _) = create(&mut s, "rootA", r#"{"ownerId":"o","ratelimit":{"tokens":1,"refillInterval":60}}"#, 0);
+    let (k2, _) = create(
+        &mut s,
+        "rootA",
+        r#"{"ownerId":"o","ratelimit":{"tokens":1,"refillInterval":60}}"#,
+        0,
+    );
     for _ in 0..3 {
-        assert_eq!(resolve_ok(&mut s, &mut g, &format!(r#"{{"key":"{k2}","scopes":["x"]}}"#), 0).0, 403);
+        assert_eq!(
+            resolve_ok(
+                &mut s,
+                &mut g,
+                &format!(r#"{{"key":"{k2}","scopes":["x"]}}"#),
+                0
+            )
+            .0,
+            403
+        );
     }
     assert_eq!(resolve_ok(&mut s, &mut g, &kbody(&k2), 0).0, 200);
 }
@@ -279,10 +431,26 @@ fn request_shape_and_size_are_bounded_before_anything_is_looked_up() {
     let mut s = CredentialStore::open(d.path()).unwrap();
     let (k, _) = create(&mut s, "rootA", r#"{"ownerId":"o"}"#, 0);
     let mut g = gate();
-    assert_eq!(resolve(&mut s, &mut g, Some(SVC), &"x".repeat(4097), 0).status, 413);
-    assert_eq!(resolve(&mut s, &mut g, Some(SVC), &format!(r#"{{"key":"{k}","pad":"{}"}}"#, "x".repeat(4100)), 0).status, 413);
+    assert_eq!(
+        resolve(&mut s, &mut g, Some(SVC), &"x".repeat(4097), 0).status,
+        413
+    );
+    assert_eq!(
+        resolve(
+            &mut s,
+            &mut g,
+            Some(SVC),
+            &format!(r#"{{"key":"{k}","pad":"{}"}}"#, "x".repeat(4100)),
+            0
+        )
+        .status,
+        413
+    );
     // size is only checked for an authenticated caller (a stranger gets 401, not a size oracle)
-    assert_eq!(resolve(&mut s, &mut g, Some("wrong"), &"x".repeat(5000), 0).status, 401);
+    assert_eq!(
+        resolve(&mut s, &mut g, Some("wrong"), &"x".repeat(5000), 0).status,
+        401
+    );
     for bad in [
         "".to_string(),
         "not json".to_string(),
@@ -296,10 +464,24 @@ fn request_shape_and_size_are_bounded_before_anything_is_looked_up() {
         "[".repeat(4000),
         format!("{{\"key\":{}}}", "[".repeat(2000)),
     ] {
-        assert_eq!(resolve(&mut s, &mut g, Some(SVC), &bad, 0).status, 400, "{bad:.30}");
+        assert_eq!(
+            resolve(&mut s, &mut g, Some(SVC), &bad, 0).status,
+            400,
+            "{bad:.30}"
+        );
     }
     // 512 bytes is the longest accepted key (unknown, so 200 NOT_FOUND)
-    assert_eq!(resolve(&mut s, &mut g, Some(SVC), &format!(r#"{{"key":"{}"}}"#, "k".repeat(512)), 0).status, 200);
+    assert_eq!(
+        resolve(
+            &mut s,
+            &mut g,
+            Some(SVC),
+            &format!(r#"{{"key":"{}"}}"#, "k".repeat(512)),
+            0
+        )
+        .status,
+        200
+    );
 }
 
 // ── the enumeration brake ──────────────────────────────────────────────────────────────────────────
@@ -318,7 +500,10 @@ fn unknown_keys_are_throttled_but_real_keys_are_always_answered() {
         assert_eq!((st, text(&v, "code").as_deref()), (200, Some("NOT_FOUND")));
     }
     let (st, v) = resolve_ok(&mut s, &mut g, &kbody("tc_guess9"), 70);
-    assert_eq!((st, flag(&v, "valid"), text(&v, "code").as_deref()), (429, Some(false), Some("RESOLVE_THROTTLED")));
+    assert_eq!(
+        (st, flag(&v, "valid"), text(&v, "code").as_deref()),
+        (429, Some(false), Some("RESOLVE_THROTTLED"))
+    );
     assert_eq!(v.get("retryAfter").and_then(Json::as_u64), Some(50));
     // a flood of guesses cannot lock out a real key, valid or revoked
     for _ in 0..5 {
@@ -328,7 +513,10 @@ fn unknown_keys_are_throttled_but_real_keys_are_always_answered() {
         assert_eq!(resolve_ok(&mut s, &mut g, &kbody("tc_guess9"), 70).0, 429);
     }
     // an unauthenticated or malformed request does not spend the budget
-    assert_eq!(resolve(&mut s, &mut g, Some("wrong"), &kbody("tc_x"), 125).status, 401);
+    assert_eq!(
+        resolve(&mut s, &mut g, Some("wrong"), &kbody("tc_x"), 125).status,
+        401
+    );
     assert_eq!(resolve(&mut s, &mut g, Some(SVC), "{}", 125).status, 400);
     // the next window resets it
     assert_eq!(resolve_ok(&mut s, &mut g, &kbody("tc_guess9"), 120).0, 200);
@@ -350,7 +538,11 @@ fn the_service_token_is_validated_and_never_printed() {
     let g = gate();
     let dbg = format!("{g:?}");
     assert!(!dbg.contains(SVC) && !dbg.contains("svc-token"), "{dbg}");
-    assert!(g.token_equals(SVC) && !g.token_equals("rootA") && !ResolveGate::disabled().token_equals(""));
+    assert!(
+        g.token_equals(SVC)
+            && !g.token_equals("rootA")
+            && !ResolveGate::disabled().token_equals("")
+    );
 }
 
 #[cfg(unix)]
@@ -366,20 +558,32 @@ fn the_token_file_must_be_owner_only_and_sane() {
     };
     let ok = write("ok", 0o600, format!("{SVC}\n").as_bytes());
     let g = ResolveGate::from_file(&ok, 1).unwrap();
-    assert!(g.token_equals(SVC), "a trailing newline is trimmed, nothing else");
-    assert!(ResolveGate::from_file(&write("crlf", 0o600, format!("{SVC}\r\n").as_bytes()), 1).unwrap().token_equals(SVC));
+    assert!(
+        g.token_equals(SVC),
+        "a trailing newline is trimmed, nothing else"
+    );
+    assert!(
+        ResolveGate::from_file(&write("crlf", 0o600, format!("{SVC}\r\n").as_bytes()), 1)
+            .unwrap()
+            .token_equals(SVC)
+    );
     assert!(ResolveGate::from_file(&write("ro", 0o400, SVC.as_bytes()), 1).is_ok());
     for mode in [0o644, 0o640, 0o604, 0o660, 0o666, 0o700 | 0o007] {
         let e = ResolveGate::from_file(&write("loose", mode, SVC.as_bytes()), 1).unwrap_err();
         assert!(e.contains("0600") && !e.contains(SVC), "{mode:o}: {e}");
     }
-    assert!(ResolveGate::from_file(&write("two", 0o600, format!("{SVC}\n\n").as_bytes()), 1).is_err());
+    assert!(
+        ResolveGate::from_file(&write("two", 0o600, format!("{SVC}\n\n").as_bytes()), 1).is_err()
+    );
     assert!(ResolveGate::from_file(&write("short", 0o600, b"abc"), 1).is_err());
     assert!(ResolveGate::from_file(&write("empty", 0o600, b""), 1).is_err());
     let e = ResolveGate::from_file(&write("big", 0o600, &vec![b'a'; 1025]), 1).unwrap_err();
     assert!(e.contains("1 KiB"), "{e}");
     assert!(ResolveGate::from_file(&d.join("missing"), 1).is_err());
-    assert!(ResolveGate::from_file(d.path(), 1).is_err(), "a directory is not a token");
+    assert!(
+        ResolveGate::from_file(d.path(), 1).is_err(),
+        "a directory is not a token"
+    );
 }
 
 // ── reading a request off a socket ─────────────────────────────────────────────────────────────────
@@ -400,25 +604,47 @@ impl Read for Pieces {
 #[test]
 fn read_request_waits_for_the_whole_body_and_bounds_everything() {
     let body = r#"{"key":"abc"}"#;
-    let head = format!("POST /v1/keys.resolve HTTP/1.1\r\nHost: x\r\ncontent-LENGTH: {}\r\n\r\n", body.len());
+    let head = format!(
+        "POST /v1/keys.resolve HTTP/1.1\r\nHost: x\r\ncontent-LENGTH: {}\r\n\r\n",
+        body.len()
+    );
     // headers and body in separate reads, and the body itself split
-    let mut r = Pieces(vec![head.clone().into_bytes(), body.as_bytes()[..5].to_vec(), body.as_bytes()[5..].to_vec()]);
+    let mut r = Pieces(vec![
+        head.clone().into_bytes(),
+        body.as_bytes()[..5].to_vec(),
+        body.as_bytes()[5..].to_vec(),
+    ]);
     let raw = read_request(&mut r, 65536).unwrap().unwrap();
     assert_eq!(Request::parse(&raw).unwrap().body, body);
     // bytes beyond Content-Length are not part of the request
     let mut r = Pieces(vec![format!("{head}{body}EXTRA").into_bytes()]);
-    assert_eq!(Request::parse(&read_request(&mut r, 65536).unwrap().unwrap()).unwrap().body, body);
+    assert_eq!(
+        Request::parse(&read_request(&mut r, 65536).unwrap().unwrap())
+            .unwrap()
+            .body,
+        body
+    );
     // no body, no Content-Length
-    let mut r = Pieces(vec![b"GET /v1/sys/seal-status HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()]);
+    let mut r = Pieces(vec![
+        b"GET /v1/sys/seal-status HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()
+    ]);
     assert!(read_request(&mut r, 65536).unwrap().is_some());
     // peer closes before the body completes; malformed length; too large; never-ending header
     let mut r = Pieces(vec![head.clone().into_bytes(), b"{\"k".to_vec()]);
     assert!(read_request(&mut r, 65536).unwrap().is_none());
-    let mut r = Pieces(vec![b"POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n".to_vec()]);
+    let mut r = Pieces(vec![
+        b"POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n".to_vec()
+    ]);
     assert!(read_request(&mut r, 65536).unwrap().is_none());
-    let mut r = Pieces(vec![b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\n".to_vec()]);
+    let mut r = Pieces(vec![
+        b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\n".to_vec(),
+    ]);
     assert!(read_request(&mut r, 65536).unwrap().is_none());
-    let mut r = Pieces(vec![format!("POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n", 70000).into_bytes()]);
+    let mut r = Pieces(vec![format!(
+        "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        70000
+    )
+    .into_bytes()]);
     assert!(read_request(&mut r, 65536).unwrap().is_none());
     let mut r = Pieces((0..40).map(|_| vec![b'a'; 4096]).collect());
     assert!(read_request(&mut r, 65536).unwrap().is_none());
@@ -436,7 +662,11 @@ mod server {
     use std::time::Duration;
 
     fn free_port() -> u16 {
-        std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+        std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
     }
 
     fn token_file(d: &TempDir, name: &str, mode: u32, content: &str) -> std::path::PathBuf {
@@ -457,7 +687,15 @@ mod server {
 
     /// A `0600` roots file mapping `tok` to tenant `tenant`.
     fn roots_file(d: &TempDir, tenant: &str, tok: &str) -> std::path::PathBuf {
-        token_file(d, "roots", 0o600, &format!("# test roots\n{tenant} sha256:{}\n", kleis::sha256::sha256_hex(tok.as_bytes())))
+        token_file(
+            d,
+            "roots",
+            0o600,
+            &format!(
+                "# test roots\n{tenant} sha256:{}\n",
+                kleis::sha256::sha256_hex(tok.as_bytes())
+            ),
+        )
     }
 
     fn start(d: &TempDir, port: u16, token_file: Option<&std::path::Path>) -> Server {
@@ -478,7 +716,10 @@ mod server {
         let mut line = String::new();
         loop {
             line.clear();
-            assert!(lines.read_line(&mut line).unwrap() > 0, "server died before listening");
+            assert!(
+                lines.read_line(&mut line).unwrap() > 0,
+                "server died before listening"
+            );
             if line.contains("credential wire") {
                 return line;
             }
@@ -488,7 +729,8 @@ mod server {
     /// One request, headers and body written separately (as many HTTP clients do).
     fn call(port: u16, path: &str, bearer: &str, body: &str) -> (u16, Json) {
         let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let head = format!(
             "POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             body.len()
@@ -500,7 +742,11 @@ mod server {
         let mut out = String::new();
         sock.read_to_string(&mut out).unwrap();
         let status = out.split_whitespace().nth(1).unwrap().parse().unwrap();
-        let json = out.split_once("\r\n\r\n").map(|(_, b)| b).and_then(parse).unwrap_or(Json::Null);
+        let json = out
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .and_then(parse)
+            .unwrap_or(Json::Null);
         (status, json)
     }
 
@@ -514,17 +760,38 @@ mod server {
         let line = wait_listening(&mut child);
         assert!(line.contains("keys.resolve ENABLED"), "{line}");
 
-        let (st, created) = call(port, "/v1/keys.createKey", &tok_of("rootA"), r#"{"ownerId":"acme","meta":{"scopes":["events.read"]}}"#);
+        let (st, created) = call(
+            port,
+            "/v1/keys.createKey",
+            &tok_of("rootA"),
+            r#"{"ownerId":"acme","meta":{"scopes":["events.read"]}}"#,
+        );
         assert_eq!(st, 200);
         let key = text(&created, "key").unwrap();
-        let (st, v) = call(port, "/v1/keys.resolve", SVC, &format!(r#"{{"key":"{key}","scopes":["events.read"]}}"#));
+        let (st, v) = call(
+            port,
+            "/v1/keys.resolve",
+            SVC,
+            &format!(r#"{{"key":"{key}","scopes":["events.read"]}}"#),
+        );
         assert_eq!(st, 200);
         assert_eq!(text(&v, "tenant").as_deref(), Some("rootA"));
         // the tenant root does not open it; the service token does not create keys
-        assert_eq!(call(port, "/v1/keys.resolve", &tok_of("rootA"), &kbody(&key)).0, 401);
+        assert_eq!(
+            call(port, "/v1/keys.resolve", &tok_of("rootA"), &kbody(&key)).0,
+            401
+        );
         assert_eq!(call(port, "/v1/keys.createKey", SVC, "{}").0, 401);
-        let (st, v) = call(port, "/v1/keys.resolve", SVC, &format!(r#"{{"key":"{key}","scopes":["events.delete"]}}"#));
-        assert_eq!((st, text(&v, "code").as_deref()), (403, Some("INSUFFICIENT_PERMISSIONS")));
+        let (st, v) = call(
+            port,
+            "/v1/keys.resolve",
+            SVC,
+            &format!(r#"{{"key":"{key}","scopes":["events.delete"]}}"#),
+        );
+        assert_eq!(
+            (st, text(&v, "code").as_deref()),
+            (403, Some("INSUFFICIENT_PERMISSIONS"))
+        );
     }
 
     #[test]
@@ -581,11 +848,17 @@ mod server {
         ];
         for (tf, needle) in cases {
             let err = expect_refusal(&d, &tok_of("rootA"), &tf);
-            assert!(err.contains(needle) && !err.contains(SVC), "{needle}: {err}");
+            assert!(
+                err.contains(needle) && !err.contains(SVC),
+                "{needle}: {err}"
+            );
         }
         // service token == root token
         let tf = token_file(&d, "same", 0o600, SVC);
         let err = expect_refusal(&d, SVC, &tf);
-        assert!(err.contains("must differ from every tenant root token"), "{err}");
+        assert!(
+            err.contains("must differ from every tenant root token"),
+            "{err}"
+        );
     }
 }

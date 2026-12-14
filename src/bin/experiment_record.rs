@@ -77,13 +77,24 @@ fn arg_values(args: &[String], name: &str) -> Vec<String> {
 }
 
 fn ingest(args: &[String]) -> ExitCode {
-    let (Some(dir), Some(format), Some(path)) = (data_dir(args), arg_value(args, "--format"), arg_value(args, "--path")) else {
+    let (Some(dir), Some(format), Some(path)) = (
+        data_dir(args),
+        arg_value(args, "--format"),
+        arg_value(args, "--path"),
+    ) else {
         eprintln!("ingest needs --data-dir, --format and --path");
         return ExitCode::from(2);
     };
     let Some(format) = SourceFormat::parse(&format) else {
         eprintln!("unknown format: {format}");
-        eprintln!("formats: {}", SourceFormat::all().iter().map(|f| f.as_str()).collect::<Vec<_>>().join(", "));
+        eprintln!(
+            "formats: {}",
+            SourceFormat::all()
+                .iter()
+                .map(|f| f.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         return ExitCode::from(2);
     };
     let mut writer = match ExperimentRecordWriter::open(&dir) {
@@ -93,7 +104,10 @@ fn ingest(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let sources: Vec<PathBuf> = arg_values(args, "--source").into_iter().map(PathBuf::from).collect();
+    let sources: Vec<PathBuf> = arg_values(args, "--source")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
     match writer.absorb_with_sources(format, std::path::Path::new(&path), &sources) {
         Ok(report) => {
             println!(
@@ -128,7 +142,10 @@ fn already_ran(args: &[String]) -> ExitCode {
         arg_value(args, "--config").unwrap_or_else(|| UNKNOWN.to_string()),
         arg_value(args, "--dataset").unwrap_or_else(|| UNKNOWN.to_string()),
     );
-    let sources: Vec<PathBuf> = arg_values(args, "--source").into_iter().map(PathBuf::from).collect();
+    let sources: Vec<PathBuf> = arg_values(args, "--source")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
     if !sources.is_empty() {
         match source_digest(&sources) {
             Ok(digest) => fingerprint = fingerprint.with_source_digest(digest),
@@ -147,14 +164,20 @@ fn already_ran(args: &[String]) -> ExitCode {
     };
     match writer.already_ran(&fingerprint) {
         Ok(prior) => {
-            println!("fingerprint {} — {} prior run(s)", fingerprint.key(), prior.len());
+            println!(
+                "fingerprint {} — {} prior run(s)",
+                fingerprint.key(),
+                prior.len()
+            );
             for run in prior {
                 println!(
                     "  {}  rev {}  {}  score {}  {}",
                     run.run_id,
                     run.rev,
                     run.source_format,
-                    run.score.map(|s| format!("{s:.6}")).unwrap_or_else(|| "-".to_string()),
+                    run.score
+                        .map(|s| format!("{s:.6}"))
+                        .unwrap_or_else(|| "-".to_string()),
                     run.source_ref
                 );
             }
@@ -188,8 +211,12 @@ fn runs(args: &[String]) -> ExitCode {
                     run.run_id,
                     run.rev,
                     run.source_format,
-                    run.started_at.map(|t| t.to_string()).unwrap_or_else(|| "-".to_string()),
-                    run.score.map(|s| format!("{s:.6}")).unwrap_or_else(|| "-".to_string())
+                    run.started_at
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                    run.score
+                        .map(|s| format!("{s:.6}"))
+                        .unwrap_or_else(|| "-".to_string())
                 );
             }
             ExitCode::SUCCESS
@@ -202,7 +229,11 @@ fn runs(args: &[String]) -> ExitCode {
 }
 
 fn window(args: &[String]) -> ExitCode {
-    let (Some(dir), Some(from), Some(to)) = (data_dir(args), arg_value(args, "--from"), arg_value(args, "--to")) else {
+    let (Some(dir), Some(from), Some(to)) = (
+        data_dir(args),
+        arg_value(args, "--from"),
+        arg_value(args, "--to"),
+    ) else {
         eprintln!("window needs --data-dir, --from and --to");
         return ExitCode::from(2);
     };

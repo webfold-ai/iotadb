@@ -30,7 +30,9 @@ fn number(v: Option<String>, flag: &str) -> u64 {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let Some(dir) = args.next().filter(|a| !a.starts_with("--")) else { usage() };
+    let Some(dir) = args.next().filter(|a| !a.starts_with("--")) else {
+        usage()
+    };
     let mut opts = GcOptions::default();
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -38,8 +40,12 @@ fn main() {
             "--list" => opts.list = true,
             "--allow-empty" => opts.allow_empty = true,
             "--accept-torn-tail" => opts.accept_torn_tail = true,
-            "--throttle-us" => opts.throttle = Some(Duration::from_micros(number(args.next(), "--throttle-us"))),
-            "--expect-removed" => opts.expect_removed = Some(number(args.next(), "--expect-removed") as usize),
+            "--throttle-us" => {
+                opts.throttle = Some(Duration::from_micros(number(args.next(), "--throttle-us")))
+            }
+            "--expect-removed" => {
+                opts.expect_removed = Some(number(args.next(), "--expect-removed") as usize)
+            }
             other => {
                 eprintln!("unknown argument {other}");
                 usage()
@@ -54,7 +60,11 @@ fn main() {
             println!("live_chunks={}", r.live_chunks);
             println!("missing_live_chunks={}", r.missing_live_chunks);
             println!("files_seen={}", r.files_seen);
-            println!("{}={}", if r.dry_run { "would_remove" } else { "removed" }, r.planned_total());
+            println!(
+                "{}={}",
+                if r.dry_run { "would_remove" } else { "removed" },
+                r.planned_total()
+            );
             println!("removed_chunks={}", r.removed_chunks);
             println!("removed_chunk_bytes={}", r.removed_chunk_bytes);
             println!("removed_manifests={}", r.removed_manifests);

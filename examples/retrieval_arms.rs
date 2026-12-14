@@ -31,13 +31,18 @@ fn files(root: &Path) -> Vec<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     let mut out = Vec::new();
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             let Ok(ft) = e.file_type() else { continue };
             let p = e.path();
             if ft.is_dir() {
                 let name = e.file_name();
-                if !matches!(name.to_string_lossy().as_ref(), "target" | ".git" | "node_modules") {
+                if !matches!(
+                    name.to_string_lossy().as_ref(),
+                    "target" | ".git" | "node_modules"
+                ) {
                     stack.push(p);
                 }
             } else if ft.is_file() && p.extension().is_some_and(|x| x == "rs" || x == "md") {
@@ -52,7 +57,9 @@ fn files(root: &Path) -> Vec<PathBuf> {
 fn chunks(root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for path in files(root) {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
         let lines: Vec<&str> = text.lines().collect();
         let mut i = 0;
         while i < lines.len() {
@@ -169,7 +176,12 @@ fn main() {
     }
 
     // ── arm 1: lexical, LXS3 ────────────────────────────────────────────────────────────────────
-    let lex_index = Bm25Index::build(corpus.iter().enumerate().map(|(i, (_, t))| (i as u64, t.as_str())));
+    let lex_index = Bm25Index::build(
+        corpus
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| (i as u64, t.as_str())),
+    );
     let lex_seg = lex_index.segment_bytes();
     let lexical = Bm25Searcher::new(vec![LexBm25Segment::open(&lex_seg).expect("own segment")]);
 
@@ -182,8 +194,8 @@ fn main() {
         .enumerate()
         .map(|(i, (_, t))| (i as u64, embed(t, dim), i))
         .collect();
-    let vector =
-        MrlIndex::new(rows, MrlProfile::default_with_dim(prefix), Metric::Cosine).expect("mrl index");
+    let vector = MrlIndex::new(rows, MrlProfile::default_with_dim(prefix), Metric::Cosine)
+        .expect("mrl index");
 
     // Per-query evidence: the three arms' lists and the exact truth.
     let mut records: Vec<(Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>)> = Vec::new();
@@ -245,22 +257,23 @@ fn main() {
     };
     let (w_lex, w_kw, w_vec) = (mean_mrr(0), mean_mrr(1), mean_mrr(2));
 
-    let mut row = |name: &str, f: &dyn Fn(&(Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>)) -> Vec<u64>| {
-        let (mut h, mut r, mut m) = (0.0, 0.0, 0.0);
-        for rec in test {
-            let ranked = f(rec);
-            h += hit(&ranked, &rec.0);
-            r += recall(&ranked, &rec.0);
-            m += mrr(&ranked, &rec.0);
-        }
-        let n = test.len().max(1) as f64;
-        println!(
-            "{{\"arm\":\"{name}\",\"hit_at_10\":{:.4},\"recall_at_10\":{:.4},\"mrr\":{:.4}}},",
-            h / n,
-            r / n,
-            m / n
-        );
-    };
+    let mut row =
+        |name: &str, f: &dyn Fn(&(Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>)) -> Vec<u64>| {
+            let (mut h, mut r, mut m) = (0.0, 0.0, 0.0);
+            for rec in test {
+                let ranked = f(rec);
+                h += hit(&ranked, &rec.0);
+                r += recall(&ranked, &rec.0);
+                m += mrr(&ranked, &rec.0);
+            }
+            let n = test.len().max(1) as f64;
+            println!(
+                "{{\"arm\":\"{name}\",\"hit_at_10\":{:.4},\"recall_at_10\":{:.4},\"mrr\":{:.4}}},",
+                h / n,
+                r / n,
+                m / n
+            );
+        };
     println!(
         "{{\"corpus\":\"real_files\",\"chunks\":{},\"test_queries\":{},\"k\":{K},\"prefix\":{prefix},",
         corpus.len(),
@@ -273,14 +286,25 @@ fn main() {
     row("keyword_posting_prefix", &|r| r.2.clone());
     row("vector_mrl_sigma_cell", &|r| r.3.clone());
     row("fused_rrf_equal", &|r| {
-        rrf(&[&r.1, &r.2, &r.3], 60.0).into_iter().take(K).map(|(id, _)| id).collect()
-    });
-    row("fused_rrf_weighted", &|r| {
-        rrf_weighted(&[(w_lex as f32, &r.1), (w_kw as f32, &r.2), (w_vec as f32, &r.3)], 60.0)
+        rrf(&[&r.1, &r.2, &r.3], 60.0)
             .into_iter()
             .take(K)
             .map(|(id, _)| id)
             .collect()
+    });
+    row("fused_rrf_weighted", &|r| {
+        rrf_weighted(
+            &[
+                (w_lex as f32, &r.1),
+                (w_kw as f32, &r.2),
+                (w_vec as f32, &r.3),
+            ],
+            60.0,
+        )
+        .into_iter()
+        .take(K)
+        .map(|(id, _)| id)
+        .collect()
     });
     println!("]}}");
     let _ = &mut row;

@@ -111,7 +111,10 @@ impl DriftReport {
     /// The columns over the threshold.
     #[must_use]
     pub fn drifted(&self) -> Vec<&ColumnDrift> {
-        self.columns.iter().filter(|c| c.distance > self.threshold).collect()
+        self.columns
+            .iter()
+            .filter(|c| c.distance > self.threshold)
+            .collect()
     }
 
     /// The report as a validation run: `dataset_digest` is the NEW version, `config_digest` is
@@ -176,7 +179,11 @@ pub fn profile_diff(old: &TableProfile, new: &TableProfile) -> DriftReport {
 
 /// Compare two profiles at an explicit threshold.
 #[must_use]
-pub fn profile_diff_with_threshold(old: &TableProfile, new: &TableProfile, threshold: f64) -> DriftReport {
+pub fn profile_diff_with_threshold(
+    old: &TableProfile,
+    new: &TableProfile,
+    threshold: f64,
+) -> DriftReport {
     let mut names: Vec<&String> = old.columns.keys().chain(new.columns.keys()).collect();
     names.sort_unstable();
     names.dedup();
@@ -222,7 +229,15 @@ fn column_distance(a: &ColumnProfile, b: &ColumnProfile) -> ColumnDrift {
     let a_numeric = ta == ColumnType::Number && a.sketch.count() > 0;
     let b_numeric = tb == ColumnType::Number && b.sketch.count() > 0;
     let (distance, kind) = match (a_numeric, b_numeric) {
-        (true, true) => (numeric_tv(&a.sketch, &b.sketch, a.not_null_fraction(), b.not_null_fraction()), DriftKind::Numeric),
+        (true, true) => (
+            numeric_tv(
+                &a.sketch,
+                &b.sketch,
+                a.not_null_fraction(),
+                b.not_null_fraction(),
+            ),
+            DriftKind::Numeric,
+        ),
         (false, false) => (categorical_tv(a, b), DriftKind::Categorical),
         _ => (1.0, DriftKind::TypeChanged),
     };
@@ -247,8 +262,16 @@ fn numeric_tv(a: &DdSketch, b: &DdSketch, a_present: f64, b_present: f64) -> f64
     if pa.is_empty() && pb.is_empty() {
         return (a_present - b_present).abs();
     }
-    let lo = pa.iter().chain(pb.iter()).copied().fold(f64::INFINITY, f64::min);
-    let hi = pa.iter().chain(pb.iter()).copied().fold(f64::NEG_INFINITY, f64::max);
+    let lo = pa
+        .iter()
+        .chain(pb.iter())
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    let hi = pa
+        .iter()
+        .chain(pb.iter())
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
     let hist = |xs: &[f64]| -> [f64; HISTOGRAM_BINS] {
         let mut h = [0.0; HISTOGRAM_BINS];
         if xs.is_empty() {
