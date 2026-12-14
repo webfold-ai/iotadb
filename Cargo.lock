@@ -2091,7 +2091,7 @@ dependencies = [
 
 [[package]]
 name = "iotadb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aim-core",
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
