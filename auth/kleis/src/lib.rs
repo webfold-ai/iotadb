@@ -324,7 +324,7 @@ impl KeyMeta {
         })
     }
     fn is_valid_at(&self, now: u64) -> bool {
-        !self.revoked && self.expires.map_or(true, |e| now < e)
+        !self.revoked && self.expires.is_none_or(|e| now < e)
     }
 }
 
@@ -693,7 +693,7 @@ impl CredentialStore {
             .filter_map(|hash| self.keys.get(&format!("h:{hash}")))
             .filter_map(KeyMeta::decode)
             .filter(|meta| !meta.revoked)
-            .filter(|meta| owner.map_or(true, |owner| meta.owner == owner))
+            .filter(|meta| owner.is_none_or(|owner| meta.owner == owner))
             .map(|mut meta| {
                 meta.epoch = self.st.epoch;
                 meta
