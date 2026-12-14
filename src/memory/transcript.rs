@@ -392,8 +392,10 @@ mod tests {
     #[test]
     fn a_transcript_is_searchable_the_way_a_document_is() {
         let tree = transcript_tree(PI);
-        let mut params = crate::memory::doctree::WalkParams::default();
-        params.max_hits = 5;
+        let params = crate::memory::doctree::WalkParams {
+            max_hits: 5,
+            ..crate::memory::doctree::WalkParams::default()
+        };
         let hits = tree.search("corpus facts", params);
         assert!(
             !hits.is_empty(),

@@ -1734,7 +1734,7 @@ Reset the headset by holding the power button.
         let (s, e) = node.text_range;
         assert!(e > s);
         let lines: Vec<&str> = tree.source().lines().collect();
-        let body: String = lines[s..e].iter().copied().collect::<Vec<_>>().join("\n");
+        let body: String = lines[s..e].join("\n");
         assert!(body.starts_with("### Multipoint"));
         assert!(body.contains("custom button"));
     }

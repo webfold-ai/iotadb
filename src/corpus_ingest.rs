@@ -29,9 +29,6 @@ use crate::lex_bm25::{Bm25Searcher, ScoringParity, SearchMode, TopK};
 use crate::partition::PartitionStats;
 use crate::{seal_to_dir, IndexInput, IndexKind, Lorelake, SealReport};
 
-#[cfg(test)]
-use crate::http_stack::Method;
-
 /// Truncate `s` to at most `max_bytes` bytes WITHOUT splitting a UTF-8 character.
 ///
 /// `String::truncate` panics when the byte index is not a character boundary, and so
@@ -4252,7 +4249,7 @@ mod tests {
                     bucket.entries.swap(0, 1);
                 } else {
                     // Equal keys are refused too, so a one-term bucket still exercises the check.
-                    let first = bucket.entries[0].clone();
+                    let first = bucket.entries[0];
                     bucket.entries.push(first);
                 }
             },
@@ -4990,7 +4987,7 @@ mod tests {
     #[test]
     fn every_fallback_reason_is_visible() {
         // No directory anywhere.
-        let mut corpus = directory_fixture();
+        let corpus = directory_fixture();
         let mut memory = SearchMemoryStats::default();
         search_sharded_lake_measured(
             &corpus.lake,
@@ -5974,7 +5971,7 @@ mod tests {
             for max in 0..=line.len() + 2 {
                 let mut s = line.clone();
                 truncate_to_char_boundary(&mut s, max);
-                assert!(s.len() <= max.max(0), "{name}: len {} > {max}", s.len());
+                assert!(s.len() <= max, "{name}: len {} > {max}", s.len());
                 assert!(line.starts_with(&s), "{name}: not a prefix at {max}");
                 // Maximal: the next char would not have fit.
                 if let Some(next) = line[s.len()..].chars().next() {
@@ -6109,7 +6106,7 @@ mod tests {
             )
             .as_bytes(),
         );
-        stream.extend(std::iter::repeat(b'x').take(big_len));
+        stream.extend(std::iter::repeat_n(b'x', big_len));
         // 4. A response whose HTTP payload has no header terminator.
         let no_term = b"HTTP/1.1 200 OK\r\nContent-Type: text/html no blank line here";
         stream.extend_from_slice(

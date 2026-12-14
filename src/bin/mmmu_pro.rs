@@ -1,7 +1,6 @@
 //! N165 — MMMU-Pro: harder multimodal MCQ, 12K, more reasoning-heavy than MMMU.
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
-use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};

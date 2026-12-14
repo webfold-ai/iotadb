@@ -24,6 +24,9 @@ use iotadb::mrl::{MrlIndex, MrlProfile};
 use iotadb::vector::{rrf, rrf_weighted, Metric};
 use iotadb::Store;
 
+/// The three arms' ranked lists plus the exact truth, per query.
+type ArmLists = (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>);
+
 const LINES_PER_CHUNK: usize = 40;
 const K: usize = 10;
 
@@ -198,7 +201,7 @@ fn main() {
         .expect("mrl index");
 
     // Per-query evidence: the three arms' lists and the exact truth.
-    let mut records: Vec<(Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>)> = Vec::new();
+    let mut records: Vec<ArmLists> = Vec::new();
     for q in &queries {
         let truth: Vec<u64> = corpus
             .iter()
@@ -257,23 +260,22 @@ fn main() {
     };
     let (w_lex, w_kw, w_vec) = (mean_mrr(0), mean_mrr(1), mean_mrr(2));
 
-    let mut row =
-        |name: &str, f: &dyn Fn(&(Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>)) -> Vec<u64>| {
-            let (mut h, mut r, mut m) = (0.0, 0.0, 0.0);
-            for rec in test {
-                let ranked = f(rec);
-                h += hit(&ranked, &rec.0);
-                r += recall(&ranked, &rec.0);
-                m += mrr(&ranked, &rec.0);
-            }
-            let n = test.len().max(1) as f64;
-            println!(
-                "{{\"arm\":\"{name}\",\"hit_at_10\":{:.4},\"recall_at_10\":{:.4},\"mrr\":{:.4}}},",
-                h / n,
-                r / n,
-                m / n
-            );
-        };
+    let mut row = |name: &str, f: &dyn Fn(&ArmLists) -> Vec<u64>| {
+        let (mut h, mut r, mut m) = (0.0, 0.0, 0.0);
+        for rec in test {
+            let ranked = f(rec);
+            h += hit(&ranked, &rec.0);
+            r += recall(&ranked, &rec.0);
+            m += mrr(&ranked, &rec.0);
+        }
+        let n = test.len().max(1) as f64;
+        println!(
+            "{{\"arm\":\"{name}\",\"hit_at_10\":{:.4},\"recall_at_10\":{:.4},\"mrr\":{:.4}}},",
+            h / n,
+            r / n,
+            m / n
+        );
+    };
     println!(
         "{{\"corpus\":\"real_files\",\"chunks\":{},\"test_queries\":{},\"k\":{K},\"prefix\":{prefix},",
         corpus.len(),

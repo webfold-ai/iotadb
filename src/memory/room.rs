@@ -1676,7 +1676,6 @@ pub mod core {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::http_stack::Method;
 
         struct TempDir(std::path::PathBuf);
 
@@ -1704,7 +1703,7 @@ pub mod core {
             (dir, store)
         }
 
-        fn seed(mut store: &mut RoomStore) {
+        fn seed(store: &mut RoomStore) {
             store
                 .create_room(
                     "company".into(),
@@ -1774,7 +1773,7 @@ pub mod core {
             let r1 = store
                 .create_run("bet-1", "arc-a", "claim a", "", 1000)
                 .unwrap();
-            let r2 = store
+            let _r2 = store
                 .create_run("bet-1", "arc-b", "claim b", "", 1001)
                 .unwrap();
             assert_eq!(store.resolve_run(&r1.id).unwrap().id, r1.id);
@@ -2482,9 +2481,9 @@ pub mod ops {
     };
 
     #[cfg(test)]
+    #[allow(clippy::items_after_test_module)] // the impl after the tests is a late addition; moving it is churn
     mod tests {
         use super::*;
-        use crate::http_stack::Method;
         use crate::memory::room::core::{RoomKind, Session, SessionKind};
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2508,7 +2507,7 @@ pub mod ops {
             }
         }
 
-        fn seed(mut store: &mut RoomStore) {
+        fn seed(store: &mut RoomStore) {
             store
                 .create_room(
                     "company".into(),

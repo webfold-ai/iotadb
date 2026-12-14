@@ -6,12 +6,11 @@
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
 use iotadb::memory::memos::{MemCube, MemCubeConfig, MemoryKind, SessionTurn};
-use iotadb::memory::{qa::judge, FusionModel, MemOpsPolicy, MemoryOp, MemoryRecord};
+use iotadb::memory::{qa::judge, FusionModel, MemOpsPolicy};
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::time::Instant;
-use wirefold::Table;
 
 #[derive(Default)]
 struct Metrics {

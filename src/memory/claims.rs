@@ -769,7 +769,7 @@ mod tests {
             for v in &next {
                 if status_after(v) == Status::Established {
                     let pos = |pred: &dyn Fn(&Evidence) -> bool, from: usize| {
-                        v[from..].iter().position(|e| pred(e)).map(|p| p + from)
+                        v[from..].iter().position(pred).map(|p| p + from)
                     };
                     let a = pos(&|e| matches!(e, Evidence::Source { in_context: true }), 0)
                         .expect("source");
