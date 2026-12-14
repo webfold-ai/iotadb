@@ -51,7 +51,9 @@ pub mod usage_rollup;
 // `Lorelake::annotate`, not to an arbitrary `(schema, key)` pair), and nothing
 // outside `src/audit/` references it. Re-enable by default once the sink is
 // rewritten onto the iotadb note/commit surface. See docs/landscape-census.md.
-#[cfg(feature = "observability")]
+// No `observability` feature is declared: the audit sink does not compile against the current
+// iotadb API (see above), so the module stays out of the build. `cfg(any())` is never true.
+#[cfg(any())]
 pub mod audit;
 
 // Webfold PageIndex adoption (Slice 1 of swot-pageindex.md):
