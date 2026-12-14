@@ -28,6 +28,7 @@ const MAX_LIMIT: usize = 10_000;
 const MAX_WAIT_MS: u64 = 30_000;
 const POLL_EVERY: Duration = Duration::from_millis(25);
 
+#[allow(clippy::result_large_err)] // the handler's failure IS the HTTP Response it returns
 fn lock(state: &SharedEvents) -> Result<std::sync::MutexGuard<'_, EventStore>, Response> {
     state.lock().map_err(|_| {
         ndjson(

@@ -1632,6 +1632,7 @@ enum Exclusion {
     Scratch,
     /// A denylisted derived directory (`target`, `node_modules`, a dot dir). Counted
     /// nowhere: these are not interesting enough to report.
+    #[allow(dead_code)] // matched for its exclusion; never produced, so nothing constructs it
     Skip,
 }
 

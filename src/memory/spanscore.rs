@@ -254,7 +254,7 @@ pub fn answer_scored_span(
                 continue;
             }
             let score = model.score(&features.dims);
-            if best.map_or(true, |(b, _, _, _)| score > b) {
+            if best.is_none_or(|(b, _, _, _)| score > b) {
                 best = Some((score, *offset, sentence, record.id));
             }
         }

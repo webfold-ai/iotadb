@@ -336,9 +336,11 @@ struct CatalogEntry {
     snapshot: Option<Arc<Catalog>>,
     building: bool,
     failure: Option<String>,
-    pending: Option<(Vec<(String, String)>, Arc<Lorelake>)>,
+    pending: Option<PendingBuild>,
 }
 type CatalogCache = BTreeMap<String, CatalogEntry>;
+/// A build in flight: the refs it was requested for and the lake it reads.
+type PendingBuild = (Vec<(String, String)>, Arc<Lorelake>);
 struct CatalogUnavailable {
     status: &'static str,
     message: String,

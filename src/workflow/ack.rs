@@ -38,16 +38,10 @@ impl AckTreemap {
         }
         self.outstanding.insert(task_id, true); // O(log N)
         let mut acked = 0;
-        loop {
-            // Min() then maybe Remove() — each O(log N)
-            match self.outstanding.iter().next() {
-                Some((&min, &true)) => {
-                    self.ack_level = min;
-                    self.outstanding.remove(&min);
-                    acked += 1;
-                }
-                _ => break,
-            }
+        while let Some((min, true)) = self.outstanding.first_key_value().map(|(k, v)| (*k, *v)) {
+            self.ack_level = min;
+            self.outstanding.remove(&min);
+            acked += 1;
         }
         (self.ack_level, acked)
     }

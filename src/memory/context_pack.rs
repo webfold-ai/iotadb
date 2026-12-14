@@ -320,7 +320,7 @@ pub fn pack_context(
         } else {
             None
         }
-        .or_else(|| {
+        .or({
             if hit.id < turns.len() {
                 Some(hit.id)
             } else {

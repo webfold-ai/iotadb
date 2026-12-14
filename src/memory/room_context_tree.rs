@@ -206,7 +206,6 @@ impl ContextTree {
                     // Compute the cost and decide.
                     let cost = self.cost_of(root_id);
                     if should_merge(&cost, 1) {
-                        drop(root);
                         self.merge_into_parent(root_id);
                     }
                 }
