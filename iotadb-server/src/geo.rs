@@ -51,6 +51,7 @@ fn query_param(req: &Request, name: &str) -> Option<String> {
     })
 }
 
+#[allow(clippy::result_large_err)] // the handler's failure IS the HTTP Response it returns
 fn usize_param(req: &Request, name: &str, default: usize) -> Result<usize, Response> {
     match query_param(req, name) {
         None => Ok(default),

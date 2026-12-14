@@ -453,13 +453,7 @@ impl OntologyStore {
             .ok_or_else(|| ImportError::Parse("csv is empty".into()))?;
         let headers = parse_csv_row(header_line)?;
         let id_col = id_column.unwrap_or("id");
-        let id_idx = headers.iter().position(|h| h == id_col).unwrap_or_else(|| {
-            if !headers.is_empty() {
-                0
-            } else {
-                0
-            }
-        });
+        let id_idx = headers.iter().position(|h| h == id_col).unwrap_or(0);
 
         let mut entities = Vec::new();
         let mut line_no = 2; // header is line 1
@@ -784,49 +778,47 @@ fn graphql_lift_ontology(term: &SyntaxTerm) -> Result<OntologyModel, ImportError
         match kind {
             "OBJECT" | "INPUT_OBJECT" => {
                 let mut property_types: Vec<crate::PropertyType> = Vec::new();
-                if let Some(fields) = bu_field(ty, "fields") {
-                    if let SyntaxTerm::Fourth(field_list) = fields {
-                        for f in field_list {
-                            let fname = lift_string(f, "name");
-                            if fname.is_empty() {
-                                continue;
-                            }
-                            let type_sig = bu_field(f, "type");
-                            let base_kind = type_sig
-                                .and_then(|t| bu_field(t, "kind"))
-                                .and_then(as_string)
-                                .unwrap_or_default();
-                            let base_type_name = type_sig
-                                .and_then(|t| bu_field(t, "name"))
-                                .and_then(as_string)
-                                .unwrap_or_default();
-                            let base_type = if base_kind == "SCALAR" {
-                                match base_type_name.as_str() {
-                                    "Int" | "Float" => crate::FieldType::Number,
-                                    "Boolean" => crate::FieldType::Boolean,
-                                    "String" | "ID" => crate::FieldType::String,
-                                    _ => crate::FieldType::String,
-                                }
-                            } else {
-                                crate::FieldType::String
-                            };
-                            let value_type = crate::ValueType {
-                                value_type_id: fname.clone(),
-                                name: base_type_name,
-                                description: String::new(),
-                                base_type,
-                                constraints: Vec::new(),
-                            };
-                            property_types.push(crate::PropertyType {
-                                property_type_id: fname.clone(),
-                                name: fname,
-                                description: String::new(),
-                                value_type,
-                                required: base_kind == "NON_NULL",
-                                primary_key: false,
-                                shared: false,
-                            });
+                if let Some(SyntaxTerm::Fourth(field_list)) = bu_field(ty, "fields") {
+                    for f in field_list {
+                        let fname = lift_string(f, "name");
+                        if fname.is_empty() {
+                            continue;
                         }
+                        let type_sig = bu_field(f, "type");
+                        let base_kind = type_sig
+                            .and_then(|t| bu_field(t, "kind"))
+                            .and_then(as_string)
+                            .unwrap_or_default();
+                        let base_type_name = type_sig
+                            .and_then(|t| bu_field(t, "name"))
+                            .and_then(as_string)
+                            .unwrap_or_default();
+                        let base_type = if base_kind == "SCALAR" {
+                            match base_type_name.as_str() {
+                                "Int" | "Float" => crate::FieldType::Number,
+                                "Boolean" => crate::FieldType::Boolean,
+                                "String" | "ID" => crate::FieldType::String,
+                                _ => crate::FieldType::String,
+                            }
+                        } else {
+                            crate::FieldType::String
+                        };
+                        let value_type = crate::ValueType {
+                            value_type_id: fname.clone(),
+                            name: base_type_name,
+                            description: String::new(),
+                            base_type,
+                            constraints: Vec::new(),
+                        };
+                        property_types.push(crate::PropertyType {
+                            property_type_id: fname.clone(),
+                            name: fname,
+                            description: String::new(),
+                            value_type,
+                            required: base_kind == "NON_NULL",
+                            primary_key: false,
+                            shared: false,
+                        });
                     }
                 }
                 object_types.push(crate::ObjectType {

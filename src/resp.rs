@@ -15,7 +15,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
+use tokio::net::{TcpListener, ToSocketAddrs};
 use tokio::sync::Mutex;
 
 /// One row's stored bytes plus its optional expiry instant (`SET ... EX/PX`, `EXPIRE`/`PEXPIRE`).
@@ -870,7 +870,7 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 return err;
             }
             let pair_args = &args[2..];
-            if pair_args.len() < 2 || pair_args.len() % 2 != 0 {
+            if pair_args.len() < 2 || !pair_args.len().is_multiple_of(2) {
                 return Reply::Error("ERR wrong number of arguments for 'zadd'".to_string());
             }
             let mut added = 0i64;
@@ -1056,7 +1056,7 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 return err;
             }
             let field_args = &args[2..];
-            if field_args.len() < 2 || field_args.len() % 2 != 0 {
+            if field_args.len() < 2 || !field_args.len().is_multiple_of(2) {
                 return Reply::Error("ERR wrong number of arguments for 'hset'".to_string());
             }
             let mut added = 0i64;
@@ -1236,6 +1236,7 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
 }
 
 /// Update the TTL counters — called when we detect expiry.
+#[allow(dead_code)] // the maintenance sweep; expiry is enforced on read, this is the batch purge
 fn purge_expired(sl: &mut RowTable, ll: &mut ListTable, zl: &mut ZSetTable, hl: &mut HashTable) {
     let now = Instant::now();
     let expired_keys: Vec<String> = sl
@@ -1610,7 +1611,7 @@ fn auth_ok() -> Vec<u8> {
     pmsg(b'R', &enc32(0))
 }
 fn ready_for_query() -> Vec<u8> {
-    pmsg(b'Z', &[b'I'])
+    pmsg(b'Z', b"I")
 }
 fn param_status(k: &str, v: &str) -> Vec<u8> {
     let mut body = strz(k);
@@ -1929,7 +1930,7 @@ async fn pg_session<S>(
             return;
         }
         if typ == b'Q' {
-            let sql = String::from_utf8_lossy(&body.split(|&b| b == 0).next().unwrap_or(&body));
+            let sql = String::from_utf8_lossy(body.split(|&b| b == 0).next().unwrap_or(&body));
             let reply = pg_reply(&db, &sql).await;
             if stream.write_all(&reply).await.is_err() {
                 return;

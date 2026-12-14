@@ -220,6 +220,7 @@ impl FaultyAcceptor {
     }
 
     /// The address the wrapped listener is bound to.
+    #[allow(dead_code)] // the accessor a caller uses to report the bound port; no in-tree caller yet
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.inner.local_addr()
     }

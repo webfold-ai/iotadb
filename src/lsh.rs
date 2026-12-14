@@ -88,6 +88,8 @@ pub struct LshIndex<Id> {
     points: Vec<(Vec<f32>, Id)>,
     /// `buckets[table]` maps an LSH code to the point indices that hashed there.
     buckets: Vec<wirefold::CoordMap<u64, Vec<usize>>>,
+    #[allow(dead_code)]
+    // the table count is the shape of `buckets`; kept beside them for introspection
     tables: u32,
     bits: u32,
     dims: usize,
@@ -292,7 +294,7 @@ mod tests {
             let query = gen(trial * 1000 + 999);
             let mut want: Vec<f32> = pts.iter().map(|(v, _)| dist2(&query, v)).collect();
             want.sort_by(|a, b| a.total_cmp(b));
-            let k = 1 + (trial as usize % 5).min(n.saturating_sub(1).max(0));
+            let k = 1 + (trial as usize % 5).min(n.saturating_sub(1));
 
             let idx = LshIndex::build(pts.clone());
             let got: Vec<f32> = idx

@@ -359,13 +359,11 @@ pub fn verify(citation: &Citation, doc_text: &str) -> Result<(), CitationError> 
         pages.page_at(end.saturating_sub(1)) as u32,
     );
     let expected = citation.page_range.unwrap_or((1, 1));
-    if pages.has_markers() || citation.page_range.is_some() {
-        if expected != actual {
-            return Err(CitationError::PageRangeMismatch {
-                claimed: expected,
-                actual,
-            });
-        }
+    if (pages.has_markers() || citation.page_range.is_some()) && expected != actual {
+        return Err(CitationError::PageRangeMismatch {
+            claimed: expected,
+            actual,
+        });
     }
     Ok(())
 }
@@ -382,8 +380,8 @@ impl Citation {
     /// Render as a [`SyntaxTerm`] object, ready for `render_surface(.., Surface::Json)`.
     #[must_use]
     pub fn to_json(&self) -> SyntaxTerm {
-        let mut fields: Vec<(String, SyntaxTerm)> = Vec::with_capacity(7);
-        fields.push(("source_id".into(), jstr(self.source_id.clone())));
+        let mut fields: Vec<(String, SyntaxTerm)> =
+            vec![("source_id".into(), jstr(self.source_id.clone()))];
         fields.push((
             "archive".into(),
             match &self.archive {

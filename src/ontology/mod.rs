@@ -31,10 +31,10 @@ use serde::{Deserialize, Serialize};
 mod foundry;
 pub use foundry::*;
 
-/// civic, infra, geopolity, and trust_safety were domain-specific catalogues that lived here
-/// with zero coupling to anything else in bedrock — moved to the `domain-ontologies` crate
-/// (github.com/webfold-ai/domain-ontologies) so bedrock isn't the only thing that can depend on
-/// them. Reach them as `domain_ontologies::{civic, infra, geopolity, trust_safety}::*` now.
+// civic, infra, geopolity, and trust_safety were domain-specific catalogues that lived here
+// with zero coupling to anything else in bedrock — moved to the `domain-ontologies` crate
+// (github.com/webfold-ai/domain-ontologies) so bedrock isn't the only thing that can depend on
+// them. Reach them as `domain_ontologies::{civic, infra, geopolity, trust_safety}::*` now.
 
 /// Scalar-property conflict detection + safe resolution for episode-sourced entities — the gap
 /// `provenance::merge_facts`'s doc comment names and defers. See its module doc for the proof
@@ -48,9 +48,9 @@ pub use conflicts::*;
 mod reasoning;
 pub use reasoning::*;
 
-/// Boards, states, pages and blocks — moved to `domain-ontologies` (`domain_ontologies::board`)
-/// alongside civic/infra/geopolity/trust_safety, for the same reason: a domain client of the
-/// union machinery below, zero coupling to anything else in bedrock.
+// Boards, states, pages and blocks — moved to `domain-ontologies` (`domain_ontologies::board`)
+// alongside civic/infra/geopolity/trust_safety, for the same reason: a domain client of the
+// union machinery below, zero coupling to anything else in bedrock.
 
 /// The store: `OntologyStore`, `put_row`/`load_ontology`, traversal (`TraversalSpec`/`AggFn`),
 /// the change-event log (`OntologyEvent`), the universal import path (`lift_ontology`, its own
@@ -312,6 +312,7 @@ impl Entity {
     ///
     /// Adapters keep their source-local identifier in `source_id`; `entity_id` is the
     /// canonical subject used by ontology, planning, runtime, simulation, and billing.
+    #[allow(clippy::too_many_arguments)] // the shared cross-surface identity, one argument per part
     pub fn canonical(
         scope: &str,
         kind: &str,
@@ -662,7 +663,7 @@ impl Standing {
 /// borrow of it would only make callers fight the borrow checker for no added meaning.
 pub mod provenance {
     use super::{Policy, Standing, SOURCE_OF, SUPERSEDED_BY, TAGGED};
-    use crate::{Relationship, Relationships};
+    use crate::Relationships;
     use std::collections::BTreeSet;
 
     /// Record that an episode supports a fact, with the reason it was extracted.
@@ -1453,7 +1454,7 @@ mod tests {
 mod provenance_tests {
     use super::provenance::*;
     use super::{Policy, Standing, SOURCE_OF, SUPERSEDED_BY};
-    use crate::{Relationship, Relationships};
+    use crate::Relationships;
 
     /// The scenario the talk opens with: one fact, three sources, one of them a patient-typed
     /// intake chat.

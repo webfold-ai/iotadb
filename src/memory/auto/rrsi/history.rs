@@ -43,7 +43,7 @@ use wirefold::codec::syntax::{AsTerm, SyntaxError, SyntaxTerm};
 use wirefold::Term;
 
 use crate::memory::auto::rrsi::components::Component;
-use crate::memory::json_compat::{parse_json, to_json, Value};
+use crate::memory::json_compat::{parse_json, to_json};
 
 /// The one honest outcome of a measured edit — recorded verbatim in the
 /// history so the prompt payload and the post-hoc audit agree.
@@ -207,10 +207,8 @@ impl History {
     }
 
     fn read_lines(&self, strict: bool) -> Vec<Record> {
-        match self.collect(strict) {
-            Ok(v) => v,
-            Err(_) => Vec::new(), // strict mode raises via `records_strict`
-        }
+        // strict mode raises via `records_strict`
+        self.collect(strict).unwrap_or_default()
     }
 
     fn collect(&self, strict: bool) -> Result<Vec<Record>, String> {
@@ -275,6 +273,7 @@ impl History {
     /// (`component = None` would be invalid; we use `Component::Prompt`
     /// as the canonical placeholder and mark the row with `edit_id =
     /// "C1"`, the convention RRSI uses for "no declared edit").
+    #[allow(clippy::too_many_arguments)] // one argument per field of the audit row
     pub fn append_candidate(
         &self,
         t: usize,
@@ -800,7 +799,7 @@ mod tests {
         )
         .unwrap();
         let g = h.recent_yield(0, 4);
-        assert!(g.get(&Component::Skill).is_none());
+        assert!(!g.contains_key(&Component::Skill));
     }
 
     #[test]

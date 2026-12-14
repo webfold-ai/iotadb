@@ -391,8 +391,8 @@ impl<W: Writer> EventLog<W> {
         let mut out = Vec::with_capacity(revs.len());
         for rev in revs {
             let off = self.locs[(rev - 1) as usize].record;
-            if !cache.contains_key(&off) {
-                cache.insert(off, self.load_record(off)?);
+            if let std::collections::btree_map::Entry::Vacant(e) = cache.entry(off) {
+                e.insert(self.load_record(off)?);
             }
             let batch = &cache[&off];
             let ev = batch.iter().find(|e| e.rev == rev).ok_or_else(|| {

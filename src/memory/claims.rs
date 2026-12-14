@@ -395,14 +395,10 @@ pub fn evaluate(triples: &[Triple], cutoff: u64, k: usize) -> Eval {
         if novel {
             ev.novel += 1;
         }
-        let m = idx
-            .predict(&t.subject, &t.relation, k)
-            .iter()
-            .any(|o| *o == t.object);
+        let m = idx.predict(&t.subject, &t.relation, k).contains(&t.object);
         let b = idx
             .predict_relation_only(&t.relation, k)
-            .iter()
-            .any(|o| *o == t.object);
+            .contains(&t.object);
         ev.hit_model += usize::from(m);
         ev.hit_baseline += usize::from(b);
         if novel {
@@ -533,7 +529,8 @@ fn protocol_core(triples: &[Triple], cutoff: u64, lo: u64, hi: u64, ks: &[usize]
     // positives: unique triples first seen in (cutoff, end], in a fixed order
     let mut seen_pos: Table<(u128, u128, u128), bool> = Table::new();
     // per relation: (positives, hits per arm per k)
-    let mut per_rel: Table<u128, (usize, Vec<usize>, Vec<usize>, Vec<usize>)> = Table::new();
+    type ArmHits = (usize, Vec<usize>, Vec<usize>, Vec<usize>);
+    let mut per_rel: Table<u128, ArmHits> = Table::new();
     for t in triples {
         let key = (id(&t.subject), id(&t.relation), id(&t.object));
         let f = first.get(&key).copied().unwrap_or(u64::MAX);
@@ -772,7 +769,7 @@ mod tests {
             for v in &next {
                 if status_after(v) == Status::Established {
                     let pos = |pred: &dyn Fn(&Evidence) -> bool, from: usize| {
-                        v[from..].iter().position(|e| pred(e)).map(|p| p + from)
+                        v[from..].iter().position(pred).map(|p| p + from)
                     };
                     let a = pos(&|e| matches!(e, Evidence::Source { in_context: true }), 0)
                         .expect("source");

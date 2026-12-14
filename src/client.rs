@@ -380,7 +380,7 @@ mod group_tests {
                     .get(&key(ns, &node))
                     .map(|s| s.split(' ').filter(|x| !x.is_empty()).collect())
                     .unwrap_or_default();
-                if members.iter().any(|m| *m == subject) {
+                if members.contains(&subject) {
                     return Ok(CheckResult::Allowed);
                 }
                 for m in &members {
@@ -956,7 +956,7 @@ fn encode_web_packet(p: &WebPacket) -> String {
                 .join("\",\"")
         ));
     }
-    out.push_str("}");
+    out.push('}');
     if let Some(ref q) = p.query {
         out.push_str(",\"query\":{");
         let mut qf = true;

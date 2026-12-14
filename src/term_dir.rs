@@ -294,8 +294,9 @@ where
     }
 
     let bucket_count = bucket_count_for(index.len());
-    let mut per_bucket: Vec<Vec<([u8; TERM_KEY_LEN], u64, Vec<u32>)>> =
-        vec![Vec::new(); bucket_count as usize];
+    // One bucket's entries: (term key, document frequency, ordinals).
+    type BucketEntry = ([u8; TERM_KEY_LEN], u64, Vec<u32>);
+    let mut per_bucket: Vec<Vec<BucketEntry>> = vec![Vec::new(); bucket_count as usize];
     for (key, (df, ordinals)) in index {
         let spread = u32::from_le_bytes([key[0], key[1], key[2], key[3]]) as usize;
         per_bucket[spread % bucket_count as usize].push((key, df, ordinals));

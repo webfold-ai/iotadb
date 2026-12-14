@@ -3,8 +3,8 @@
 //! Two graphs, both extracted by calling the `git` CLI (no libgit, no scripting language):
 //!
 //! * `deps`    : `(crate, depends_on, dependency)` and `(crate, dev_depends_on, dependency)`, one triple per dependency
-//!               a `Cargo.toml` gains in a commit (all dependencies of a manifest at its first commit count as added then),
-//!               time = commit time. Dependency names come from a small hand parser for the `[dependencies]`-style tables.
+//!   a `Cargo.toml` gains in a commit (all dependencies of a manifest at its first commit count as added then),
+//!   time = commit time. Dependency names come from a small hand parser for the `[dependencies]`-style tables.
 //! * `authors` : `(author, edited, path)`, one triple per file a commit touches, time = commit time.
 //!
 //! Evaluation uses `iotadb::memory::claims`: the existing `evaluate` (every test triple, novel subset) and the first-seen
@@ -417,7 +417,7 @@ fn main() {
             }
         });
     }
-    triples.sort_by(|a, b| a.time.cmp(&b.time));
+    triples.sort_by_key(|t| t.time);
     if triples.is_empty() {
         eprintln!("no triples");
         std::process::exit(1);

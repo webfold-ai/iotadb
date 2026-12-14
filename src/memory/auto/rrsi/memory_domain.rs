@@ -475,9 +475,11 @@ mod tests {
         let mut evolve = HashMap::new();
         evolve.insert("task-billing-01".to_string(), case);
 
-        let mut base_config = ContextPackConfig::default();
-        base_config.neighbor_radius = 0; // Baseline misses turn 0
-        base_config.budget = WindowBudget::new(8192, 800, 1024, 512);
+        let base_config = ContextPackConfig {
+            neighbor_radius: 0, // Baseline misses turn 0
+            budget: WindowBudget::new(8192, 800, 1024, 512),
+            ..ContextPackConfig::default()
+        };
 
         let base_fusion = FusionModel::default();
 
@@ -552,9 +554,11 @@ mod tests {
         );
 
         // Candidate 1 (pm2_multires): radius = 2 with multi-resolution budget
-        let mut cand_config = ContextPackConfig::default();
-        cand_config.neighbor_radius = 2;
-        cand_config.budget = WindowBudget::new(8192, 800, 1024, 512);
+        let cand_config = ContextPackConfig {
+            neighbor_radius: 2,
+            budget: WindowBudget::new(8192, 800, 1024, 512),
+            ..ContextPackConfig::default()
+        };
 
         let domain =
             domain.with_candidate_config("job-cand-pm2", cand_config, FusionModel::default());

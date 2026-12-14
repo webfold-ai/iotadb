@@ -113,6 +113,7 @@ fn chunker_gives_find_boundaries_chunks_however_the_feed_is_split() {
 }
 
 #[test]
+#[allow(clippy::assertions_on_constants)] // the constants ARE the contract this test pins
 fn blob_params_are_blob_sized_not_lake_sized() {
     assert!(DEFAULT_CHUNK_PARAMS.min >= 256 * 1024 && DEFAULT_CHUNK_PARAMS.avg >= 1024 * 1024);
     assert!(
@@ -831,7 +832,7 @@ fn a_zero_filled_tail_is_a_torn_tail_not_damage() {
         let dir = scratch(&format!("zerotail-{zeros}"));
         let (log, bytes, _) = six_pushes(&dir);
         let mut z = bytes.clone();
-        z.extend(std::iter::repeat(0u8).take(zeros));
+        z.extend(std::iter::repeat_n(0u8, zeros));
         std::fs::write(&log, &z).unwrap();
         let s = try_open(&dir, Mutant::None).unwrap_or_else(|e| panic!("{zeros} zero bytes: {e}"));
         assert_eq!(
@@ -852,7 +853,7 @@ fn a_zero_filled_tail_is_a_torn_tail_not_damage() {
     let dir = scratch("zerotail-dirty");
     let (log, bytes, _) = six_pushes(&dir);
     let mut z = bytes.clone();
-    z.extend(std::iter::repeat(0u8).take(100));
+    z.extend(std::iter::repeat_n(0u8, 100));
     z[bytes.len() + 50] = 7;
     std::fs::write(&log, &z).unwrap();
     assert!(try_open(&dir, Mutant::None).is_err());

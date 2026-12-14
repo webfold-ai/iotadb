@@ -1,6 +1,7 @@
 //! `kleis` as a TCP service. Two masquerades over the one credential+identity store:
 //!   * `kleis serve …`      — API keys + Vault (the credential plane).
 //!   * `kleis oidc serve …` — the OIDC provider (replaces Keycloak/Logto/Kanidm/FreeIPA; feature `oidc`).
+//!
 //! The clock is read only here at the edge; the library takes `now` as a parameter.
 
 use kleis::wire::{

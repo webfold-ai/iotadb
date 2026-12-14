@@ -51,6 +51,7 @@ fn scratch(tag: &str) -> PathBuf {
 #[derive(Debug)]
 struct Run {
     code: Option<i32>,
+    #[allow(dead_code)] // captured for a failing assertion; the current tests read stderr
     stdout: String,
     stderr: String,
 }
@@ -113,6 +114,7 @@ fn run_to_exit(env: &[(&str, &str)], seconds: u64) -> Run {
 /// A running server, with the ports it bound.
 struct Server {
     child: Child,
+    #[allow(dead_code)] // the HTTP port is exercised through the helper, not read directly
     http: u16,
     resp: u16,
 }
@@ -376,7 +378,6 @@ async fn the_mqtt_client_refuses_a_server_that_does_not_speak_tls() {
     tokio::spawn(async move {
         let mut accepted = listener.accept().await;
         if let Ok((stream, _)) = accepted.as_mut() {
-            let mut stream = stream;
             let _ = stream.write_all(b"not a tls handshake\r\n").await;
             let _ = stream.flush().await;
         }

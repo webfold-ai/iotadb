@@ -269,6 +269,7 @@ impl Writer for SimWriter {
     fn truncate(&mut self, len: u64) -> Result<(), WriterError> {
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .write(true)
             .open(&self.path)
             .map_err(WriterError::Io)?;

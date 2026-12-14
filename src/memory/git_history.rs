@@ -439,14 +439,14 @@ fn store_checkpoint(
         .split_whitespace()
         .nth(1)
         .map(str::to_owned);
-    let branch = git(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+    let branch = git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .ok()
         .map(|s| s.trim().to_owned());
-    let created_at = git(&repo, &["show", "-s", "--format=%cI", &commit])?
+    let created_at = git(repo, &["show", "-s", "--format=%cI", &commit])?
         .trim()
         .to_owned();
     let changed_files: Vec<String> = git(
-        &repo,
+        repo,
         &[
             "diff-tree",
             "--root",
@@ -475,16 +475,16 @@ fn store_checkpoint(
         sessions,
     };
     let body = to_json(&checkpoint).into_bytes();
-    let oid = git_stdin(&repo, &["hash-object", "-w", "--stdin"], &body)?
+    let oid = git_stdin(repo, &["hash-object", "-w", "--stdin"], &body)?
         .trim()
         .to_owned();
     let ref_name = format!("{REF_PREFIX}/{commit}");
     // Idempotent if the snapshot is unchanged. A newer explicit attach can update
     // the ref, while the note always points at its current object.
-    git(&repo, &["update-ref", &ref_name, &oid])?;
+    git(repo, &["update-ref", &ref_name, &oid])?;
     let note = format!("MemoryFold-Checkpoint: {ref_name}\nObject: {oid}\n");
     git_stdin(
-        &repo,
+        repo,
         &["notes", "--ref", NOTE_REF, "add", "-f", "-F", "-", &commit],
         note.as_bytes(),
     )?;

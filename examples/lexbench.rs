@@ -122,7 +122,7 @@ fn parse_doc(line: &str, out: &mut Vec<(u64, String)>) {
     out.push((id, text));
 }
 
-fn extract_str_field<'a>(line: &'a str, key: &str) -> Option<String> {
+fn extract_str_field(line: &str, key: &str) -> Option<String> {
     let needle = format!("\"{}\":", key);
     let idx = line.find(&needle)?;
     let after = &line[idx + needle.len()..];
@@ -348,14 +348,12 @@ fn main() {
                 // For COUNT, also tally the hit count so we can compare against tantivy's
                 // results.json if the lane gives us access to it.
                 if matches!(top, TopK::Count) {
-                    if let Ok(out) = searcher.search(
+                    if let Ok(iotadb::lex_bm25::SearchOutput::Count(n)) = searcher.search(
                         &q.terms.iter().map(String::as_str).collect::<Vec<_>>(),
                         q.mode,
                         TopK::Count,
                     ) {
-                        if let iotadb::lex_bm25::SearchOutput::Count(n) = out {
-                            count_only_matches.insert(q.raw.clone(), n);
-                        }
+                        count_only_matches.insert(q.raw.clone(), n);
                     }
                 }
             }

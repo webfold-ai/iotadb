@@ -10,7 +10,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,7 +34,7 @@ fn block(i: u64) -> [u8; 8] {
 fn fill(seed: u64, start: u64, buf: &mut [u8]) {
     for (k, b) in buf.iter_mut().enumerate() {
         let o = start + k as u64;
-        *b = block(o / 8 ^ seed.rotate_left(17))[(o % 8) as usize];
+        *b = block((o / 8) ^ seed.rotate_left(17))[(o % 8) as usize];
     }
 }
 

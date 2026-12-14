@@ -238,7 +238,7 @@ fn regression_for_tail(zeros: usize) {
     let ps: Vec<Vec<u8>> = payloads().into_iter().take(N).collect();
     let valid = encode_all(&ps);
     let mut bytes = valid.clone();
-    bytes.extend(std::iter::repeat(0u8).take(zeros));
+    bytes.extend(std::iter::repeat_n(0u8, zeros));
 
     let name = format!("zt_regress_{zeros}.log");
     let path = scratch(&name);
@@ -303,7 +303,7 @@ fn zero_tail_is_truncated_in_memory_too() {
     let valid = encode_all(&ps);
     for zeros in [8usize, 16, 4096] {
         let mut bytes = valid.clone();
-        bytes.extend(std::iter::repeat(0u8).take(zeros));
+        bytes.extend(std::iter::repeat_n(0u8, zeros));
         assert_eq!(observe_mem(&bytes), expected(&bytes), "zeros={zeros}");
     }
 }
@@ -382,7 +382,7 @@ fn differential_zero_and_junk_tails_at_every_frame_boundary() {
     for &at in &boundaries {
         for zeros in [1usize, 4, 7, 8, 9, 15, 16, 17, 64, 4096] {
             let mut b = full[..at].to_vec();
-            b.extend(std::iter::repeat(0u8).take(zeros));
+            b.extend(std::iter::repeat_n(0u8, zeros));
             check(&format!("{zeros} zeros after boundary {at}"), &b);
         }
         for seed in 1..=8u64 {

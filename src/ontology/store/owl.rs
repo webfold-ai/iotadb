@@ -252,7 +252,7 @@ pub fn lift_owl(term: &SyntaxTerm) -> Result<OntologyModel, ImportError> {
             if let Some(l) = sub.first(RDFS_LABEL) {
                 let (v, _, _) = parse_literal(&l);
                 if !v.is_empty() && ontology_description.is_empty() {
-                    ontology_description = format!("{}", v);
+                    ontology_description = v.to_string();
                 }
             }
         }
@@ -584,6 +584,7 @@ struct PropertyMeta {
     /// not yet propagated into the built `Ontology`: `PropertyType` has nowhere to carry a
     /// property-hierarchy edge today (`LinkType` models object-to-object relations, not
     /// property-to-property ones). Deferred, same as its sibling, not dropped silently.
+    #[allow(dead_code)] // collected for the deferred property hierarchy; nothing reads it yet
     sub_of: Vec<String>,
 }
 
@@ -998,8 +999,6 @@ mod owl_write_tests {
     /// has to keep exercising the OWL exporter's real-shaped-ontology path.
     mod civic_fixture {
         use crate::*;
-
-        pub const PII_GOVERNED_OBJECT_TYPES: &[&str] = &["civic.person"];
 
         fn value_type(id: &str, name: &str, base: FieldType) -> ValueType {
             ValueType {

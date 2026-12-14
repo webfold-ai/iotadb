@@ -1,7 +1,6 @@
 //! L13 — PrivacyQA: 1,750 questions over privacy policies. LLM compliance QA.
 
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
-use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
