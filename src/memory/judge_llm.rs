@@ -36,7 +36,8 @@ use crate::memory::qa::{judge as floor_judge, Verdict};
 /// transparently returns the deterministic floor.
 #[must_use]
 pub fn judge(candidate: &str, gold: &str) -> Verdict {
-    #[cfg(feature = "llm-judge")]
+    // No `llm-judge` feature is declared: this arm is not built (see the module doc).
+    #[cfg(any())]
     {
         let api_key = std::env::var("OPENAI_API_KEY").unwrap_or_default();
         if !api_key.is_empty() {
@@ -50,7 +51,8 @@ pub fn judge(candidate: &str, gold: &str) -> Verdict {
 
 /// Feature-gated LLM-judge implementation. Compiled away entirely when `llm-judge` is off --
 /// the public `judge()` above then reduces to the floor path with zero new code linked in.
-#[cfg(feature = "llm-judge")]
+// No `llm-judge` feature is declared: this arm is not built (see the module doc).
+#[cfg(any())]
 mod llm {
     use super::Verdict;
     use std::env;
