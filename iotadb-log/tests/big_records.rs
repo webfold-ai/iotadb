@@ -21,7 +21,7 @@
 
 use iotadb_log::reader::{open_chunked_reader, open_chunked_reader_at, ReaderError, DEFAULT_BUF};
 use iotadb_log::{FileWriter, FsyncPolicy, Log, HEADER_LEN, MAX_LEN};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const KIB: usize = 1024;
 
@@ -122,7 +122,7 @@ fn assert_survives(label: &str, path: &PathBuf, payloads: &[Vec<u8>], file_len: 
 
 /// Walk the file with `ChunkedFileReader` from `start`; every record must come
 /// back, then clean EOF.
-fn assert_reader_walks(label: &str, path: &PathBuf, start: u64, expect: &[Vec<u8>]) {
+fn assert_reader_walks(label: &str, path: &Path, start: u64, expect: &[Vec<u8>]) {
     let mut r = open_chunked_reader_at(path, start).unwrap();
     for (i, want) in expect.iter().enumerate() {
         match r.next_frame() {

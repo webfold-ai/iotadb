@@ -552,7 +552,12 @@ mod tests {
     fn a_draft_with_no_limitations_is_refused() {
         let c = claim("C-1", Status::Tested);
         let sections = vec![Section::Claim("C-1".into())];
-        let e = compile(&draft(sections), &[c.clone()], Audience::Technical).unwrap_err();
+        let e = compile(
+            &draft(sections),
+            std::slice::from_ref(&c),
+            Audience::Technical,
+        )
+        .unwrap_err();
         assert!(e.contains(&Refusal::NoLimitations));
         let sections = vec![
             Section::Claim("C-1".into()),

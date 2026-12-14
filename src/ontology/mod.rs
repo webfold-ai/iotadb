@@ -1342,7 +1342,6 @@ fn escape_json(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http_stack::Method;
 
     #[test]
     fn prospects_schema_round_trips_through_serde() {
@@ -1455,7 +1454,7 @@ mod tests {
 mod provenance_tests {
     use super::provenance::*;
     use super::{Policy, Standing, SOURCE_OF, SUPERSEDED_BY};
-    use crate::{Relationship, Relationships};
+    use crate::Relationships;
 
     /// The scenario the talk opens with: one fact, three sources, one of them a patient-typed
     /// intake chat.

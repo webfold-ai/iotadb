@@ -2,7 +2,6 @@
 //! enterprise web tasks for LLM agents. Tests form-filling, navigation, search.
 
 use iotadb::memory::json_compat::{parse_json, to_json, TermExt, Value};
-use iotadb::memory::qa::judge;
 use std::env;
 use std::fs::File;
 use std::io::{BufRead, BufReader};

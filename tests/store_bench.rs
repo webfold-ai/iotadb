@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use iotadb::workflow::replay::{Event, EventType};
@@ -104,7 +104,7 @@ fn seed_new(n: u64, path: &PathBuf) {
 }
 
 /// Drive `n` records into the legacy kvlog (no fsync, no CRC — mirrors the pre-integration path).
-fn seed_old(n: u64, path: &PathBuf) {
+fn seed_old(n: u64, path: &Path) {
     let kv = BaselineKvlog::open(path);
     let mut i: u64 = 0;
     while i < n {

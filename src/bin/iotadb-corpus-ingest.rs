@@ -888,14 +888,12 @@ mod tests {
                     let mut out = conn;
                     loop {
                         let mut len = 0usize;
-                        let mut got_any = false;
                         loop {
                             let mut line = String::new();
                             match rd.read_line(&mut line) {
                                 Ok(0) | Err(_) => return,
                                 Ok(_) => {}
                             }
-                            got_any = true;
                             if line == "\r\n" {
                                 break;
                             }
@@ -904,9 +902,6 @@ mod tests {
                             {
                                 len = v.trim().parse().unwrap_or(0);
                             }
-                        }
-                        if !got_any {
-                            return;
                         }
                         let mut body = vec![0u8; len];
                         if rd.read_exact(&mut body).is_err() {

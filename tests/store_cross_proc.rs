@@ -12,8 +12,6 @@
 //! the file via `DurableStore::open`.
 
 use std::env;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;

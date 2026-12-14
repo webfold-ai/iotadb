@@ -792,15 +792,6 @@ mod tests {
         ]))
     }
 
-    fn witnesses(n: usize) -> Vec<Witness> {
-        (0..n)
-            .map(|i| Witness {
-                text: format!("text number {i}"),
-                class: 0,
-            })
-            .collect()
-    }
-
     #[test]
     fn aggregate_folds_per_task_with_uniform_weights() {
         // Two tasks, k=2 trials each, all rewards 1.0 → S = 1.0.

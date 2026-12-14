@@ -631,7 +631,7 @@ mod tests {
         let pkt = encode_subscribe("fold/+/telemetry", 0);
         assert_eq!(pkt[0] >> 4, SUBSCRIBE);
         let body = &pkt[2..]; // skip header + remaining len
-        assert_eq!(body.len() >= 3, true);
+        assert!(body.len() >= 3);
     }
 }
 
@@ -655,8 +655,7 @@ mod framing_tests {
         rx_buf.extend_from_slice(first);
         // frame what's complete
         let mut framed = 0;
-        loop {
-            let Some(&h) = rx_buf.first() else { break };
+        while let Some(&h) = rx_buf.first() {
             let Some((len, lb)) = decode_remaining_len_opt(&rx_buf[1..]) else {
                 break;
             };
@@ -675,8 +674,7 @@ mod framing_tests {
         // append the rest
         rx_buf.extend_from_slice(second);
         let mut framed = 0;
-        loop {
-            let Some(&h) = rx_buf.first() else { break };
+        while let Some(&h) = rx_buf.first() {
             let Some((len, lb)) = decode_remaining_len_opt(&rx_buf[1..]) else {
                 break;
             };
