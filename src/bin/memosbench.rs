@@ -100,11 +100,15 @@ fn process_user(user: &Value, policy: &MemOpsPolicy, fusion: &FusionModel, metri
         .get("uuid")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    let mut cube = MemCube::new(MemCubeConfig {
-        cube_id: user_id.to_string(),
-        owner_id: "benchmark".to_string(),
-        classification: "benchmark".to_string(),
-    });
+    // The benchmark corpus is synthetic dialogue; its redactor is deliberately the identity.
+    let mut cube = MemCube::new(
+        MemCubeConfig {
+            cube_id: user_id.to_string(),
+            owner_id: "benchmark".to_string(),
+            classification: "benchmark".to_string(),
+        },
+        std::sync::Arc::new(|text: &str| text.to_string()),
+    );
     cube.grant_reader("benchmark");
     let mut questions: Vec<Value> = Vec::new();
     let Some(sessions) = user.get("sessions").and_then(Value::as_array) else {

@@ -15,11 +15,10 @@
 //! |   diff) tags                            |                                                            |
 //! | Structural-component novelty `nu_t`     | [`components::novelty`] over `K_str = {client_tool, skill,  |
 //! | over `K_str`                            |   memory, subagent}` — new code                            |
-//! | Critic (leakage screen)                 | [`critic`] — reuses [`modelfold::auto::contract::          |
-//! |                                         |   regex_scope_check`] for the regex pass; new code for the  |
-//! |                                         |   precheck denylist + repair loop                           |
-//! | Evaluate in parallel                    | [`evaluate::Run::round`] — reuses [`modelfold::auto::       |
-//! |                                         |   contract::differential_replay`] for the per-trial check  |
+//! | Critic (leakage screen)                 | [`critic`] — [`contract::regex_scope_check`] for the regex  |
+//! |                                         |   pass; new code for the precheck denylist + repair loop    |
+//! | Evaluate in parallel                    | [`evaluate::Evaluator`] — new code over the domain's run / |
+//! |                                         |   score                                                    |
 //! | Noise-adjusted floor, cost rule,        | [`selection`] — reuses [`auto_runtime::Guard::            |
 //! | within-band rule, argmax                |   build_conformal`] (split-conformal quantile IS RRSI's     |
 //! |                                         |   `delta`)                                                 |
@@ -42,8 +41,6 @@
 //!
 //! [`Domain`]: domain::Domain
 //! [`auto_runtime::Guard::build_conformal`]: auto_runtime::Guard::build_conformal
-//! [`modelfold::auto::contract::differential_replay`]: modelfold::auto::contract::differential_replay
-//! [`modelfold::auto::contract::regex_scope_check`]: modelfold::auto::contract::regex_scope_check
 
 // The end-to-end small-fidelity integration test that exercises the
 // full pipeline (propose → critic → calibrate → evaluate → select)
@@ -54,6 +51,7 @@
 mod integration;
 
 pub mod components;
+pub mod contract;
 pub mod critic;
 pub mod domain;
 pub mod driver;

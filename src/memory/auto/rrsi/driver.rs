@@ -751,11 +751,11 @@ impl<D: Domain> SearchLoop<D> {
     /// domains with structured state can override to provide richer
     /// witnesses (e.g. classified by task type, or carrying per-task
     /// hashes).
-    fn domain_witnesses(&self) -> Vec<modelfold::auto::Witness> {
+    fn domain_witnesses(&self) -> Vec<crate::memory::auto::rrsi::contract::Witness> {
         self.domain
             .evolve_ids()
             .into_iter()
-            .map(|text| modelfold::auto::Witness { text, class: 0 })
+            .map(|text| crate::memory::auto::rrsi::contract::Witness { text, class: 0 })
             .collect()
     }
 }
@@ -836,11 +836,11 @@ mod tests {
 
     /// Helper to write calibration JSON in tests, replacing the
     /// auto-runtime `Guard::build_conformal` call (calibration is now
-    /// modelfold's responsibility).
+    /// the caller's responsibility).
     struct DriverStub;
     impl DriverStub {
         pub fn write_calibration(
-            _witnesses: &[modelfold::auto::Witness],
+            _witnesses: &[crate::memory::auto::rrsi::contract::Witness],
             _input_field: Option<&str>,
             alpha_milli: u32,
             path: &std::path::Path,
@@ -866,11 +866,11 @@ mod tests {
 
     fn make_evaluator(dir: &Path) -> Evaluator {
         let witnesses = vec![
-            modelfold::auto::Witness {
+            crate::memory::auto::rrsi::contract::Witness {
                 text: "fix the cli help output".to_owned(),
                 class: 0,
             },
-            modelfold::auto::Witness {
+            crate::memory::auto::rrsi::contract::Witness {
                 text: "add an event ledger command".to_owned(),
                 class: 0,
             },

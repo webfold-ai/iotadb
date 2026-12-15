@@ -11,9 +11,7 @@
 //! Today this module hosts:
 //!
 //! - `rrsi` — the RRSI harness search loop (Xia et al., arXiv:2609.24972).
-//!   Reuses `modelfold::auto::contract::{differential_replay,
-//!   regex_scope_check}` for the per-trial correctness check and the
-//!   leakage screen. The noise-adjusted floor (`delta`) was sourced from
+//!   Screens candidate edits for leakage with `rrsi::contract::regex_scope_check`. The noise-adjusted floor (`delta`) was sourced from
 //!   `auto_runtime::Guard::build_conformal`; that port is Phase 2.
 //!
 //! The coding-agent adapter (`Domain::CodingAgent` in RRSI's original

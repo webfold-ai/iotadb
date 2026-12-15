@@ -10,12 +10,10 @@
 //!    ids, judge references). The precheck runs before any expensive
 //!    LLM call.
 //! 2. **Domain regex scope check** — every witness recorded under a
-//!    class must match a `tregex` pattern. Reuses
-//!    [`modelfold::auto::contract::regex_scope_check`] verbatim: that
+//!    class must match a regex pattern ([`regex_scope_check`]): that
 //!    function IS RRSI's leakage denylist over the recorded corpus, so
-//!    a candidate that hard-codes a task id fails the same way whether
-//!    the witness lives in Webfold's `modelfold::auto::Witness` or in
-//!    RRSI's own corpus.
+//!    a candidate that hard-codes a task id fails against the recorded
+//!    witnesses.
 //!
 //! The LLM-review layer (Claude Opus 4.8 over the diff for intent and
 //! content, not style) is the part of RRSI this module does NOT port —
@@ -25,14 +23,12 @@
 //! integration that wants the LLM layer should compose it on top of
 //! [`Critic::review`] in their own harness.
 //!
-//! [`modelfold::auto::contract::regex_scope_check`]:
-//!     modelfold::auto::contract::regex_scope_check
 
 use std::collections::HashSet;
 
-use modelfold::auto::contract::{regex_scope_check, Verdict};
-use modelfold::auto::Witness;
 use regex::Regex;
+
+use super::contract::{regex_scope_check, Verdict, Witness};
 
 /// The deterministic denylist patterns the critic runs against every
 /// candidate diff before any LLM call.
@@ -103,8 +99,7 @@ pub enum CriticOutcome {
     Reject { reasons: Vec<String> },
     /// The regex scope check was run and every recorded witness in the
     /// named class matches the pattern (or the class has no witnesses).
-    /// This is the `tregex`-backed layer RRSI borrows from Webfold's
-    /// `Contract::regex_scope_check` — the function we reuse here.
+    /// This is the layer [`regex_scope_check`] provides.
     RegexScopePass { class: usize, pattern: String },
     /// The regex scope check failed for at least one witness of the
     /// class — the candidate diff hard-codes something the recorded
@@ -125,8 +120,8 @@ pub enum CriticOutcome {
 
 impl CriticOutcome {
     /// `Pass = B` (proven), `Reject` / `RegexScopeFail` = `NB` (refuted),
-    /// `RegexScopeInconclusive` = `B/U` (superposition). Matches Webfold's
-    /// [`modelfold::auto::contract::Verdict`] trinity exactly — Fail
+    /// `RegexScopeInconclusive` = `B/U` (superposition). Matches the
+    /// [`Verdict`] trinity exactly — Fail
     /// beats Inconclusive beats Pass.
     pub fn admissible(&self) -> bool {
         matches!(
@@ -373,9 +368,6 @@ mod tests {
             witness("fix the bug in module X", 0),
             witness("add a unit test for parser", 0),
         ];
-        // Use a tregex-friendly pattern; `(?i)` and other PCRE
-        // extensions are not in tregex's grammar, so the pattern is
-        // plain alternation.
         let outcome = critic.review(
             "+general professional practice edit",
             &witnesses,

@@ -43,7 +43,7 @@ use crate::memory::auto::rrsi::selection::{judge, PairedEvidence, PairedGate, Se
 use crate::memory::auto::rrsi::History;
 use crate::memory::json_compat::{jbool, jnum, jobj, jstr, to_json, Value};
 
-use modelfold::auto::Witness;
+use crate::memory::auto::rrsi::contract::Witness;
 
 /// A tiny stub domain where `run`/`score` are deterministic — the
 /// scores are pre-baked so the integration test can assert exact

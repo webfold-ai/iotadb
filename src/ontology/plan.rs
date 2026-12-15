@@ -1,17 +1,16 @@
-//! Ontology action planning: a real PDDL solve in place of a hardcoded remediation list.
+//! Ontology action planning: a real STRIPS search in place of a hardcoded remediation list.
 //!
 //! An [`ActionSpec`] is the planning face of a Foundry `ActionType` (`foundry.rs`): the
 //! ground facts it requires, the facts it adds and the facts it retracts. The ontology
 //! store's facts are the initial state, the incident's resolved facts are the goal, and
-//! `ferroplan` searches for the action sequence. Each action maps one-to-one onto a PDDL
-//! action over a single predicate `(holds subject predicate object)`.
+//! a breadth-first search over the reachable fact sets finds the shortest action sequence. Each
+//! action is a ground STRIPS operator over the predicate `(subject, predicate, object)`.
 //!
 //! Guarantees:
-//! - **No identifier reaches PDDL text.** Every subject, predicate, object and action id
-//!   is interned to a generated symbol (`o0`, `a0`, ...), so an id with `)` or a newline in
-//!   it cannot alter the domain.
+//! - **No identifier is parsed or formatted.** Every fact is interned to an index, so an id
+//!   with `)` or a newline in it cannot alter the problem.
 //! - **Deterministic.** Specs are sorted by id and symbols are numbered in first-seen
-//!   order over sorted inputs; the solver is pinned to one thread. The same inputs give the
+//!   order over sorted inputs; the search is single-threaded. The same inputs give the
 //!   same plan.
 //! - **Approval is a precondition fact.** An action marked [`Approval::Required`] needs the
 //!   fact `(<action id> iotadb:approval granted)`. [`ApprovalMode::Optimistic`] assumes it
@@ -26,7 +25,7 @@
 //! `ActionType` itself (that type has only type-level effects and string rules, so this
 //! module is a sidecar keyed by `action_type_id` and leaves the codec untouched).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -116,7 +115,7 @@ impl Plan {
 pub enum PlanError {
     /// The inputs could not be compiled (empty id, duplicate action, no effects, ...).
     Compile(String),
-    /// The solver refused or failed.
+    /// The search gave up (it generated more than the state limit).
     Solver(String),
     /// No sequence of the known actions reaches the goal from this state.
     NoPlan,
@@ -150,28 +149,6 @@ fn approval_fact(action_id: &str) -> Fact {
     Fact::new(action_id, APPROVAL_PREDICATE, APPROVAL_GRANTED)
 }
 
-/// Maps arbitrary strings to generated PDDL symbols, numbered in first-seen order.
-#[derive(Default)]
-struct Symbols {
-    ids: BTreeMap<String, usize>,
-}
-
-impl Symbols {
-    fn of(&mut self, s: &str) -> String {
-        let next = self.ids.len();
-        let n = *self.ids.entry(s.to_string()).or_insert(next);
-        format!("o{n}")
-    }
-    fn holds(&mut self, f: &Fact) -> String {
-        format!(
-            "(holds {} {} {})",
-            self.of(&f.subject),
-            self.of(&f.predicate),
-            self.of(&f.object)
-        )
-    }
-}
-
 fn check_fact(f: &Fact, what: &str) -> Result<(), PlanError> {
     if f.subject.is_empty() || f.predicate.is_empty() || f.object.is_empty() {
         return Err(PlanError::Compile(format!("{what} has an empty component")));
@@ -179,15 +156,51 @@ fn check_fact(f: &Fact, what: &str) -> Result<(), PlanError> {
     Ok(())
 }
 
-/// Compiles the problem to PDDL text: `(domain, problem)`.
+/// The most states one search may generate before it gives up with [`PlanError::Solver`].
+const MAX_STATES: usize = 200_000;
+
+/// One action over interned fact indices.
+struct Compiled {
+    pre: Vec<usize>,
+    add: Vec<usize>,
+    del: Vec<usize>,
+}
+
+/// A state is a bitset over the interned facts.
+type Bits = Vec<u64>;
+
+fn holds(bits: &[u64], i: usize) -> bool {
+    bits[i / 64] & (1u64 << (i % 64)) != 0
+}
+
+fn set(bits: &mut [u64], i: usize) {
+    bits[i / 64] |= 1u64 << (i % 64);
+}
+
+fn clear(bits: &mut [u64], i: usize) {
+    bits[i / 64] &= !(1u64 << (i % 64));
+}
+
+/// Interns every fact once, in first-seen order over sorted inputs, and validates the problem.
+/// Nothing is formatted or parsed, so no identifier can alter the search.
+struct Problem {
+    actions: Vec<Compiled>,
+    init: Bits,
+    goal: Vec<usize>,
+}
+
 fn compile(
     specs: &[&ActionSpec],
     init: &BTreeSet<Fact>,
     goal: &[Fact],
-) -> Result<(String, String), PlanError> {
-    let mut sym = Symbols::default();
-    let mut actions = String::new();
-    for (i, a) in specs.iter().enumerate() {
+) -> Result<Problem, PlanError> {
+    let mut ids: BTreeMap<Fact, usize> = BTreeMap::new();
+    let mut intern = |f: &Fact| -> usize {
+        let next = ids.len();
+        *ids.entry(f.clone()).or_insert(next)
+    };
+    let mut actions = Vec::with_capacity(specs.len());
+    for a in specs {
         if a.action_type_id.is_empty() {
             return Err(PlanError::Compile("empty action_type_id".into()));
         }
@@ -201,56 +214,49 @@ fn compile(
         if a.approval == Approval::Required {
             pre.push(approval_fact(&a.action_type_id));
         }
-        let mut pre_txt = Vec::new();
+        let mut compiled = Compiled {
+            pre: Vec::new(),
+            add: Vec::new(),
+            del: Vec::new(),
+        };
         for f in &pre {
             check_fact(f, "precondition")?;
-            pre_txt.push(sym.holds(f));
+            compiled.pre.push(intern(f));
         }
-        let mut eff_txt = Vec::new();
         for f in &a.adds {
             check_fact(f, "add effect")?;
-            eff_txt.push(sym.holds(f));
+            compiled.add.push(intern(f));
         }
         for f in &a.retracts {
             check_fact(f, "retract effect")?;
-            eff_txt.push(format!("(not {})", sym.holds(f)));
+            compiled.del.push(intern(f));
         }
-        let pre_clause = if pre_txt.is_empty() {
-            String::new()
-        } else {
-            format!(":precondition (and {}) ", pre_txt.join(" "))
-        };
-        actions.push_str(&format!(
-            "  (:action a{i} :parameters () {pre_clause}:effect (and {}))\n",
-            eff_txt.join(" ")
-        ));
+        actions.push(compiled);
     }
-    let mut init_txt = Vec::new();
+    let mut init_ix = Vec::with_capacity(init.len());
     for f in init {
         check_fact(f, "state fact")?;
-        init_txt.push(sym.holds(f));
+        init_ix.push(intern(f));
     }
-    let mut goal_txt = Vec::new();
+    let mut goal_ix = Vec::with_capacity(goal.len());
     for f in goal {
         check_fact(f, "goal fact")?;
-        goal_txt.push(sym.holds(f));
+        goal_ix.push(intern(f));
     }
-    let mut names: Vec<(&String, &usize)> = sym.ids.iter().collect();
-    names.sort_by_key(|(_, n)| **n);
-    let consts: Vec<String> = names.iter().map(|(_, n)| format!("o{n}")).collect();
-    let domain = format!(
-        "(define (domain iotadb-ops)\n  (:requirements :strips)\n  (:predicates (holds ?s ?p ?o))\n  (:constants {})\n{actions})\n",
-        consts.join(" ")
-    );
-    let problem = format!(
-        "(define (problem incident) (:domain iotadb-ops)\n  (:init {})\n  (:goal (and {})))\n",
-        init_txt.join(" "),
-        goal_txt.join(" ")
-    );
-    Ok((domain, problem))
+    let mut bits = vec![0u64; ids.len().div_ceil(64).max(1)];
+    for i in init_ix {
+        set(&mut bits, i);
+    }
+    Ok(Problem {
+        actions,
+        init: bits,
+        goal: goal_ix,
+    })
 }
 
-/// Solves once with the given approval facts present in the initial state.
+/// Solves once with the given approval facts present in the initial state. Breadth-first over
+/// the reachable states, actions tried in id order, so the plan is a shortest one and the same
+/// inputs always give the same plan. A retract is applied before an add, as in STRIPS.
 fn solve_with(
     specs: &[&ActionSpec],
     state: &BTreeSet<Fact>,
@@ -261,28 +267,50 @@ fn solve_with(
     for id in approved {
         init.insert(approval_fact(id));
     }
-    let (domain, problem) = compile(specs, &init, goal)?;
-    let opts = ferroplan::Options {
-        threads: 1,
-        ..ferroplan::Options::default()
-    };
-    let solution =
-        ferroplan::solve(&domain, &problem, &opts).map_err(|e| PlanError::Solver(e.to_string()))?;
-    let Some(plan) = solution.plan.filter(|_| solution.solved) else {
-        return Ok(None);
-    };
-    let mut out = Vec::with_capacity(plan.steps.len());
-    for step in &plan.steps {
-        let idx = step
-            .action
-            .to_ascii_lowercase()
-            .strip_prefix('a')
-            .and_then(|n| n.parse::<usize>().ok())
-            .filter(|n| *n < specs.len())
-            .ok_or_else(|| PlanError::Solver(format!("unknown plan step {:?}", step.action)))?;
-        out.push(idx);
+    let problem = compile(specs, &init, goal)?;
+    let reached = |b: &[u64]| problem.goal.iter().all(|&g| holds(b, g));
+    if reached(&problem.init) {
+        return Ok(Some(Vec::new()));
     }
-    Ok(Some(out))
+    // state -> (parent state, action taken)
+    let mut parent: HashMap<Bits, Option<(Bits, usize)>> = HashMap::new();
+    parent.insert(problem.init.clone(), None);
+    let mut queue: VecDeque<Bits> = VecDeque::from([problem.init.clone()]);
+    while let Some(cur) = queue.pop_front() {
+        for (i, a) in problem.actions.iter().enumerate() {
+            if !a.pre.iter().all(|&p| holds(&cur, p)) {
+                continue;
+            }
+            let mut next = cur.clone();
+            for &d in &a.del {
+                clear(&mut next, d);
+            }
+            for &x in &a.add {
+                set(&mut next, x);
+            }
+            if next == cur || parent.contains_key(&next) {
+                continue;
+            }
+            parent.insert(next.clone(), Some((cur.clone(), i)));
+            if reached(&next) {
+                let mut steps = Vec::new();
+                let mut at = next;
+                while let Some(Some((prev, action))) = parent.get(&at) {
+                    steps.push(*action);
+                    at = prev.clone();
+                }
+                steps.reverse();
+                return Ok(Some(steps));
+            }
+            if parent.len() > MAX_STATES {
+                return Err(PlanError::Solver(format!(
+                    "search exceeded {MAX_STATES} states"
+                )));
+            }
+            queue.push_back(next);
+        }
+    }
+    Ok(None)
 }
 
 /// Plans from `state` to `goal` using `specs`.
@@ -549,7 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn hostile_identifiers_cannot_alter_the_domain() {
+    fn hostile_identifiers_cannot_alter_the_problem() {
         let evil = ") (:action pwn :parameters () :effect (and))";
         let specs = vec![ActionSpec {
             action_type_id: evil.into(),

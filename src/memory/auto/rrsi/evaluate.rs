@@ -1,7 +1,6 @@
 //! Evaluate(H', D_evolve, k) — the empirical score and cost
-//! (`rrsi/evaluate.py`). Reuses [`modelfold::auto::contract::differential_replay`]
-//! for the per-trial correctness check; this module owns the fold into
-//! `S_hat`, `C_hat`, and the parallel round runner.
+//! (`rrsi/evaluate.py`). This module owns the fold into `S_hat`, `C_hat`, and the
+//! parallel round runner.
 //!
 //! ```text
 //!   S_hat(H) = 1 / (k |D|) * sum_x sum_j  r(x, tau_x^(j))
@@ -23,9 +22,6 @@
 //!   witnesses' texts and writes the resulting threshold (RRSI's
 //!   `delta`) into a JSON file. The selection side reads the file; the
 //!   search loop never re-derives the conformal quantile.
-//!
-//! [`modelfold::auto::contract::differential_replay`]:
-//!     modelfold::auto::contract::differential_replay
 
 // Paper notation: `S_hat`, `C_hat`, `delta_S`, `delta_C`. The
 // Rust convention is snake_case; the audit trail's JSONL and the
@@ -40,8 +36,6 @@ use crate::memory::json_compat::{
     map_from_term, map_to_term, num_from_term, num_to_term, opt_from_term, opt_to_term, parse_json,
     to_json, TermExt, Value,
 };
-use modelfold::auto::contract::{differential_replay, Verdict};
-use modelfold::auto::Witness;
 use wirefold::codec::syntax::{AsTerm, SyntaxError};
 use wirefold::Term;
 
@@ -590,9 +584,7 @@ pub struct AcceptedEditJSON {
 /// the candidate harness `H'` is checked out into a worktree (the
 /// caller owns git), the domain adapter's `run` produces per-trial
 /// records, the adapter's `score` lifts them to per-task rewards,
-/// `aggregate` folds into `(S', C')`, and `differential_replay` (the
-/// Webfold primitive, reused verbatim) gates whether `H'` actually
-/// reproduces every witness it was calibrated against.
+/// and `aggregate` folds into `(S', C')`.
 #[derive(Debug, Clone)]
 pub struct Evaluator {
     /// The calibrated noise band — the split-conformal quantile over
@@ -636,23 +628,6 @@ impl Evaluator {
     // (`OOD inputs fail toward a refused candidate`) is the semantic
     // Webfold keeps; the floor's *value* is whatever the modelfold
     // calibrator returns.
-
-    /// The per-trial correctness check, reused from
-    /// [`modelfold::auto::contract::differential_replay`]. The unit
-    /// here is the candidate harness `H'`; the witnesses are the
-    /// recorded corpus `H'` was evaluated against. RRSI's selection
-    /// side measures `S'`, not `differential_replay` — this gate is
-    /// the additional Webfold discipline: a unit must reproduce its
-    /// own witnesses exactly before it earns a measurement. Failures
-    /// here are `Verdict::Fail`; an empty witness set is `B/U`.
-    #[must_use]
-    pub fn differential_replay_verdict(
-        &self,
-        unit: &modelfold::auto::AutoUnit,
-        witnesses: &[Witness],
-    ) -> Verdict {
-        differential_replay(unit, witnesses)
-    }
 
     /// Round: take one candidate, run it against the domain's
     /// runner, score, aggregate, and produce an [`EvalResult`]. The
