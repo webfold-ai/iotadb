@@ -637,4 +637,81 @@ mod tests {
         );
         assert!(matches!(r, Err(PlanError::Compile(_))));
     }
+
+    #[test]
+    fn a_search_that_exceeds_the_state_limit_is_a_solver_error_not_a_hang() {
+        // 20 independent one-fact actions and an unreachable goal: every subset of them is a
+        // distinct reachable state (2^20), far past MAX_STATES, so the search must give up.
+        let specs: Vec<ActionSpec> = (0..20)
+            .map(|i| ActionSpec {
+                action_type_id: format!("a{i:02}"),
+                preconditions: vec![],
+                adds: vec![f("s", "has", &format!("x{i}"))],
+                retracts: vec![],
+                approval: Approval::Autonomous,
+            })
+            .collect();
+        let r = plan(
+            &specs,
+            &BTreeSet::new(),
+            &[f("s", "has", "unreachable")],
+            &ApprovalMode::Optimistic,
+        );
+        assert!(
+            matches!(&r, Err(PlanError::Solver(m)) if m.contains("exceeded")),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_plan_is_a_shortest_one_and_retract_applies_before_add() {
+        // Two routes to the goal: a one-step action and a two-step chain. The one-step wins.
+        let specs = vec![
+            ActionSpec {
+                action_type_id: "direct".into(),
+                preconditions: vec![],
+                adds: vec![f("g", "is", "done")],
+                retracts: vec![],
+                approval: Approval::Autonomous,
+            },
+            ActionSpec {
+                action_type_id: "first".into(),
+                preconditions: vec![],
+                adds: vec![f("g", "is", "half")],
+                retracts: vec![],
+                approval: Approval::Autonomous,
+            },
+            ActionSpec {
+                action_type_id: "second".into(),
+                preconditions: vec![f("g", "is", "half")],
+                adds: vec![f("g", "is", "done")],
+                retracts: vec![],
+                approval: Approval::Autonomous,
+            },
+        ];
+        let p = plan(
+            &specs,
+            &BTreeSet::new(),
+            &[f("g", "is", "done")],
+            &ApprovalMode::Optimistic,
+        )
+        .expect("plan");
+        assert_eq!(p.ids(), ["direct"]);
+        // An action that retracts and adds the same fact leaves it true (retract first).
+        let flip = vec![ActionSpec {
+            action_type_id: "flip".into(),
+            preconditions: vec![],
+            adds: vec![f("g", "is", "done")],
+            retracts: vec![f("g", "is", "done")],
+            approval: Approval::Autonomous,
+        }];
+        let p = plan(
+            &flip,
+            &BTreeSet::new(),
+            &[f("g", "is", "done")],
+            &ApprovalMode::Optimistic,
+        )
+        .expect("plan");
+        assert_eq!(p.ids(), ["flip"]);
+    }
 }

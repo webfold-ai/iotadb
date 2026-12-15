@@ -508,4 +508,39 @@ mod tests {
             .unwrap()
             .contains("session:0:turn:0"));
     }
+
+    #[test]
+    fn a_rejected_secret_never_reaches_the_redactor_and_every_stored_text_went_through_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let mut cube = MemCube::new(
+            MemCubeConfig {
+                cube_id: "c".to_string(),
+                owner_id: "alice".to_string(),
+                classification: "internal".to_string(),
+            },
+            Arc::new(move |text: &str| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                format!("<redacted>{text}")
+            }),
+        );
+        let policy = MemOpsPolicy::default();
+        let secret = cube.add(
+            MemoryRecord::from_text(0, 0, 0, None, false, "key sk-proj-abcdef12345678901234"),
+            MemoryKind::Text,
+            &policy,
+        );
+        assert_eq!(secret, Err("memory rejected by trust and safety law"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "rejected before redaction");
+        cube.add(
+            MemoryRecord::from_text(0, 0, 0, None, false, "plain note about invoices"),
+            MemoryKind::Text,
+            &policy,
+        )
+        .expect("clean text is stored");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(cube.store.record(0).unwrap().text.starts_with("<redacted>"));
+    }
 }
