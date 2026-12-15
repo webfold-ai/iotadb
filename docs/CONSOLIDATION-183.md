@@ -234,9 +234,9 @@ Lines of the exporter and where they went:
 
 Retiring the unit (`lorelake-metrics-exporter.service`) is a deployment step for the deploy lane once a build with this change runs on CT 590.
 
-**Memory (`src/memory/*`, `landscape_tree`, `codegraph_index`, `doctree`, `codeface_http`): inventoried, nothing deleted.** The
+**Memory (`src/memory/*`, `landscape_tree`, `codegraph_index`, `doctree`, `codeface_http`): inventoried, nothing deleted at that time; `codegraph_index` (a second repo walker/chunker/ranker whose only caller was a codeindex test) was removed later in item 151, PR #44.** The
 repository has no `memoryfold/` directory (merged in 2026-11-19). Findings:
-* Formula: one (`iotadb-bm25`): `memory/mod.rs:1269`, `doctree.rs:1565`; `codegraph_index.rs:111` calls `store.retrieve(Methodology::Bm25, ..)`.
+* Formula: one (`iotadb-bm25`): `memory/mod.rs:1269`, `doctree.rs:1565`; `codegraph_index.rs:111` called `store.retrieve(Methodology::Bm25, ..)` (module since removed).
 * Not duplicates of the BM25 index but distinct, separately measured scorers: `landscape_tree.rs:588` (`ln((n+1)/(df+1))` floored at 0.20, over repo cards, with stopwords and a 4-character stem key), `spanscore.rs:60` (`ln((1+N)/(1+df))` over the memory store's postings), `memory/mod.rs` hashed 64-slot embedding and Jaccard. Five tokenizers exist (`memory/mod.rs:1332` Unicode alphanumerics with ASCII lowercase; `room.rs:318` Unicode, 1-character kept; `landscape_tree.rs:248` ASCII with stopwords; `spanscore.rs:201`; `claims_published.rs:160`) and none equals `lex_bm25_tokenize`.
   Merging any of them changes what the memory pipeline retrieves. Owner rule R24 requires a labelled held-out set with a baseline before such a change, and none was built here, so no tokenizer or idf was merged. This is a stated boundary, not an oversight.
 * `codeface_http::search_text` is already a thin adapter: it validates the ref and forwards one line to an external `folder-search` socket; the engine behind it is outside this repository (a second search engine in another repo, listed for the owner).

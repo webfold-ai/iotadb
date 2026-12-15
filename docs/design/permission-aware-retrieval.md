@@ -64,7 +64,7 @@ Two facts from this table decide the design:
 ### 3.1 Who calls retrieval today
 
 - `MemoryStore::retrieve` has two in-tree callers: `src/memory/landscape.rs:233` (the landscape
-  service's BM25 pool) and `src/memory/codegraph_index.rs:111` (the code index). Neither carries a
+  service's BM25 pool) and the code index (`iotadb-codeindex`; its `memory::codegraph_index` predecessor was removed in item 151). Neither carries a
   user: both are library-internal.
 - The MCP tools do not call `retrieve` at all: `recall` calls `self.store.search` directly
   (`memoryfold_mcp.rs:342`), and `doc_search`/`session_search` walk their own trees
@@ -102,7 +102,7 @@ pub fn search(&self, ctx: &QueryContext<'_>, query: &str, day: usize, limit: usi
 `retrieve` forwards `ctx` to every arm; `search_over` and `is_searchable` take it too (§4). This is
 a breaking signature change, and that is deliberate: an optional identity with a permissive default
 would be a bypass (`retrieve_unauthorized`) that a later caller will use. There are four in-tree
-call sites to update (`memoryfold_mcp.rs:342`, `landscape.rs:233`, `codegraph_index.rs:111`, and
+call sites to update (`memoryfold_mcp.rs:342`, `landscape.rs:233`, and
 tests), and the compiler names every one.
 
 ### 3.3 How the front builds it
@@ -277,7 +277,7 @@ pub fn retrieve(&self, ctx: &QueryContext<'_>, methodology: Methodology, query: 
   choosing a methodology), not in the MCP front as well (that is two decisions per query and two
   places to disagree).
 - `RetrieveResult` (`src/memory/mod.rs:611`) gains a `Denied { receipt }` variant and every other
-  variant carries the receipt. Both in-tree matches on it use `..` (`codegraph_index.rs:114`,
+  variant carries the receipt. Both in-tree matches on it use `..` (`codegraph_index.rs:114` was removed in item 151;
   `landscape.rs:236`), so the addition is source-compatible there.
 - The MCP reply renders the receipt once: `"decision": {"allowed": …, "reason": …, "policy_versions": …, "decision_id": "<hex>"}`. On deny, `"denied": "<source>"` and no hit text, score or
   excerpt: the refusal names the source, never the content.
@@ -309,7 +309,7 @@ from `args`: the victim's document then appears and the test fails.
 | 2 | `MemoryRecord.access` + `Access::permits`; `Hit` carries nothing new (the filter runs before) | `src/memory/mod.rs:116`, `:269` |
 | 3 | `retrieve`, `search`, `search_over`, `is_searchable` take `ctx` | `src/memory/mod.rs:707`, `:1134`, `:1149`, `:1126` |
 | 4 | `RetrieveResult` carries the receipt / `Denied` | `src/memory/mod.rs:611` |
-| 5 | callers updated | `memoryfold_mcp.rs:342` (and the three retrieval handlers), `landscape.rs:233`, `codegraph_index.rs:111` |
+| 5 | callers updated | `memoryfold_mcp.rs:342` (and the three retrieval handlers), `landscape.rs:233` |
 | 6 | `Server` holds one `Identity` and one `RetrievalAuthorizer`/`DecisionAudit`, built at startup | `memoryfold_mcp.rs:97` |
 | 7 | `JournalEvent::Record` gains `access`; replay defaults old lines | `memoryfold_mcp.rs:175`, `:201` |
 | 8 | the schema refuses identity keys; the reply renders the receipt once | `memoryfold_mcp.rs:945`, `:1063` |

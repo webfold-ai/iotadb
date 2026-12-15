@@ -627,7 +627,7 @@ impl MetricsStore {
 
 fn err(status: StatusCode, msg: String) -> Response {
     Response::new(status, json!({"error": msg}).to_string())
-        .with_header("content-type", "application/json")
+        .with_header("content-type", iotadb::http_stack::header_value("application/json"))
 }
 
 fn build_router(search: std::sync::Arc<Mutex<LogSearchStore>>, metrics: std::sync::Arc<Mutex<MetricsStore>>) -> Router {
