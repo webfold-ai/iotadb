@@ -51,7 +51,7 @@ pii-core = { git = "https://github.com/webfold-ai/terredactal", rev = "b9ec6403f
 # Pinned to the rev talon also pins, so the graph holds one modelfold. It is the first rev that pins a transcode whose
 # manifest declares its licence (86f18808); the removals after it (the vision module, the in-tree boost) are not
 # consumed from here.
-modelfold = { git = "https://github.com/webfold-ai/modelfold", rev = "6b6189d45569337e05a6433ac63756ed8d81bad1" }
+modelfold = { git = "https://github.com/webfold-ai/modelfold", tag = "v0.1.1" }
 guardfold = { git = "https://github.com/webfold-ai/guardfold", rev = "1c40b98fd1cceae7b94696feb56eda70c29ee365" }
 aim-core = { git = "https://github.com/webfold-ai/aim", package = "aim-core", rev = "db1826fc0986f0f6f7dac582674ce631dcc3934b" }
 regex = "1"
