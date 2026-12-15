@@ -103,7 +103,12 @@ offset of the next page.
   over HTTP a dataset can only arrive as a tag; a run whose dataset exists only under
   `inputs/<id>/dataset.json` has that part of its identity visible to the file-store face alone.
 - **The artifact URI is logical** (`mlflow-artifacts:/…`): the bytes are in the lake, not on the
-  client's filesystem, so a client that resolves the URI as a local path cannot fetch them that way.
+  client's filesystem, so a client that resolves the URI as a local path cannot fetch them that way,
+  and the client's artifact upload goes to MLflow's artifact proxy
+  (`/api/2.0/mlflow-artifacts/...`), which this tracking face does not serve: `log_artifact` over
+  the Python client is a 404, while `runs/log-artifact` (multipart) answers when called directly.
+- **A backtick-quoted field name in a search filter is not parsed**: `params.k = 'v'` matches,
+  ``params.`k` = 'v'`` matches nothing. Quote-free names are the supported subset.
 - **Run deletion / lifecycle transitions** (`runs/delete`, `restore`) are not implemented; every
   run is `active`.
 - **Experiment tags with list values** have no representation: an MLflow tag value is a string. A
@@ -142,10 +147,18 @@ outside this server mints (`creation_time`, `last_update_time`) are declared vol
 for presence and type. `UPDATE_FIXTURES=1` regenerates the responses from what the server actually
 answered, so a fixture is a real answer rather than a hand-written guess.
 
-The request documents are transcribed from the MLflow 2.x tracking API. **Running MLflow's own
-Python client (`mlflow>=2.x`, CPU-only) against the endpoint and recording its version is the
-remaining step**: it is not installed on either machine, and the fixture metadata says so instead
-of claiming a version that was never run.
+The request documents are transcribed from the MLflow 2.x tracking API; the other half of the
+harness runs the real client. `examples/mlflow_tracking` serves the face on a TCP port and
+`scripts/mlflow-client-roundtrip.py` drives MLflow's own Python client against it, writing a JSON
+receipt of every call's outcome (`scripts/mlflow-roundtrip.sh` runs both). Measured on the build
+box on 2026-12-15 with **mlflow 3.18.1**: `create_experiment`, `create_run`, `log_metric`,
+`log_parameter`, `set_tag`, `update_run`, `get_run`, `search_runs` and `get_metric_history` all
+answered, and the record read back carried the params, the latest metric, the tag and the
+identity tags (the receipt is `measurements/mlflow-client-roundtrip.json`). Two calls did not:
+`log_artifact` is addressed by the client through MLflow's artifact proxy
+(`/api/2.0/mlflow-artifacts/...`), which the tracking face does not serve (404
+`ENDPOINT_NOT_FOUND`), and a filter that backtick-quotes a parameter key (``params.`k` = 'v'``)
+matched nothing while the same key unquoted matched (see the lossy list).
 
 ## Out of scope: the model registry
 
