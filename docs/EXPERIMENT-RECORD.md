@@ -79,7 +79,7 @@ missing field can never turn into a false "yes, we already ran this".
 ### The query
 
 ```sh
-experiment_record already-ran --data-dir /var/lib/iotadb/experiments \
+experiment_record already-ran --data-dir <data-dir>/experiments \
     --suite domains/tiny --target base --model script/recorded \
     --config <sha256> --dataset <sha256>
 ```

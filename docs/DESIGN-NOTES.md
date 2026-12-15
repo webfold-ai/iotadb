@@ -185,7 +185,7 @@ crate in this workspace.
 
 ```sh
 cargo build --release -p iotadb-server
-IOTADB_DATA_DIR=/var/lib/iotadb ./target/release/iotadb-server 8080 6379 5432
+IOTADB_DATA_DIR=<data-dir> ./target/release/iotadb-server 8080 6379 5432
 ```
 
 | Argument | Default | Wire | Face | Backing code |
@@ -350,7 +350,7 @@ bedrock crate (`no_bedrock.rs`).
 
 ```bash
 cargo build --release -p iotadb-server
-IOTADB_DATA_DIR=/var/lib/iotadb ./target/release/iotadb-server 8081 6379 5433
+IOTADB_DATA_DIR=<data-dir> ./target/release/iotadb-server 8081 6379 5433
 ```
 
 ## Status

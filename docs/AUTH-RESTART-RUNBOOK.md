@@ -22,13 +22,13 @@ Postgres wire (password), and binds `127.0.0.1` unless told otherwise (READ: `io
 ## 1. The Tier-1 .au ingest and the tier-1 host as they were (READ on the tier-1 host on 2026-11-29, read-only, via `ssh root@<pve-host>` + `pct exec <ct>`)
 
 - Units: `lorelake.service` (`/usr/local/bin/iotadb-server 8080 6379 5432`, user `lorelake`, started 2026-11-28 22:17:55 UTC,
-  `EnvironmentFiles=/etc/lorelake/r2.env`, unit environment names `IOTADB_BIND`, `IOTADB_DATA_DIR`, `IOTADB_LAKE_DIR`,
+  `EnvironmentFiles=<env-file>`, unit environment names `IOTADB_BIND`, `IOTADB_DATA_DIR`, `IOTADB_LAKE_DIR`,
   `IOTADB_ENABLE_S3`; no `IOTADB_KLEIS_DIR`/tenant) and `tier1-au-ingest.service`
   (`/usr/local/bin/webfold-tier1-au-ingest.sh`). I did not read `r2.env` (secrets); values were not read.
 - The server listens on `0.0.0.0` for 8080, 6379 and 5432 today, with no authentication: it is open to the network now.
   No established connections to those ports at the time of the check (one snapshot, not a trend).
 - The ingest does not connect to 8080/6379/5432 for its work: it runs, per WARC,
-  `curl WARC | iotadb-corpus-ingest --input - --format warc --tld .au --shards 8 --batch-docs 25000 --resume --out-dir /var/lib/lorelake/lake`
+  `curl WARC | iotadb-corpus-ingest --input - --format warc --tld .au --shards 8 --batch-docs 25000 --resume --out-dir <lake-dir>`
   (plus `--s3-publish` only if `r2.env` sets `IOTADB_S3_PUBLISH=1` with an endpoint and bucket: NOT CHECKED — I did not read
   it). The target is almost certainly R2 (the file is named for it). READ in `src/s3_loop.rs` (`Client::from_endpoint`):
   the client keeps only host and port of its endpoint and signs `/bucket/key` at the root (the HTTP is done in the
@@ -62,7 +62,7 @@ Postgres wire (password), and binds `127.0.0.1` unless told otherwise (READ: `io
   shows `failed` with that line in its journal, instead of running on with the server down. Also give the unit an
   `OnFailure=` handler (an alert unit) so a stopped ingest is noticed. Do not apply it while the item 45 crash loop is
   being fixed by another worker without telling them: the script is theirs too.
-- Checkpoint and resume (READ): the checkpoint is `/var/lib/lorelake/state/completed.log`, one WARC path appended after
+- Checkpoint and resume (READ): the checkpoint is `<state-dir>/completed.log`, one WARC path appended after
   that WARC's ingest command returns; the loop skips every path already in it. At the check it had 694 lines, the last
   `...-00693.warc.gz` (so the loop is at WARC index 694, the 695th, not "#2"; the coordinator's "#2 of 100,000" does not
   match the file). A restart of the ingest, or of the server, resumes from the next unlisted WARC, not from #1. A WARC
@@ -72,7 +72,7 @@ Postgres wire (password), and binds `127.0.0.1` unless told otherwise (READ: `io
   (`assertion failed: self.is_char_boundary(new_len)`) in the first seconds of the next WARC: item 45, not this item.
   Do not restart the ingest unit for this change.
 
-## 2. Lorelake server and the ingest sharing `/var/lib/lorelake/lake` (READ)
+## 2. Lorelake server and the ingest sharing the lake directory (READ)
 
 - The server only READS the lake directory: `IOTADB_LAKE_DIR` is loaded once at startup (`load_from_dir`);
   `durable_dir` is only printed, and nothing in `iotadb-server` seals to it. S3 PUTs through the server are RAM-only.
@@ -102,13 +102,13 @@ path: the key is never printed or logged (the box test asserts neither stdout no
 exclusive lock on the directory, so mint with `lorelake.service` STOPPED, or before its first start with the new unit.
 
 ```
-install -d -m 0700 -o lorelake /etc/iotadb /etc/iotadb/kleis /etc/iotadb/keys
-iotadb-mint-key /etc/iotadb/kleis <tenant> webfold-saas-api   /etc/iotadb/keys/webfold-saas-api.key
-iotadb-mint-key /etc/iotadb/kleis <tenant> lore-runner        /etc/iotadb/keys/lore-runner.key
-iotadb-mint-key /etc/iotadb/kleis <tenant> caretaker-runner   /etc/iotadb/keys/caretaker-runner.key
-iotadb-mint-key /etc/iotadb/kleis <tenant> caretaker-fleetsec /etc/iotadb/keys/caretaker-fleetsec.key
-iotadb-mint-key /etc/iotadb/kleis <tenant> ops-verify         /etc/iotadb/keys/ops-verify.key
-chown -R lorelake /etc/iotadb/kleis; chown <service-user> /etc/iotadb/keys/<each>.key; chmod 0600 /etc/iotadb/keys/*.key
+install -d -m 0700 -o lorelake <config-dir> <config-dir>/kleis <keys-dir>
+iotadb-mint-key <config-dir>/kleis <tenant> webfold-saas-api   <keys-dir>/webfold-saas-api.key
+iotadb-mint-key <config-dir>/kleis <tenant> lore-runner        <keys-dir>/lore-runner.key
+iotadb-mint-key <config-dir>/kleis <tenant> caretaker-runner   <keys-dir>/caretaker-runner.key
+iotadb-mint-key <config-dir>/kleis <tenant> caretaker-fleetsec <keys-dir>/caretaker-fleetsec.key
+iotadb-mint-key <config-dir>/kleis <tenant> ops-verify         <keys-dir>/ops-verify.key
+chown -R lorelake <config-dir>/kleis; chown <service-user> <keys-dir>/<each>.key; chmod 0600 <keys-dir>/*.key
 ```
 
 One key per consumer, named after it, so one can be revoked alone. Each service reads ITS file through `IOTADB_KEY_FILE`
@@ -156,12 +156,12 @@ Consumers that are not upgraded are out for the duration and afterwards.
 
 ## 5. Server configuration
 
-Edit `lorelake.service` (`/etc/systemd/system/lorelake.service`, READ), keeping its existing `IOTADB_DATA_DIR`,
+Edit `lorelake.service` (the unit file, READ), keeping its existing `IOTADB_DATA_DIR`,
 `IOTADB_LAKE_DIR` and `IOTADB_ENABLE_S3`, and the user `lorelake` must be able to read the kleis directory and write its
 `LOCK` file:
 
 ```
-IOTADB_KLEIS_DIR=/etc/iotadb/kleis
+IOTADB_KLEIS_DIR=<config-dir>/kleis
 IOTADB_AUTH_TENANT=<tenant>
 # the unit sets IOTADB_BIND today and the server listens on 0.0.0.0. Preferred: IOTADB_BIND=127.0.0.1 (or remove it);
 # nothing was connected remotely at the check. If another host must reach it (no TLS: keys travel in cleartext, use a
@@ -177,7 +177,7 @@ reachable host (it is refused together with a non-loopback bind).
 
 0. Before anything: the client builds from step 4 are deployed to every consumer with `IOTADB_KEY_FILE` unset, and the
    loud-restart change to the ingest script (step 1) is in. Then, in the maintenance window, steps 1-5 below, then set
-   `IOTADB_KEY_FILE=/etc/iotadb/keys/<service>.key` in each consumer's unit and restart it; verify with step 7.
+   `IOTADB_KEY_FILE=<keys-dir>/<service>.key` in each consumer's unit and restart it; verify with step 7.
 1. `df -m /` on the box and on the tier-1 host. Build the server on the box with `box-run` from main once iotadb#85 is merged (until
    then from the #85 branch; main alone has #79 but no `iotadb-mint-key`): `-p iotadb-server` builds BOTH
    `iotadb-server` and `iotadb-mint-key`; no `--locked` unless re-checked. Record the source SHA and each binary's
@@ -203,13 +203,13 @@ Replace `<ip>` and the key-file paths; no key is ever typed or printed. Requires
 loopback only, every probe below is expected to be "connection refused", which is itself the correct closed state.
 
 - HTTP, no key: `curl -sS -o /dev/null -w '%{http_code}\n' http://<ip>:8080/` expect `401`.
-- HTTP, key: `curl -sS -o /dev/null -w '%{http_code}\n' -H @/etc/iotadb/keys/<service>.hdr http://<ip>:8080/` expect `200`
+- HTTP, key: `curl -sS -o /dev/null -w '%{http_code}\n' -H @<keys-dir>/<service>.hdr http://<ip>:8080/` expect `200`
   (a valid key without `iotadb:access` gives `403`; a revoked or foreign-tenant key gives `401`).
 - RESP, no key: `redis-cli -h <ip> -p 6379 PING` expect `NOAUTH` and a closed connection.
-- RESP, key: `REDISCLI_AUTH="$(cat /etc/iotadb/keys/<service>.key)" redis-cli -h <ip> -p 6379 PING` expect `PONG`.
+- RESP, key: `REDISCLI_AUTH="$(cat <keys-dir>/<service>.key)" redis-cli -h <ip> -p 6379 PING` expect `PONG`.
 - Postgres wire, no key: `psql -w "host=<ip> port=5432 user=x dbname=x" -c 'select 1'` expect a password-required or
   `28P01` failure.
-- Postgres wire, key: `PGPASSWORD="$(cat /etc/iotadb/keys/<service>.key)" psql "host=<ip> port=5432 user=x dbname=x" -c 'select 1'` expect `1`.
+- Postgres wire, key: `PGPASSWORD="$(cat <keys-dir>/<service>.key)" psql "host=<ip> port=5432 user=x dbname=x" -c 'select 1'` expect `1`.
 - Lake not silently empty after the restart: with the key header, `GET /lake/<collection>/search?...` for a term known to be
   in the lake returns hits (the exact request shape is in `iotadb-server/src/lake_api.rs`; not exercised here).
 - The key files stay on the hosts that need them (0600, service user); the other host's copy is the one used for the probe.
