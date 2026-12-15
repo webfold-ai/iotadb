@@ -75,7 +75,7 @@ Thus refs always have their manifests after a crash between publications; an
 interrupted compaction can be retried. Fault-injection tests interrupt each rename.
 The JSON report includes before/after line and byte counts.
 
-## Bounded search and the CT 590 finding
+## Bounded search and the container finding
 
 Source inspection separates startup from query allocations: the existing disk
 loader already backed chunks by filename without reading payload bytes. The old
@@ -103,7 +103,7 @@ Working memory is proportional to the largest batch's index/postings/document
 lengths, a metadata chunk plus one bounded row, top-k records, and manifest/chunk
 coordinates—not the sum of all payloads or all document metadata. This is not an
 absolute RSS/concurrency cap; query latency still includes two index passes and a
-metadata scan. No new CT 590 RSS or production-corpus latency measurement is claimed.
+metadata scan. No new container RSS or production-corpus latency measurement is claimed.
 
 ## S3 endpoints
 

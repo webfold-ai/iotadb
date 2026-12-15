@@ -39,34 +39,34 @@ lexical + hashed-semantic + entity + recency ranking, the doc tools.
   (plain HTTP only; the client REFUSES a non-loopback host and `https://`, so the key never crosses a network in cleartext: use the loopback end of a tunnel). It refuses a key file with `mode & 0o077 != 0` (the error names the path only), and one call has one 20 s wall-clock deadline across connect, write and read.
 * "Memory only" scope is not expressible in kleis today (one scope, `iotadb:access`, one tenant per server), so the memory data lives in a DEDICATED instance
   of the same binary with its own data directory and its own tenant `memory`: a key of that tenant reaches only memory data, and a key of another tenant is refused (measured below).
-* Host: CT595 on mini1 (the pattern of `freighter-s3.service`: `iotadb-server` on loopback, own system user, `ProtectSystem=strict`). Capacity at the time of writing: 6.7 GB free
+* Host: the memory container on a fleet host (the pattern of `freighter-s3.service`: `iotadb-server` on loopback, own system user, `ProtectSystem=strict`). Capacity at the time of writing: 6.7 GB free
   memory, 27 GB free disk, loopback ports 18081/16380/15433 free (18080/16379/15432 are Freighter's). The unit below was NOT installed by this change; it is the owner's step.
 
 ```ini
-# /etc/systemd/system/iotadb-memory.service (CT595)
+# iotadb-memory.service (the memory container)
 [Unit]
 Description=iotaDB memory instance (Orca item 192)
 After=network-online.target
 [Service]
 User=iotadb-mem
-ExecStart=/opt/iotadb-memory/bin/iotadb-server 18081 16380 15433
+ExecStart=<install-prefix>/bin/iotadb-server 18081 16380 15433
 Environment=IOTADB_BIND=127.0.0.1
-Environment=IOTADB_KLEIS_DIR=/var/lib/iotadb-memory/kleis
+Environment=IOTADB_KLEIS_DIR=<data-dir>/kleis
 Environment=IOTADB_AUTH_TENANT=memory
-Environment=IOTADB_DATA_DIR=/var/lib/iotadb-memory/data
+Environment=IOTADB_DATA_DIR=<data-dir>/data
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/iotadb-memory
+ReadWritePaths=<data-dir>
 Restart=on-failure
 RestartSec=5
 [Install]
 WantedBy=multi-user.target
 ```
 
-Key: on the memory host's container, with the unit stopped, `iotadb-mint-key /var/lib/iotadb-memory/kleis memory laptop /root/memory.key` (creates the file 0600, prints only the key id), copy
+Key: on the memory host's container, with the unit stopped, `iotadb-mint-key <data-dir>/kleis memory laptop <key-file>` (creates the file 0600, prints only the key id), copy
 the file to the laptop as `~/.config/iotadb/memory.key` (0600), start the unit. The laptop reaches it through a tunnel to the loopback port, for example
 `ssh -N -J root@<pve-host> -L 127.0.0.1:18081:127.0.0.1:18081 root@<memory-host>` (the route and the jump are an assumption, not tested here).
 Session config: `IOTADB_MEMORY_URL=http://127.0.0.1:18081`, `IOTADB_MEMORY_KEY_FILE=$HOME/.config/iotadb/memory.key`.
@@ -141,16 +141,16 @@ SSH_AUTH_SOCK=/run/user/1000/gcr/ssh scp box:<box-scratch>/.artifacts/telos-mcp-
 chmod 755 ~/.local/bin/telos-mcp-next
 sha256sum ~/.local/bin/telos-mcp-next    # must print e1c55819f28d6cedb671f830dcab99bd959c348baefdf7d55807c5f87ee1f9f2
 
-# 2. the key: from CT595 through the PVE host (pinned host key), mode 0600; the value is never printed
+# 2. the key: from the memory container through the PVE host (pinned host key), mode 0600; the value is never printed
 mkdir -p ~/.config/iotadb
-( umask 077; SSH_AUTH_SOCK=/run/user/1000/gcr/ssh ssh -o BatchMode=yes -o UserKnownHostsFile=$HOME/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@<pve-host> 'pct exec <ct> -- cat /etc/iotadb-memory/memory.key' > ~/.config/iotadb/memory.key )
+( umask 077; SSH_AUTH_SOCK=/run/user/1000/gcr/ssh ssh -o BatchMode=yes -o UserKnownHostsFile=$HOME/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@<pve-host> 'pct exec <ct> -- cat <key-file>' > ~/.config/iotadb/memory.key )
 stat -c '%a %n' ~/.config/iotadb/memory.key    # 600
 
 # 3. the tunnel on 127.0.0.1:18081 (the client refuses any non-loopback URL)
 mkdir -p ~/.config/systemd/user
 cat > ~/.config/systemd/user/iotadb-memory-tunnel.service <<'UNIT'
 [Unit]
-Description=Loopback tunnel to the iotaDB memory instance (CT595 through the PVE host)
+Description=Loopback tunnel to the iotaDB memory instance (the memory container through the PVE host)
 [Service]
 Environment=SSH_AUTH_SOCK=/run/user/1000/gcr/ssh
 ExecStart=/usr/bin/socat TCP-LISTEN:18081,bind=127.0.0.1,reuseaddr,fork "EXEC:/usr/bin/ssh -o BatchMode=yes -o UserKnownHostsFile=%h/.cache/iotadb-known-hosts -o StrictHostKeyChecking=yes root@<pve-host> pct exec <ct> -- nc 127.0.0.1 18081"
@@ -175,7 +175,7 @@ Smoke (one `initialize` line, one `memory_recall` line, over stdio; a hit list i
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_recall","arguments":{"query":"OpenMeter billing","limit":3}}}' | ~/.local/bin/telos-mcp-next
 ```
 
-What was run: the smoke line and the binary against a throwaway instance (the throwaway server was restarted on the same data directory and the recall still found the records); the tunnel route to CT595 without a key (the memory instance answered 401). Not run: the key fetch, the user unit, and the smoke against the production instance (they need the production key, which is the owner's step).
+What was run: the smoke line and the binary against a throwaway instance (the throwaway server was restarted on the same data directory and the recall still found the records); the tunnel route to the memory container without a key (the memory instance answered 401). Not run: the key fetch, the user unit, and the smoke against the production instance (they need the production key, which is the owner's step).
 
 ## Tests
 
