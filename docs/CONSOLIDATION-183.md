@@ -8,7 +8,7 @@ live service.
 ## 1. Inventory
 
 Format key. **LXS3** = `src/lex_bm25.rs` (magic `LXS3`, version 3): term directory + bit-packed posting/tf blocks +
-doc-length block. The the lake host lake is LXS3 (`corpus_ingest.rs` `flush_batch` writes it with `Bm25Index::build`), and
+doc-length block. The production lake is LXS3 (`corpus_ingest.rs` `flush_batch` writes it with `Bm25Index::build`), and
 `tests/fixtures/legacy_persisted/lex_segment.bin` is LXS3 too (header bytes `4c 58 53 33 03 00 00 00`, read by
 `tests/legacy_persisted.rs:135`). **LXS2** = `LexSegment` (`src/lib.rs:651`), membership only, no frequencies.
 
@@ -174,7 +174,7 @@ LXS2 writer; keep an LXS2 reader only where a persisted fixture or deployed data
 | `/meili/.../search` | per-term AND over `PostingIndex`; per-query rebuild | same AND over an LXS3 segment; still a per-query rebuild (the meili store is RAM-only and holds string ids) |
 | tree search (`tree_http`) and trace-node queries | LXS2 | LXS3 for new commits; old LXS2 commits still read (dual reader), with the query tokenised by the LXS3 tokenizer, so a Unicode or 1-character term no longer matches an old node |
 
-The deployed the lake host lake is unaffected: its segments are LXS3 and were built with `lex_bm25_tokenize`, which is now the only tokenizer.
+The deployed production lake is unaffected: its segments are LXS3 and were built with `lex_bm25_tokenize`, which is now the only tokenizer.
 Test: `lib.rs::the_lxs2_fixture_still_reads_and_lxs3_differs_only_on_unicode_and_one_char_tokens`.
 
 ### The production lake host (read-only, 2026-12-05, via the container console, no write, no restart, no key file read)
@@ -305,7 +305,7 @@ A positive case is a section: the question is its heading, the gold record is it
 section of the file plus all sections of the next five files (about 64 records per case). Baseline on the same data: a random ranking (recall@k = k / records).
 Limits stated: English technical prose, 64 held-out cases, so small differences are not resolvable, and non-ASCII text is not exercised.
 
-**Results** (release build on CT591, same corpus directory, before = cca2245 with the old tokenizer and idf, after = this branch; `memory::evaluate` and
+**Results** (release build on the container, same corpus directory, before = cca2245 with the old tokenizer and idf, after = this branch; `memory::evaluate` and
 `spanscore::evaluate` with fit on the first 70 % of the cases):
 
 | split | metric | random baseline | before | after tokenizer (B) | after tokenizer + idf (C) |
@@ -330,9 +330,9 @@ no cost claim is made beyond "not measurably different". Decision: the single to
 
 ### Executed vs not for sections 9 and 10
 
-EXECUTED: the held-out evaluation (section 10) ran on CT591 (release, `examples/memory_tokenizer_eval.rs`) before, after the tokenizer merge and after the idf merge.
+EXECUTED: the held-out evaluation (section 10) ran on the container (release, `examples/memory_tokenizer_eval.rs`) before, after the tokenizer merge and after the idf merge.
 NOT EXECUTED at this head: `cargo test` for the pass-3 changes (`RelGraph` deletion and the `DurableRel` tests, `Bm25Index::build_exact` and its test, the memory tokenizer swap across `qa`, `pyramid`,
-`doctree` and `spanscore` unit tests, the telemetry-wire bench workspace). The earlier head build on CT591 compiled `iotadb` and ran the evaluation, so the library built with the tokenizer and idf
+`doctree` and `spanscore` unit tests, the telemetry-wire bench workspace). The earlier head build on the container compiled `iotadb` and ran the evaluation, so the library built with the tokenizer and idf
 merge; the `RelGraph` removal, `build_exact` and the bench edit were committed after the last full test run and have not been compiled. one build host became unreachable and a lock rule (one heavy build at a time)
 was imposed, so the test run waits for it.
 
