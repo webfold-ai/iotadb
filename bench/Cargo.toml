@@ -19,19 +19,13 @@ authors = ["Clay Townsend <clay@twn.systems>"]
 publish = false
 
 [workspace.dependencies]
-# The store this bench measures. It is the parent repo of this bench now, so the pin
-# names that repo's canonical GitHub home at a fixed revision (the one that was main
-# when the bench moved in) instead of tracking an unpinned branch -- every result then
-# names the exact engine revision it measured. The package was renamed `iotadb` ->
-# `iotadb` in that repo; `package =` keeps the crate name `iotadb` for the bench code.
-iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "c9cb2e28ed68ea476ad886edab8a1fc9f1bc293d", package = "iotadb" }
-# hashtrinity = the underlying Table (the K::Coord fold carrier).
-# Pinned to the same rev the workspace uses; bumping needs the lockfile
-# resnapshot via scripts/lock-deps.sh. The URL names the dependency's real source: a private
-# in-house repository that still lives under the former organisation's GitHub org and was never
-# transferred (its Table is now part of apeiron). The bench workspace is a separate, historical
-# workspace that is not part of the published build; moving it onto apeiron is the follow-up.
-hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0" }
+# The store this bench measures is the parent repository's own crate, by path: every result then
+# names the engine revision of the checkout that produced it, and the graph holds one iotadb.
+iotadb = { path = "..", package = "iotadb" }
+# `Table` (the K::Coord fold carrier), `FreqMap` and `CoordMap` come from wirefold, by the same tag
+# the engine uses, so the bench resolves one wirefold and one apeiron. The retired `hashtrinity`
+# git source is gone: its Table is part of apeiron and re-exported by wirefold.
+wirefold = { version = "0.2.1", git = "https://github.com/webfold-ai/wirefold", tag = "v0.2.1", default-features = false, features = ["codec", "derive", "validate", "syntax", "error"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
