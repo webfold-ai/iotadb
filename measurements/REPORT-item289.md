@@ -199,4 +199,4 @@ carries no metadata. That path is unchanged and still segment-bound.
 
 * Builds and measurements ran only on the build box through `box-run`; the box corpora (`.box/lake250k`,
   `.box/lake500k`) and the shared target directory were deleted afterwards.
-* The deployed lake at the staging host was not touched: no restart, no write, no filtered query.
+* The deployed lake at the tier-1 host was not touched: no restart, no write, no filtered query.

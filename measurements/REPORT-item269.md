@@ -96,7 +96,7 @@ deploying it there myself.
 
 ## 4. Operator procedure for the deployed termdir rebuild + restart (NOT run — coordinator executes)
 
-**Precondition: a quiet network** — no guest cutovers in flight (the final 5465 cut and any NetBird
+**Precondition: a quiet network** — no guest cutovers in flight (the final container cut and any NetBird
 re-converge closed), no ingest running on the lake container (`systemctl is-active lorelake-ingest` or the owner's
 equivalent check), and a recent backup of the refs file.
 

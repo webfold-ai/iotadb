@@ -7,7 +7,7 @@ revision: `e2e3927` (PR #8 + #7 merged). Operately task
 
 ## 1. What the deployed server reports
 
-`POST /lake/search {"query":"cyclone","limit":10}` on the staging host's lake endpoint:
+`POST /lake/search {"query":"cyclone","limit":10}` on the tier-1 host's lake endpoint (`http://<host>:8080`):
 
 ```
 search_path                posting-pack
