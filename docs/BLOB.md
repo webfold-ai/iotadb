@@ -142,7 +142,7 @@ contains `.tmp.` in its name, and anything else is left alone and counted as `fo
 
 ## Staging: can it be enabled on an existing iotaDB?
 
-I have not inspected or touched any staging instance (CT 5465-side or CT595); this is what the face needs, from the code:
+I have not inspected or touched any staging instance (the staging side or the lake container); this is what the face needs, from the code:
 
 1. The server binary built from a revision that contains this PR (the face is compiled into `iotadb-server`; there is no separate service).
 2. `IOTADB_BLOB_PORT` set, and that port published (the Dockerfile exposes only 8080, 6379, 5432). `IOTADB_DATA_DIR` must already be a persistent
@@ -151,7 +151,7 @@ I have not inspected or touched any staging instance (CT 5465-side or CT595); th
    `IOTADB_ALLOW_NON_LOOPBACK_BIND=<addr>`, and TLS, because the key travels in the request.
 4. A restart of the server (the listener is created at start). Existing faces are unaffected when the variable is unset.
 
-A fresh instance on CT595 needs the same four things plus a data volume and a kleis directory for the tenant.
+A fresh instance on the lake container needs the same four things plus a data volume and a kleis directory for the tenant.
 
 ## Tests
 
