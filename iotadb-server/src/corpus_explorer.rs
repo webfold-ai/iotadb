@@ -35,8 +35,10 @@ const MAX_ROW: usize = 1024 * 1024;
 type Result<T> = std::result::Result<T, String>;
 
 pub fn json(status: StatusCode, value: &impl Serialize) -> Response {
-    Response::new(status, serde_json::to_vec(value).unwrap_or_default())
-        .with_header("content-type", "application/json")
+    Response::new(status, serde_json::to_vec(value).unwrap_or_default()).with_header(
+        "content-type",
+        iotadb::http_stack::header_value("application/json"),
+    )
 }
 pub fn error(message: impl ToString) -> Response {
     json(
@@ -347,7 +349,7 @@ struct CatalogUnavailable {
 }
 impl CatalogUnavailable {
     fn response(self) -> Response {
-        json(StatusCode::SERVICE_UNAVAILABLE,&serde_json::json!({"status":self.status,"message":self.message,"retry_after_seconds":2})).with_header("retry-after","2")
+        json(StatusCode::SERVICE_UNAVAILABLE,&serde_json::json!({"status":self.status,"message":self.message,"retry_after_seconds":2})).with_header("retry-after",iotadb::http_stack::header_value("2"))
     }
 }
 #[derive(Clone)]
@@ -485,11 +487,15 @@ impl Explorer {
     }
     async fn peer(&self, peer: &str, path: &str) -> Result<serde_json::Value> {
         let client = Client::builder().redirect(false).build();
-        let mut req = client
-            .get(format!("{peer}{path}"))
-            .header("x-iotadb-internal-hop", "1");
+        let mut req = client.get(format!("{peer}{path}")).header(
+            "x-iotadb-internal-hop",
+            iotadb::http_stack::header_value("1"),
+        );
         if let Some(token) = &self.config.bearer {
-            req = req.header("authorization", format!("Bearer {token}"));
+            req = req.header(
+                "authorization",
+                iotadb::http_stack::header_value(format!("Bearer {token}")),
+            );
         }
         tokio::time::timeout(self.config.timeout, async {
             let response = req.send().await.map_err(|_| "peer transport failure")?;

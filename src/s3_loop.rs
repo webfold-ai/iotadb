@@ -735,6 +735,13 @@ pub fn tls_client_config() -> Arc<rustls::ClientConfig> {
         .clone()
 }
 
+thread_local! {
+    /// Whether the request this thread last wrote was a `HEAD`. Every caller writes a request and
+    /// reads its response on one thread, back to back, so the reader can tell that the response
+    /// carries a `Content-Length` describing the object but no body (RFC 9110 §9.3.2).
+    static LAST_WAS_HEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Write a full HTTP/1.1 request onto an existing connection, then read one response
 /// (Content-Length framed). The connection stays usable for the next request.
 fn write_request_on(
@@ -746,6 +753,7 @@ fn write_request_on(
     extra_headers: &[(String, String)],
     body: &[u8],
 ) -> io::Result<()> {
+    LAST_WAS_HEAD.with(|h| h.set(method.eq_ignore_ascii_case("HEAD")));
     let host_hdr = if port == 443 {
         host.to_string()
     } else {
@@ -754,6 +762,11 @@ fn write_request_on(
     let mut req =
         format!("{method} {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: keep-alive\r\n");
     for (k, v) in extra_headers {
+        // Host and Content-Length are framed above and below; a second copy (the signer returns
+        // `host`) is a duplicate field, which a strict HTTP/1 server refuses.
+        if k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
@@ -813,7 +826,10 @@ fn read_response_on(conn: &mut Conn) -> io::Result<RawResponse> {
         .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
-    let body = if content_length > 0 {
+    // A HEAD answer, a 204 and a 304 carry no body whatever their Content-Length says; reading
+    // that many bytes would block on, or consume, the next response of a kept-alive connection.
+    let head_only = LAST_WAS_HEAD.with(|h| h.replace(false)) || status == 204 || status == 304;
+    let body = if content_length > 0 && !head_only {
         let mut body = vec![0u8; content_length];
         conn.read_exact(&mut body)?;
         body

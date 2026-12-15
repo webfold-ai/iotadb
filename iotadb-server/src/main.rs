@@ -47,7 +47,10 @@ struct RelRequest {
 
 fn json_response(status: StatusCode, body: &impl serde::Serialize) -> Response {
     let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    Response::new(status, bytes).with_header("content-type", "application/json")
+    Response::new(status, bytes).with_header(
+        "content-type",
+        iotadb::http_stack::header_value("application/json"),
+    )
 }
 
 #[allow(clippy::result_large_err)] // the failure IS the HTTP Response it returns

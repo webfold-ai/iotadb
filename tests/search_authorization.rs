@@ -62,9 +62,18 @@ async fn the_three_search_routes_refuse_a_caller_with_no_identity() {
 #[tokio::test]
 async fn a_forged_identity_header_cannot_widen_the_read() {
     let request = get("/docs/search?q=quick")
-        .with_header("x-iotadb-tenant", "victim-tenant")
-        .with_header("x-iotadb-principal", "agent-admin")
-        .with_header("x-iotadb-scopes", "iotadb:access,admin");
+        .with_header(
+            "x-iotadb-tenant",
+            iotadb::http_stack::header_value("victim-tenant"),
+        )
+        .with_header(
+            "x-iotadb-principal",
+            iotadb::http_stack::header_value("agent-admin"),
+        )
+        .with_header(
+            "x-iotadb-scopes",
+            iotadb::http_stack::header_value("iotadb:access,admin"),
+        );
 
     assert_eq!(
         status(request).await,
@@ -80,8 +89,10 @@ async fn a_forged_identity_header_cannot_widen_the_read() {
 /// that carries a bearer string. Red on `main` (200).
 #[tokio::test]
 async fn a_bearer_header_without_the_gate_is_not_an_identity() {
-    let request =
-        get("/docs/bm25?q=quick").with_header("authorization", "Bearer not-verified-here");
+    let request = get("/docs/bm25?q=quick").with_header(
+        "authorization",
+        iotadb::http_stack::header_value("Bearer not-verified-here"),
+    );
 
     assert_eq!(
         status(request).await,

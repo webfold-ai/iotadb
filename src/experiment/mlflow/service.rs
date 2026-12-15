@@ -1487,7 +1487,10 @@ fn state(req: &Request) -> &MlflowState {
 
 fn json<T: serde::Serialize>(status: StatusCode, body: &T) -> Response {
     match serde_json::to_vec(body) {
-        Ok(bytes) => Response::new(status, bytes).with_header("content-type", "application/json"),
+        Ok(bytes) => Response::new(status, bytes).with_header(
+            "content-type",
+            crate::http_stack::header_value("application/json"),
+        ),
         Err(e) => Response::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("{{\"error_code\":\"INTERNAL_ERROR\",\"message\":\"{e}\"}}"),
@@ -1503,7 +1506,10 @@ fn error_response(error: &MlflowError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let response = json(status, &error.body());
     if error.status == 401 {
-        response.with_header("www-authenticate", "Bearer")
+        response.with_header(
+            "www-authenticate",
+            crate::http_stack::header_value("Bearer"),
+        )
     } else {
         response
     }

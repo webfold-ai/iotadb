@@ -315,7 +315,7 @@ fn response_status(code: u16) -> StatusCode {
 
 fn json<T: serde::Serialize>(status: StatusCode, body: &T) -> Response {
     match serde_json::to_vec(body) {
-        Ok(bytes) => Response::new(status, bytes).with_header("content-type", "application/json"),
+        Ok(bytes) => Response::new(status, bytes).with_header("content-type", iotadb::http_stack::header_value("application/json")),
         Err(e) => Response::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("{{\"error\":{{\"message\":\"{e}\",\"type\":\"SerializationError\",\"code\":500}}}}"),

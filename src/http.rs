@@ -279,7 +279,10 @@ fn parse_query_vector(body: &str) -> Option<Vec<f32>> {
 }
 
 fn ndjson(status: StatusCode, body: String) -> Response {
-    Response::new(status, body).with_header("content-type", "application/x-ndjson")
+    Response::new(status, body).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/x-ndjson"),
+    )
 }
 
 fn table_param(req: &Request) -> Option<String> {
@@ -406,7 +409,10 @@ async fn chart_table(state: SharedFold, req: Request) -> Response {
     let y = query_param(&req, "y").unwrap_or_else(|| "value".to_string());
     match crate::viz::series_from_ndjson(&body, &x, &y) {
         Ok(series) => Response::new(StatusCode::OK, crate::viz::bar_chart_svg(&name, &series))
-            .with_header("content-type", "image/svg+xml"),
+            .with_header(
+                "content-type",
+                crate::http_stack::header_value("image/svg+xml"),
+            ),
         Err(error) => ndjson(
             StatusCode::BAD_REQUEST,
             format!("{{\"error\":{}}}\n", json_escape(&error)),
@@ -772,7 +778,10 @@ async fn bm25_posting(state: SharedPosting, req: Request) -> Response {
                     report.postings_scored,
                     report.postings_total
                 );
-                ndjson(StatusCode::OK, body).with_header("x-iotadb-plan", plan.as_str())
+                ndjson(StatusCode::OK, body).with_header(
+                    "x-iotadb-plan",
+                    crate::http_stack::header_value(plan.as_str()),
+                )
             }
         };
     }

@@ -132,7 +132,10 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn json(s: String, status: StatusCode) -> Response {
-    Response::new(status, s.into_bytes()).with_header("content-type", "application/json")
+    Response::new(status, s.into_bytes()).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/json"),
+    )
 }
 
 fn ndjson(lines: Vec<String>, status: StatusCode) -> Response {
@@ -141,7 +144,10 @@ fn ndjson(lines: Vec<String>, status: StatusCode) -> Response {
         out.push_str(&l);
         out.push('\n');
     }
-    Response::new(status, out.into_bytes()).with_header("content-type", "application/x-ndjson")
+    Response::new(status, out.into_bytes()).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/x-ndjson"),
+    )
 }
 
 fn error(status: StatusCode, code: &str, detail: &str) -> Response {
@@ -298,10 +304,22 @@ async fn blob(state: SharedLake, req: Request) -> Response {
             Response::new(StatusCode::OK, bytes)
                 // Text first: a code viewer wants the language it can highlight, and the entry's
                 // own kind is on the wire as a header rather than guessed from the path twice.
-                .with_header("content-type", "text/plain; charset=utf-8")
-                .with_header("content-length", len.to_string())
-                .with_header("x-blob", entry.blob.clone())
-                .with_header("x-mode", entry.mode.code().to_string())
+                .with_header(
+                    "content-type",
+                    crate::http_stack::header_value("text/plain; charset=utf-8"),
+                )
+                .with_header(
+                    "content-length",
+                    crate::http_stack::header_value(len.to_string()),
+                )
+                .with_header(
+                    "x-blob",
+                    crate::http_stack::header_value(entry.blob.clone()),
+                )
+                .with_header(
+                    "x-mode",
+                    crate::http_stack::header_value(entry.mode.code().to_string()),
+                )
         }
         None => error(
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -105,7 +105,10 @@ pub(super) async fn append(state: SharedEvents, req: Request) -> Response {
                     a.rev, a.duplicate
                 ));
             }
-            ndjson(StatusCode::OK, text).with_header("x-head-rev", head.to_string())
+            ndjson(StatusCode::OK, text).with_header(
+                "x-head-rev",
+                crate::http_stack::header_value(head.to_string()),
+            )
         }
         Err(e) => failed(&e),
     }
@@ -161,7 +164,10 @@ pub(super) async fn read(state: SharedEvents, req: Request) -> Response {
                     json_str(&String::from_utf8_lossy(&e.data))
                 ));
             }
-            return ndjson(StatusCode::OK, text).with_header("x-head-rev", head.to_string());
+            return ndjson(StatusCode::OK, text).with_header(
+                "x-head-rev",
+                crate::http_stack::header_value(head.to_string()),
+            );
         }
         tokio::time::sleep(POLL_EVERY).await;
     }

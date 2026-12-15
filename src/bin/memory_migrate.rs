@@ -396,7 +396,10 @@ fn http(method: &str, url: &str, key: &str, body: String) -> Result<(u16, String
                 client.post(&url)
             };
             let r = req
-                .header("authorization", format!("Bearer {key}"))
+                .header(
+                    "authorization",
+                    iotadb::http_stack::header_value(format!("Bearer {key}")),
+                )
                 .body(body)
                 .send()
                 .await

@@ -295,7 +295,10 @@ async fn list_objects(state: SharedLake, req: Request) -> Response {
         }
     }
     body.push_str("</ListBucketResult>\n");
-    Response::new(StatusCode::OK, body).with_header("content-type", "application/xml")
+    Response::new(StatusCode::OK, body).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/xml"),
+    )
 }
 
 /// The pre-`list-type=2` listing, unchanged: one NDJSON line per key. Kept so the dialect this
@@ -417,21 +420,44 @@ async fn get_object(state: SharedLake, req: Request) -> Response {
                 match parse_byte_range(requested, len) {
                     // No Range header: the whole object, 200.
                     RangeSpec::Whole => Response::new(StatusCode::OK, bytes)
-                        .with_header("content-type", "application/octet-stream")
-                        .with_header("content-length", len.to_string())
-                        .with_header("etag", hash),
+                        .with_header(
+                            "content-type",
+                            crate::http_stack::header_value("application/octet-stream"),
+                        )
+                        .with_header(
+                            "content-length",
+                            crate::http_stack::header_value(len.to_string()),
+                        )
+                        .with_header("etag", crate::http_stack::header_value(hash)),
                     RangeSpec::Slice { start, end } => {
                         let slice = bytes[start..=end].to_vec();
                         let slice_len = slice.len();
                         Response::new(StatusCode::PARTIAL_CONTENT, slice)
-                            .with_header("content-type", "application/octet-stream")
-                            .with_header("content-length", slice_len.to_string())
-                            .with_header("content-range", format!("bytes {start}-{end}/{len}"))
-                            .with_header("etag", hash)
+                            .with_header(
+                                "content-type",
+                                crate::http_stack::header_value("application/octet-stream"),
+                            )
+                            .with_header(
+                                "content-length",
+                                crate::http_stack::header_value(slice_len.to_string()),
+                            )
+                            .with_header(
+                                "content-range",
+                                crate::http_stack::header_value(format!(
+                                    "bytes {start}-{end}/{len}"
+                                )),
+                            )
+                            .with_header("etag", crate::http_stack::header_value(hash))
                     }
                     RangeSpec::Unsatisfiable => Response::new(range_not_satisfiable(), Vec::new())
-                        .with_header("content-type", "application/xml")
-                        .with_header("content-range", format!("bytes */{len}")),
+                        .with_header(
+                            "content-type",
+                            crate::http_stack::header_value("application/xml"),
+                        )
+                        .with_header(
+                            "content-range",
+                            crate::http_stack::header_value(format!("bytes */{len}")),
+                        ),
                 }
             }
             None => ndjson(
@@ -468,9 +494,15 @@ async fn head_object(state: SharedLake, req: Request) -> Response {
             let version = lake.get_version(&hash);
             let size = version.map(|v| v.total_bytes).unwrap_or(0);
             Response::new(StatusCode::OK, Vec::new())
-                .with_header("content-type", "application/octet-stream")
-                .with_header("content-length", size.to_string())
-                .with_header("etag", hash)
+                .with_header(
+                    "content-type",
+                    crate::http_stack::header_value("application/octet-stream"),
+                )
+                .with_header(
+                    "content-length",
+                    crate::http_stack::header_value(size.to_string()),
+                )
+                .with_header("etag", crate::http_stack::header_value(hash))
         }
         None => s3_error(
             StatusCode::NOT_FOUND,
@@ -554,7 +586,7 @@ async fn put_object(state: SharedLake, dir: Dir, req: Request) -> Response {
             StatusCode::OK,
             format!("{{\"etag\":{}}}\n", crate::http::json_escape(&hash)),
         )
-        .with_header("etag", hash),
+        .with_header("etag", crate::http_stack::header_value(hash)),
         Err(e) => write_error(e),
     }
 }
@@ -736,7 +768,10 @@ async fn create_multipart_upload(_state: SharedLake, req: Request) -> Response {
         xml_escape(&bucket),
         xml_escape(&key)
     );
-    Response::new(StatusCode::OK, body).with_header("content-type", "application/xml")
+    Response::new(StatusCode::OK, body).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/xml"),
+    )
 }
 
 /// `PUT /:bucket/*key?partNumber=N&uploadId=…` — store one part and answer with its ETag, which
@@ -780,7 +815,8 @@ async fn upload_part(_state: SharedLake, req: Request) -> Response {
             "unknown uploadId for this key",
         );
     }
-    Response::new(StatusCode::OK, Vec::new()).with_header("etag", etag)
+    Response::new(StatusCode::OK, Vec::new())
+        .with_header("etag", crate::http_stack::header_value(etag))
 }
 
 /// `POST /:bucket/*key?uploadId=…` — concatenate the parts in part-number order, commit them as
@@ -869,7 +905,10 @@ async fn complete_multipart_upload(state: SharedLake, dir: Dir, req: Request) ->
         key = xml_escape(&key),
         object_key = xml_escape(object_key),
     );
-    Response::new(StatusCode::OK, body).with_header("content-type", "application/xml")
+    Response::new(StatusCode::OK, body).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/xml"),
+    )
 }
 
 /// The `<PartNumber>`s of a CompleteMultipartUpload body, in the order the client named them.
@@ -919,7 +958,10 @@ async fn abort_multipart_upload(_state: SharedLake, req: Request) -> Response {
 // ── helpers (inlined from http.rs to keep s3.rs self-contained) ─────────────────────────────────
 
 fn ndjson(status: StatusCode, body: String) -> Response {
-    Response::new(status, body).with_header("content-type", "application/x-ndjson")
+    Response::new(status, body).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/x-ndjson"),
+    )
 }
 
 /// S3's `Range` (RFC 9110 `Range` with `bytes`), resolved against a known object length.
@@ -1003,7 +1045,10 @@ fn s3_error(status: StatusCode, code: &str, message: &str) -> Response {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code><Message>{}</Message></Error>\n",
         xml_escape(message)
     );
-    Response::new(status, body).with_header("content-type", "application/xml")
+    Response::new(status, body).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/xml"),
+    )
 }
 
 /// XML text escaping for hand-rolled S3 XML (no XML crate is a dependency of this face).
@@ -1225,7 +1270,7 @@ mod tests {
         let client = Client::new();
         let resp = client
             .put(format!("{base}/b/k"))
-            .header("if-none-match", "*")
+            .header("if-none-match", crate::http_stack::header_value("*"))
             .body("late writer")
             .send()
             .await
@@ -2273,7 +2318,10 @@ mod tests {
         headers
             .iter()
             .fold(request(method, url), |req, (name, value)| {
-                req.with_header(*name, *value)
+                req.with_header(
+                    crate::http_stack::HeaderName::try_from(*name).expect("a header name"),
+                    crate::http_stack::header_value(*value),
+                )
             })
     }
 
@@ -2296,7 +2344,7 @@ mod tests {
 
         let first = client
             .put(format!("{base}/b/k"))
-            .header("if-none-match", "*")
+            .header("if-none-match", crate::http_stack::header_value("*"))
             .body("winner")
             .send()
             .await
@@ -2315,7 +2363,7 @@ mod tests {
 
         let second = client
             .put(format!("{base}/b/k"))
-            .header("if-none-match", "*")
+            .header("if-none-match", crate::http_stack::header_value("*"))
             .body("loser")
             .send()
             .await
@@ -2350,7 +2398,7 @@ mod tests {
         let stale = "not-the-current-etag";
         let refused = client
             .put(format!("{base}/b/k"))
-            .header("if-match", stale)
+            .header("if-match", crate::http_stack::header_value(stale))
             .body("v2")
             .send()
             .await
@@ -2372,7 +2420,7 @@ mod tests {
             .to_string();
         let swapped = client
             .put(format!("{base}/b/k"))
-            .header("if-match", etag.clone())
+            .header("if-match", crate::http_stack::header_value(etag.clone()))
             .body("v2")
             .send()
             .await
@@ -2389,7 +2437,7 @@ mod tests {
         // The old etag is now stale: fencing really is per-version, not per-key.
         let replayed = client
             .put(format!("{base}/b/k"))
-            .header("if-match", etag)
+            .header("if-match", crate::http_stack::header_value(etag))
             .body("v3")
             .send()
             .await
@@ -2417,7 +2465,7 @@ mod tests {
                 gate.wait().await;
                 let resp = client
                     .put(format!("{base}/b/k"))
-                    .header("if-none-match", "*")
+                    .header("if-none-match", crate::http_stack::header_value("*"))
                     .body(format!("writer-{i}"))
                     .send()
                     .await

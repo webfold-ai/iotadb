@@ -101,7 +101,10 @@ fn repo_of(req: &Request) -> Option<String> {
 }
 
 fn json(status: StatusCode, body: String) -> Response {
-    Response::new(status, body).with_header("content-type", "application/json")
+    Response::new(status, body).with_header(
+        "content-type",
+        crate::http_stack::header_value("application/json"),
+    )
 }
 
 /// Map a [`CodeError`] to the status a client can act on. A malformed *stored* tree is a `500`:
@@ -338,8 +341,10 @@ async fn read_spans(state: SharedLake, req: Request) -> Response {
         // Decoded before it is served: an address that holds something which is not a column is a 500, not a
         // 200 with bytes the client cannot read.
         Some(bytes) => match codeface_spans::Column::decode(bytes) {
-            Ok(_) => Response::new(StatusCode::OK, bytes.clone())
-                .with_header("content-type", "application/octet-stream"),
+            Ok(_) => Response::new(StatusCode::OK, bytes.clone()).with_header(
+                "content-type",
+                crate::http_stack::header_value("application/octet-stream"),
+            ),
             Err(_) => json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "{\"error\":\"the stored column does not decode\"}".to_string(),
@@ -414,8 +419,10 @@ async fn read_blob(state: SharedLake, req: Request) -> Response {
     };
     let lake = state.pin().await;
     match codeface::read_blob(&lake, &blob) {
-        Ok(bytes) => Response::new(StatusCode::OK, bytes)
-            .with_header("content-type", "application/octet-stream"),
+        Ok(bytes) => Response::new(StatusCode::OK, bytes).with_header(
+            "content-type",
+            crate::http_stack::header_value("application/octet-stream"),
+        ),
         Err(e) => fail(e),
     }
 }
@@ -437,8 +444,10 @@ async fn read_file(state: SharedLake, req: Request) -> Response {
         return fail(CodeError::NoSuchRef(name));
     };
     match codeface::checkout_path(&lake, &version, &path) {
-        Ok(bytes) => Response::new(StatusCode::OK, bytes)
-            .with_header("content-type", "text/plain; charset=utf-8"),
+        Ok(bytes) => Response::new(StatusCode::OK, bytes).with_header(
+            "content-type",
+            crate::http_stack::header_value("text/plain; charset=utf-8"),
+        ),
         Err(e) => fail(e),
     }
 }
@@ -710,8 +719,10 @@ async fn search_text(state: SharedLake, socket: Option<PathBuf>, req: Request) -
     }
     let line = format!("{{\"q\":{},\"n\":{}}}\n", json_str(&query), limit);
     match tokio::task::spawn_blocking(move || ask_search_socket(&socket, &line)).await {
-        Ok(Ok(answer)) => Response::new(StatusCode::OK, format!("{answer}\n"))
-            .with_header("content-type", "application/json"),
+        Ok(Ok(answer)) => Response::new(StatusCode::OK, format!("{answer}\n")).with_header(
+            "content-type",
+            crate::http_stack::header_value("application/json"),
+        ),
         Ok(Err(e)) => ndjson(
             StatusCode::BAD_GATEWAY,
             format!(
@@ -904,7 +915,10 @@ async fn git_info_refs(state: SharedLake, cache: ExportCache, req: Request) -> R
             body.push_str(&export.info_refs());
         }
     }
-    Response::new(StatusCode::OK, body).with_header("content-type", "text/plain; charset=utf-8")
+    Response::new(StatusCode::OK, body).with_header(
+        "content-type",
+        crate::http_stack::header_value("text/plain; charset=utf-8"),
+    )
 }
 
 async fn git_head(state: SharedLake, req: Request) -> Response {
@@ -914,7 +928,10 @@ async fn git_head(state: SharedLake, req: Request) -> Response {
     let lake = state.pin().await;
     match default_branch(&branches_of(&lake, &repo)) {
         Some(branch) => Response::new(StatusCode::OK, format!("ref: refs/heads/{branch}\n"))
-            .with_header("content-type", "text/plain; charset=utf-8"),
+            .with_header(
+                "content-type",
+                crate::http_stack::header_value("text/plain; charset=utf-8"),
+            ),
         None => fail(CodeError::NoSuchRef(repo)),
     }
 }
@@ -929,8 +946,10 @@ async fn git_object(state: SharedLake, cache: ExportCache, req: Request) -> Resp
         return bad_request("missing object path");
     };
     if dir == "info" {
-        return Response::new(StatusCode::OK, Vec::new())
-            .with_header("content-type", "text/plain; charset=utf-8");
+        return Response::new(StatusCode::OK, Vec::new()).with_header(
+            "content-type",
+            crate::http_stack::header_value("text/plain; charset=utf-8"),
+        );
     }
     let id = format!("{dir}{rest}");
     let lake = state.pin().await;
@@ -939,8 +958,10 @@ async fn git_object(state: SharedLake, cache: ExportCache, req: Request) -> Resp
             continue;
         };
         if let Some(object) = export.objects.get(&id) {
-            return Response::new(StatusCode::OK, object.loose())
-                .with_header("content-type", "application/x-git-loose-object");
+            return Response::new(StatusCode::OK, object.loose()).with_header(
+                "content-type",
+                crate::http_stack::header_value("application/x-git-loose-object"),
+            );
         }
     }
     fail(CodeError::NoSuchVersion(id))
