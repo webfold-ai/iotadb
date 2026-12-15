@@ -144,7 +144,10 @@ async fn start_with(kleis_dir: &Path, lake_dir: &Path, env: &[(&str, String)]) -
 async fn status(c: &Client, url: &str, bearer: Option<&str>) -> StatusCode {
     let mut req = c.get(url);
     if let Some(k) = bearer {
-        req = req.header("authorization", format!("Bearer {k}").as_str());
+        req = req.header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {k}").as_str()),
+        );
     }
     req.send().await.unwrap().status()
 }
@@ -174,9 +177,12 @@ async fn search_json(c: &Client, server: &Server, key: &str, hop: bool) -> serde
             "{}/lake/crawl_shard/search?q=cyclone&limit=10",
             server.base
         ))
-        .header("authorization", format!("Bearer {key}"));
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}")),
+        );
     if hop {
-        req = req.header("x-iotadb-hop", "1");
+        req = req.header("x-iotadb-hop", iotadb::http_stack::header_value("1"));
     }
     let response = req.send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -214,14 +220,20 @@ async fn operational_endpoints_remain_authenticated_and_reload_is_counted() {
     let _ = search_json(&c, &server, &key, true).await;
     let reload = c
         .post(format!("{}/lake/reload", server.base))
-        .header("authorization", format!("Bearer {key}"))
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}")),
+        )
         .send()
         .await
         .unwrap();
     assert_eq!(reload.status(), StatusCode::OK);
     let v = c
         .get(format!("{}/version", server.base))
-        .header("authorization", format!("Bearer {key}"))
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}")),
+        )
         .send()
         .await
         .unwrap();
@@ -231,7 +243,10 @@ async fn operational_endpoints_remain_authenticated_and_reload_is_counted() {
     assert!(v["git_sha"].as_str().unwrap().len() >= 7);
     let response = c
         .get(format!("{}/metrics", server.base))
-        .header("authorization", format!("Bearer {key}"))
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}")),
+        )
         .send()
         .await
         .unwrap();
@@ -326,7 +341,10 @@ async fn signals_drain_inflight_search_and_exit_zero_by_deadline() {
         let search = tokio::spawn(async move {
             Client::new()
                 .get(format!("{base}/lake/crawl_shard/search?q=cyclone"))
-                .header("authorization", format!("Bearer {search_key}"))
+                .header(
+                    "authorization",
+                    iotadb::http_stack::header_value(format!("Bearer {search_key}")),
+                )
                 .send()
                 .await
                 .unwrap()
@@ -458,7 +476,10 @@ async fn authenticated_cluster_reload_and_offline_peer() {
     assert_eq!(search_json(&c, &peer, &key, true).await["peers_queried"], 0);
     let post = c
         .post(format!("{}/lake/search", coordinator.base))
-        .header("authorization", format!("Bearer {key}"))
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}")),
+        )
         .body(r#"{"query":"cyclone","limit":10}"#)
         .send()
         .await
@@ -469,7 +490,10 @@ async fn authenticated_cluster_reload_and_offline_peer() {
     );
     let forbidden = c
         .put(format!("{}/s3/b/k", coordinator.base))
-        .header("authorization", format!("Bearer {key}"))
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}")),
+        )
         .body("no write")
         .send()
         .await
@@ -499,7 +523,10 @@ async fn authenticated_cluster_reload_and_offline_peer() {
     );
     let reloaded = c
         .post(&reload_url)
-        .header("authorization", format!("Bearer {key}"))
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}")),
+        )
         .send()
         .await
         .unwrap();
@@ -512,7 +539,10 @@ async fn authenticated_cluster_reload_and_offline_peer() {
     std::fs::write(a.join("manifests"), b"corrupt\n").unwrap();
     assert_eq!(
         c.post(&reload_url)
-            .header("authorization", format!("Bearer {key}"))
+            .header(
+                "authorization",
+                iotadb::http_stack::header_value(format!("Bearer {key}"))
+            )
             .send()
             .await
             .unwrap()
@@ -595,7 +625,10 @@ async fn publish_through_authenticated_s3_base_path() {
             "{}/s3/published/?list-type=2&prefix=refs/",
             server.base
         ))
-        .header("authorization", format!("Bearer {key}"))
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}")),
+        )
         .send()
         .await
         .unwrap();
@@ -629,7 +662,10 @@ async fn lake_search_and_s3_need_the_key_and_sigv4_with_the_minted_key_works() {
     );
     let resp = c
         .get(&search)
-        .header("authorization", format!("Bearer {key}").as_str())
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {key}").as_str()),
+        )
         .send()
         .await
         .unwrap();
@@ -676,7 +712,10 @@ async fn lake_search_and_s3_need_the_key_and_sigv4_with_the_minted_key_works() {
             _ => c.get(&url),
         };
         for (k, v) in &headers {
-            req = req.header(k.as_str(), v.as_str());
+            req = req.header(
+                iotadb::http_stack::HeaderName::try_from(k.as_str()).expect("a header name"),
+                iotadb::http_stack::header_value(v.as_str()),
+            );
         }
         let r = req.send().await.unwrap();
         let st = r.status();
@@ -711,7 +750,7 @@ async fn lake_search_and_s3_need_the_key_and_sigv4_with_the_minted_key_works() {
         .get(&search)
         .header(
             "authorization",
-            format!("AWS4-HMAC-SHA256 Credential={key}/20261129/auto/s3/aws4_request, SignedHeaders=host, Signature=00").as_str(),
+            iotadb::http_stack::header_value(format!("AWS4-HMAC-SHA256 Credential={key}/20261129/auto/s3/aws4_request, SignedHeaders=host, Signature=00").as_str()),
         )
         .send()
         .await

@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use biota_http_server::kernel::{Request, Response, Router, StatusCode};
+use iotadb::http_stack::{Request, Response, Router, StatusCode};
 use iotadb::{Lorelake, Log};
 
 // Lorelake read-back: `artifact(&self, vh) -> Option<&Vec<u8>>` per iotadb lib.rs
@@ -780,7 +780,7 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     eprintln!("iotadb-telemetry-wire on http://{bind}");
     rt.block_on(async move {
-        biota_http_server::serve(
+        iotadb::http_stack::serve(
             bind.parse::<std::net::SocketAddr>().unwrap(),
             build_router(search, metrics),
         )

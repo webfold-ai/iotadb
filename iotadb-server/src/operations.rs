@@ -233,12 +233,12 @@ pub fn admission(m: Arc<Metrics>) -> impl Fn(BoxHandler) -> BoxHandler + Send + 
 pub fn router(m: Arc<Metrics>, role: &'static str) -> Router {
     let (version, ready) = (m.clone(), m.clone());
     Router::new().route(Method::GET, "/metrics", move |_| { let m = m.clone(); async move {
-        Response::new(StatusCode::OK, m.render(role).into_bytes()).with_header("content-type", "text/plain; version=0.0.4; charset=utf-8")
+        Response::new(StatusCode::OK, m.render(role).into_bytes()).with_header("content-type", iotadb::http_stack::header_value("text/plain; version=0.0.4; charset=utf-8"))
     }}).route(Method::GET, "/version", move |_| { let m = version.clone(); async move {
         Response::new(StatusCode::OK, serde_json::to_vec(&serde_json::json!({
             "git_sha": env!("IOTADB_BUILD_GIT_SHA"), "build_timestamp": env!("IOTADB_BUILD_TIMESTAMP"),
             "node_role": role, "draining": m.draining.load(Relaxed)
-        })).unwrap()).with_header("content-type", "application/json")
+        })).unwrap()).with_header("content-type", iotadb::http_stack::header_value("application/json"))
     }}).route(Method::GET, "/readyz", move |_| { let m = ready.clone(); async move {
         if m.draining.load(Relaxed) { Response::new(StatusCode::SERVICE_UNAVAILABLE, b"draining\n".to_vec()) }
         else { Response::new(StatusCode::OK, b"ready\n".to_vec()) }

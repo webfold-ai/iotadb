@@ -11,9 +11,8 @@
 //! thing this module adds is **what gets pointed at it**: a read-only streaming
 //! walker over repo *descriptive* text (per-crate `Cargo.toml` name +
 //! description, `README.md`, `AGENTS.md`, `CLAUDE.md`) plus the Claude memory
-//! notes. `codegraph_index` is the intra-repo symbol index; this is the
-//! cross-repo capability index, and both sit on the same store and the same
-//! scorer.
+//! notes. the intra-repo code index is `iotadb-codeindex`; this is the
+//! cross-repo capability index, and both score through the one BM25 formula.
 //!
 //! ## Streaming
 //!

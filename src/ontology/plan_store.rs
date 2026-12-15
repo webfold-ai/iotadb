@@ -37,7 +37,7 @@ pub const KIND_GRANT: &str = "plan:grant";
 /// Predicate carrying an entity's schema id as a fact.
 pub const SCHEMA_PREDICATE: &str = "iotadb:schema";
 /// What produced the plan, written into every record.
-pub const PLANNER: &str = "ferroplan 0.30";
+pub const PLANNER: &str = "iotadb strips-bfs 1";
 
 /// The facts that must hold for an incident to count as resolved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, wirefold::Term)]

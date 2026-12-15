@@ -222,15 +222,24 @@ pub fn __iotadb_crud_for_collection(
                             .collect::<Vec<_>>()
                             .join(",")
                     );
-                    Response::ok(body).with_header("content-type", "application/json")
+                    Response::ok(body).with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    )
                 }
                 Ok(SqlExec::Affected(_)) => Response::ok(r#"{"count":0,"results":[]}"#)
-                    .with_header("content-type", "application/json"),
+                    .with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    ),
                 Err(e) => Response::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("{{\"error\":\"{}\"}}", e),
                 )
-                .with_header("content-type", "application/json"),
+                .with_header(
+                    "content-type",
+                    crate::http_stack::header_value("application/json"),
+                ),
             }
         }
     });
@@ -254,21 +263,32 @@ pub fn __iotadb_crud_for_collection(
                 Ok(SqlExec::Rows { columns, rows }) => {
                     if let Some(row) = rows.first() {
                         let body = json_row(&columns, row);
-                        Response::ok(body).with_header("content-type", "application/json")
+                        Response::ok(body).with_header(
+                            "content-type",
+                            crate::http_stack::header_value("application/json"),
+                        )
                     } else {
                         Response::new(StatusCode::NOT_FOUND, r#"{"error":"not found"}"#)
-                            .with_header("content-type", "application/json")
+                            .with_header(
+                                "content-type",
+                                crate::http_stack::header_value("application/json"),
+                            )
                     }
                 }
                 Ok(SqlExec::Affected(_)) => {
-                    Response::new(StatusCode::NOT_FOUND, r#"{"error":"not found"}"#)
-                        .with_header("content-type", "application/json")
+                    Response::new(StatusCode::NOT_FOUND, r#"{"error":"not found"}"#).with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    )
                 }
                 Err(e) => Response::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("{{\"error\":\"{}\"}}", e),
                 )
-                .with_header("content-type", "application/json"),
+                .with_header(
+                    "content-type",
+                    crate::http_stack::header_value("application/json"),
+                ),
             }
         }
     });
@@ -303,20 +323,28 @@ pub fn __iotadb_crud_for_collection(
             };
             match sql_exec(&db, &sql, &params).await {
                 Ok(SqlExec::Affected(_)) => Response::ok(r#"{"success":true,"message":"created"}"#)
-                    .with_header("content-type", "application/json"),
+                    .with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    ),
                 Ok(SqlExec::Rows { columns, rows }) => {
                     let body = rows
                         .first()
                         .map(|r| json_row(&columns, r))
                         .unwrap_or_else(|| "{}".to_string());
-                    Response::ok(format!("{{\"success\":true,\"row\":{}}}", body))
-                        .with_header("content-type", "application/json")
+                    Response::ok(format!("{{\"success\":true,\"row\":{}}}", body)).with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    )
                 }
                 Err(e) => Response::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("{{\"error\":\"{}\"}}", e),
                 )
-                .with_header("content-type", "application/json"),
+                .with_header(
+                    "content-type",
+                    crate::http_stack::header_value("application/json"),
+                ),
             }
         }
     });
@@ -357,16 +385,23 @@ pub fn __iotadb_crud_for_collection(
                 };
                 match sql_exec(&db, &sql, &params).await {
                     Ok(SqlExec::Affected(_)) => {
-                        Response::ok(r#"{"success":true,"message":"updated"}"#)
-                            .with_header("content-type", "application/json")
+                        Response::ok(r#"{"success":true,"message":"updated"}"#).with_header(
+                            "content-type",
+                            crate::http_stack::header_value("application/json"),
+                        )
                     }
-                    Ok(_) => Response::ok(r#"{"success":true,"message":"updated"}"#)
-                        .with_header("content-type", "application/json"),
+                    Ok(_) => Response::ok(r#"{"success":true,"message":"updated"}"#).with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    ),
                     Err(e) => Response::new(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("{{\"error\":\"{}\"}}", e),
                     )
-                    .with_header("content-type", "application/json"),
+                    .with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    ),
                 }
             }
         },
@@ -389,13 +424,18 @@ pub fn __iotadb_crud_for_collection(
                 let sql = format!("DELETE FROM {} WHERE id = ?", coll_x);
                 let params = vec![SqlValue::Str(id.clone())];
                 match sql_exec(&db, &sql, &params).await {
-                    Ok(_) => Response::ok(r#"{"success":true,"message":"deleted"}"#)
-                        .with_header("content-type", "application/json"),
+                    Ok(_) => Response::ok(r#"{"success":true,"message":"deleted"}"#).with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    ),
                     Err(e) => Response::new(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("{{\"error\":\"{}\"}}", e),
                     )
-                    .with_header("content-type", "application/json"),
+                    .with_header(
+                        "content-type",
+                        crate::http_stack::header_value("application/json"),
+                    ),
                 }
             }
         },

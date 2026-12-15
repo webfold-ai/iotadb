@@ -95,24 +95,20 @@ The eighth (`IndexInput`) is a ground-truth artifact: `rg -l` listed `src/vector
 
 ## What this crate is NOT (one engine, one primitive per job)
 
-`iotadb::memory` already holds the repository primitives — `memoryfold` was absorbed as a module in
-`de9a0da` ("absorb memoryfold: it is iotadb, so it is a module now"), so they are in this same
-crate, not a sibling project:
+`iotadb::memory` holds the other repository primitives, and this crate is the engine's ONE
+repository → chunks → BM25 pipeline (the earlier in-memory `memory::codegraph_index` chunker and
+ranker was a second copy of it and was removed):
 
 | job | the primitive | what this crate does with it |
 |---|---|---|
-| repo → chunks → BM25 ranking | `memory::codegraph_index::MemoryCodeIndex` | **delegates** — `memory_search()` is the reference the segment is checked against |
 | PageIndex tree over a corpus | `memory::doctree` (`DocTree`, `search_trace`, `to_pageindex_json`) | not used yet; it is the arm that replaces the definition boost |
 | repo → crate → section tree | `memory::landscape_tree` | not used yet |
 | reversible zoom levels | `memory::pyramid` (2…32 terms) | not used yet |
 | Matryoshka vector index | `iotadb::mrl::MrlIndex` | not used yet — needs a text→vector lift the engine does not have |
-| one BM25 formula | `iotadb-bm25` | both faces score through it |
+| one BM25 formula | `iotadb-bm25` | scores through it |
 
-So: `codeindex` adds exactly **two** faces to that set — the durable `LXS3` segment (a query
-without the sources) and the canonical path tree (`iotadb::tree`) — plus the routes in
-`iotadb::tree_http`. It does not add a third chunker or a second ranker, and
-`the_two_faces_answer_the_same_question` pins that the segment and `memory::codegraph_index`
-locate the same file for the same query.
+So `codeindex` adds the durable `LXS3` segment (a query without the sources) and the canonical path
+tree (`iotadb::tree`), plus the routes in `iotadb::tree_http`.
 
 ## What is deliberately not here
 

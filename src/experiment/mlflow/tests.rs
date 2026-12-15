@@ -327,7 +327,10 @@ async fn the_tracking_fixture_pairs_replay() {
             body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
             let content_type = format!("multipart/form-data; boundary={boundary}");
             request = request
-                .with_header("content-type", content_type.as_str())
+                .with_header(
+                    "content-type",
+                    crate::http_stack::header_value(content_type.as_str()),
+                )
                 .with_body(body);
         }
         let response = router.handle(request).await;
@@ -614,7 +617,9 @@ fn route_cases(run_id: &str, experiment_id: &str) -> Vec<(&'static str, Request)
             Request::new(Method::POST, uri(&format!("{base}/runs/log-artifact")))
                 .with_header(
                     "content-type",
-                    format!("multipart/form-data; boundary={boundary}"),
+                    crate::http_stack::header_value(format!(
+                        "multipart/form-data; boundary={boundary}"
+                    )),
                 )
                 .with_body(multipart.into_bytes()),
         ),
@@ -669,7 +674,10 @@ async fn every_route_is_guarded_by_the_auth_middleware() {
             String::from_utf8_lossy(&anonymous.stream_body())
         );
         let authorized = router
-            .handle(request.with_header("authorization", "Bearer root"))
+            .handle(request.with_header(
+                "authorization",
+                crate::http_stack::header_value("Bearer root"),
+            ))
             .await;
         assert_eq!(
             authorized.status().as_u16(),
@@ -696,7 +704,10 @@ async fn a_route_refuses_a_principal_without_the_grant() {
         .find(|(name, _)| *name == "runs.log-metric")
         .unwrap();
     let refused = router
-        .handle(request.with_header("authorization", "Bearer root"))
+        .handle(request.with_header(
+            "authorization",
+            crate::http_stack::header_value("Bearer root"),
+        ))
         .await;
     assert_eq!(
         refused.status().as_u16(),

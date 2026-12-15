@@ -181,10 +181,16 @@ impl Harness {
     ) -> Reply {
         let mut request = Request::new(method, servelet_core::parse_uri(path).expect("a URI"));
         if let Some(subject) = subject {
-            request = request.with_header("x-iceberg-principal", subject);
+            request = request.with_header(
+                "x-iceberg-principal",
+                iotadb::http_stack::header_value(subject),
+            );
         }
         for (name, value) in headers {
-            request = request.with_header(*name, *value);
+            request = request.with_header(
+                servelet_core::HeaderName::try_from(*name).expect("a header name"),
+                iotadb::http_stack::header_value(*value),
+            );
         }
         if let Some(body) = body {
             request = request.with_body(serde_json::to_vec(&body).expect("a JSON body"));

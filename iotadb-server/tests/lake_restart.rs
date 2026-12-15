@@ -151,7 +151,10 @@ async fn test_lake_search_and_s3_survives_restart() {
     });
     let resp_post = client
         .post(&post_url)
-        .header("content-type", "application/json")
+        .header(
+            "content-type",
+            iotadb::http_stack::header_value("application/json"),
+        )
         .body(serde_json::to_vec(&post_req).unwrap())
         .send()
         .await

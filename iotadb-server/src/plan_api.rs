@@ -61,7 +61,10 @@ fn now_millis() -> i64 {
 
 fn json(status: StatusCode, body: &impl Serialize) -> Response {
     let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    Response::new(status, bytes).with_header("content-type", "application/json")
+    Response::new(status, bytes).with_header(
+        "content-type",
+        iotadb::http_stack::header_value("application/json"),
+    )
 }
 
 fn error(status: StatusCode, msg: impl ToString) -> Response {
@@ -183,11 +186,20 @@ impl ActionExecutor for HttpExecutor {
         let mut req = self
             .client
             .post(url)
-            .header("content-type", "application/json")
-            .header("idempotency-key", ctx.idempotency_key.as_str())
+            .header(
+                "content-type",
+                iotadb::http_stack::header_value("application/json"),
+            )
+            .header(
+                "idempotency-key",
+                iotadb::http_stack::header_value(ctx.idempotency_key.as_str()),
+            )
             .body(body.to_string());
         if let Some(t) = token {
-            req = req.header("authorization", format!("Bearer {t}").as_str());
+            req = req.header(
+                "authorization",
+                iotadb::http_stack::header_value(format!("Bearer {t}").as_str()),
+            );
         }
         let timeout = self.timeout;
         let outcome = self
@@ -286,8 +298,14 @@ impl PlanApi {
                     StatusCode::UNAUTHORIZED,
                     b"{\"error\":\"unauthorized\"}".to_vec(),
                 )
-                .with_header("content-type", "application/json")
-                .with_header("www-authenticate", "Bearer"),
+                .with_header(
+                    "content-type",
+                    iotadb::http_stack::header_value("application/json"),
+                )
+                .with_header(
+                    "www-authenticate",
+                    iotadb::http_stack::header_value("Bearer"),
+                ),
             )
         };
         let key = crate::face_auth::bearer(req).ok_or_else(unauthorized)?;
@@ -750,7 +768,10 @@ mod tests {
             let uri: Uri = path.parse().expect("uri");
             let mut req = Request::new(method, uri);
             if let Some(k) = key {
-                req = req.with_header("authorization", format!("Bearer {k}").as_str());
+                req = req.with_header(
+                    "authorization",
+                    iotadb::http_stack::header_value(format!("Bearer {k}").as_str()),
+                );
             }
             if let Some(b) = body {
                 req = req.with_body(b.to_string());

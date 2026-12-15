@@ -118,7 +118,7 @@ mod infra;
 pub use infra::*;
 mod trust_safety;
 pub use trust_safety::*;
-// PDDL planning over action specs (ferroplan). Not glob re-exported: `Plan`, `Fact` and
+// STRIPS planning over action specs. Not glob re-exported: `Plan`, `Fact` and
 // `Approval` would collide with names re-exported at the crate root.
 pub mod plan;
 pub mod plan_exec;

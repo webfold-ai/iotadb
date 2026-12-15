@@ -149,7 +149,10 @@ async fn get(base: &str, path: &str) -> Value {
 async fn post(base: &str, path: &str, body: Value) -> Value {
     let r = Client::new()
         .post(format!("{base}{path}"))
-        .header("content-type", "application/json")
+        .header(
+            "content-type",
+            iotadb::http_stack::header_value("application/json"),
+        )
         .body(body.to_string())
         .send()
         .await
@@ -345,7 +348,10 @@ async fn federated_catalog_pages_and_transforms() {
     }
     let r = Client::new()
         .get(format!("{}/lake/stats", node.base))
-        .header("x-iotadb-internal-hop", "anything")
+        .header(
+            "x-iotadb-internal-hop",
+            iotadb::http_stack::header_value("anything"),
+        )
         .send()
         .await
         .unwrap();
@@ -654,7 +660,10 @@ async fn every_new_route_fails_closed_on_non_loopback() {
     let token = std::fs::read_to_string(keyfile).unwrap();
     let r = Client::new()
         .get(format!("{}/lake/stats", server.base))
-        .header("authorization", format!("Bearer {}", token.trim()))
+        .header(
+            "authorization",
+            iotadb::http_stack::header_value(format!("Bearer {}", token.trim())),
+        )
         .send()
         .await
         .unwrap();

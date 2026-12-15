@@ -880,7 +880,10 @@ impl WebIotadb {
         let resp = self
             .client
             .post(&url)
-            .header("Content-Type", "application/json")
+            .header(
+                "Content-Type",
+                crate::http_stack::header_value("application/json"),
+            )
             .body(body)
             .send()
             .await

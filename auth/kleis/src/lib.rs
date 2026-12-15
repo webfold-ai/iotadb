@@ -49,8 +49,6 @@
 
 pub mod anchor;
 pub mod crypto;
-#[cfg(feature = "delegation")]
-pub mod delegation;
 pub mod epoch;
 pub mod error;
 pub mod fold;
@@ -1728,28 +1726,36 @@ impl CredentialStore {
         )
     }
 
-    // ── the delegation face (AIM) — RFC 8693 act-chain revocation over the same rel engine ───────
+    // ── actor revocation — RFC 8693 delegation chains, over the same rel engine ───────────────────
+    //
+    // Revocation is a monotone rel-tuple write (`revoked#actor @ {principal_id}`, tenant-scoped,
+    // the same set face every other revocation in this crate uses). A delegation chain is just the
+    // list of its actors' subject ids, so the token's wire types stay with the token issuer.
 
-    /// Revoke a principal (an `aim_core::ActChain` actor id) within `tenant` — see
-    /// [`delegation::revoke_actor`]. Written through [`Self::rel_write`], so it bumps the epoch.
-    #[cfg(feature = "delegation")]
+    /// Revoke a principal (a delegation-chain actor id) within `tenant`. Idempotent; there is no
+    /// un-revoke. Written through [`Self::rel_write`], so it bumps the epoch.
     pub fn revoke_actor(&mut self, tenant: &str, principal_id: &str) -> std::io::Result<()> {
         self.rel_write(tenant, "revoked", "actor", principal_id)
     }
 
-    /// Whether a principal has been revoked within `tenant` — see [`delegation::is_actor_revoked`].
-    #[cfg(feature = "delegation")]
+    /// Whether a principal has been revoked within `tenant`.
     #[must_use]
     pub fn is_actor_revoked(&self, tenant: &str, principal_id: &str) -> bool {
-        delegation::is_actor_revoked(&self.rel, tenant, principal_id)
+        rel::check(&self.rel, tenant, "revoked", "actor", principal_id)
     }
 
-    /// Whether every actor in an `act` chain is still unrevoked within `tenant` — see
-    /// [`delegation::chain_is_valid`]. Call before trusting a decoded token's delegation chain.
-    #[cfg(feature = "delegation")]
+    /// Whether every actor of a delegation chain (current and delegated-from alike: a chain is a
+    /// trust delegation, so one cut link breaks it) is still unrevoked within `tenant`. Call before
+    /// trusting a decoded token's `act` chain; pass its subject ids.
     #[must_use]
-    pub fn chain_is_valid(&self, tenant: &str, chain: &delegation::ActChain) -> bool {
-        delegation::chain_is_valid(&self.rel, tenant, chain)
+    pub fn chain_is_valid<'a>(
+        &self,
+        tenant: &str,
+        actors: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        actors
+            .into_iter()
+            .all(|actor| !self.is_actor_revoked(tenant, actor))
     }
 
     /// Open a session for `username`, expiring `ttl_secs` after `now`. Returns the opaque token.
@@ -2479,7 +2485,6 @@ mod tests {
         assert_eq!(s2.accounts_by_tenant("acme")[0].username, "alice");
     }
 
-    #[cfg(feature = "delegation")]
     #[test]
     fn revoke_actor_bumps_the_epoch_and_cannot_be_undone_through_rel_delete() {
         let dir = scratch("revoke_actor_epoch");
@@ -2489,5 +2494,41 @@ mod tests {
         assert!(s.is_actor_revoked("t", "agent-x"));
         assert!(s.rel_delete("t", "revoked", "actor", "agent-x").is_err());
         assert!(s.is_actor_revoked("t", "agent-x"));
+    }
+
+    #[test]
+    fn a_chain_is_invalid_when_any_actor_is_revoked() {
+        let dir = scratch("chain_validity");
+        let mut s = CredentialStore::open(&dir).unwrap();
+        let chain = ["agent-b", "agent-a"]; // current actor first, delegated-from after
+        assert!(s.chain_is_valid("acme", chain));
+        s.revoke_actor("acme", "agent-c").unwrap();
+        assert!(
+            s.chain_is_valid("acme", chain),
+            "an unrelated actor changes nothing"
+        );
+        s.revoke_actor("acme", "agent-a").unwrap();
+        assert!(
+            !s.chain_is_valid("acme", chain),
+            "the delegated-from actor breaks the chain"
+        );
+        let current_only = ["agent-b"];
+        assert!(s.chain_is_valid("acme", current_only));
+        s.revoke_actor("acme", "agent-b").unwrap();
+        assert!(!s.chain_is_valid("acme", current_only));
+    }
+
+    #[test]
+    fn actor_revocation_is_tenant_scoped_idempotent_and_survives_restart() {
+        let dir = scratch("revoke_actor_restart");
+        {
+            let mut s = CredentialStore::open(&dir).unwrap();
+            s.revoke_actor("tenant_a", "agent-x").unwrap();
+            s.revoke_actor("tenant_a", "agent-x").unwrap();
+            assert!(!s.is_actor_revoked("tenant_b", "agent-x"));
+        }
+        let s2 = CredentialStore::open(&dir).unwrap();
+        assert!(s2.is_actor_revoked("tenant_a", "agent-x"));
+        assert!(!s2.is_actor_revoked("tenant_b", "agent-x"));
     }
 }

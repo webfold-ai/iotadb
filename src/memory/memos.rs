@@ -77,6 +77,11 @@ pub struct MemCubeConfig {
     pub classification: String,
 }
 
+/// The PII normalizer a cube applies to every record text before it is stored. The database
+/// holds no PII engine of its own: the owning service (the one that runs the PII detector)
+/// supplies it, and a cube cannot be built without one, so no write path skips redaction.
+pub type PiiRedactor = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
+
 /// A Fold-native MemCube: typed, scoped, provenance-preserving plaintext memory plus lifecycle
 /// and scheduler projections. Activation/parameter memory remain optional adapters outside this
 /// crate; a plaintext cube never pretends to contain them.
@@ -89,15 +94,16 @@ pub struct MemCube {
     importance: Table<usize, i64>,
     readers: Table<String, bool>,
     transitions: Table<String, i64>,
-    pii: pii_core::Engine,
+    redact_pii: PiiRedactor,
     /// Whether superseded records remain available to `search_history`.
     pub include_history: bool,
 }
 
 impl MemCube {
-    /// Create an empty cube. The owner is granted read access automatically.
+    /// Create an empty cube. The owner is granted read access automatically. `redact_pii`
+    /// normalizes every record's text on [`MemCube::add`].
     #[must_use]
-    pub fn new(config: MemCubeConfig) -> Self {
+    pub fn new(config: MemCubeConfig, redact_pii: PiiRedactor) -> Self {
         let mut readers: Table<String, bool> = Table::with_capacity(4);
         readers.mark(config.owner_id.clone());
         Self {
@@ -108,7 +114,7 @@ impl MemCube {
             importance: Table::with_capacity(64),
             readers,
             transitions: Table::with_capacity(32),
-            pii: pii_core::Engine::from_env(),
+            redact_pii,
             include_history: false,
         }
     }
@@ -136,7 +142,7 @@ impl MemCube {
         self.store.is_empty()
     }
 
-    /// Add one memory through the MemOS lifecycle. PII is normalized by `pii-core`; secrets and
+    /// Add one memory through the MemOS lifecycle. PII is normalized by the cube's redactor; secrets and
     /// prompt injections are rejected by the screen law before the record enters the store.
     pub fn add(
         &mut self,
@@ -153,7 +159,7 @@ impl MemCube {
         ) {
             return Err("memory rejected by trust and safety law");
         }
-        let safe_text = self.pii.redact(&record.text).redacted_text;
+        let safe_text = (self.redact_pii)(&record.text);
         let safe = MemoryRecord::from_text(
             record.id,
             record.session,
@@ -379,11 +385,16 @@ mod tests {
     use super::*;
 
     fn cube() -> MemCube {
-        MemCube::new(MemCubeConfig {
-            cube_id: "cube-alice".to_string(),
-            owner_id: "alice".to_string(),
-            classification: "internal".to_string(),
-        })
+        MemCube::new(
+            MemCubeConfig {
+                cube_id: "cube-alice".to_string(),
+                owner_id: "alice".to_string(),
+                classification: "internal".to_string(),
+            },
+            std::sync::Arc::new(|text: &str| {
+                text.replace("bob@corp.example.com", "[EMAIL_ADDRESS]")
+            }),
+        )
     }
 
     #[test]
@@ -496,5 +507,40 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("session:0:turn:0"));
+    }
+
+    #[test]
+    fn a_rejected_secret_never_reaches_the_redactor_and_every_stored_text_went_through_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let mut cube = MemCube::new(
+            MemCubeConfig {
+                cube_id: "c".to_string(),
+                owner_id: "alice".to_string(),
+                classification: "internal".to_string(),
+            },
+            Arc::new(move |text: &str| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                format!("<redacted>{text}")
+            }),
+        );
+        let policy = MemOpsPolicy::default();
+        let secret = cube.add(
+            MemoryRecord::from_text(0, 0, 0, None, false, "key sk-proj-abcdef12345678901234"),
+            MemoryKind::Text,
+            &policy,
+        );
+        assert_eq!(secret, Err("memory rejected by trust and safety law"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "rejected before redaction");
+        cube.add(
+            MemoryRecord::from_text(0, 0, 0, None, false, "plain note about invoices"),
+            MemoryKind::Text,
+            &policy,
+        )
+        .expect("clean text is stored");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(cube.store.record(0).unwrap().text.starts_with("<redacted>"));
     }
 }

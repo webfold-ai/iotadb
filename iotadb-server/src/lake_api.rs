@@ -184,7 +184,10 @@ fn json_response(status: StatusCode, body: &impl serde::Serialize) -> Response {
         status,
         serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec()),
     )
-    .with_header("content-type", "application/json")
+    .with_header(
+        "content-type",
+        iotadb::http_stack::header_value("application/json"),
+    )
 }
 
 fn merge_hits(mut hits: Vec<ShardedSearchResult>, limit: usize) -> Vec<ShardedSearchResult> {
@@ -299,12 +302,21 @@ async fn handle_search(
                     let client = Client::builder().redirect(false).build();
                     let mut request = client
                         .post(&url)
-                        .header("content-type", "application/json")
-                        .header("x-iotadb-hop", "1")
-                        .header("x-iotadb-internal-hop", "1")
+                        .header(
+                            "content-type",
+                            iotadb::http_stack::header_value("application/json"),
+                        )
+                        .header("x-iotadb-hop", iotadb::http_stack::header_value("1"))
+                        .header(
+                            "x-iotadb-internal-hop",
+                            iotadb::http_stack::header_value("1"),
+                        )
                         .body(body);
                     if let Some(token) = bearer {
-                        request = request.header("authorization", format!("Bearer {token}"));
+                        request = request.header(
+                            "authorization",
+                            iotadb::http_stack::header_value(format!("Bearer {token}")),
+                        );
                     }
                     let response = request.send().await.map_err(|_| "transport error")?;
                     if !response.status().is_success() {

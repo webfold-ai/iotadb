@@ -262,13 +262,22 @@ fn refusal_response(r: Refusal) -> Response {
             StatusCode::UNAUTHORIZED,
             b"{\"error\":\"unauthorized\"}".to_vec(),
         )
-        .with_header("content-type", "application/json")
-        .with_header("www-authenticate", "Bearer"),
+        .with_header(
+            "content-type",
+            iotadb::http_stack::header_value("application/json"),
+        )
+        .with_header(
+            "www-authenticate",
+            iotadb::http_stack::header_value("Bearer"),
+        ),
         Refusal::MissingScope => Response::new(
             StatusCode::FORBIDDEN,
             format!("{{\"error\":\"missing scope {ACCESS_SCOPE}\"}}").into_bytes(),
         )
-        .with_header("content-type", "application/json"),
+        .with_header(
+            "content-type",
+            iotadb::http_stack::header_value("application/json"),
+        ),
     }
 }
 
@@ -301,8 +310,10 @@ pub fn http_gate(auth: Arc<FaceAuth>) -> impl Fn(BoxHandler) -> BoxHandler + Sen
 
 /// The answer for a path no route matches. Behind [`http_gate`] an unauthenticated caller never sees it.
 pub async fn not_found(_req: Request) -> Response {
-    Response::new(StatusCode::NOT_FOUND, b"{\"error\":\"not found\"}".to_vec())
-        .with_header("content-type", "application/json")
+    Response::new(StatusCode::NOT_FOUND, b"{\"error\":\"not found\"}".to_vec()).with_header(
+        "content-type",
+        iotadb::http_stack::header_value("application/json"),
+    )
 }
 
 #[cfg(test)]
@@ -542,7 +553,10 @@ mod tests {
         let uri: Uri = path.parse().unwrap();
         let mut req = Request::new(method, uri);
         if let Some(h) = header {
-            req = req.with_header("authorization", h.as_str());
+            req = req.with_header(
+                "authorization",
+                iotadb::http_stack::header_value(h.as_str()),
+            );
         }
         r.handle(req).await.status().as_u16()
     }
