@@ -12,7 +12,7 @@ publish = false
 # the lex face uses. This crate decides only WHAT a document is (a file) and how a file's text is
 # tokenized for code (identifier sub-words) — never how the index is laid out.
 [dependencies]
-iotadb = { version = "0.2.0", path = ".." }
+iotadb = { version = "0.3.0", path = ".." }
 iotadb-bm25 = { version = "0.1.0", path = "../bm25" }
 # The engine hashes content with `sha2` and does not re-export it; the content address below is
 # the same hash function, not a second one.
