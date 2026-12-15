@@ -1,7 +1,7 @@
 # Item 306, round 2 — the doc index is consulted and the query is still ~6.8 s
 
-Investigated 2026-12-09 against the deployed Tier-1 lake (CT 590) reported numbers; reproduced and fixed on the
-build box (`10.0.63.10`) from this worktree. Source base `de21b17` (PR #8 + #9). Operately task
+Investigated 2026-12-09 against the deployed Tier-1 lake (the lake container) reported numbers; reproduced and fixed on the
+build box from this worktree. Source base `de21b17` (PR #8 + #9). Operately task
 `item-306-doc-id-index-so-ErwQ9U0ExDjFI2nskmNiYF`; Orca item 306. Read-only on the lake; nothing deployed.
 
 ## The number that gave it away
@@ -47,7 +47,7 @@ one top (1000000 hashes): 2.511539878s
 eight tops: 12.257110426s
 ```
 
-On CT 590's faster CPU the same work is the ~6.8 s reported. The I/O is not the explanation: the tops are small
+On the lake container's faster CPU the same work is the ~6.8 s reported. The I/O is not the explanation: the tops are small
 relative to the page cache, and the parse is pure CPU/allocation. The hypothesis that the index is re-read from
 disk at ~55 MB/s is therefore killed: 369 MB is the WHOLE doc index (tops + buckets), while one query opens only
 8 tops, and the tops alone account for the time in CPU.

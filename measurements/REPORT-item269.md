@@ -1,7 +1,7 @@
 # Item 269 — closing report: the scaling curve, cold numbers, /lake/domains, operator procedure
 
 Branch `yokoszn/task-f78b29ac6433-optimize-tier1` @ b223db4 (pushed to webfold-ai/iotadb; patch copy at
-`/home/user/.orca/bots/hubert/work/item269-termdir.patch`). PR deferred until the repository rename lands, as instructed.
+`item269-termdir.patch` (in the bot home). PR deferred until the repository rename lands, as instructed.
 Operately task: `item-269-tier-1-lake-at-BGFxjhHCbtfrFATRYgeL2Y` (cited in every commit message).
 
 ## 1. The curve (the deliverable)
@@ -96,20 +96,20 @@ deploying it there myself.
 
 ## 4. Operator procedure for the deployed termdir rebuild + restart (NOT run — coordinator executes)
 
-**Precondition: a quiet network** — no guest cutovers in flight (the final 5465 cut and any NetBird
-re-converge closed), no ingest running on CT 590 (`systemctl is-active lorelake-ingest` or the owner's
+**Precondition: a quiet network** — no guest cutovers in flight (the final container cut and any NetBird
+re-converge closed), no ingest running on the lake container (`systemctl is-active lorelake-ingest` or the owner's
 equivalent check), and a recent backup of the refs file.
 
 One-time: install the NEW binary (from this branch's build — the deployed binary predates the `TermDir`
 kind and cannot write `d:` entries) to `/usr/local/bin/iotadb-server.new`; keep the old binary for rollback.
 
 1. `systemctl stop lorelake` — stop-safe point; searches answer 5xx/unavailable from here.
-2. Backup: `cp /var/lib/lorelake/lake/refs /var/lib/lorelake/lake/refs.pre-termdir`.
+2. Backup: `cp <lake-dir>/refs <lake-dir>/refs.pre-termdir`.
 3. Offline pass — the tool is the branch's ingest CLI (built from this branch: it carries the `TermDir`
    writer; the deployed binary cannot write `d:` entries). It reads every Lex segment once and writes only
    new `d:` chunks + `lexdir:` refs — never rewrites existing chunks or manifests:
-   `iotadb-corpus-ingest --build-termdir --out-dir /var/lib/lorelake/lake --shard-prefix crawl_shard`
-   (run as the lorelake user, on CT 590).
+   `iotadb-corpus-ingest --build-termdir --out-dir <lake-dir> --shard-prefix crawl_shard`
+   (run as the lorelake user, on the lake container).
    Expected duration: 14.67 GB of reachable Lex segments at the measured ~105-110 MB/s → **~2.5-4 min**,
    plus the seal's chunk verification; print per-shard JSON lines (8 lines, crawl_shard_0..7) and a seal
    report. Success looks like: 8 per-shard lines with sensible n_docs (~759k each), buckets ≥16, and a seal
@@ -175,7 +175,7 @@ the addressed path's skip rate is the term's segment-absence rate, which on real
 2. **What is stored:** the manifest format can only hold four kinds (src/lib.rs:2616 `IndexKind`; tags `l`/`v`/`t`/`d`,
    lib.rs:2641-2650 — kinds are single-char TOC markers in the TSV manifests, not JSON `kind` fields, which is why the grep
    found nothing). The deployed lake holds only `l` (+ tonight's `d`). The posting face's own journal,
-   `/var/lib/lorelake/data/posting.log`, is **318 bytes, untouched since Nov 28 03:10** — the millisecond engine exists on
+   `<data-dir>/posting.log`, is **318 bytes, untouched since Nov 28 03:10** — the millisecond engine exists on
    this box but is EMPTY; the corpus was never loaded into it.
 3. **What the ms path needs:** documents UPSERTED with their full text (`PostingDoc{id,text,payload}`) — and the lake cannot
    supply that: the ingest is Zero-Raw-HTML (`DocMetadataRecord`, corpus_ingest.rs:589, keeps only

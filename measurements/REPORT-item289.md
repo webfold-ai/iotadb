@@ -54,7 +54,7 @@ item-269 fix `07dd4d7` exists because an insert instead of an accumulate silentl
 
 ## 3. What a contiguous per-term posting list costs to build and to read
 
-Measured on the build box (10.0.63.10, 8 cores) with the repo's own deterministic corpus generator and the repo's
+Measured on the build box (8 cores) with the repo's own deterministic corpus generator and the repo's
 own search engine (`examples/lake_search_bench`), **cold corpus data** (`POSIX_FADV_DONTNEED` before every measured
 phase, the same semantics the item-269 curve used). Nothing was measured on the workstation.
 
@@ -181,8 +181,8 @@ carries no metadata. That path is unchanged and still segment-bound.
    extrapolated per-shard peak above (one shard at a time; 8 GB fits with little headroom).
 2. `systemctl stop lorelake`; back up BOTH `refs` AND `manifests` (`cp -a refs refs.pre-postpack-<stamp>`,
    `cp -a manifests manifests.pre-postpack-<stamp>`). The manifests snapshot is what makes rollback real.
-3. `iotadb-corpus-ingest --build-postpack --out-dir /var/lib/lorelake/lake --shard-prefix crawl_shard
-   --tmp-dir /var/lib/lorelake/lake/.postpack-tmp` (niced) — writes only new chunks, one `lexpost:` ref per shard, and
+3. `iotadb-corpus-ingest --build-postpack --out-dir <lake-dir> --shard-prefix crawl_shard
+   --tmp-dir <lake-dir>/.postpack-tmp` (niced) — writes only new chunks, one `lexpost:` ref per shard, and
    the refs file. **Needs ~25-32 GB of free disk and, transiently, 8-12 GB of spill per shard.**
 4. Start the server; the lake watcher reloads on the new refs. Verify `/lake/stats` → `posting_pack` shows
    `shards 8, with_pack 8, bound_to_current_head 8`, then a single-term `/lake/search` →
@@ -197,6 +197,6 @@ carries no metadata. That path is unchanged and still segment-bound.
 
 ## Housekeeping
 
-* Builds and measurements ran only on 10.0.63.10 through `box-run`; the box corpora (`.box/lake250k`,
+* Builds and measurements ran only on the build box through `box-run`; the box corpora (`.box/lake250k`,
   `.box/lake500k`) and the shared target directory were deleted afterwards.
-* The deployed lake at 10.7.46.27 was not touched: no restart, no write, no filtered query.
+* The deployed lake at the tier-1 host was not touched: no restart, no write, no filtered query.
