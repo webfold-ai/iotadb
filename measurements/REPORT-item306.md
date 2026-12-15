@@ -1,13 +1,13 @@
 # Item 306 — the deployed doc-index is built, current and not used
 
-Investigated 2026-12-09 against the deployed Tier-1 lake in CT 590 on mini1 (`10.0.103.2`), read-only:
+Investigated 2026-12-09 against the deployed Tier-1 lake in the lake container on a fleet host, read-only:
 `/lake/stats`, `/lake/search`, and the lake's own `refs` / `manifests` / chunk files parsed in place. Source
 revision: `e2e3927` (PR #8 + #7 merged). Operately task
 `item-306-doc-id-index-so-ErwQ9U0ExDjFI2nskmNiYF`; Orca item 306.
 
 ## 1. What the deployed server reports
 
-`POST /lake/search {"query":"cyclone","limit":10}` on `http://10.7.46.27:8080`:
+`POST /lake/search {"query":"cyclone","limit":10}` on the staging host's lake endpoint:
 
 ```
 search_path                posting-pack
@@ -94,7 +94,7 @@ the small target, and the index build reads history, so it met rows the 500k fix
 
 ## 5. The manifests file changed during the build: explained, and unrelated to the fallback
 
-Measured in CT 590 after the build:
+Measured in the lake container after the build:
 
 - `manifests` has **5400 lines, 5400 distinct version keys, 0 duplicate lines, sorted by hash**. That is exactly
   the build log's final `"versions":5400`: it is a sorted key -> `Version` table, not an insertion-order append log.
