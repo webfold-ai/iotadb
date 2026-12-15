@@ -1,0 +1,53 @@
+{
+  "note": "Transcribed from scripts/mlflow-roundtrip.sh output (mlflow 3.18.1 against examples/mlflow_tracking on the build box); the artifact-proxy URL is abbreviated.",
+  "tracking_uri": "http://127.0.0.1:5055",
+  "mlflow_version": "3.18.1",
+  "measured_at": "2026-12-15T03:04:27Z",
+  "calls": {
+    "create_experiment": { "status": "ok" },
+    "create_run": { "status": "ok" },
+    "get_metric_history": { "status": "ok" },
+    "get_run": { "status": "ok" },
+    "log_artifact": {
+      "status": "failed",
+      "error": "HTTPError: 404 Client Error: Not Found for url: http://127.0.0.1:5055/api/2.0/mlflow-artifacts/artifacts/<run_id>/artifacts/<file>.json. Response text: {\"error_code\":\"ENDPOINT_NOT_FOUND\",\"message\":\"no route registered for PUT /api/2.0/mlflow-artifacts/artifacts/<run_id>/artifacts/<file>.json\"}"
+    },
+    "log_metric": { "status": "ok" },
+    "log_parameter": { "status": "ok" },
+    "search_runs": { "status": "ok" },
+    "search_runs[metric]": { "status": "ok" },
+    "search_runs[param_and_tag]": { "status": "ok" },
+    "search_runs[param_backticked]": { "status": "ok" },
+    "search_runs[param_dotted]": { "status": "ok" },
+    "search_runs[tag_dotted]": { "status": "ok" },
+    "set_tag": { "status": "ok" },
+    "update_run": { "status": "ok" }
+  },
+  "checks": {
+    "filtered_search_hits": {
+      "metric": 1,
+      "param_and_tag": 1,
+      "param_backticked": 0,
+      "param_dotted": 1,
+      "tag_dotted": 1
+    },
+    "identity_tags": [
+      ["dataset", "sha256:roundtrip-dataset"],
+      ["mlflow.project.entryPoint", "roundtrip"],
+      ["mlflow.source.name", "scripts/mlflow-client-roundtrip.py"],
+      ["model", "foldtrain-ridge"]
+    ],
+    "metric_history": [[0, 0.97], [1, 0.99]],
+    "metric_latest": 0.99,
+    "param_train_ridge": "0.001",
+    "search_first_run_id": "2f2390d0e3a4c6c9b18f40f90754ec3b",
+    "search_found_run": true,
+    "search_hits": 1,
+    "status": "FINISHED",
+    "tag_note": "roundtrip"
+  },
+  "experiment_id": "xaf398dceca62",
+  "run_id": "2f2390d0e3a4c6c9b18f40f90754ec3b",
+  "ok": true,
+  "required_failures": []
+}
