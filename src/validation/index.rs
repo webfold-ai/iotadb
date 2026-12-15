@@ -64,7 +64,20 @@ impl IndexView {
             }
             bytes
         };
-        let bucket_bytes: Vec<Vec<u8>> = directory.buckets.iter().map(|h| read(h)).collect();
+        // The bucket bytes are addressed the way the search path addresses them: bucket `i` is
+        // TOC entry `1 + i` (corpus_ingest's term lookup), the top being entry 0. The top also
+        // carries its own bucket table, and it is a second copy of the same addresses -- the
+        // deployed Tier-1 tops carry it EMPTY while the TOC holds every bucket chunk, so
+        // reading only the top's table would make the validation blind to a directory the
+        // search path reads fine. Prefer the TOC position, fall back to the top's table for a
+        // version whose TOC holds only the top.
+        let bucket_bytes: Vec<Vec<u8>> = (0..directory.bucket_count as usize)
+            .map(|i| {
+                let from_toc = version.toc.get(1 + i).map(|s| s.hash.clone());
+                let from_top = directory.buckets.get(i).filter(|h| !h.is_empty()).cloned();
+                read(&from_toc.or(from_top).unwrap_or_default())
+            })
+            .collect();
         let segment_present: Vec<bool> = directory
             .segments
             .iter()

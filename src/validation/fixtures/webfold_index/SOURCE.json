@@ -1,0 +1,83 @@
+{
+  "clock_unix": 1795073061,
+  "corpus_newest_warc_date": "2026-11-19T06:54:21Z",
+  "corpus_sample": "the 871 metadata rows of the shard head version data chunks (decode_metadata_tsv)",
+  "files": {
+    "chunks/12/c7c6f43445abd89622a688b6362df1aaffb649a2f27743698e0523fc95a49c": {
+      "bytes": 2999,
+      "sha256": "4d3685ad056ed21e2e7885ecbc140d0b65499a64ba47eef1b619d716e3898813"
+    },
+    "chunks/21/86ff68800617007281f44cb6aaf5f111d8c7c78135e00a9b1698ed5cf735a8": {
+      "bytes": 56461,
+      "sha256": "b9cabac8e88e519554fb86f66906e496db46054d9ef19262369550497e51ae91"
+    },
+    "chunks/4d/170dbaf9855bb75bb645bb2de4c1aef94cccaa2dbc6ef4645e9e6c8506264a": {
+      "bytes": 54382,
+      "sha256": "f42491dc3a3c34648d66b3935e9e9f99289815f9acea07547e4597d9b79e2da4"
+    },
+    "chunks/56/4ec3355f4667702f6307999ba58aa483a4d2e2ffc3274904632470dfe6dc4f": {
+      "bytes": 77804,
+      "sha256": "207ca5b15e374137517ddb4e63ab3e3eec91823fa35cf368b25df25a2ab9d0e0"
+    },
+    "chunks/74/447ac1073011bcba0f77b23a88f58a1e8dbcd6a0f0799860e032617e195563": {
+      "bytes": 270452,
+      "sha256": "ae21f0cfdff6ad1f1f76c3e42c7955b83d4f495f26fc58aefb17ed0d78ceba9d"
+    },
+    "chunks/81/fe0b0db6b4fc0616107d8017125d9182c9427f5cf428f1ed1fdabc66d4b421": {
+      "bytes": 341184,
+      "sha256": "7b8bc44bf694f4b771b923cdc796491e933bfb6969f66650c7939b818b8de8f1"
+    },
+    "chunks/83/77b2c0362be132f826bb01617dd37ba98003a97ed7d582eb06658f27234fa3": {
+      "bytes": 578648,
+      "sha256": "6e2bd15c2959b59d2c4dab08eda716022a170314893179414bcf61854e65d315"
+    },
+    "chunks/8b/3534f21c9eca0d940fe42886eca604ed396caceebceb21b0723aa6feeaba52": {
+      "bytes": 232438,
+      "sha256": "dd8a0532f8422f45a3d7ec03a3f988074aca3de2535266c061d712f0892264fe"
+    },
+    "chunks/a3/504421b34d4e53aebc81b5a8e731ab0ac3ad2c14fc9e3f36b96900523678c5": {
+      "bytes": 346384,
+      "sha256": "b7fa7f0d744106bc7e3f2cdaa1bcad5ec4f43ed7b9c3fb9442a5360ba0d20346"
+    },
+    "chunks/b0/d79a5754db097ff12eb688fabb906a7045081c3443e9c9062313e13b28b89a": {
+      "bytes": 192725,
+      "sha256": "629e2dd3d847dfe349e481e0b83578557b6e7c5a07c1a36493996813d8f377d7"
+    },
+    "chunks/ce/40ba1d3eec6d368bc05c25fd527fd4514ed8f9571fc969ff994aa31654ed1b": {
+      "bytes": 72229,
+      "sha256": "6556fcfc4336384604d4d09dd41ed3d8a953d508fecb74276fbeb8494f8fb9d1"
+    },
+    "chunks/d1/85ebbca2a4d38d67f03cbc71b284d53e4fdf90a094bd224f0b4a6480795fb1": {
+      "bytes": 285792,
+      "sha256": "8d47f045699b9b28f08eeadb16c1a454e39340249076af6ae3007507db763dad"
+    },
+    "chunks/d3/c8944ba69a4ca788b02c08169acbb6ab3293230abd1f08c2353626a46d26b8": {
+      "bytes": 640232,
+      "sha256": "d64b98ab9aa8cad930a4c4a1b04bc6bcd43f2f8fca64c77ae6f04e40254875c8"
+    },
+    "manifests": {
+      "bytes": 3446,
+      "sha256": "926868ca49293d30d7afa55b7efdce5362a7bdff3d3a55f82b1dd8f53908cdb5"
+    },
+    "ontology-manifest": {
+      "bytes": 3072,
+      "sha256": "d2a772cb6cdd2ac7e9cb208c5c262abcbc0d15cde1ee38c58eca822f0fda58c8"
+    },
+    "refs": {
+      "bytes": 2704,
+      "sha256": "c9c9f05c70d848881aba068abbbb285d9bf4e0bd354c0e05acdb0c91fa591fd5"
+    }
+  },
+  "frozen_chunks": 13,
+  "kind": "pruned copy of a real sealed webfold search index",
+  "post_pack_head": "ecbbdb5769852a2ca30dd1af768ad4a02d4f462909a91b7e1298930c8f4c8aa7",
+  "read": "read-only over ssh root@10.0.103.2 + pct exec 590 (no write, no restart)",
+  "refs": 32,
+  "sealed_manifest_file_sha256": "d2a772cb6cdd2ac7e9cb208c5c262abcbc0d15cde1ee38c58eca822f0fda58c8",
+  "sealed_state": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+  "sealed_version": "eefced081a44220dd7a61074f4ffd2a174cba75ab3d612399761802470517bfb",
+  "shard": "crawl_shard_0",
+  "shard_head": "81e38921e898f3f099d108037e898aa6bd1a410be93acbf2b9479d63b5ae313b",
+  "source": "iotadb lake of the Tier-1 .au deployment: CT 590 (lorelake-mini1) on the Proxmox node mini1 (10.0.103.2), /var/lib/lorelake/lake",
+  "term_dir_head": "bd4dc43eba1c48ca03d77a0cc4033338429a063e7aa205a8d16c4fd571509314"
+}

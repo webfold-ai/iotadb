@@ -219,9 +219,29 @@ counts, distinct counts, lengths and value sets are exact. The 6M profile is a *
   and records, so the same vocabulary checks the memory stores (not-null, JSON Schema on the
   document shape, freshness).
 * `IndexView::from_lake(lake, shard)` reads a shard's term directory, its bucket chunks, its
-  `LXS3` segments and its posting pack. The index suite checks term/df, directory-vs-segment doc
-  counts, posting completeness, the sealed face account and freshness against a real sealed
-  index built by the corpus ingester.
+  `LXS3` segments and its posting pack. Bucket `i` is addressed as TOC entry `1 + i`, the
+  address the search path reads; the top's own bucket table is a second copy that the deployed
+  Tier-1 tops carry empty, so it is only the fallback. The index suite checks term/df,
+  directory-vs-segment doc counts, posting completeness, the sealed face account and freshness
+  against a sealed index.
+
+## The sealed webfold index fixture
+
+`src/validation/fixtures/webfold_index/` is a pruned copy of the sealed lake of the Tier-1
+`.au` webfold deployment (CT 590, `lorelake-mini1`), read read-only over `pct exec`. It is not
+synthetic: the `refs` table and the `ontology-manifest` are byte-exact from the deployment, and
+every chunk is a real chunk of it stored under its own BLAKE3 hash. What is frozen for shard
+`crawl_shard_0`: the term directory's top chunk and four bucket chunks, the posting pack's top
+chunk, and the head version's metadata chunks. `SOURCE.json` records the source, the sealed
+account's state (`af1349b9…`, its corpus and no face entries), the frozen chunk count and the
+sha256 of every file; the test re-checks the chunks' hashes and the recorded digests.
+
+The suite runs over it as one experiment record: the 871 real metadata rows (row count,
+non-null, type, URL shape, freshness) and, through the sealed directory, a term's df, the
+directory-vs-segment document and token totals, the sealed account against the faces
+recomputed at read time, and freshness against the shard head. Three controls turn it red:
+a changed corpus face digest in the sealed account, a flipped byte in a bucket chunk, and a
+clock moved past the freshness window.
 
 ## What was not taken from the list
 

@@ -53,6 +53,8 @@ pub mod stability;
 mod fixture;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod webfold_index;
 
 pub use anomaly::{Anomaly, AnomalyReason, Evidence, EvidenceValue, TypeCatalogue};
 pub use drift::{profile_diff, DriftReport, DriftVerdict, DRIFT_THRESHOLD};
