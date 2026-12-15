@@ -154,23 +154,7 @@ dependencies = [
 [[package]]
 name = "apeiron"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/apeiron?rev=1c3d4a1da565cde409f6f3cb343086aa6853eb9c#1c3d4a1da565cde409f6f3cb343086aa6853eb9c"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "apeiron"
-version = "0.1.0"
 source = "git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc#85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "apeiron"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/apeiron?rev=e8dab3e1db6aa171c1981f75c59e46cfbc0e513a#e8dab3e1db6aa171c1981f75c59e46cfbc0e513a"
 dependencies = [
  "libc",
 ]
@@ -188,6 +172,12 @@ name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d62b7694a562cdf5a74227903507c56ab2cc8bdd1f781ed5cb4cf9c9f810bfc"
+
+[[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "arrow-arith"
@@ -403,6 +393,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "autofold"
+version = "0.1.1"
+source = "git+https://github.com/webfold-ai/autofold?tag=v0.1.1#309bca5f92645757f835cfd58c3c8e4baf86899f"
+dependencies = [
+ "apeiron 0.2.0",
+ "blake3",
+ "boost",
+ "guardfold",
+ "regex",
+ "wirefold 0.2.1",
+]
+
+[[package]]
 name = "aws-lc-fips-sys"
 version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -590,6 +593,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures 0.3.1",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -728,16 +744,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cast-cli-macro"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/modelfold?rev=6b6189d45569337e05a6433ac63756ed8d81bad1#6b6189d45569337e05a6433ac63756ed8d81bad1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "cc"
 version = "1.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -864,6 +870,15 @@ checksum = "d66bb491e9fc48cb3fed9d57df886880a751d540d645ebc86b6d9d35b8fa8457"
 dependencies = [
  "getrandom 0.4.3",
  "tiny-keccak",
+]
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
@@ -1643,11 +1658,6 @@ dependencies = [
 
 [[package]]
 name = "guardfold"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/guardfold?rev=22a206048dc7b76c0bec5b3bce9ebb343a61d624#22a206048dc7b76c0bec5b3bce9ebb343a61d624"
-
-[[package]]
-name = "guardfold"
 version = "0.1.1"
 source = "git+https://github.com/webfold-ai/guardfold?tag=v0.1.1#8388e4e1331d7c741b98971514f33bf30a192d16"
 
@@ -2118,11 +2128,11 @@ dependencies = [
  "chrono",
  "ferroplan",
  "flate2",
- "guardfold 0.1.1",
+ "guardfold",
  "iotadb-bm25",
  "iotadb-log",
  "kleis",
- "modelfold 0.1.2",
+ "modelfold",
  "object_store",
  "pii-core",
  "rcgen",
@@ -2707,35 +2717,18 @@ dependencies = [
 
 [[package]]
 name = "modelfold"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/modelfold?rev=6b6189d45569337e05a6433ac63756ed8d81bad1#6b6189d45569337e05a6433ac63756ed8d81bad1"
-dependencies = [
- "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=e8dab3e1db6aa171c1981f75c59e46cfbc0e513a)",
- "cast-cli-macro",
- "guardfold 0.1.0",
- "libc",
- "rayon",
- "serde",
- "serde_json",
- "tokenizer 0.1.0",
- "transcode 0.1.0",
- "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=fdbad94b2ae9fbd9a03e5ade29fbc83529f7609f)",
-]
-
-[[package]]
-name = "modelfold"
 version = "0.1.2"
 source = "git+https://github.com/webfold-ai/modelfold?tag=v0.1.2#dbdd12ce62514f1740b198414a898dd54c3d53b7"
 dependencies = [
  "apeiron 0.2.0",
  "boost",
- "guardfold 0.1.1",
+ "guardfold",
  "libc",
  "rayon",
  "serde",
  "serde_json",
- "tokenizer 0.1.2",
- "transcode 0.2.0",
+ "tokenizer",
+ "transcode",
  "wirefold 0.2.1",
 ]
 
@@ -3746,14 +3739,14 @@ dependencies = [
 
 [[package]]
 name = "sangsec"
-version = "0.1.1"
-source = "git+https://github.com/webfold-ai/talon?tag=v0.1.1#1ba384f992956d5b148bdda90358eb3c9593842f"
+version = "0.1.2"
+source = "git+https://github.com/webfold-ai/talon?tag=v0.1.2#8d32c4874f176536a6fa6793bf8f7400fa286fa7"
 dependencies = [
  "anyhow",
  "apeiron 0.2.0",
  "flate2",
  "hex",
- "modelfold 0.1.2",
+ "modelfold",
  "regex",
  "serde",
  "serde_json",
@@ -4020,7 +4013,7 @@ source = "git+https://github.com/webfold-ai/servelet?rev=098a59421f3351866c1057a
 dependencies = [
  "servelet-core",
  "tokio",
- "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
+ "wirefold 0.1.0",
 ]
 
 [[package]]
@@ -4028,7 +4021,7 @@ name = "servelet-core"
 version = "0.1.0"
 source = "git+https://github.com/webfold-ai/servelet?rev=098a59421f3351866c1057a7e469cdd36076be8c#098a59421f3351866c1057a7e469cdd36076be8c"
 dependencies = [
- "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
+ "wirefold 0.1.0",
 ]
 
 [[package]]
@@ -4050,7 +4043,7 @@ dependencies = [
  "servelet-core",
  "tokio",
  "tracing",
- "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
+ "wirefold 0.1.0",
 ]
 
 [[package]]
@@ -4446,15 +4439,6 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokenizer"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/tokenizer?rev=e54d20eb33c23655da166ff2cc28331ed60ba43b#e54d20eb33c23655da166ff2cc28331ed60ba43b"
-dependencies = [
- "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=e8dab3e1db6aa171c1981f75c59e46cfbc0e513a)",
- "wirefold 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=fdbad94b2ae9fbd9a03e5ade29fbc83529f7609f)",
-]
-
-[[package]]
-name = "tokenizer"
 version = "0.1.2"
 source = "git+https://github.com/webfold-ai/tokenizer?tag=v0.1.2#f427cfb967479f783c4273994c245942204e0e62"
 dependencies = [
@@ -4663,20 +4647,15 @@ dependencies = [
 
 [[package]]
 name = "transcode"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/transcode?rev=86f18808c43789c8c43f87f7f01f040318146e06#86f18808c43789c8c43f87f7f01f040318146e06"
-
-[[package]]
-name = "transcode"
 version = "0.2.0"
 source = "git+https://github.com/webfold-ai/transcode?tag=v0.2.0#eaaff2a3937827dedbf90927c2199579c6ef1c12"
 
 [[package]]
 name = "transport"
-version = "0.5.0"
-source = "git+https://github.com/webfold-ai/transport?tag=v0.5.0#75fd9f4855eceec2844c7f2ff44a9e6c315f3f3d"
+version = "0.5.1"
+source = "git+https://github.com/webfold-ai/transport?tag=v0.5.1#7385a1622b5e619ff6d55961b738947fbd6e3f3e"
 dependencies = [
- "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=1c3d4a1da565cde409f6f3cb343086aa6853eb9c)",
+ "apeiron 0.2.0",
  "aws-lc-rs",
  "bytes",
  "flate2",
@@ -4932,17 +4911,17 @@ dependencies = [
 
 [[package]]
 name = "verdict"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/verdict?rev=662b292e9a6a9e2c623d4d603ff5f356d433905d#662b292e9a6a9e2c623d4d603ff5f356d433905d"
+version = "0.1.1"
+source = "git+https://github.com/webfold-ai/verdict?tag=v0.1.1#d7212ed0fbd474baa247ef2dae09737c2efeacf0"
 dependencies = [
- "modelfold 0.1.0",
+ "autofold",
  "verdict-derive",
 ]
 
 [[package]]
 name = "verdict-derive"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/verdict?rev=662b292e9a6a9e2c623d4d603ff5f356d433905d#662b292e9a6a9e2c623d4d603ff5f356d433905d"
+version = "0.1.1"
+source = "git+https://github.com/webfold-ai/verdict?tag=v0.1.1#d7212ed0fbd474baa247ef2dae09737c2efeacf0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5265,17 +5244,8 @@ name = "wirefold"
 version = "0.1.0"
 source = "git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0#28d875794d4541eb952d23984be411348dc3f1c0"
 dependencies = [
- "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
+ "apeiron 0.1.0",
  "wirefold_derive 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0)",
-]
-
-[[package]]
-name = "wirefold"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/wirefold?rev=fdbad94b2ae9fbd9a03e5ade29fbc83529f7609f#fdbad94b2ae9fbd9a03e5ade29fbc83529f7609f"
-dependencies = [
- "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=e8dab3e1db6aa171c1981f75c59e46cfbc0e513a)",
- "wirefold_derive 0.1.0 (git+https://github.com/webfold-ai/wirefold?rev=fdbad94b2ae9fbd9a03e5ade29fbc83529f7609f)",
 ]
 
 [[package]]
@@ -5296,11 +5266,6 @@ source = "git+https://github.com/webfold-ai/wirefold?tag=v0.2.1#2e45322947c5883f
 name = "wirefold_derive"
 version = "0.1.0"
 source = "git+https://github.com/webfold-ai/wirefold?rev=28d875794d4541eb952d23984be411348dc3f1c0#28d875794d4541eb952d23984be411348dc3f1c0"
-
-[[package]]
-name = "wirefold_derive"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/wirefold?rev=fdbad94b2ae9fbd9a03e5ade29fbc83529f7609f#fdbad94b2ae9fbd9a03e5ade29fbc83529f7609f"
 
 [[package]]
 name = "wit-bindgen"

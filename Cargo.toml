@@ -46,7 +46,7 @@ kleis = { path = "auth/kleis", default-features = false }
 # sangsec was renamed to webfold-ai/talon (the package kept its name). Pinned to talon's default-branch head of
 # 2026-12-07: from that rev its manifest names webfold-ai/modelfold and webfold-ai/verdict itself (the former org
 # only resolves through a redirect) and it no longer carries the milter adapter.
-sangsec = { git = "https://github.com/webfold-ai/talon", tag = "v0.1.1" }
+sangsec = { git = "https://github.com/webfold-ai/talon", tag = "v0.1.2" }
 pii-core = { git = "https://github.com/webfold-ai/terredactal", rev = "b9ec6403f0b2a8a18a170f82af8bee12bfb35b55", package = "pii-core", default-features = false }
 # Pinned to the rev talon also pins, so the graph holds one modelfold. It is the first rev that pins a transcode whose
 # manifest declares its licence (86f18808); the removals after it (the vision module, the in-tree boost) are not
@@ -75,7 +75,7 @@ apeiron = { version = "0.2.0", git = "https://github.com/webfold-ai/apeiron", ta
 # (mean/variance) and a quantile sketch. Zero dependencies itself; pinned by rev like every other
 # Webfold dependency.
 statfold = { git = "https://github.com/webfold-ai/statfold", rev = "f7fda2a6ee278a297e3d0df81110968825fbc303" }
-transport = { version = "0.5.0", git = "https://github.com/webfold-ai/transport", tag = "v0.5.0", features = ["syncfold"] }
+transport = { version = "0.5.1", git = "https://github.com/webfold-ai/transport", tag = "v0.5.1", features = ["syncfold"] }
 # The HTTP stack the wire modules (http/s3/meili/crud/client) serve and fetch with; re-exported through `http_stack`.
 servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "098a59421f3351866c1057a7e469cdd36076be8c" }
 servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "098a59421f3351866c1057a7e469cdd36076be8c" }
