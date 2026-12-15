@@ -2,13 +2,13 @@
 
 Orca item 183. Base: `origin/main` c6474f5 (checked 2026-12-05). Rule: `src/lib.rs` header ("five faces of ONE
 `wirefold::Table` ... never a sixth engine") and README ("each file exists once"). Every wire is an adapter over the same
-store. Everything below was read from source at c6474f5 unless it says otherwise; nothing was run against CT 590 or any
+store. Everything below was read from source at c6474f5 unless it says otherwise; nothing was run against the lake host or any
 live service.
 
 ## 1. Inventory
 
 Format key. **LXS3** = `src/lex_bm25.rs` (magic `LXS3`, version 3): term directory + bit-packed posting/tf blocks +
-doc-length block. The CT 590 lake is LXS3 (`corpus_ingest.rs` `flush_batch` writes it with `Bm25Index::build`), and
+doc-length block. The the lake host lake is LXS3 (`corpus_ingest.rs` `flush_batch` writes it with `Bm25Index::build`), and
 `tests/fixtures/legacy_persisted/lex_segment.bin` is LXS3 too (header bytes `4c 58 53 33 03 00 00 00`, read by
 `tests/legacy_persisted.rs:135`). **LXS2** = `LexSegment` (`src/lib.rs:651`), membership only, no frequencies.
 
@@ -17,7 +17,7 @@ doc-length block. The CT 590 lake is LXS3 (`corpus_ingest.rs` `flush_batch` writ
 | Place | What it is | Duplicates | Callers | On-disk |
 |---|---|---|---|---|
 | `bm25/src/lib.rs` (crate `iotadb-bm25`) | the Okapi formula only: `idf`, `tf_norm`, `term`, `Params` | nothing (it is the one formula) | `lex_bm25.rs:751,941`, `query_plan/exec.rs:185`, `query_plan/list.rs:44`, `query_plan/tests.rs:103`, `memory/mod.rs:1269`, `memory/doctree.rs:1565`, `codeindex` (Cargo dep) | none |
-| `src/lex_bm25.rs:346` `Bm25Index` (writer), `:127` `LexBm25Segment` (reader), `:564` `Bm25Searcher`, `:587` `Bm25CorpusStats`, `:963` `lex_bm25_tokenize`, `:1002` `parity_tokenize` | the term index, posting lists, tf, doc lengths, BM25 top-k, multi-segment union | nothing at this level | `posting_durable.rs:36`, `corpus_ingest.rs:27,1666-1690`, `query_plan/{exec,list,parse}.rs`, `codeindex/src/lib.rs:49,664,686,723`, examples `bm25_parity_lex`, `lexbench`, `lanes_bench`, `retrieval_arms`; server via `lake_api.rs` -> `search_sharded_lake*` | **LXS3, deployed (CT 590 lake) and fixture-pinned** |
+| `src/lex_bm25.rs:346` `Bm25Index` (writer), `:127` `LexBm25Segment` (reader), `:564` `Bm25Searcher`, `:587` `Bm25CorpusStats`, `:963` `lex_bm25_tokenize`, `:1002` `parity_tokenize` | the term index, posting lists, tf, doc lengths, BM25 top-k, multi-segment union | nothing at this level | `posting_durable.rs:36`, `corpus_ingest.rs:27,1666-1690`, `query_plan/{exec,list,parse}.rs`, `codeindex/src/lib.rs:49,664,686,723`, examples `bm25_parity_lex`, `lexbench`, `lanes_bench`, `retrieval_arms`; server via `lake_api.rs` -> `search_sharded_lake*` | **LXS3, deployed (the lake host lake) and fixture-pinned** |
 | `src/posting_durable.rs:162` `PostingStore` | journal (`posting.log`) + per-table cached LXS3 segment; `bm25` `:377`, `bm25_planned` `:331` | none: it already builds `Bm25Index` and searches through `Bm25Searcher` | `http.rs:53,75,332`, `iotadb-server/src/main.rs:261`, `tests/posting_restart.rs` | journal frames (`iotadb-log`), no index on disk |
 | `src/lib.rs:479` `PostingIndex` + `:423` `TrieNode` + `:468` `tokenize` | in-RAM inverted index and prefix trie, **Unicode** tokenizer that keeps 1-char tokens | LXS3 term directory and `find`/`prefix_range` (`lex_bm25.rs:296,312`) | `http.rs:486,505` (`/:table/search`, `/search_prefix`, rebuilt per request), `meili.rs:367` (rebuilt per query), `Db` cache `lib.rs:8884`, `trace_sink.rs:178`, examples `retrieval_arms`, `competitive_h2h` (bench-h2h tree) | none for the RAM use; LXS2 bytes for `trace_sink` |
 | `src/lib.rs:651` `LexSegment` (LXS2) | membership reader for `PostingIndex::segment_bytes` | LXS3 | `trace_sink.rs:221,273`, `codeindex/src/lib.rs:864` (zone only), `tree_http.rs:645`, `tests/trace_sink_restart.rs` | **LXS2, written by `trace_sink`** |
@@ -70,7 +70,7 @@ peers (each peer bounded by `timeout`, default 2.5 s). The local call is `search
    term by binary search (`LexBm25Segment::find`). That is the term index, and it is cheap once the segment is open.
 2. **Not used: segment selection.** `:1610-1655` walks *every* ref whose name starts with the prefix and *every* version
    of each ref's parent chain, collecting every LXS3 TOC entry. There is no term-level or zone-level pruning, so the
-   number of segments opened is the number of segment batches in the lake (5,373 manifest segments on CT 590).
+   number of segments opened is the number of segment batches in the lake (5,373 manifest segments on the lake host).
 3. **Not used: second read.** Pass 1 (`:1667`) opens every segment to sum `N`, tokens and `df`; pass 2 (`:1675`) reads
    every segment again and builds a `Bm25Searcher` for it, **even when pass 1 saw that none of the query terms is in
    that segment.** Each segment is therefore read twice from disk or S3.
@@ -95,7 +95,7 @@ Legend: **DONE** = in this PR; **DECISION** = a deletion that changes answers, r
 
 | Face | Survivor | Deleted | Unique behaviour ported | Formats that stay readable |
 |---|---|---|---|---|
-| posting / BM25 | LXS3 `lex_bm25` + `iotadb-bm25` formula | nothing yet (see DECISION below) | slow-path fixes below, in `Bm25Searcher::with_parity` and `search_sharded_lake_filtered_measured` | LXS3 read path byte-for-byte unchanged; `legacy_persisted` `lex_segment.bin` (LXS3 v3); CT 590 lake (LXS3, manifests, chunks) unchanged |
+| posting / BM25 | LXS3 `lex_bm25` + `iotadb-bm25` formula | nothing yet (see DECISION below) | slow-path fixes below, in `Bm25Searcher::with_parity` and `search_sharded_lake_filtered_measured` | LXS3 read path byte-for-byte unchanged; `legacy_persisted` `lex_segment.bin` (LXS3 v3); the lake host lake (LXS3, manifests, chunks) unchanged |
 | graph vector | none (ontology `RelGraph` + `ontology::code_edges`) | `src/graph_vec.rs` (not in the module tree, no caller; DONE) | opt-in code graph at commit time from `code-edges-codeindex` b6d7b7d (`WalkConfig::code_edges`, `codeindex/src/lib.rs`, test `commit_repo_fills_the_code_graph_only_when_asked`) | none involved |
 | vector | `LshIndex` via `VectorCollection` | `KdTree` (`lib.rs:999`, `http.rs:616,637`): DECISION | none | `vec_plain.bin`, `quant_segment.bin`, `vec_quant.bin` unchanged |
 | row, column, edge | unchanged (not touched in this PR) | none | none | unchanged |
@@ -174,13 +174,13 @@ LXS2 writer; keep an LXS2 reader only where a persisted fixture or deployed data
 | `/meili/.../search` | per-term AND over `PostingIndex`; per-query rebuild | same AND over an LXS3 segment; still a per-query rebuild (the meili store is RAM-only and holds string ids) |
 | tree search (`tree_http`) and trace-node queries | LXS2 | LXS3 for new commits; old LXS2 commits still read (dual reader), with the query tokenised by the LXS3 tokenizer, so a Unicode or 1-character term no longer matches an old node |
 
-The deployed CT 590 lake is unaffected: its segments are LXS3 and were built with `lex_bm25_tokenize`, which is now the only tokenizer.
+The deployed the lake host lake is unaffected: its segments are LXS3 and were built with `lex_bm25_tokenize`, which is now the only tokenizer.
 Test: `lib.rs::the_lxs2_fixture_still_reads_and_lxs3_differs_only_on_unicode_and_one_char_tokens`.
 
-### CT 590 (read-only, 2026-12-05, via `pct exec 590`, no write, no restart, no key file read)
+### The production lake host (read-only, 2026-12-05, via the container console, no write, no restart, no key file read)
 
-* `lorelake.service` runs `/usr/local/bin/iotadb-server 8080 6379 5432` with `IOTADB_DATA_DIR=/var/lib/lorelake/data`,
-  `IOTADB_LAKE_DIR=/var/lib/lorelake/lake`, `IOTADB_ENABLE_S3=1`, `IOTADB_LAKE_WATCH_SECS=30`, `IOTADB_PEER_TIMEOUT_MS=5000`,
+* `lorelake.service` runs `/usr/local/bin/iotadb-server 8080 6379 5432` with `IOTADB_DATA_DIR=the service's data directory`,
+  `IOTADB_LAKE_DIR=the service's lake directory`, `IOTADB_ENABLE_S3=1`, `IOTADB_LAKE_WATCH_SECS=30`, `IOTADB_PEER_TIMEOUT_MS=5000`,
   `IOTADB_NODE_ROLE=all`, bound to the node address with the kleis tenant `webfold`. Lake dir: `chunks`, `manifests`
   (5,373 lines), `refs` (8), `notes`, `ontology-manifest`; data dir: `events`, `posting.log`, `rows.log`.
 * `lorelake-metrics-exporter.service` runs `/usr/bin/python3 /usr/local/lib/lorelake-metrics-exporter.py` (247 lines, port 9811):
@@ -211,11 +211,11 @@ EXECUTED, all on the box, own mirror and target deleted afterwards (box free 6,8
 
 FAILED, same cause before this PR: `tests/no_unframed_append_writers.rs` (2 of 4 fail) reports `OpenOptions` at `src/memory/git_history.rs:708`, a file this PR does not touch; not re-run at base.
 
-NOT EXECUTED: the Nix/crane gate derivations at head and base (the box runs `cargo` directly here, headroom did not allow a second target for base); fmt and clippy; the base-side runs of any test above; the `bench/` workspace (its one edit is removing an unused import); the BM25 parity examples against a corpus; any run against CT 590 or a live lake. The slow-path fixes are verified for correctness (results equal, read counts asserted) and not timed: no 5,373-segment lake was built, so no latency number is claimed.
+NOT EXECUTED: the Nix/crane gate derivations at head and base (the box runs `cargo` directly here, headroom did not allow a second target for base); fmt and clippy; the base-side runs of any test above; the `bench/` workspace (its one edit is removing an unused import); the BM25 parity examples against a corpus; any run against the lake host or a live lake. The slow-path fixes are verified for correctness (results equal, read counts asserted) and not timed: no 5,373-segment lake was built, so no latency number is claimed.
 
-## 8. Second pass: memory, column, edge, bench, CT 590 exporter
+## 8. Second pass: memory, column, edge, bench, lake-host exporter
 
-**Metrics (CT 590 exporter, source only; nothing deployed, restarted or written on CT 590).**
+**Metrics (lake-host exporter, source only; nothing deployed, restarted or written on the lake host).**
 `iotadb-server/src/operations.rs` `Metrics::snapshot` now also computes, at load and reload and never on a scrape, what the
 Python exporter (`/usr/local/lib/lorelake-metrics-exporter.py`, read-only inspection) re-derived by parsing `lake/refs` and
 `lake/manifests`: `iotadb_lake_refs_bytes`, `iotadb_lake_manifests_bytes`, `iotadb_lake_indexed_docs` (zone rows of every
@@ -232,7 +232,7 @@ Lines of the exporter and where they went:
 | `search_unauth_status` / `search_healthy` (probe expecting 401) | not moved: a server cannot probe its own auth boundary from inside it; keep it as an external check |
 | `completed_*`, journal-derived `*_window`, `wets_per_hour`, `stage_seconds`, `tier1-au-ingest` | the Python ingest service's own state, not iotaDB |
 
-Retiring the unit (`lorelake-metrics-exporter.service`) is a deployment step for the deploy lane once a build with this change runs on CT 590.
+Retiring the unit (`lorelake-metrics-exporter.service`) is a deployment step for the deploy lane once a build with this change runs on the lake host.
 
 **Memory (`src/memory/*`, `landscape_tree`, `codegraph_index`, `doctree`, `codeface_http`): inventoried, nothing deleted at that time; `codegraph_index` (a second repo walker/chunker/ranker whose only caller was a codeindex test) was removed later in item 151, PR #44.** The
 repository has no `memoryfold/` directory (merged in 2026-11-19). Findings:
@@ -333,7 +333,7 @@ no cost claim is made beyond "not measurably different". Decision: the single to
 EXECUTED: the held-out evaluation (section 10) ran on CT591 (release, `examples/memory_tokenizer_eval.rs`) before, after the tokenizer merge and after the idf merge.
 NOT EXECUTED at this head: `cargo test` for the pass-3 changes (`RelGraph` deletion and the `DurableRel` tests, `Bm25Index::build_exact` and its test, the memory tokenizer swap across `qa`, `pyramid`,
 `doctree` and `spanscore` unit tests, the telemetry-wire bench workspace). The earlier head build on CT591 compiled `iotadb` and ran the evaluation, so the library built with the tokenizer and idf
-merge; the `RelGraph` removal, `build_exact` and the bench edit were committed after the last full test run and have not been compiled. mini1 became unreachable and a lock rule (one heavy build at a time)
+merge; the `RelGraph` removal, `build_exact` and the bench edit were committed after the last full test run and have not been compiled. one build host became unreachable and a lock rule (one heavy build at a time)
 was imposed, so the test run waits for it.
 
 ## 12. Executed at PR head 579b435 (build box, debug profile, own mirror and targets deleted afterwards)
