@@ -51,7 +51,7 @@ servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/serv
 iotadb = { path = "../..", default-features = false }
 
 # `Term` for the row types the store keeps (same rev as iotadb's own pin).
-wirefold = { version = "0.1.0", git = "https://github.com/webfold-ai/wirefold", rev = "28d875794d4541eb952d23984be411348dc3f1c0", default-features = false, features = ["derive"] }
+wirefold = { version = "0.2.1", git = "https://github.com/webfold-ai/wirefold", tag = "v0.2.1", default-features = false, features = ["derive", "error"] }
 
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
