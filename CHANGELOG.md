@@ -1,4 +1,51 @@
 # Changelog
+## [0.3.0] - 2026-12-15
+
+This release removes application dependencies and duplicated mechanisms from the database. It is a
+minor release in the 0.x series and it is **breaking for callers of the removed APIs** listed below.
+The on-disk and wire formats are unchanged.
+
+### Dependencies removed
+
+Six direct dependencies are gone: ferroplan, sangsec (talon), pii-core (terredactal), modelfold,
+guardfold and aim-core. The lock resolves one apeiron, one wirefold and one servelet source.
+
+- **Planning:** ontology action planning is a bounded breadth-first STRIPS search in `ontology::plan`
+  (shortest plan, deterministic, a 200,000-state limit that ends in `PlanError::Solver`). The planner
+  name recorded with a stored plan is now `iotadb strips-bfs 1`; plans stored earlier keep the old name.
+- **PII:** the database no longer carries a PII engine. `MemCube::new` takes the redactor the owning
+  service supplies, so no write path can skip redaction. `memory::screen::redact_pii` is removed. The
+  secret and injection screen laws now compile with the `regex` crate and an uncompilable law still
+  rejects.
+- **RRSI:** the verdict, witness and regex scope check live in `memory::auto::rrsi::contract`. The
+  distilled-unit replay gate is removed.
+- **Revocation:** actor revocation stays on the credential store's relation engine
+  (`CredentialStore::revoke_actor`, `is_actor_revoked`, `chain_is_valid` over actor ids). The optional
+  `delegation` feature and `kleis::delegation` are removed.
+
+### Duplicated mechanisms removed
+
+- `memory::codegraph_index` and `iotadb_codeindex::memory_search`: `iotadb-codeindex` is the one
+  repository, chunk and BM25 pipeline.
+- `memory::audit` (it was compiled out), the heterogeneous memory agent
+  (`retrieve_heterogeneous`, `Tier`, `HeterogeneousResult`, `Methodology::Heterogeneous`).
+
+### Changed
+
+- iotadb moves to servelet v0.1.1. Header values refuse control bytes, so call sites build them with
+  `http_stack::header_value`, which keeps valid text and drops control bytes. The S3 client no longer
+  reads a body after a HEAD response and no longer sends `Host` twice.
+- `THIRD-PARTY-LICENSES.md` is regenerated and the `bench/` workspace resolves against the merged tree.
+
+### Verification
+
+Measured at the release commit against the 0.2.2 base: the lib suite went from 1,488 to 1,491 passed
+(0 failed, 9 ignored), the credential store suite from 167 to 170 passed, the workspace from 2,159 to
+2,166 passed, and `iotadb-codeindex` passes 13. The three search-authorization tests stay red by
+design (item 451). The lake-profile fixture passes at the release commit.
+
+**Diff vs 0.2.2:** see the compare view, e.g. `git diff v0.2.2...v0.3.0`.
+
 ## [0.2.2] - 2026-12-15
 
 ### Dependencies

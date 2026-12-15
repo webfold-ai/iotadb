@@ -183,12 +183,12 @@ At `04037c36`:
   subject, builds one `CitedConflict` per diverging subject, and only then asks
   `qa::answer_span` (`qa.rs:145`) for the winner's sentence.
 - `RetrieveResult` (`src/memory/mod.rs:611`): the `Qa` arm (`:735-741`) returns the report. Additive
-  is preferred - either a new `Answer(AnswerReport)` variant or an added field on `Qa`. Both in-tree
-  matches on `Qa` already use `..` (`landscape.rs:236`; the former `codegraph_index.rs` match was removed with that module), so either is
-  source-compatible with them; the constructor at `:740` is the one site to update.
+  is preferred - either a new `Answer(AnswerReport)` variant or an added field on `Qa`. The one in-tree
+  match on `Qa` (`landscape.rs:236`) already uses `..`, so either is
+  source-compatible with it; the constructor at `:740` is the one site to update.
 - Consumers: peregrine `recall` (`src/cmd/memory.rs:151`) calls `search` directly, so it needs a
-  one-line switch to `answer` in a later slice; the code index (now `iotadb-codeindex`, not `MemoryStore`) needs no change here and goes
-  through `retrieve` and inherits it.
+  one-line switch to `answer` in a later slice; the code index (`iotadb-codeindex`) does not go through `MemoryStore::retrieve`, so it needs no
+  change here.
 
 The claim key comes from record metadata (`MemoryRecord::metadata`, `src/memory/mod.rs:133`;
 `with_metadata` at `:208`; carried on `Hit.metadata` at `:275`): `claim.subject` and `claim.value`.
