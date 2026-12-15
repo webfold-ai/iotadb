@@ -17,7 +17,6 @@ pub mod citation;
 pub mod claim_book;
 pub mod claims;
 pub mod claims_published;
-pub mod codegraph_index;
 pub mod conflict;
 pub mod context_pack;
 pub mod doctree;
