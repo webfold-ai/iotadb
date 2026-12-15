@@ -43,7 +43,7 @@ Read at the shas above; the "lacks" column is what item 362 has to add.
 | memory | citations | `src/memory/citation.rs:75` `Citation`; `:276` `cite_range`; `:325` `verify`; `:180` `quote_digest` | a byte-range citation that verifies against its source text | any notion of *two* documents
 | memory | the answer | `src/memory/qa.rs:121` `AnswerSpan { answer, byte_range, record_id }`; `:145` `answer_span`; `:182` `answer_span_in_passage` | the single best sentence across hits, with coordinates | it is exactly the silent pick the tie rule forbids: it ranks sentences and returns one |
 | memory | context packer | `src/memory/context_pack.rs:208` `RenderedSpan`; `:287` `pack_context`; `:179` `EpisodeTurn::from_record` | per-turn byte spans into the packed text | source metadata: `from_record` keeps only `date`/`session_date`/`resolved_date`, so a claim key never reaches the packer |
-| code index | search | `src/memory/codegraph_index.rs:101` `retrieve` → `MemoryStore::retrieve(Methodology::Bm25, …)` (`:113-114` matches `RetrieveResult`) | a second consumer of the same store | anything conflict-aware |
+| code index | search | `iotadb-codeindex` (`codeindex/src/lib.rs`), the one repository → chunks → BM25 pipeline; the earlier `memory::codegraph_index` second ranker was removed (item 151) | its own LXS3 segment, not `MemoryStore` | anything conflict-aware |
 | peregrine | memory tool | `src/cmd/memory.rs:67` `replay_aof`; `:142` `recall`; `:151` `store.search`; `:187` `retract`; `src/store.rs:81` `peregrine_dir`; `:135` `memory_aof` | per-repo `<repo>/.ptyktos/memory.kvlog`; per-machine the same store rooted at `$HOME` (both `.ptyktos/memory.kvlog` files exist on this machine) | any conflict output; `recall` calls `search`, not `retrieve` |
 | telos | plan context | telos `telos-harness/src/workspace/plan_graph/context.rs:221` `query_context`; `:229` `Search` | a retrieval surface: substring search over `BTreeMap<String, ContextEntry>` | it is **not** iotadb-backed (its own msgpack journal), so an iotadb conflict record cannot reach it without re-pointing plan context at iotaDB |
 
@@ -184,10 +184,10 @@ At `04037c36`:
   `qa::answer_span` (`qa.rs:145`) for the winner's sentence.
 - `RetrieveResult` (`src/memory/mod.rs:611`): the `Qa` arm (`:735-741`) returns the report. Additive
   is preferred - either a new `Answer(AnswerReport)` variant or an added field on `Qa`. Both in-tree
-  matches on `Qa` already use `..` (`codegraph_index.rs:114`, `landscape.rs:236`), so either is
+  matches on `Qa` already use `..` (`landscape.rs:236`; the former `codegraph_index.rs` match was removed with that module), so either is
   source-compatible with them; the constructor at `:740` is the one site to update.
 - Consumers: peregrine `recall` (`src/cmd/memory.rs:151`) calls `search` directly, so it needs a
-  one-line switch to `answer` in a later slice; the code index (`codegraph_index.rs:101`) goes
+  one-line switch to `answer` in a later slice; the code index (now `iotadb-codeindex`, not `MemoryStore`) needs no change here and goes
   through `retrieve` and inherits it.
 
 The claim key comes from record metadata (`MemoryRecord::metadata`, `src/memory/mod.rs:133`;

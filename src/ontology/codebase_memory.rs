@@ -17,7 +17,7 @@
 //! * `QualitySnapshot` → [`quality_snapshot_to_ontology`] — the SonarQube replacement.
 //!   Findings (rule, severity, line, message) and per-file metrics (coverage, duplication,
 //!   complexity) land as `issue` / `metric` object types under the same vocabulary. The
-//!   security half already has a home (sangsec, `threat`, `forge`).
+//!   security half already has a home outside the database (the talon scanner service, `threat`, `forge`).
 //! * `BenchSnapshot` → [`bench_snapshot_to_ontology`] — the iota-codespeed surface.
 //!   Benchmark runs land as `benchmark` / `bench_run` object types.
 //!
