@@ -39,22 +39,6 @@ pub mod spanscore;
 pub mod transcript;
 pub mod usage_rollup;
 
-// Webfold agent-observability substrate (Phase 6.1 + 6.4):
-// webfold.agent_usage.v1 audit store + the eight quadrant metrics.
-// memoryfold is the canonical sink for agent-usage rows emitted by
-// conduit / the MCP SDK / aim-broker; the quadrant metrics are
-// derived from the audit store's count coordinates.
-//
-// GATED behind the non-default `observability` feature as of 2026-10-05: the
-// module does not compile against the current iotadb — `Lorelake::open` and
-// `Lorelake::put_note` do not exist on that API (notes attach to a version via
-// `Lorelake::annotate`, not to an arbitrary `(schema, key)` pair), and nothing
-// outside `src/audit/` references it. Re-enable by default once the sink is
-// rewritten onto the iotadb note/commit surface. See docs/landscape-census.md.
-// No `observability` feature is declared: the audit sink does not compile against the current
-// iotadb API (see above), so the module stays out of the build. `cfg(any())` is never true.
-#[cfg(any())]
-
 // Webfold PageIndex adoption (Slice 1 of swot-pageindex.md):
 // PageIndex's worst-case-search-cost laws for hierarchical tree
 // indices. Pure Rust; fold-native; no LLM call.
