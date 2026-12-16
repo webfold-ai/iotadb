@@ -11,6 +11,7 @@ use json_compat::{parse_json, TermExt, Value};
 use pyramid::PyramidStore;
 use wirefold::Table;
 
+pub mod abstain;
 pub mod auto;
 pub mod checkpoint;
 pub mod citation;

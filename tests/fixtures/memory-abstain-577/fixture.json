@@ -1,0 +1,1531 @@
+{
+  "corpus": [
+    "gateway connection pool at 17:30 on edge-2 was 874 GB after the schema migration.",
+    "gateway p99 latency at 00:15 on batch-1 was 328 seconds after the config rollout.",
+    "ingest checkpoint age at 08:10 on core-a was 409 jobs while the replica caught up.",
+    "storage connection pool at 05:20 on batch-1 was 17 GB after the canary promotion.",
+    "storage connection pool at 02:45 on edge-2 was 488 GB after the certificate rotation.",
+    "gateway restart count at 00:15 on core-b was 708 jobs while the replica caught up.",
+    "vector disk usage at 02:45 on core-b was 304 jobs during the nightly compaction.",
+    "session restart count at 18:45 on core-b was 601 % during the nightly compaction.",
+    "ingest p99 latency at 22:50 on edge-2 was 883 jobs while the replica caught up.",
+    "vector p99 latency at 20:20 on batch-1 was 141 % after the certificate rotation.",
+    "search deploy duration at 01:30 on edge-2 was 144 jobs while the replica caught up.",
+    "search p99 latency at 15:50 on core-b was 832 jobs after the canary promotion.",
+    "search error rate at 11:55 on edge-1 was 317 jobs while the replica caught up.",
+    "scheduler checkpoint age at 14:35 on edge-1 was 75 GB during the nightly compaction.",
+    "scheduler p99 latency at 01:30 on batch-1 was 828 jobs after the canary promotion.",
+    "export p99 latency at 18:45 on edge-2 was 799 jobs after the certificate rotation.",
+    "catalog cache hit rate at 04:05 on edge-2 was 809 GB during the nightly compaction.",
+    "search p99 latency at 09:25 on core-b was 182 % after the config rollout.",
+    "session p99 latency at 03:12 on core-a was 421 jobs after the canary promotion.",
+    "billing error rate at 05:20 on batch-1 was 173 GB while the replica caught up.",
+    "session deploy duration at 11:55 on edge-1 was 735 jobs after the certificate rotation.",
+    "notify replication lag at 16:15 on core-a was 569 seconds while the replica caught up.",
+    "export error rate at 17:30 on core-b was 156 seconds after the config rollout.",
+    "storage p99 latency at 04:05 on batch-1 was 891 % while the replica caught up.",
+    "catalog restart count at 12:05 on edge-2 was 272 seconds after the schema migration.",
+    "session connection pool at 16:15 on edge-2 was 228 % after the config rollout.",
+    "vector p99 latency at 18:45 on edge-2 was 160 ms after the schema migration.",
+    "billing deploy duration at 13:20 on core-a was 157 seconds after the schema migration.",
+    "search queue depth at 16:15 on edge-1 was 835 jobs after the certificate rotation.",
+    "billing p99 latency at 04:05 on core-a was 703 ms during the nightly compaction.",
+    "ingest queue depth at 18:45 on batch-1 was 987 GB while the replica caught up.",
+    "session restart count at 05:20 on edge-1 was 951 % after the certificate rotation.",
+    "session connection pool at 12:05 on edge-1 was 340 ms after the schema migration.",
+    "notify p99 latency at 00:15 on batch-1 was 473 GB during the nightly compaction.",
+    "storage queue depth at 08:10 on core-a was 573 jobs after the certificate rotation.",
+    "gateway p99 latency at 02:45 on batch-1 was 224 % after the canary promotion.",
+    "ingest checkpoint age at 06:35 on edge-1 was 439 seconds after the certificate rotation.",
+    "vector cache hit rate at 18:45 on edge-2 was 176 ms while the replica caught up.",
+    "storage cache hit rate at 09:25 on edge-2 was 525 ms after the schema migration.",
+    "session disk usage at 13:20 on edge-1 was 856 % after the config rollout.",
+    "catalog restart count at 07:45 on batch-1 was 249 GB after the canary promotion.",
+    "catalog replication lag at 18:45 on edge-1 was 627 % during the nightly compaction.",
+    "ingest connection pool at 13:20 on batch-1 was 362 ms after the schema migration.",
+    "export queue depth at 23:40 on batch-1 was 629 ms after the canary promotion.",
+    "ingest replication lag at 08:10 on batch-1 was 894 seconds during the nightly compaction.",
+    "billing queue depth at 06:35 on edge-2 was 618 ms after the certificate rotation.",
+    "auth disk usage at 02:45 on core-a was 221 seconds during the nightly compaction.",
+    "ingest error rate at 11:55 on edge-2 was 161 ms after the schema migration.",
+    "scheduler deploy duration at 09:25 on core-b was 225 % after the config rollout.",
+    "gateway connection pool at 23:40 on core-b was 314 GB after the certificate rotation.",
+    "export replication lag at 17:30 on core-a was 665 jobs during the nightly compaction.",
+    "catalog checkpoint age at 11:55 on core-b was 465 % after the config rollout.",
+    "storage replication lag at 19:05 on core-a was 667 % after the canary promotion.",
+    "export connection pool at 23:40 on core-a was 937 jobs after the config rollout.",
+    "notify error rate at 08:10 on edge-1 was 845 jobs after the certificate rotation.",
+    "notify restart count at 03:12 on core-a was 785 ms after the certificate rotation.",
+    "auth queue depth at 22:50 on edge-1 was 13 jobs after the schema migration.",
+    "notify error rate at 00:15 on core-b was 69 % while the replica caught up.",
+    "billing disk usage at 12:05 on core-b was 452 ms after the canary promotion.",
+    "catalog replication lag at 16:15 on core-b was 993 GB after the schema migration.",
+    "storage deploy duration at 10:40 on edge-2 was 50 jobs after the config rollout.",
+    "export checkpoint age at 22:50 on edge-2 was 837 ms after the schema migration.",
+    "export p99 latency at 22:50 on edge-1 was 381 % after the config rollout.",
+    "ingest restart count at 16:15 on core-b was 145 jobs during the nightly compaction.",
+    "scheduler cache hit rate at 07:45 on batch-1 was 168 jobs after the schema migration.",
+    "vector replication lag at 17:30 on edge-1 was 599 GB while the replica caught up.",
+    "search checkpoint age at 01:30 on batch-1 was 310 % after the config rollout.",
+    "vector error rate at 09:25 on batch-1 was 661 ms after the config rollout.",
+    "catalog checkpoint age at 22:50 on edge-2 was 803 seconds after the certificate rotation.",
+    "vector cache hit rate at 21:35 on batch-1 was 129 GB after the certificate rotation.",
+    "search cache hit rate at 00:15 on core-a was 273 jobs during the nightly compaction.",
+    "scheduler deploy duration at 21:35 on batch-1 was 614 seconds after the schema migration.",
+    "auth restart count at 06:35 on edge-1 was 78 seconds after the config rollout.",
+    "auth replication lag at 08:10 on core-a was 374 % after the schema migration.",
+    "search connection pool at 02:45 on batch-1 was 949 % after the canary promotion.",
+    "export deploy duration at 11:55 on batch-1 was 696 % while the replica caught up.",
+    "storage disk usage at 06:35 on batch-1 was 224 seconds during the nightly compaction.",
+    "billing connection pool at 03:12 on core-b was 927 ms after the canary promotion.",
+    "storage connection pool at 07:45 on core-a was 694 jobs while the replica caught up.",
+    "session queue depth at 20:20 on core-b was 19 GB while the replica caught up.",
+    "session checkpoint age at 03:12 on core-b was 407 seconds while the replica caught up.",
+    "billing disk usage at 08:10 on batch-1 was 785 % while the replica caught up.",
+    "ingest deploy duration at 23:40 on edge-1 was 803 seconds after the schema migration.",
+    "scheduler p99 latency at 17:30 on edge-2 was 317 GB after the canary promotion.",
+    "vector restart count at 06:35 on core-a was 88 % after the certificate rotation.",
+    "session connection pool at 23:40 on core-b was 342 % after the canary promotion.",
+    "notify disk usage at 11:55 on edge-2 was 344 GB after the schema migration.",
+    "session deploy duration at 13:20 on edge-1 was 651 GB after the certificate rotation.",
+    "session replication lag at 18:45 on edge-2 was 512 GB during the nightly compaction.",
+    "session cache hit rate at 14:35 on batch-1 was 843 % during the nightly compaction.",
+    "session cache hit rate at 02:45 on edge-1 was 640 GB after the config rollout.",
+    "auth replication lag at 21:35 on core-b was 312 seconds after the config rollout.",
+    "storage deploy duration at 22:50 on core-b was 597 jobs after the config rollout.",
+    "search deploy duration at 15:50 on core-b was 368 ms after the certificate rotation.",
+    "search queue depth at 04:05 on batch-1 was 601 seconds after the canary promotion.",
+    "catalog deploy duration at 00:15 on edge-2 was 524 GB after the certificate rotation.",
+    "catalog disk usage at 23:40 on edge-1 was 695 jobs after the canary promotion.",
+    "billing deploy duration at 11:55 on edge-2 was 527 seconds while the replica caught up.",
+    "billing p99 latency at 15:50 on edge-2 was 754 GB after the config rollout.",
+    "notify checkpoint age at 21:35 on batch-1 was 114 seconds after the canary promotion.",
+    "storage cache hit rate at 16:15 on core-a was 388 jobs after the canary promotion.",
+    "gateway queue depth at 21:35 on core-b was 336 ms after the schema migration.",
+    "vector deploy duration at 10:40 on edge-1 was 598 ms after the certificate rotation.",
+    "search checkpoint age at 15:50 on edge-2 was 220 % during the nightly compaction.",
+    "billing disk usage at 15:50 on batch-1 was 95 jobs while the replica caught up.",
+    "ingest disk usage at 06:35 on batch-1 was 313 ms after the config rollout.",
+    "notify queue depth at 13:20 on core-b was 884 seconds during the nightly compaction.",
+    "auth p99 latency at 23:40 on core-a was 494 % after the canary promotion.",
+    "vector replication lag at 10:40 on edge-2 was 470 seconds after the canary promotion.",
+    "search connection pool at 23:40 on edge-2 was 251 GB while the replica caught up.",
+    "scheduler p99 latency at 00:15 on edge-2 was 504 % while the replica caught up.",
+    "scheduler deploy duration at 19:05 on edge-2 was 543 seconds after the config rollout.",
+    "auth cache hit rate at 17:30 on edge-1 was 54 jobs after the config rollout.",
+    "auth disk usage at 01:30 on edge-2 was 504 GB after the config rollout.",
+    "vector p99 latency at 13:20 on edge-1 was 202 ms after the schema migration.",
+    "session queue depth at 13:20 on batch-1 was 131 seconds after the canary promotion.",
+    "storage disk usage at 22:50 on core-b was 25 seconds after the config rollout.",
+    "ingest cache hit rate at 16:15 on core-b was 231 seconds after the canary promotion.",
+    "auth replication lag at 15:50 on batch-1 was 610 jobs after the schema migration.",
+    "scheduler connection pool at 12:05 on core-b was 647 ms during the nightly compaction."
+  ],
+  "drawn_once": "The benchmark is frozen: the test reads this file and never regenerates it.",
+  "generator": "cargo run --example memory_abstain_fixture -- tests/fixtures/memory-abstain-577",
+  "known": [
+    {
+      "evidence": [
+        79
+      ],
+      "query": "At 20:20, what happened to session's queue depth on core-b?"
+    },
+    {
+      "evidence": [
+        109
+      ],
+      "query": "Which record shows connection pool for search at 23:40 on edge-2?"
+    },
+    {
+      "evidence": [
+        84
+      ],
+      "query": "Which record shows restart count for vector at 06:35 on core-a?"
+    },
+    {
+      "evidence": [
+        80
+      ],
+      "query": "At 03:12, what happened to session's checkpoint age on core-b?"
+    },
+    {
+      "evidence": [
+        29
+      ],
+      "query": "billing p99 latency at 04:05: what did the log say?"
+    },
+    {
+      "evidence": [
+        102
+      ],
+      "query": "Which record shows deploy duration for vector at 10:40 on edge-1?"
+    },
+    {
+      "evidence": [
+        81
+      ],
+      "query": "What was billing's disk usage at 08:10?"
+    },
+    {
+      "evidence": [
+        30
+      ],
+      "query": "ingest queue depth at 18:45: what did the log say?"
+    },
+    {
+      "evidence": [
+        37
+      ],
+      "query": "What was vector's cache hit rate at 18:45?"
+    },
+    {
+      "evidence": [
+        72
+      ],
+      "query": "Which record shows restart count for auth at 06:35 on edge-1?"
+    },
+    {
+      "evidence": [
+        82
+      ],
+      "query": "Which record shows deploy duration for ingest at 23:40 on edge-1?"
+    },
+    {
+      "evidence": [
+        91
+      ],
+      "query": "At 21:35, what happened to auth's replication lag on core-b?"
+    },
+    {
+      "evidence": [
+        104
+      ],
+      "query": "At 15:50, what happened to billing's disk usage on batch-1?"
+    },
+    {
+      "evidence": [
+        14
+      ],
+      "query": "What was scheduler's p99 latency at 01:30?"
+    },
+    {
+      "evidence": [
+        81
+      ],
+      "query": "billing disk usage at 08:10: what did the log say?"
+    },
+    {
+      "evidence": [
+        25
+      ],
+      "query": "Which record shows connection pool for session at 16:15 on edge-2?"
+    },
+    {
+      "evidence": [
+        112
+      ],
+      "query": "At 17:30, what happened to auth's cache hit rate on edge-1?"
+    },
+    {
+      "evidence": [
+        80
+      ],
+      "query": "session checkpoint age at 03:12: what did the log say?"
+    },
+    {
+      "evidence": [
+        33
+      ],
+      "query": "notify p99 latency at 00:15: what did the log say?"
+    },
+    {
+      "evidence": [
+        119
+      ],
+      "query": "scheduler connection pool at 12:05: what did the log say?"
+    },
+    {
+      "evidence": [
+        43
+      ],
+      "query": "At 23:40, what happened to export's queue depth on batch-1?"
+    },
+    {
+      "evidence": [
+        33
+      ],
+      "query": "Which record shows p99 latency for notify at 00:15 on batch-1?"
+    },
+    {
+      "evidence": [
+        68
+      ],
+      "query": "At 22:50, what happened to catalog's checkpoint age on edge-2?"
+    },
+    {
+      "evidence": [
+        35
+      ],
+      "query": "What was gateway's p99 latency at 02:45?"
+    },
+    {
+      "evidence": [
+        46
+      ],
+      "query": "auth disk usage at 02:45: what did the log say?"
+    },
+    {
+      "evidence": [
+        40
+      ],
+      "query": "What was catalog's restart count at 07:45?"
+    },
+    {
+      "evidence": [
+        31
+      ],
+      "query": "session restart count at 05:20: what did the log say?"
+    },
+    {
+      "evidence": [
+        50
+      ],
+      "query": "What was export's replication lag at 17:30?"
+    },
+    {
+      "evidence": [
+        43
+      ],
+      "query": "Which record shows queue depth for export at 23:40 on batch-1?"
+    },
+    {
+      "evidence": [
+        13
+      ],
+      "query": "What was scheduler's checkpoint age at 14:35?"
+    },
+    {
+      "evidence": [
+        93
+      ],
+      "query": "What was search's deploy duration at 15:50?"
+    },
+    {
+      "evidence": [
+        66
+      ],
+      "query": "At 01:30, what happened to search's checkpoint age on batch-1?"
+    },
+    {
+      "evidence": [
+        35
+      ],
+      "query": "At 02:45, what happened to gateway's p99 latency on batch-1?"
+    },
+    {
+      "evidence": [
+        17
+      ],
+      "query": "At 09:25, what happened to search's p99 latency on core-b?"
+    },
+    {
+      "evidence": [
+        30
+      ],
+      "query": "What was ingest's queue depth at 18:45?"
+    },
+    {
+      "evidence": [
+        28
+      ],
+      "query": "Which record shows queue depth for search at 16:15 on edge-1?"
+    },
+    {
+      "evidence": [
+        85
+      ],
+      "query": "Which record shows connection pool for session at 23:40 on core-b?"
+    },
+    {
+      "evidence": [
+        94
+      ],
+      "query": "Which record shows queue depth for search at 04:05 on batch-1?"
+    },
+    {
+      "evidence": [
+        22
+      ],
+      "query": "Which record shows error rate for export at 17:30 on core-b?"
+    },
+    {
+      "evidence": [
+        95
+      ],
+      "query": "What was catalog's deploy duration at 00:15?"
+    },
+    {
+      "evidence": [
+        92
+      ],
+      "query": "storage deploy duration at 22:50: what did the log say?"
+    },
+    {
+      "evidence": [
+        59
+      ],
+      "query": "catalog replication lag at 16:15: what did the log say?"
+    },
+    {
+      "evidence": [
+        104
+      ],
+      "query": "billing disk usage at 15:50: what did the log say?"
+    },
+    {
+      "evidence": [
+        10
+      ],
+      "query": "Which record shows deploy duration for search at 01:30 on edge-2?"
+    },
+    {
+      "evidence": [
+        31
+      ],
+      "query": "At 05:20, what happened to session's restart count on edge-1?"
+    },
+    {
+      "evidence": [
+        102
+      ],
+      "query": "At 10:40, what happened to vector's deploy duration on edge-1?"
+    },
+    {
+      "evidence": [
+        65
+      ],
+      "query": "vector replication lag at 17:30: what did the log say?"
+    },
+    {
+      "evidence": [
+        81
+      ],
+      "query": "Which record shows disk usage for billing at 08:10 on batch-1?"
+    },
+    {
+      "evidence": [
+        48
+      ],
+      "query": "Which record shows deploy duration for scheduler at 09:25 on core-b?"
+    },
+    {
+      "evidence": [
+        57
+      ],
+      "query": "Which record shows error rate for notify at 00:15 on core-b?"
+    },
+    {
+      "evidence": [
+        29
+      ],
+      "query": "Which record shows p99 latency for billing at 04:05 on core-a?"
+    },
+    {
+      "evidence": [
+        90
+      ],
+      "query": "session cache hit rate at 02:45: what did the log say?"
+    },
+    {
+      "evidence": [
+        11
+      ],
+      "query": "At 15:50, what happened to search's p99 latency on core-b?"
+    },
+    {
+      "evidence": [
+        20
+      ],
+      "query": "What was session's deploy duration at 11:55?"
+    },
+    {
+      "evidence": [
+        6
+      ],
+      "query": "vector disk usage at 02:45: what did the log say?"
+    },
+    {
+      "evidence": [
+        107
+      ],
+      "query": "What was auth's p99 latency at 23:40?"
+    },
+    {
+      "evidence": [
+        101
+      ],
+      "query": "gateway queue depth at 21:35: what did the log say?"
+    },
+    {
+      "evidence": [
+        37
+      ],
+      "query": "vector cache hit rate at 18:45: what did the log say?"
+    },
+    {
+      "evidence": [
+        16
+      ],
+      "query": "At 04:05, what happened to catalog's cache hit rate on edge-2?"
+    },
+    {
+      "evidence": [
+        84
+      ],
+      "query": "vector restart count at 06:35: what did the log say?"
+    },
+    {
+      "evidence": [
+        82
+      ],
+      "query": "At 23:40, what happened to ingest's deploy duration on edge-1?"
+    },
+    {
+      "evidence": [
+        27
+      ],
+      "query": "At 13:20, what happened to billing's deploy duration on core-a?"
+    },
+    {
+      "evidence": [
+        34
+      ],
+      "query": "storage queue depth at 08:10: what did the log say?"
+    },
+    {
+      "evidence": [
+        45
+      ],
+      "query": "What was billing's queue depth at 06:35?"
+    },
+    {
+      "evidence": [
+        110
+      ],
+      "query": "Which record shows p99 latency for scheduler at 00:15 on edge-2?"
+    },
+    {
+      "evidence": [
+        26
+      ],
+      "query": "vector p99 latency at 18:45: what did the log say?"
+    },
+    {
+      "evidence": [
+        9
+      ],
+      "query": "What was vector's p99 latency at 20:20?"
+    },
+    {
+      "evidence": [
+        76
+      ],
+      "query": "What was storage's disk usage at 06:35?"
+    },
+    {
+      "evidence": [
+        70
+      ],
+      "query": "Which record shows cache hit rate for search at 00:15 on core-a?"
+    },
+    {
+      "evidence": [
+        38
+      ],
+      "query": "What was storage's cache hit rate at 09:25?"
+    },
+    {
+      "evidence": [
+        21
+      ],
+      "query": "What was notify's replication lag at 16:15?"
+    },
+    {
+      "evidence": [
+        79
+      ],
+      "query": "What was session's queue depth at 20:20?"
+    },
+    {
+      "evidence": [
+        61
+      ],
+      "query": "export checkpoint age at 22:50: what did the log say?"
+    },
+    {
+      "evidence": [
+        25
+      ],
+      "query": "At 16:15, what happened to session's connection pool on edge-2?"
+    },
+    {
+      "evidence": [
+        75
+      ],
+      "query": "At 11:55, what happened to export's deploy duration on batch-1?"
+    },
+    {
+      "evidence": [
+        15
+      ],
+      "query": "What was export's p99 latency at 18:45?"
+    },
+    {
+      "evidence": [
+        107
+      ],
+      "query": "auth p99 latency at 23:40: what did the log say?"
+    },
+    {
+      "evidence": [
+        101
+      ],
+      "query": "What was gateway's queue depth at 21:35?"
+    },
+    {
+      "evidence": [
+        15
+      ],
+      "query": "At 18:45, what happened to export's p99 latency on edge-2?"
+    },
+    {
+      "evidence": [
+        30
+      ],
+      "query": "Which record shows queue depth for ingest at 18:45 on batch-1?"
+    },
+    {
+      "evidence": [
+        78
+      ],
+      "query": "At 07:45, what happened to storage's connection pool on core-a?"
+    },
+    {
+      "evidence": [
+        81
+      ],
+      "query": "At 08:10, what happened to billing's disk usage on batch-1?"
+    },
+    {
+      "evidence": [
+        68
+      ],
+      "query": "What was catalog's checkpoint age at 22:50?"
+    },
+    {
+      "evidence": [
+        4
+      ],
+      "query": "At 02:45, what happened to storage's connection pool on edge-2?"
+    },
+    {
+      "evidence": [
+        9
+      ],
+      "query": "Which record shows p99 latency for vector at 20:20 on batch-1?"
+    },
+    {
+      "evidence": [
+        39
+      ],
+      "query": "Which record shows disk usage for session at 13:20 on edge-1?"
+    },
+    {
+      "evidence": [
+        105
+      ],
+      "query": "Which record shows disk usage for ingest at 06:35 on batch-1?"
+    },
+    {
+      "evidence": [
+        90
+      ],
+      "query": "Which record shows cache hit rate for session at 02:45 on edge-1?"
+    },
+    {
+      "evidence": [
+        71
+      ],
+      "query": "scheduler deploy duration at 21:35: what did the log say?"
+    },
+    {
+      "evidence": [
+        107
+      ],
+      "query": "Which record shows p99 latency for auth at 23:40 on core-a?"
+    },
+    {
+      "evidence": [
+        64
+      ],
+      "query": "scheduler cache hit rate at 07:45: what did the log say?"
+    },
+    {
+      "evidence": [
+        66
+      ],
+      "query": "What was search's checkpoint age at 01:30?"
+    },
+    {
+      "evidence": [
+        118
+      ],
+      "query": "At 15:50, what happened to auth's replication lag on batch-1?"
+    },
+    {
+      "evidence": [
+        87
+      ],
+      "query": "What was session's deploy duration at 13:20?"
+    },
+    {
+      "evidence": [
+        34
+      ],
+      "query": "At 08:10, what happened to storage's queue depth on core-a?"
+    },
+    {
+      "evidence": [
+        20
+      ],
+      "query": "session deploy duration at 11:55: what did the log say?"
+    },
+    {
+      "evidence": [
+        0
+      ],
+      "query": "gateway connection pool at 17:30: what did the log say?"
+    },
+    {
+      "evidence": [
+        54
+      ],
+      "query": "What was notify's error rate at 08:10?"
+    },
+    {
+      "evidence": [
+        5
+      ],
+      "query": "gateway restart count at 00:15: what did the log say?"
+    },
+    {
+      "evidence": [
+        101
+      ],
+      "query": "At 21:35, what happened to gateway's queue depth on core-b?"
+    },
+    {
+      "evidence": [
+        19
+      ],
+      "query": "What was billing's error rate at 05:20?"
+    },
+    {
+      "evidence": [
+        94
+      ],
+      "query": "search queue depth at 04:05: what did the log say?"
+    },
+    {
+      "evidence": [
+        89
+      ],
+      "query": "session cache hit rate at 14:35: what did the log say?"
+    },
+    {
+      "evidence": [
+        64
+      ],
+      "query": "At 07:45, what happened to scheduler's cache hit rate on batch-1?"
+    },
+    {
+      "evidence": [
+        114
+      ],
+      "query": "vector p99 latency at 13:20: what did the log say?"
+    },
+    {
+      "evidence": [
+        30
+      ],
+      "query": "At 18:45, what happened to ingest's queue depth on batch-1?"
+    },
+    {
+      "evidence": [
+        18
+      ],
+      "query": "Which record shows p99 latency for session at 03:12 on core-a?"
+    },
+    {
+      "evidence": [
+        50
+      ],
+      "query": "export replication lag at 17:30: what did the log say?"
+    },
+    {
+      "evidence": [
+        22
+      ],
+      "query": "export error rate at 17:30: what did the log say?"
+    },
+    {
+      "evidence": [
+        92
+      ],
+      "query": "At 22:50, what happened to storage's deploy duration on core-b?"
+    },
+    {
+      "evidence": [
+        84
+      ],
+      "query": "What was vector's restart count at 06:35?"
+    },
+    {
+      "evidence": [
+        74
+      ],
+      "query": "What was search's connection pool at 02:45?"
+    },
+    {
+      "evidence": [
+        110
+      ],
+      "query": "At 00:15, what happened to scheduler's p99 latency on edge-2?"
+    },
+    {
+      "evidence": [
+        15
+      ],
+      "query": "Which record shows p99 latency for export at 18:45 on edge-2?"
+    },
+    {
+      "evidence": [
+        115
+      ],
+      "query": "At 13:20, what happened to session's queue depth on batch-1?"
+    },
+    {
+      "evidence": [
+        66
+      ],
+      "query": "search checkpoint age at 01:30: what did the log say?"
+    },
+    {
+      "evidence": [
+        97
+      ],
+      "query": "billing deploy duration at 11:55: what did the log say?"
+    },
+    {
+      "evidence": [
+        111
+      ],
+      "query": "At 19:05, what happened to scheduler's deploy duration on edge-2?"
+    },
+    {
+      "evidence": [
+        71
+      ],
+      "query": "What was scheduler's deploy duration at 21:35?"
+    },
+    {
+      "evidence": [
+        34
+      ],
+      "query": "Which record shows queue depth for storage at 08:10 on core-a?"
+    },
+    {
+      "evidence": [
+        49
+      ],
+      "query": "What was gateway's connection pool at 23:40?"
+    },
+    {
+      "evidence": [
+        59
+      ],
+      "query": "What was catalog's replication lag at 16:15?"
+    },
+    {
+      "evidence": [
+        78
+      ],
+      "query": "What was storage's connection pool at 07:45?"
+    },
+    {
+      "evidence": [
+        56
+      ],
+      "query": "Which record shows queue depth for auth at 22:50 on edge-1?"
+    },
+    {
+      "evidence": [
+        63
+      ],
+      "query": "ingest restart count at 16:15: what did the log say?"
+    },
+    {
+      "evidence": [
+        70
+      ],
+      "query": "search cache hit rate at 00:15: what did the log say?"
+    },
+    {
+      "evidence": [
+        18
+      ],
+      "query": "At 03:12, what happened to session's p99 latency on core-a?"
+    },
+    {
+      "evidence": [
+        82
+      ],
+      "query": "ingest deploy duration at 23:40: what did the log say?"
+    },
+    {
+      "evidence": [
+        96
+      ],
+      "query": "What was catalog's disk usage at 23:40?"
+    },
+    {
+      "evidence": [
+        2
+      ],
+      "query": "ingest checkpoint age at 08:10: what did the log say?"
+    },
+    {
+      "evidence": [
+        67
+      ],
+      "query": "Which record shows error rate for vector at 09:25 on batch-1?"
+    },
+    {
+      "evidence": [
+        72
+      ],
+      "query": "What was auth's restart count at 06:35?"
+    },
+    {
+      "evidence": [
+        99
+      ],
+      "query": "At 21:35, what happened to notify's checkpoint age on batch-1?"
+    },
+    {
+      "evidence": [
+        22
+      ],
+      "query": "What was export's error rate at 17:30?"
+    },
+    {
+      "evidence": [
+        29
+      ],
+      "query": "At 04:05, what happened to billing's p99 latency on core-a?"
+    },
+    {
+      "evidence": [
+        112
+      ],
+      "query": "auth cache hit rate at 17:30: what did the log say?"
+    },
+    {
+      "evidence": [
+        116
+      ],
+      "query": "storage disk usage at 22:50: what did the log say?"
+    },
+    {
+      "evidence": [
+        117
+      ],
+      "query": "Which record shows cache hit rate for ingest at 16:15 on core-b?"
+    },
+    {
+      "evidence": [
+        64
+      ],
+      "query": "Which record shows cache hit rate for scheduler at 07:45 on batch-1?"
+    },
+    {
+      "evidence": [
+        95
+      ],
+      "query": "At 00:15, what happened to catalog's deploy duration on edge-2?"
+    },
+    {
+      "evidence": [
+        41
+      ],
+      "query": "catalog replication lag at 18:45: what did the log say?"
+    },
+    {
+      "evidence": [
+        93
+      ],
+      "query": "search deploy duration at 15:50: what did the log say?"
+    },
+    {
+      "evidence": [
+        12
+      ],
+      "query": "search error rate at 11:55: what did the log say?"
+    },
+    {
+      "evidence": [
+        88
+      ],
+      "query": "At 18:45, what happened to session's replication lag on edge-2?"
+    },
+    {
+      "evidence": [
+        38
+      ],
+      "query": "At 09:25, what happened to storage's cache hit rate on edge-2?"
+    },
+    {
+      "evidence": [
+        21
+      ],
+      "query": "notify replication lag at 16:15: what did the log say?"
+    },
+    {
+      "evidence": [
+        10
+      ],
+      "query": "At 01:30, what happened to search's deploy duration on edge-2?"
+    },
+    {
+      "evidence": [
+        56
+      ],
+      "query": "auth queue depth at 22:50: what did the log say?"
+    },
+    {
+      "evidence": [
+        65
+      ],
+      "query": "What was vector's replication lag at 17:30?"
+    },
+    {
+      "evidence": [
+        106
+      ],
+      "query": "At 13:20, what happened to notify's queue depth on core-b?"
+    },
+    {
+      "evidence": [
+        23
+      ],
+      "query": "Which record shows p99 latency for storage at 04:05 on batch-1?"
+    },
+    {
+      "evidence": [
+        61
+      ],
+      "query": "At 22:50, what happened to export's checkpoint age on edge-2?"
+    },
+    {
+      "evidence": [
+        83
+      ],
+      "query": "What was scheduler's p99 latency at 17:30?"
+    },
+    {
+      "evidence": [
+        12
+      ],
+      "query": "What was search's error rate at 11:55?"
+    },
+    {
+      "evidence": [
+        26
+      ],
+      "query": "At 18:45, what happened to vector's p99 latency on edge-2?"
+    },
+    {
+      "evidence": [
+        23
+      ],
+      "query": "At 04:05, what happened to storage's p99 latency on batch-1?"
+    },
+    {
+      "evidence": [
+        53
+      ],
+      "query": "export connection pool at 23:40: what did the log say?"
+    },
+    {
+      "evidence": [
+        52
+      ],
+      "query": "What was storage's replication lag at 19:05?"
+    },
+    {
+      "evidence": [
+        88
+      ],
+      "query": "What was session's replication lag at 18:45?"
+    },
+    {
+      "evidence": [
+        47
+      ],
+      "query": "ingest error rate at 11:55: what did the log say?"
+    },
+    {
+      "evidence": [
+        53
+      ],
+      "query": "What was export's connection pool at 23:40?"
+    },
+    {
+      "evidence": [
+        87
+      ],
+      "query": "Which record shows deploy duration for session at 13:20 on edge-1?"
+    },
+    {
+      "evidence": [
+        6
+      ],
+      "query": "What was vector's disk usage at 02:45?"
+    },
+    {
+      "evidence": [
+        21
+      ],
+      "query": "Which record shows replication lag for notify at 16:15 on core-a?"
+    },
+    {
+      "evidence": [
+        35
+      ],
+      "query": "Which record shows p99 latency for gateway at 02:45 on batch-1?"
+    },
+    {
+      "evidence": [
+        86
+      ],
+      "query": "notify disk usage at 11:55: what did the log say?"
+    },
+    {
+      "evidence": [
+        105
+      ],
+      "query": "At 06:35, what happened to ingest's disk usage on batch-1?"
+    },
+    {
+      "evidence": [
+        115
+      ],
+      "query": "session queue depth at 13:20: what did the log say?"
+    },
+    {
+      "evidence": [
+        20
+      ],
+      "query": "At 11:55, what happened to session's deploy duration on edge-1?"
+    },
+    {
+      "evidence": [
+        17
+      ],
+      "query": "search p99 latency at 09:25: what did the log say?"
+    },
+    {
+      "evidence": [
+        67
+      ],
+      "query": "vector error rate at 09:25: what did the log say?"
+    },
+    {
+      "evidence": [
+        18
+      ],
+      "query": "session p99 latency at 03:12: what did the log say?"
+    },
+    {
+      "evidence": [
+        119
+      ],
+      "query": "What was scheduler's connection pool at 12:05?"
+    },
+    {
+      "evidence": [
+        17
+      ],
+      "query": "What was search's p99 latency at 09:25?"
+    },
+    {
+      "evidence": [
+        107
+      ],
+      "query": "At 23:40, what happened to auth's p99 latency on core-a?"
+    },
+    {
+      "evidence": [
+        28
+      ],
+      "query": "At 16:15, what happened to search's queue depth on edge-1?"
+    },
+    {
+      "evidence": [
+        83
+      ],
+      "query": "Which record shows p99 latency for scheduler at 17:30 on edge-2?"
+    },
+    {
+      "evidence": [
+        28
+      ],
+      "query": "search queue depth at 16:15: what did the log say?"
+    },
+    {
+      "evidence": [
+        51
+      ],
+      "query": "At 11:55, what happened to catalog's checkpoint age on core-b?"
+    },
+    {
+      "evidence": [
+        117
+      ],
+      "query": "What was ingest's cache hit rate at 16:15?"
+    },
+    {
+      "evidence": [
+        52
+      ],
+      "query": "storage replication lag at 19:05: what did the log say?"
+    },
+    {
+      "evidence": [
+        61
+      ],
+      "query": "Which record shows checkpoint age for export at 22:50 on edge-2?"
+    },
+    {
+      "evidence": [
+        0
+      ],
+      "query": "What was gateway's connection pool at 17:30?"
+    },
+    {
+      "evidence": [
+        0
+      ],
+      "query": "At 17:30, what happened to gateway's connection pool on edge-2?"
+    },
+    {
+      "evidence": [
+        11
+      ],
+      "query": "Which record shows p99 latency for search at 15:50 on core-b?"
+    },
+    {
+      "evidence": [
+        6
+      ],
+      "query": "Which record shows disk usage for vector at 02:45 on core-b?"
+    },
+    {
+      "evidence": [
+        41
+      ],
+      "query": "What was catalog's replication lag at 18:45?"
+    },
+    {
+      "evidence": [
+        111
+      ],
+      "query": "What was scheduler's deploy duration at 19:05?"
+    },
+    {
+      "evidence": [
+        115
+      ],
+      "query": "Which record shows queue depth for session at 13:20 on batch-1?"
+    },
+    {
+      "evidence": [
+        71
+      ],
+      "query": "At 21:35, what happened to scheduler's deploy duration on batch-1?"
+    },
+    {
+      "evidence": [
+        11
+      ],
+      "query": "What was search's p99 latency at 15:50?"
+    },
+    {
+      "evidence": [
+        106
+      ],
+      "query": "Which record shows queue depth for notify at 13:20 on core-b?"
+    },
+    {
+      "evidence": [
+        22
+      ],
+      "query": "At 17:30, what happened to export's error rate on core-b?"
+    },
+    {
+      "evidence": [
+        116
+      ],
+      "query": "What was storage's disk usage at 22:50?"
+    },
+    {
+      "evidence": [
+        63
+      ],
+      "query": "At 16:15, what happened to ingest's restart count on core-b?"
+    },
+    {
+      "evidence": [
+        52
+      ],
+      "query": "At 19:05, what happened to storage's replication lag on core-a?"
+    },
+    {
+      "evidence": [
+        76
+      ],
+      "query": "storage disk usage at 06:35: what did the log say?"
+    },
+    {
+      "evidence": [
+        2
+      ],
+      "query": "Which record shows checkpoint age for ingest at 08:10 on core-a?"
+    },
+    {
+      "evidence": [
+        89
+      ],
+      "query": "At 14:35, what happened to session's cache hit rate on batch-1?"
+    },
+    {
+      "evidence": [
+        29
+      ],
+      "query": "What was billing's p99 latency at 04:05?"
+    }
+  ],
+  "seed": 577,
+  "unknown": [
+    "Can I use yogurt instead of olive oil in the apple tart?",
+    "What salt does butter need when I knead it?",
+    "Can I use honey instead of olive oil in the roast chicken?",
+    "What sugar does stock need when I grill it?",
+    "How long should I bake the tomato sauce before it is thickened?",
+    "How much buttermilk goes into a mushroom soup when I proof it?",
+    "How long should I chill the lentil stew before it is crisp?",
+    "What heat does stock need when I knead it?",
+    "Can I use olive oil instead of yeast in the potato gratin?",
+    "How do I know the corn bread is risen?",
+    "How do I know the potato gratin is crisp?",
+    "How much stock goes into a apple tart when I boil it?",
+    "How do I know the apple tart is risen?",
+    "How much buttermilk goes into a tomato sauce when I grill it?",
+    "How much butter goes into a potato gratin when I grill it?",
+    "What temperature does honey need when I steam it?",
+    "How do I know the lentil stew is crisp?",
+    "How do I know the tomato sauce is crisp?",
+    "How do I know the apple tart is crisp?",
+    "How do I know the corn bread is thickened?",
+    "What liquid does yeast need when I knead it?",
+    "Can I use olive oil instead of buttermilk in the sourdough?",
+    "How much vinegar goes into a rye loaf when I roast it?",
+    "What liquid does olive oil need when I grill it?",
+    "How much yeast goes into a potato gratin when I bake it?",
+    "How do I know the shortbread is tender?",
+    "How much flour goes into a fish pie when I simmer it?",
+    "How long should I bake the potato gratin before it is thickened?",
+    "How much vinegar goes into a rye loaf when I grill it?",
+    "What rest does butter need when I proof it?",
+    "What temperature does butter need when I proof it?",
+    "Can I use stock instead of flour in the corn bread?",
+    "How long should I bake the mushroom soup before it is ready?",
+    "Can I use yogurt instead of mustard in the mushroom soup?",
+    "How long should I bake the fish pie before it is golden?",
+    "What liquid does salt need when I proof it?",
+    "Can I use buttermilk instead of butter in the mushroom soup?",
+    "How long should I knead the tomato sauce before it is caramelised?",
+    "Can I use cream instead of yogurt in the mushroom soup?",
+    "What flour does honey need when I roast it?",
+    "What temperature does mustard need when I boil it?",
+    "Can I use olive oil instead of cream in the roast chicken?",
+    "Can I use flour instead of yeast in the tomato sauce?",
+    "How long should I grill the rye loaf before it is crisp?",
+    "How long should I boil the potato gratin before it is crisp?",
+    "How long should I chill the potato gratin before it is tender?",
+    "How much butter goes into a corn bread when I fry it?",
+    "How do I know the fish pie is done?",
+    "What temperature does olive oil need when I roast it?",
+    "What time does flour need when I simmer it?",
+    "How long should I fry the potato gratin before it is risen?",
+    "Can I use honey instead of vinegar in the fish pie?",
+    "Can I use stock instead of mustard in the mushroom soup?",
+    "Can I use yogurt instead of olive oil in the potato gratin?",
+    "What time does cream need when I fry it?",
+    "Can I use stock instead of cream in the apple tart?",
+    "How do I know the apple tart is caramelised?",
+    "Can I use yogurt instead of salt in the lentil stew?",
+    "Can I use honey instead of butter in the sourdough?",
+    "How do I know the roast chicken is thickened?",
+    "What heat does yeast need when I knead it?",
+    "How much yeast goes into a corn bread when I knead it?",
+    "Can I use vinegar instead of olive oil in the corn bread?",
+    "How long should I steam the potato gratin before it is risen?",
+    "How do I know the tomato sauce is golden?",
+    "How long should I simmer the tomato sauce before it is done?",
+    "What liquid does salt need when I boil it?",
+    "How much yogurt goes into a sourdough when I bake it?",
+    "What salt does yogurt need when I grill it?",
+    "How long should I bake the lentil stew before it is ready?",
+    "How much vinegar goes into a shortbread when I simmer it?",
+    "What flour does mustard need when I simmer it?",
+    "How long should I grill the apple tart before it is tender?",
+    "How do I know the sourdough is risen?",
+    "How long should I steam the roast chicken before it is crisp?",
+    "How much honey goes into a potato gratin when I boil it?",
+    "What liquid does cream need when I fry it?",
+    "What temperature does honey need when I chill it?",
+    "How much flour goes into a apple tart when I roast it?",
+    "What heat does cream need when I fry it?",
+    "How do I know the corn bread is tender?",
+    "Can I use honey instead of butter in the lentil stew?",
+    "How do I know the rice pilaf is crisp?",
+    "How do I know the fish pie is tender?",
+    "How long should I grill the fish pie before it is done?",
+    "How do I know the mushroom soup is golden?",
+    "Can I use yogurt instead of yogurt in the tomato sauce?",
+    "How much butter goes into a roast chicken when I grill it?",
+    "How do I know the corn bread is ready?",
+    "How do I know the lentil stew is done?",
+    "Can I use honey instead of flour in the rice pilaf?",
+    "What time does salt need when I grill it?",
+    "How long should I simmer the corn bread before it is crisp?",
+    "How much yeast goes into a apple tart when I steam it?",
+    "How do I know the lentil stew is caramelised?",
+    "How do I know the rye loaf is risen?",
+    "How do I know the potato gratin is tender?",
+    "How much stock goes into a rice pilaf when I fry it?",
+    "How much butter goes into a corn bread when I grill it?",
+    "What sugar does salt need when I steam it?",
+    "What liquid does olive oil need when I chill it?",
+    "How much cream goes into a corn bread when I bake it?",
+    "How much stock goes into a shortbread when I proof it?",
+    "How long should I steam the tomato sauce before it is risen?",
+    "Can I use flour instead of olive oil in the roast chicken?",
+    "How much flour goes into a rice pilaf when I simmer it?",
+    "Can I use salt instead of mustard in the mushroom soup?",
+    "How do I know the lentil stew is ready?",
+    "Can I use cream instead of mustard in the rye loaf?",
+    "How long should I boil the rye loaf before it is ready?",
+    "How do I know the mushroom soup is caramelised?",
+    "How much yogurt goes into a mushroom soup when I proof it?",
+    "What flour does mustard need when I chill it?",
+    "How long should I simmer the lentil stew before it is risen?",
+    "Can I use yogurt instead of honey in the shortbread?",
+    "Can I use olive oil instead of vinegar in the shortbread?",
+    "How much mustard goes into a potato gratin when I boil it?",
+    "Can I use yogurt instead of salt in the mushroom soup?",
+    "What time does vinegar need when I roast it?",
+    "How do I know the fish pie is risen?",
+    "How long should I proof the fish pie before it is done?",
+    "How long should I chill the sourdough before it is golden?",
+    "Can I use yogurt instead of cream in the corn bread?",
+    "What heat does yogurt need when I simmer it?",
+    "How much yeast goes into a potato gratin when I roast it?",
+    "How much stock goes into a lentil stew when I grill it?",
+    "How long should I steam the rye loaf before it is ready?",
+    "How do I know the lentil stew is tender?",
+    "How much butter goes into a fish pie when I grill it?",
+    "How long should I knead the lentil stew before it is golden?",
+    "What sugar does buttermilk need when I fry it?",
+    "What temperature does cream need when I steam it?",
+    "How long should I chill the mushroom soup before it is risen?",
+    "How long should I roast the lentil stew before it is golden?",
+    "How do I know the corn bread is golden?",
+    "How do I know the potato gratin is ready?",
+    "How long should I simmer the sourdough before it is ready?",
+    "Can I use salt instead of butter in the fish pie?",
+    "How long should I roast the apple tart before it is done?",
+    "How much yeast goes into a tomato sauce when I simmer it?",
+    "How long should I fry the potato gratin before it is caramelised?",
+    "How much flour goes into a mushroom soup when I fry it?",
+    "How long should I chill the potato gratin before it is thickened?",
+    "How long should I fry the rice pilaf before it is risen?",
+    "Can I use olive oil instead of honey in the tomato sauce?",
+    "What flour does yogurt need when I bake it?",
+    "What rest does flour need when I fry it?",
+    "How much yogurt goes into a apple tart when I boil it?",
+    "What time does mustard need when I boil it?",
+    "Can I use stock instead of stock in the sourdough?",
+    "How much yogurt goes into a tomato sauce when I simmer it?",
+    "How much mustard goes into a shortbread when I simmer it?",
+    "How much vinegar goes into a mushroom soup when I knead it?",
+    "What time does butter need when I bake it?",
+    "How much olive oil goes into a corn bread when I simmer it?",
+    "How much flour goes into a rye loaf when I boil it?",
+    "Can I use yeast instead of mustard in the sourdough?",
+    "How do I know the tomato sauce is caramelised?",
+    "How much stock goes into a rice pilaf when I grill it?",
+    "How long should I fry the shortbread before it is thickened?",
+    "What liquid does vinegar need when I simmer it?",
+    "How much cream goes into a fish pie when I simmer it?",
+    "What temperature does buttermilk need when I fry it?",
+    "How long should I knead the fish pie before it is crisp?",
+    "Can I use butter instead of yeast in the shortbread?",
+    "How do I know the rye loaf is thickened?",
+    "How much mustard goes into a lentil stew when I fry it?",
+    "How much salt goes into a mushroom soup when I knead it?",
+    "How do I know the shortbread is caramelised?",
+    "How long should I proof the rice pilaf before it is golden?",
+    "How do I know the corn bread is done?",
+    "How long should I knead the corn bread before it is done?",
+    "Can I use vinegar instead of honey in the lentil stew?",
+    "How much buttermilk goes into a corn bread when I roast it?",
+    "How long should I steam the corn bread before it is thickened?",
+    "How do I know the roast chicken is done?",
+    "How long should I chill the apple tart before it is thickened?",
+    "How much flour goes into a mushroom soup when I grill it?",
+    "Can I use stock instead of honey in the sourdough?",
+    "How long should I simmer the apple tart before it is thickened?",
+    "How do I know the fish pie is caramelised?",
+    "How long should I bake the rice pilaf before it is done?",
+    "How do I know the lentil stew is risen?",
+    "How much butter goes into a lentil stew when I boil it?",
+    "Can I use olive oil instead of salt in the apple tart?",
+    "What flour does buttermilk need when I knead it?",
+    "Can I use salt instead of stock in the fish pie?",
+    "How much salt goes into a corn bread when I roast it?",
+    "How much butter goes into a potato gratin when I knead it?",
+    "How long should I boil the rye loaf before it is thickened?",
+    "How do I know the sourdough is thickened?",
+    "What temperature does honey need when I simmer it?",
+    "Can I use yogurt instead of vinegar in the mushroom soup?",
+    "How long should I bake the sourdough before it is crisp?",
+    "How long should I boil the mushroom soup before it is tender?",
+    "Can I use salt instead of yeast in the lentil stew?",
+    "How much mustard goes into a lentil stew when I grill it?",
+    "How do I know the rye loaf is done?",
+    "How much yogurt goes into a lentil stew when I bake it?",
+    "Can I use honey instead of stock in the shortbread?"
+  ]
+}

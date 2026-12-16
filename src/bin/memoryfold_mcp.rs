@@ -112,6 +112,10 @@ struct Server {
     applied_through: usize,
     /// The claim chains. Rebuilt only by replay of journal events; no tool sets it.
     book: ClaimBook,
+    /// The calibrated abstain threshold for `memory_recall`: below it the reply is
+    /// an abstention. `None` keeps the pre-abstention behaviour (every ranking is
+    /// returned). The default is the E2 calibration; see `iotadb::memory::abstain`.
+    abstain_threshold: Option<f32>,
 }
 
 impl Server {
@@ -130,7 +134,16 @@ impl Server {
             warnings: Vec::new(),
             applied_through: 0,
             book: ClaimBook::new(),
+            abstain_threshold: Some(iotadb::memory::abstain::CALIBRATED_ABSTAIN_THRESHOLD),
         }
+    }
+
+    /// Replace the calibrated abstain threshold. `None` restores the pre-abstention
+    /// reply (no `abstained` field, every hit returned); `Some(t)` abstains when the
+    /// best eligible score is below `t`.
+    fn with_abstain_threshold(mut self, threshold: Option<f32>) -> Self {
+        self.abstain_threshold = threshold;
+        self
     }
 
     /// Open the canonical store, replay it, and apply every event. Returns an error if the
@@ -397,6 +410,20 @@ impl Server {
             "store_path": self.store_path_for_reply(),
             "store_kind": "kvlog",
         });
+        if let Some(threshold) = self.abstain_threshold {
+            let top = reply["memories"]
+                .as_array()
+                .and_then(|m| m.first())
+                .and_then(|m| m.get("score"))
+                .and_then(Value::as_f64)
+                .map(|s| s as f32);
+            let abstained = iotadb::memory::abstain::abstains(top, Some(threshold));
+            if abstained {
+                reply["memories"] = json!([]);
+            }
+            reply["abstained"] = json!(abstained);
+            reply["threshold"] = json!(threshold);
+        }
         if !self.warnings.is_empty() {
             reply["warnings"] = json!(self.warnings);
         }
@@ -1138,7 +1165,7 @@ fn tools() -> Value {
         },
         {
             "name": "memory_recall",
-            "description": "Recall memories relevant to a query (fused lexical, semantic, entity and recency ranking).",
+            "description": "Recall memories relevant to a query (fused lexical, semantic, entity and recency ranking). Below the calibrated abstain threshold the reply is `abstained: true` with no memories: the store has nothing that answers the question.",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string"},
                 "scope": {"type": "string"},
@@ -1346,6 +1373,26 @@ fn main() -> ExitCode {
         "memoryfold-mcp: store={} (kvlog, {} events loaded)",
         server.store_path_for_reply(),
         server.store.len()
+    );
+    // The abstain threshold is a constructor argument with the calibrated default;
+    // `MEMORYFOLD_ABSTAIN_THRESHOLD=off` restores the pre-abstention reply and a
+    // number overrides the calibration for a controlled run.
+    server = match env::var("MEMORYFOLD_ABSTAIN_THRESHOLD").ok().as_deref() {
+        None => server,
+        Some("off") | Some("none") => server.with_abstain_threshold(None),
+        Some(value) => match value.trim().parse::<f32>() {
+            Ok(threshold) => server.with_abstain_threshold(Some(threshold)),
+            Err(_) => {
+                eprintln!(
+                    "memoryfold-mcp: MEMORYFOLD_ABSTAIN_THRESHOLD={value:?} is not `off` or a number"
+                );
+                return ExitCode::from(2);
+            }
+        },
+    };
+    eprintln!(
+        "memoryfold-mcp: abstain_threshold={:?}",
+        server.abstain_threshold
     );
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
@@ -1849,7 +1896,7 @@ mod tests {
         // forgets are re-addressed to the canonical id the journal allocated for the
         // legacy position. Proof through the server's own reader: the forgotten text
         // no longer recalls, the sibling record still does.
-        let mut s2 = Server::open(&dir).unwrap();
+        let mut s2 = Server::open(&dir).unwrap().with_abstain_threshold(None);
         let forgotten = call(
             &mut s2,
             "memory_recall",
@@ -2371,5 +2418,213 @@ mod tests {
         assert_eq!(p["n_triples"], 0);
         assert!(p["predictions"].as_array().unwrap().is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn fixture_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/memory-abstain-577")
+    }
+
+    /// The committed fixture's corpus as one store: the same records in, the same
+    /// ranking out, on every re-run. Sessions are flat, so no query's score can
+    /// depend on the clock.
+    fn fixture_server() -> Server {
+        let fixture: Value =
+            serde_json::from_str(&fs::read_to_string(fixture_dir().join("fixture.json")).unwrap())
+                .unwrap();
+        let records: Vec<MemoryRecord> = fixture["corpus"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, text)| MemoryRecord::from_text(i, 0, i, None, false, text.as_str().unwrap()))
+            .collect();
+        let mut server = Server::ephemeral();
+        server.store = MemoryStore::from_records(records);
+        for id in 0..server.store.len() {
+            server.meta.insert(id, ("bench".to_string(), None, false));
+        }
+        server
+    }
+
+    // E2 (Orca item 577): the committed set and seed, the calibrated threshold as the
+    // constructor default, both pre-registered reads, and the interval in the doc.
+    #[test]
+    fn the_committed_fixture_calibrates_the_abstain() {
+        use iotadb::memory::abstain::{
+            mean_interval95, quantile_interval95, threshold_for_precision,
+            CALIBRATED_ABSTAIN_THRESHOLD, CALIBRATION_INTERVAL_95, CALIBRATION_SEED,
+            KNOWN_RECALL_TOLERANCE, TARGET_ABSTAIN_PRECISION,
+        };
+        let dir = fixture_dir();
+        let fixture: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("fixture.json")).unwrap()).unwrap();
+        assert_eq!(fixture["seed"].as_u64(), Some(CALIBRATION_SEED));
+        assert_eq!(fixture["known"].as_array().unwrap().len(), 200);
+        assert_eq!(fixture["unknown"].as_array().unwrap().len(), 200);
+        let committed: Vec<Value> = fs::read_to_string(dir.join("scores.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let calibration: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("calibration.json")).unwrap())
+                .unwrap();
+
+        let mut shipped = fixture_server();
+        let threshold = shipped
+            .abstain_threshold
+            .expect("the product default is the calibration");
+        assert_eq!(threshold, CALIBRATED_ABSTAIN_THRESHOLD);
+        assert_eq!(
+            CALIBRATION_INTERVAL_95,
+            (
+                calibration["threshold_interval95"][0].as_f64().unwrap(),
+                calibration["threshold_interval95"][1].as_f64().unwrap(),
+            )
+        );
+        let mut ranked = fixture_server().with_abstain_threshold(None);
+
+        let mut known_scores: Vec<f32> = Vec::new();
+        let mut known_hit: Vec<bool> = Vec::new();
+        let mut unknown_scores: Vec<f32> = Vec::new();
+        for row in &committed {
+            let query = row["query"].as_str().unwrap();
+            // The ranking arm (no threshold) is what the committed scores record.
+            let reply = call(
+                &mut ranked,
+                "memory_recall",
+                json!({"query": query, "limit": 5}),
+            );
+            assert!(!reply.as_object().unwrap().contains_key("abstained"));
+            let memories = reply["memories"].as_array().unwrap();
+            let top = memories
+                .first()
+                .and_then(|m| m["score"].as_f64())
+                .unwrap_or(0.0) as f32;
+            let expected = row["top_score"].as_f64().unwrap() as f32;
+            assert!(
+                (top - expected).abs() <= 1e-6,
+                "{query}: {top} != {expected}"
+            );
+            // The shipped arm makes the abstain decision on the same score.
+            let decided = call(
+                &mut shipped,
+                "memory_recall",
+                json!({"query": query, "limit": 5}),
+            );
+            assert_eq!(decided["abstained"], json!(top < threshold), "{query}");
+            if decided["abstained"] == json!(true) {
+                assert!(decided["memories"].as_array().unwrap().is_empty());
+            }
+            if row["kind"] == "known" {
+                let evidence: Vec<usize> = row["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_u64().unwrap() as usize)
+                    .collect();
+                let hit = memories
+                    .iter()
+                    .any(|m| evidence.contains(&(m["id"].as_u64().unwrap() as usize)));
+                assert_eq!(hit, row["hit_at_5"].as_bool().unwrap(), "{query}");
+                known_scores.push(top);
+                known_hit.push(hit);
+            } else {
+                unknown_scores.push(top);
+            }
+        }
+
+        // Recompute every reported number from the per-query rows.
+        let recomputed_threshold =
+            threshold_for_precision(&unknown_scores, TARGET_ABSTAIN_PRECISION).unwrap();
+        assert_eq!(recomputed_threshold, threshold);
+        let n = known_scores.len();
+        let baseline = known_hit.iter().filter(|hit| **hit).count() as f64 / n as f64;
+        let unknown_flags: Vec<f64> = unknown_scores
+            .iter()
+            .map(|&score| f64::from(u8::from(score < threshold)))
+            .collect();
+        let precision = unknown_flags.iter().sum::<f64>() / unknown_flags.len() as f64;
+        let answered: Vec<f64> = known_scores
+            .iter()
+            .zip(&known_hit)
+            .map(|(&score, &hit)| f64::from(u8::from(score >= threshold && hit)))
+            .collect();
+        let recall = answered.iter().sum::<f64>() / n as f64;
+        let close =
+            |a: f64, b: Value| assert!((a - b.as_f64().unwrap()).abs() <= 1e-9, "{a} != {b}");
+        close(precision, calibration["abstain_precision"].clone());
+        close(recall, calibration["recall_at_5"].clone());
+        close(baseline, calibration["baseline_recall_at_5"].clone());
+        close(
+            recomputed_threshold as f64,
+            calibration["threshold"].clone(),
+        );
+        assert_eq!(
+            mean_interval95(&unknown_flags),
+            Some((
+                calibration["abstain_precision_interval95"][0]
+                    .as_f64()
+                    .unwrap(),
+                calibration["abstain_precision_interval95"][1]
+                    .as_f64()
+                    .unwrap(),
+            ))
+        );
+        assert_eq!(
+            quantile_interval95(&unknown_scores, TARGET_ABSTAIN_PRECISION),
+            Some((
+                CALIBRATION_INTERVAL_95.0 as f32,
+                CALIBRATION_INTERVAL_95.1 as f32
+            ))
+        );
+
+        // The pre-registered reads: met or honestly missed, recorded either way.
+        assert!(
+            precision >= TARGET_ABSTAIN_PRECISION,
+            "abstain precision {precision}"
+        );
+        assert!(
+            baseline - recall <= KNOWN_RECALL_TOLERANCE,
+            "known recall {recall} vs baseline {baseline}"
+        );
+        assert_eq!(calibration["thresholds_met"], json!(true));
+    }
+
+    // The threshold is a constructor argument: `None` is exactly the old reply.
+    #[test]
+    fn the_abstain_threshold_is_a_constructor_argument_and_off_restores_the_old_reply() {
+        let one_record = || {
+            let mut server = Server::ephemeral();
+            server.store = MemoryStore::from_records(vec![MemoryRecord::from_text(
+                0,
+                0,
+                0,
+                None,
+                false,
+                "auth p99 latency at 03:12 on edge-1 was 420 ms after the schema migration.",
+            )]);
+            server.meta.insert(0, ("bench".into(), None, false));
+            server
+        };
+        let query = json!({"query": "How long should I proof the sourdough before it is ready?"});
+        // A threshold above the score turns the same ranking into an abstention.
+        let mut high = one_record().with_abstain_threshold(Some(1.0));
+        let decided = call(&mut high, "memory_recall", query.clone());
+        assert_eq!(decided["abstained"], json!(true));
+        assert!(decided["memories"].as_array().unwrap().is_empty());
+        assert_eq!(decided["threshold"], json!(1.0));
+        let mut plain = one_record().with_abstain_threshold(None);
+        let reply = call(&mut plain, "memory_recall", query);
+        assert!(!reply.as_object().unwrap().contains_key("abstained"));
+        assert!(reply.as_object().unwrap().contains_key("memories"));
+        let mut exact = one_record().with_abstain_threshold(Some(0.0));
+        let reply = call(
+            &mut exact,
+            "memory_recall",
+            json!({"query": "auth p99 latency at 03:12"}),
+        );
+        assert_eq!(reply["abstained"], json!(false));
+        assert!(!reply["memories"].as_array().unwrap().is_empty());
     }
 }
