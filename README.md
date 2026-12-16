@@ -90,6 +90,15 @@ iotadb = { git = "https://github.com/webfold-ai/iotadb" }
 - It makes no performance claim in this README. Benchmarks live in `bench/`, a separate Cargo workspace; each result needs its own receipt.
   That workspace pins a private research dependency and is not needed for the default build.
 
+## Publishing
+
+Crates from this repository go to the organization's private registry, never crates.io:
+`iotadb`, `iotadb-bm25`, `kleis` and `iotadb-log` declare `publish = ["freighter"]`, where
+`freighter` is the registry name a developer or CI Cargo config defines (the registry's address
+and credential are not repository content). The release targets are in
+`.caretaker/release-targets.toml`; releases are planned and applied by caretaker at the release
+tag, not by a hand `cargo publish`.
+
 ## Licence
 
 Apache-2.0. See [`LICENSE`](LICENSE), [`NOTICE`](NOTICE), [`ATTRIBUTION.md`](ATTRIBUTION.md) and

@@ -1,0 +1,37 @@
+# Release targets for caretaker-bump (the registry release guard).
+#
+# Every crate this repository publishes is a target on the organization's private
+# registry. The registry's address and credential are deployment configuration (the
+# environment), never repository content; `registry_name` is the name a developer or
+# CI Cargo config gives it.
+#
+# The guard refuses a release the registry is ahead of, a tag git never earned, or a
+# registry it cannot read. `caretaker-bump plan` reports; `caretaker-bump apply`
+# publishes at the tag and records the signed evidence receipt.
+#
+# The order is the dependency ladder: kleis, iotadb-log and iotadb-bm25 are
+# dependencies of iotadb.
+
+[[target]]
+registry = "private"
+registry_name = "freighter"
+api = "cargo"
+repository = "kleis"
+
+[[target]]
+registry = "private"
+registry_name = "freighter"
+api = "cargo"
+repository = "iotadb-log"
+
+[[target]]
+registry = "private"
+registry_name = "freighter"
+api = "cargo"
+repository = "iotadb-bm25"
+
+[[target]]
+registry = "private"
+registry_name = "freighter"
+api = "cargo"
+repository = "iotadb"
