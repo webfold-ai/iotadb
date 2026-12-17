@@ -97,7 +97,8 @@ Crates from this repository go to the organization's private registry, never cra
 `freighter` is the registry name a developer or CI Cargo config defines (the registry's address
 and credential are not repository content). The release targets are in
 `.caretaker/release-targets.toml`; releases are planned and applied by caretaker at the release
-tag, not by a hand `cargo publish`.
+tag, not by a hand `cargo publish`. The other workspace members (`iotadb-server`,
+`iotadb-codeindex`, `iotadb-cluster`, `iotadb-catalog`, `iotadb-sim`) declare `publish = false`.
 
 ## Licence
 

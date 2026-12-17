@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "The Iceberg REST catalog for iotadb: the REST surface over servelet, catalog metadata in the store, authorization on the edge face, storage credentials vended per table"
+publish = false
 
 [lib]
 path = "src/lib.rs"
