@@ -3,6 +3,9 @@ name = "iotadb"
 version = "0.3.1"
 edition = "2021"
 license = "Apache-2.0"
+# Published to the organization's private registry only, never to crates.io: the
+# registry is named `freighter` in a developer/CI Cargo config (see README.md).
+publish = ["freighter"]
 
 # ONE repo, ONE workspace (owner decision 2026-10-06; first merge increment 2026-11-09):
 #   - this package   = the engine (five faces) AND the wire modules that used to live in iotadb-core
@@ -38,7 +41,7 @@ vlm = ["reqwest"]
 
 [dependencies]
 # `crate::memory::journal` and the room store need the .kvlog AOF.
-kleis = { path = "auth/kleis", default-features = false }
+kleis = { version = "0.1.0", path = "auth/kleis", default-features = false }
 
 # ── absorbed from memoryfold (2026-11-19) ────────────────────────────────────
 # The episodic-memory surface was a separate crate in this repository; it is now
@@ -63,7 +66,7 @@ apeiron = { version = "0.2.0", git = "https://github.com/webfold-ai/apeiron", ta
 # Fold-native statistics (webfold-ai/statfold): the validation profile's accumulators — moments
 # (mean/variance) and a quantile sketch. Zero dependencies itself; pinned by rev like every other
 # Webfold dependency.
-statfold = { git = "https://github.com/webfold-ai/statfold", tag = "v0.1.0" }
+statfold = { version = "0.1.0", git = "https://github.com/webfold-ai/statfold", tag = "v0.1.0" }
 transport = { version = "0.5.1", git = "https://github.com/webfold-ai/transport", tag = "v0.5.1", features = ["syncfold"] }
 # The HTTP stack the wire modules (http/s3/meili/crud/client) serve and fetch with; re-exported through `http_stack`.
 servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", tag = "v0.1.1" }

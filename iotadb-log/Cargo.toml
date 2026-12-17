@@ -12,6 +12,8 @@ version = "0.1.0"
 edition = "2021"
 description = "Append-only segmented durable log with CRC32 framing and configurable fsync policy. std-only, Aeneas-extractable."
 license = "Apache-2.0"
+# The organization's private registry only, never crates.io (see README.md).
+publish = ["freighter"]
 
 [lib]
 name = "iotadb_log"

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Distributed replication for iotaDB: a deterministic Raft core, a durable replicated log and a multi-process transport."
+publish = false
 
 [dependencies]
 # The accept-error guard (`AcceptGuard`) and the `Acceptor` seam live in the engine crate, so the
