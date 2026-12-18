@@ -75,6 +75,7 @@ pub fn memory_rows(dir: &Path, collection: &str) -> Result<Vec<Row>, String> {
                 source,
                 session,
                 metadata,
+                ..
             } => {
                 let mut row = Row::new();
                 row.insert("kind".to_string(), Value::String("record".to_string()));

@@ -388,6 +388,7 @@ fn memory_documents_validate_through_the_same_vocabulary() {
                 source: None,
                 session: 1,
                 metadata: vec![("claim.kind".to_string(), "evidence".to_string())],
+                access: crate::memory::access::Access::default(),
             })
             .unwrap();
     }

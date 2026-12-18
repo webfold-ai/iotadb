@@ -144,7 +144,13 @@ impl MemoryHarnessDomain {
             .get(id)
             .or_else(|| self.heldout_cases.get(id))?;
         let store = MemoryStore::from_records(case.memories.clone());
-        let hits = store.search(&case.question, case.question_session, self.top_k, &fusion);
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            &case.question,
+            case.question_session,
+            self.top_k,
+            &fusion,
+        );
         let packed = pack_from_records(&hits, &case.memories, None, &config);
         let answer = crate::memory::qa::answer_span_in_passage(&case.question, &packed.text)?;
         Some(crate::memory::qa::judge(&answer.answer, &case.answer).supported)
@@ -234,7 +240,13 @@ impl Domain for MemoryHarnessDomain {
             };
 
             let store = MemoryStore::from_records(case.memories.clone());
-            let hits = store.search(&case.question, case.question_session, self.top_k, &fusion);
+            let hits = store.search(
+                &crate::memory::access::QueryContext::from_launch_env(),
+                &case.question,
+                case.question_session,
+                self.top_k,
+                &fusion,
+            );
             let packed = pack_from_records(&hits, &case.memories, None, &config);
 
             // 1. Evidence-turn recall

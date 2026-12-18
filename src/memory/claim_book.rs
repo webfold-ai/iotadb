@@ -253,6 +253,7 @@ mod tests {
             source: None,
             session: 0,
             metadata,
+            access: crate::memory::access::Access::default(),
         }
     }
 
@@ -378,6 +379,7 @@ mod tests {
             source: None,
             session: 0,
             metadata: md(0, Some(0), &[RUN], &[]),
+            access: crate::memory::access::Access::default(),
         });
         let book = ClaimBook::replay(&events);
         assert_eq!(book.get(0).unwrap().current, 0);

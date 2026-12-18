@@ -59,7 +59,17 @@ fn main() {
     );
     let fusion = FusionModel::default();
     for (qi, q) in queries.iter().enumerate() {
-        for (rank, h) in store.search(q, 0, 10, &fusion).iter().enumerate() {
+        for (rank, h) in store
+            .search(
+                &iotadb::memory::access::QueryContext::from_launch_env(),
+                q,
+                0,
+                10,
+                &fusion,
+            )
+            .iter()
+            .enumerate()
+        {
             println!("store\t{qi}\t{rank}\t{}\t{:08x}", h.id, h.lexical.to_bits());
         }
         let mut tree_hits: Vec<(usize, usize, f64)> = Vec::new();

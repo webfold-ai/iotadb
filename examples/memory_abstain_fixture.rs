@@ -270,7 +270,13 @@ fn main() {
     let mut known_scores: Vec<f32> = Vec::new();
     let mut known_hit: Vec<bool> = Vec::new();
     for (query, target) in &drawn.known {
-        let hits = store.search(query, 0, 5, &fusion);
+        let hits = store.search(
+            &iotadb::memory::access::QueryContext::from_launch_env(),
+            query,
+            0,
+            5,
+            &fusion,
+        );
         let top = hits.first().map(|h| h.score).unwrap_or(0.0);
         let hit = hits.iter().any(|h| h.id == *target);
         known_scores.push(top);
@@ -284,7 +290,13 @@ fn main() {
     let mut unknown_rows: Vec<Value> = Vec::new();
     let mut unknown_scores: Vec<f32> = Vec::new();
     for query in &drawn.unknown {
-        let hits = store.search(query, 0, 5, &fusion);
+        let hits = store.search(
+            &iotadb::memory::access::QueryContext::from_launch_env(),
+            query,
+            0,
+            5,
+            &fusion,
+        );
         let top = hits.first().map(|h| h.score).unwrap_or(0.0);
         unknown_scores.push(top);
         unknown_rows.push(json!({"kind": "unknown", "query": query, "top_score": top}));

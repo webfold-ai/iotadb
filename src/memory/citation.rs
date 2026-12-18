@@ -919,7 +919,13 @@ The USB-C port charges the battery in two hours.
         .with_metadata("kind", "turn");
         let store = crate::memory::MemoryStore::from_records(vec![record]);
         let question = "Who leads the payments team?";
-        let hits = store.search(question, 1, 3, &crate::memory::FusionModel::default());
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            question,
+            1,
+            3,
+            &crate::memory::FusionModel::default(),
+        );
         assert!(!hits.is_empty());
 
         // 1. The hit carries its own origin and metadata.

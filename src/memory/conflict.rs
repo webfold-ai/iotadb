@@ -531,7 +531,13 @@ mod tests {
                 "2 hours",
             ),
         ]);
-        let hits = store.search("beacon charge", 0, 10, &FusionModel::default());
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            "beacon charge",
+            0,
+            10,
+            &FusionModel::default(),
+        );
         assert!(
             claim_assertions(&store, hits.iter()).len() >= 2,
             "both sides reach the adapter"

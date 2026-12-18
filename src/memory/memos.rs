@@ -240,9 +240,10 @@ impl MemCube {
         if !self.can_read(user_id) {
             return Err("principal cannot read cube");
         }
+        let ctx = crate::memory::access::QueryContext::from_launch_env();
         let hits = self
             .store
-            .search(query, session, limit.saturating_mul(4), fusion);
+            .search(&ctx, query, session, limit.saturating_mul(4), fusion);
         let mut active = Vec::with_capacity(limit);
         for hit in hits {
             let state = self

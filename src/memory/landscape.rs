@@ -224,7 +224,11 @@ impl LandscapeIndex {
             return Vec::new();
         }
         let pool = (k * 8).max(32);
-        let result = self.store.retrieve(Methodology::Bm25, query, pool);
+        let ctx = crate::memory::access::QueryContext::from_launch_env();
+        let result = self
+            .store
+            .retrieve(&ctx, Methodology::Bm25, query, pool)
+            .result;
         let mut hits = match result {
             crate::memory::RetrieveResult::Hits(h) => h,
             crate::memory::RetrieveResult::Qa { hits: h, .. } => h,

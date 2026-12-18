@@ -12,6 +12,7 @@ use pyramid::PyramidStore;
 use wirefold::Table;
 
 pub mod abstain;
+pub mod access;
 pub mod auto;
 pub mod checkpoint;
 pub mod citation;
@@ -117,6 +118,9 @@ pub struct MemoryRecord {
     /// [`MemoryRecord::with_metadata`]. Kept small and ordered on purpose: it rides every hit,
     /// so it is not a place for payloads.
     pub metadata: Vec<(String, String)>,
+    /// The record's access control list: tenant, namespace default and explicit readers. A
+    /// typed boundary, never `metadata` (which is caller-owned). See [`access::Access`].
+    pub access: access::Access,
     /// Fixed entity lift: capitalized or numeric tokens.
     pub entities: Vec<String>,
     /// Raw, unredacted source text. PageIndex §"Lossless fallback":
@@ -146,6 +150,7 @@ impl MemoryRecord {
             source_id,
             gold,
             metadata: Vec::new(),
+            access: access::Access::default(),
             entities: extract_entities(&text),
             raw_payload: None,
             tokens: lex_bm25_tokenize(&text),
@@ -181,6 +186,7 @@ impl MemoryRecord {
             source_id,
             gold,
             metadata: Vec::new(),
+            access: access::Access::default(),
             entities,
             raw_payload: Some(raw),
             tokens,
@@ -193,6 +199,14 @@ impl MemoryRecord {
     #[must_use]
     pub fn with_metadata<K: Into<String>, V: Into<String>>(mut self, key: K, value: V) -> Self {
         self.metadata.push((key.into(), value.into()));
+        self
+    }
+
+    /// Attach the record's access control list. Default is the legacy shape: no tenant, the
+    /// `global` namespace, no explicit readers.
+    #[must_use]
+    pub fn with_access(mut self, access: access::Access) -> Self {
+        self.access = access;
         self
     }
 
@@ -644,16 +658,45 @@ impl MemoryStore {
     /// For Methodology::Context: top-k hits, then `context_windows` expansion.
     /// For Methodology::Memcube / Screen / Spanscore: see the corresponding modules; this
     /// method returns the appropriate primitive for the variant.
-    pub fn retrieve(&self, methodology: Methodology, query: &str, limit: usize) -> RetrieveResult {
+    pub fn retrieve(
+        &self,
+        ctx: &access::QueryContext<'_>,
+        methodology: Methodology,
+        query: &str,
+        limit: usize,
+    ) -> access::Retrieval {
+        // Exactly ONE decision per public query, recorded once, before any methodology arm.
+        let decision = ctx.authorize("memoryfold.memory_recall");
+        ctx.audit.record(&decision);
+        if !decision.allowed {
+            return access::Retrieval {
+                decision,
+                result: RetrieveResult::Hits(Vec::new()),
+            };
+        }
+        let identity = ctx.effective_identity();
+        let result = self.retrieve_authorized(&identity, methodology, query, limit);
+        access::Retrieval { decision, result }
+    }
+
+    /// The retrieval dispatch under an already-made decision. Private: an arm must never be
+    /// able to skip the gate by choosing a methodology, and `retrieve` must never make two.
+    fn retrieve_authorized(
+        &self,
+        identity: &access::Identity,
+        methodology: Methodology,
+        query: &str,
+        limit: usize,
+    ) -> RetrieveResult {
         match methodology {
             Methodology::Bm25 => {
                 let fusion = FusionModel::default();
-                let hits = self.search(query, 0, limit, &fusion);
+                let hits = self.search_authorized(identity, query, 0, limit, &fusion);
                 RetrieveResult::Hits(hits)
             }
             Methodology::Fused { head } => {
                 let fusion = head.unwrap_or_else(FusionModel::default);
-                let hits = self.search(query, 0, limit, &fusion);
+                let hits = self.search_authorized(identity, query, 0, limit, &fusion);
                 RetrieveResult::Hits(hits)
             }
             Methodology::Pyramid {
@@ -661,20 +704,29 @@ impl MemoryStore {
                 head,
             } => {
                 let fusion = head.unwrap_or_else(FusionModel::default);
+                // The survey runs over permitted records only: a denied record must not take a
+                // survey slot and starve a permitted one (the same rule as the ranking filter).
+                let permitted: Vec<(usize, &str)> = self
+                    .records
+                    .iter()
+                    .filter(|r| self.is_searchable(r.id, identity))
+                    .map(|r| (r.id, r.text.as_str()))
+                    .collect();
                 let pyramid = crate::memory::pyramid::PyramidStore::from_texts(
-                    self.records.iter().map(|r| r.text.as_str()),
+                    permitted.iter().map(|(_, text)| *text),
                 );
                 let surveyed: Vec<usize> = pyramid
                     .survey(query, survey_candidates)
                     .into_iter()
-                    .map(|(id, _)| id)
+                    .map(|(position, _)| permitted[position].0)
                     .collect();
-                let hits = self.search_over(&surveyed, query, 0, limit, &fusion);
+                let hits =
+                    self.search_over_authorized(identity, &surveyed, query, 0, limit, &fusion);
                 RetrieveResult::Hits(hits)
             }
             Methodology::Qa { head } => {
                 let fusion = head.unwrap_or_else(FusionModel::default);
-                let hits = self.search(query, 0, limit, &fusion);
+                let hits = self.search_authorized(identity, query, 0, limit, &fusion);
                 // The conflict-aware assembly: one answer carrying both citations and the
                 // winning rule when the retrieved records disagree, and a reported
                 // `Unresolved` - never a silent pick - when no rule orders them.
@@ -693,9 +745,9 @@ impl MemoryStore {
             }
             Methodology::Context { radius, head } => {
                 let fusion = head.unwrap_or_else(FusionModel::default);
-                let hits = self.search(query, 0, limit, &fusion);
+                let hits = self.search_authorized(identity, query, 0, limit, &fusion);
                 let anchor_ids: Vec<usize> = hits.iter().map(|h| h.id).collect();
-                let windows = self.context_windows(&anchor_ids, radius);
+                let windows = self.context_windows_authorized(&anchor_ids, radius, identity);
                 RetrieveResult::Context { hits, windows }
             }
             Methodology::Memcube { policy: _ } => {
@@ -705,13 +757,14 @@ impl MemoryStore {
                 // policy at write time; here we fall back to fused retrieval so dispatch
                 // does not surprise.
                 let fusion = FusionModel::default();
-                let hits = self.search(query, 0, limit, &fusion);
+                let hits = self.search_authorized(identity, query, 0, limit, &fusion);
                 RetrieveResult::Hits(hits)
             }
             Methodology::Screen { laws } => {
                 let probes: Vec<(usize, crate::memory::screen::Verdict)> = self
                     .records
                     .iter()
+                    .filter(|r| self.is_searchable(r.id, identity))
                     .map(|r| (r.id, crate::memory::screen::probe(r, &laws)))
                     .collect();
                 RetrieveResult::Screen { probes }
@@ -733,9 +786,14 @@ impl MemoryStore {
     /// routes through the same assembly, so a caller reading the answer path can never get the
     /// silent single-side pick the extractor alone would make.
     #[must_use]
-    pub fn answer(&self, query: &str, limit: usize) -> conflict::AnswerReport {
+    pub fn answer(
+        &self,
+        ctx: &access::QueryContext<'_>,
+        query: &str,
+        limit: usize,
+    ) -> conflict::AnswerReport {
         let fusion = FusionModel::default();
-        let hits = self.search(query, 0, limit, &fusion);
+        let hits = self.search(ctx, query, 0, limit, &fusion);
         conflict::assemble_answer(self, &hits, query, &conflict::ConflictPolicy::default())
     }
 
@@ -936,9 +994,13 @@ impl MemoryStore {
     /// has no supersession edge. The single source of truth used by both `search_over` and
     /// `context_windows`, so context expansion never leaks an anchor or neighbor that ranking
     /// would have hidden.
-    fn is_searchable(&self, id: usize) -> bool {
+    fn is_searchable(&self, id: usize, identity: &access::Identity) -> bool {
         !self.retracted.has(&id)
             && (self.superseded_searchable || self.superseded_by.get(&id).is_none())
+            && self
+                .records
+                .get(id)
+                .is_some_and(|r| r.access.permits(identity))
     }
 
     /// Search the store. Candidate generation is posting-routed; the empty-overlap case falls
@@ -946,13 +1008,38 @@ impl MemoryStore {
     #[must_use]
     pub fn search(
         &self,
+        ctx: &access::QueryContext<'_>,
+        query: &str,
+        query_session: usize,
+        limit: usize,
+        fusion: &FusionModel,
+    ) -> Vec<Hit> {
+        // One decision per public query; a deny is an empty result, never content.
+        let decision = ctx.authorize("memoryfold.memory_recall");
+        ctx.audit.record(&decision);
+        if !decision.allowed {
+            return Vec::new();
+        }
+        self.search_authorized(
+            &ctx.effective_identity(),
+            query,
+            query_session,
+            limit,
+            fusion,
+        )
+    }
+
+    /// Search under an already-made decision (the inner half of `retrieve`/`search`).
+    fn search_authorized(
+        &self,
+        identity: &access::Identity,
         query: &str,
         query_session: usize,
         limit: usize,
         fusion: &FusionModel,
     ) -> Vec<Hit> {
         let candidates = self.candidates(query);
-        self.search_over(&candidates, query, query_session, limit, fusion)
+        self.search_over_authorized(identity, &candidates, query, query_session, limit, fusion)
     }
 
     /// Search restricted to a candidate id list — stage two of the survey-then-expand pyramid
@@ -961,6 +1048,32 @@ impl MemoryStore {
     #[must_use]
     pub fn search_over(
         &self,
+        ctx: &access::QueryContext<'_>,
+        candidate_ids: &[usize],
+        query: &str,
+        query_session: usize,
+        limit: usize,
+        fusion: &FusionModel,
+    ) -> Vec<Hit> {
+        let decision = ctx.authorize("memoryfold.memory_recall");
+        ctx.audit.record(&decision);
+        if !decision.allowed {
+            return Vec::new();
+        }
+        self.search_over_authorized(
+            &ctx.effective_identity(),
+            candidate_ids,
+            query,
+            query_session,
+            limit,
+            fusion,
+        )
+    }
+
+    /// `search_over` under an already-made decision.
+    fn search_over_authorized(
+        &self,
+        identity: &access::Identity,
         candidate_ids: &[usize],
         query: &str,
         query_session: usize,
@@ -973,7 +1086,7 @@ impl MemoryStore {
         let mut hits = candidate_ids
             .iter()
             .copied()
-            .filter(|&id| self.is_searchable(id))
+            .filter(|&id| self.is_searchable(id, identity))
             .map(|id| {
                 let record = &self.records[id];
                 let lexical = lexical_score(
@@ -1014,7 +1127,27 @@ impl MemoryStore {
     /// hidden from ranking never leaks into the window. The radius is capped to keep
     /// caller-controlled expansion bounded.
     #[must_use]
-    pub fn context_windows(&self, anchor_ids: &[usize], radius: usize) -> Vec<ContextWindow> {
+    pub fn context_windows(
+        &self,
+        ctx: &access::QueryContext<'_>,
+        anchor_ids: &[usize],
+        radius: usize,
+    ) -> Vec<ContextWindow> {
+        let decision = ctx.authorize("memoryfold.memory_recall");
+        ctx.audit.record(&decision);
+        if !decision.allowed {
+            return Vec::new();
+        }
+        self.context_windows_authorized(anchor_ids, radius, &ctx.effective_identity())
+    }
+
+    /// `context_windows` under an already-made decision.
+    fn context_windows_authorized(
+        &self,
+        anchor_ids: &[usize],
+        radius: usize,
+        identity: &access::Identity,
+    ) -> Vec<ContextWindow> {
         const MAX_CONTEXT_RADIUS: usize = 8;
         let radius = radius.min(MAX_CONTEXT_RADIUS);
         anchor_ids
@@ -1022,7 +1155,7 @@ impl MemoryStore {
             .copied()
             .filter_map(|anchor_id| {
                 let anchor = self.records.get(anchor_id)?;
-                if !self.is_searchable(anchor_id) {
+                if !self.is_searchable(anchor_id, identity) {
                     return None;
                 }
                 let mut record_ids = vec![anchor_id];
@@ -1033,7 +1166,7 @@ impl MemoryStore {
                                 .neighbors(&(anchor.session, previous_turn))
                                 .iter()
                                 .copied()
-                                .filter(|&id| self.is_searchable(id)),
+                                .filter(|&id| self.is_searchable(id, identity)),
                         );
                     }
                     if let Some(next_turn) = anchor.turn.checked_add(distance) {
@@ -1042,7 +1175,7 @@ impl MemoryStore {
                                 .neighbors(&(anchor.session, next_turn))
                                 .iter()
                                 .copied()
-                                .filter(|&id| self.is_searchable(id)),
+                                .filter(|&id| self.is_searchable(id, identity)),
                         );
                     }
                 }
@@ -1617,7 +1750,13 @@ pub fn study(cases: &[BenchmarkCase], k: usize) -> RetrievalStudy {
             candidate_misses += 1;
         }
         if store
-            .search(&case.question, case.question_session, k, &lexical)
+            .search(
+                &access::QueryContext::from_launch_env(),
+                &case.question,
+                case.question_session,
+                k,
+                &lexical,
+            )
             .iter()
             .any(|hit| {
                 store
@@ -1680,9 +1819,18 @@ pub fn evaluate_with_context(
         }
         let store = store.as_ref().expect("group store built");
         let started = Instant::now();
-        let hits = store.search(&case.question, case.question_session, k, fusion);
-        let windows =
-            store.context_windows(&hits.iter().map(|hit| hit.id).collect::<Vec<_>>(), radius);
+        let hits = store.search(
+            &access::QueryContext::from_launch_env(),
+            &case.question,
+            case.question_session,
+            k,
+            fusion,
+        );
+        let windows = store.context_windows(
+            &access::QueryContext::from_launch_env(),
+            &hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+            radius,
+        );
         let context_ids: Vec<usize> = windows
             .iter()
             .flat_map(|window| window.record_ids.iter().copied())
@@ -1742,7 +1890,13 @@ pub fn acc_evaluate(acc: &mut EvalAcc, cases: &[BenchmarkCase], k: usize, fusion
         }
         let store = store.as_ref().expect("group store built");
         let search_started = Instant::now();
-        let hits = store.search(&case.question, case.question_session, k, fusion);
+        let hits = store.search(
+            &access::QueryContext::from_launch_env(),
+            &case.question,
+            case.question_session,
+            k,
+            fusion,
+        );
         let has_turn_gold = case.memories.iter().any(|memory| memory.gold);
         let has_ground_truth = !case.evidence.is_empty() || has_turn_gold;
         if has_ground_truth {
@@ -1811,7 +1965,14 @@ pub fn evaluate_pyramid(
             .into_iter()
             .map(|(id, _)| id)
             .collect::<Vec<_>>();
-        let hits = store.search_over(&surveyed, &case.question, case.question_session, k, fusion);
+        let hits = store.search_over(
+            &access::QueryContext::from_launch_env(),
+            &surveyed,
+            &case.question,
+            case.question_session,
+            k,
+            fusion,
+        );
         let has_turn_gold = case.memories.iter().any(|memory| memory.gold);
         let has_ground_truth = !case.evidence.is_empty() || has_turn_gold;
         if has_ground_truth {
@@ -1884,7 +2045,13 @@ pub fn evaluate_memops(
         }
         let store = store.as_ref().expect("group store built");
         let search_started = Instant::now();
-        let hits = store.search(&case.question, case.question_session, k, fusion);
+        let hits = store.search(
+            &access::QueryContext::from_launch_env(),
+            &case.question,
+            case.question_session,
+            k,
+            fusion,
+        );
         let has_turn_gold = case.memories.iter().any(|memory| memory.gold);
         let has_ground_truth = !case.evidence.is_empty() || has_turn_gold;
         if has_ground_truth {
@@ -1946,7 +2113,13 @@ mod tests {
             .collect();
         let store = MemoryStore::from_records(records);
 
-        let hits = store.search("invoice pipeline", 1, 4, &FusionModel::default());
+        let hits = store.search(
+            &access::QueryContext::from_launch_env(),
+            "invoice pipeline",
+            1,
+            4,
+            &FusionModel::default(),
+        );
         assert_eq!(hits.len(), 4);
         let mut seen_kinds = 0usize;
         for hit in &hits {
@@ -1991,7 +2164,13 @@ mod tests {
         assert_eq!(with_raw.raw_payload(), Some("raw text"));
 
         let store = MemoryStore::from_records(vec![record]);
-        let hits = store.search("plain text", 2, 1, &FusionModel::default());
+        let hits = store.search(
+            &access::QueryContext::from_launch_env(),
+            "plain text",
+            2,
+            1,
+            &FusionModel::default(),
+        );
         assert_eq!(hits.len(), 1);
         assert!(hits[0].metadata.is_empty());
         assert_eq!(hits[0].source_id.as_deref(), Some("D9:3"));
@@ -2004,7 +2183,13 @@ mod tests {
             record_from_text(1, 1, 1, "Bob likes tea".to_string()),
         ];
         let store = MemoryStore::from_records(records);
-        let hits = store.search("Where does Alice work?", 0, 1, &FusionModel::default());
+        let hits = store.search(
+            &access::QueryContext::from_launch_env(),
+            "Where does Alice work?",
+            0,
+            1,
+            &FusionModel::default(),
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, 0);
     }
@@ -2044,7 +2229,13 @@ mod tests {
             MemoryOp::Supersede { .. }
         ));
         assert_eq!(store.len(), 2);
-        let hits = store.search("Where does Alice live?", 1, 5, &FusionModel::default());
+        let hits = store.search(
+            &access::QueryContext::from_launch_env(),
+            "Where does Alice live?",
+            1,
+            5,
+            &FusionModel::default(),
+        );
         assert_eq!(
             hits.first().map(|hit| hit.id),
             Some(1),
@@ -2075,8 +2266,20 @@ mod tests {
         assert!(folded.retract(0));
         assert!(!folded.retract(0), "double retract is a no-op");
         let clean = MemoryStore::from_records(vec![b.clone()]);
-        let hits_folded = folded.search("sailboats", 1, 5, &FusionModel::default());
-        let hits_clean = clean.search("sailboats", 1, 5, &FusionModel::default());
+        let hits_folded = folded.search(
+            &access::QueryContext::from_launch_env(),
+            "sailboats",
+            1,
+            5,
+            &FusionModel::default(),
+        );
+        let hits_clean = clean.search(
+            &access::QueryContext::from_launch_env(),
+            "sailboats",
+            1,
+            5,
+            &FusionModel::default(),
+        );
         let texts_folded: Vec<String> = hits_folded
             .iter()
             .filter_map(|hit| folded.record(hit.id).map(|r| r.text.clone()))
@@ -2150,9 +2353,18 @@ mod tests {
         ];
         let store = MemoryStore::from_records(records);
         let fusion = FusionModel::default();
-        let ranked = store.search("When does Alice eat apples?", 0, 3, &fusion);
-        let windows =
-            store.context_windows(&ranked.iter().map(|hit| hit.id).collect::<Vec<_>>(), 1);
+        let ranked = store.search(
+            &access::QueryContext::from_launch_env(),
+            "When does Alice eat apples?",
+            0,
+            3,
+            &fusion,
+        );
+        let windows = store.context_windows(
+            &access::QueryContext::from_launch_env(),
+            &ranked.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+            1,
+        );
         assert_eq!(ranked.len(), 3, "top-k ranking is unchanged");
         // Context expansion must not introduce a new anchor or reorder the anchors.
         let mut ranked_ids: Vec<usize> = ranked.iter().map(|hit| hit.id).collect();
@@ -2213,20 +2425,20 @@ mod tests {
         assert!(matches!(store.ingest(r3, &policy), MemoryOp::Add));
         // Anchor id 0 is the superseded record; with superseded_searchable=false the window
         // must drop both it and any same-session neighbor.
-        let windows = store.context_windows(&[0], 2);
+        let windows = store.context_windows(&access::QueryContext::from_launch_env(), &[0], 2);
         assert!(
             windows.is_empty(),
             "superseded anchor hidden from search should not leak into context windows"
         );
         // Flipping the store to soft mode admits the superseded anchor back.
         store.superseded_searchable = true;
-        let windows = store.context_windows(&[0], 2);
+        let windows = store.context_windows(&access::QueryContext::from_launch_env(), &[0], 2);
         assert_eq!(windows.len(), 1);
         assert_eq!(windows[0].anchor_id, 0);
         assert!(windows[0].record_ids.contains(&0));
         // Retract the anchor; even in soft mode the window must drop it.
         store.retract(0);
-        let windows = store.context_windows(&[0], 2);
+        let windows = store.context_windows(&access::QueryContext::from_launch_env(), &[0], 2);
         assert!(
             windows.is_empty(),
             "retracted anchor never enters a context window"

@@ -58,6 +58,8 @@ use std::path::{Path, PathBuf};
 
 use kleis::kvlog::Kvlog;
 
+use crate::memory::access::{Access, Reader};
+
 /// Current journal line format. v3 carries `id`, `decision`, `supersedes`. Lines without
 /// `"v"` are legacy (replayed through the policy as the v1 build did).
 pub const EVENT_VERSION: u64 = 3;
@@ -76,6 +78,10 @@ pub enum JournalEvent {
         session: usize,
         /// Caller metadata (`claim.*` keys come only from the claim tools). Absent on old lines.
         metadata: Vec<(String, String)>,
+        /// The record's access control list. Absent on old lines: replay uses
+        /// `Access::default()` and the launch tenant, so existing data keeps its namespace
+        /// semantics and gains a boundary without a migration pass.
+        access: Access,
     },
     Forget {
         id: usize,
@@ -354,6 +360,7 @@ impl Journal for KvlogJournal {
                 source,
                 session,
                 metadata,
+                access,
                 ..
             } => JournalEvent::Record {
                 id: new_id,
@@ -363,6 +370,7 @@ impl Journal for KvlogJournal {
                 source,
                 session,
                 metadata,
+                access,
             },
             other => other,
         };
@@ -521,6 +529,7 @@ pub fn ingest_events(
                 source,
                 session,
                 metadata,
+                access,
                 ..
             } => {
                 let key = (text.clone(), session, source.clone());
@@ -537,6 +546,7 @@ pub fn ingest_events(
                     source,
                     session,
                     metadata,
+                    access,
                 })?;
                 seen_records.insert(key, allocated);
                 legacy_to_canonical.insert(legacy_pos, allocated);
@@ -720,6 +730,7 @@ impl LegacyKvlogJournal {
                 source,
                 session,
                 metadata: Vec::new(),
+                access: Access::default(),
             });
         }
         Ok(LegacyKvlogJournal {
@@ -898,6 +909,7 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
             source,
             session,
             metadata,
+            access,
         } => {
             let _ = rid; // the allocator's `id` parameter is authoritative on the wire
             let decision_term = match decision {
@@ -935,6 +947,33 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
                     ),
                 ));
             }
+            top.push((
+                "access".to_string(),
+                SyntaxTerm::Bu(vec![
+                    ("tenant".to_string(), atom_str(&access.tenant)),
+                    ("scope".to_string(), atom_str(&access.scope)),
+                    (
+                        "readers".to_string(),
+                        SyntaxTerm::Fourth(
+                            access
+                                .readers
+                                .iter()
+                                .map(|r| {
+                                    SyntaxTerm::Bu(vec![
+                                        ("principal".to_string(), atom_str(&r.principal)),
+                                        (
+                                            "scopes".to_string(),
+                                            SyntaxTerm::Fourth(
+                                                r.scopes.iter().map(|s| atom_str(s)).collect(),
+                                            ),
+                                        ),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                    ),
+                ]),
+            ));
         }
         JournalEvent::Forget { id: rid } => {
             let _ = rid;
@@ -1033,6 +1072,59 @@ pub fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
                     .collect(),
                 _ => Vec::new(),
             };
+            let access = match map.remove("access") {
+                Some(SyntaxTerm::Bu(fields)) => {
+                    let mut tenant = String::new();
+                    let mut access_scope = scope.clone();
+                    let mut readers = Vec::new();
+                    for (k, v) in fields {
+                        match (k.as_str(), v) {
+                            ("tenant", SyntaxTerm::B(Atom::Str(t))) => tenant = t.clone(),
+                            ("scope", SyntaxTerm::B(Atom::Str(sc))) => access_scope = sc.clone(),
+                            ("readers", SyntaxTerm::Fourth(rows)) => {
+                                for row in rows {
+                                    if let SyntaxTerm::Bu(rf) = row {
+                                        let mut principal = String::new();
+                                        let mut scopes = Vec::new();
+                                        for (rk, rv) in rf {
+                                            match (rk.as_str(), rv) {
+                                                ("principal", SyntaxTerm::B(Atom::Str(pr))) => {
+                                                    principal = pr.clone()
+                                                }
+                                                ("scopes", SyntaxTerm::Fourth(ss)) => {
+                                                    scopes = ss
+                                                        .iter()
+                                                        .filter_map(|x| match x {
+                                                            SyntaxTerm::B(Atom::Str(sc)) => {
+                                                                Some(sc.clone())
+                                                            }
+                                                            _ => None,
+                                                        })
+                                                        .collect()
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        readers.push(Reader { principal, scopes });
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Access {
+                        tenant,
+                        scope: access_scope,
+                        readers,
+                    }
+                }
+                // Old line: the recorded `scope` is the namespace and the launch tenant applies.
+                _ => Access {
+                    tenant: String::new(),
+                    scope: scope.clone(),
+                    readers: Vec::new(),
+                },
+            };
             Ok(JournalEvent::Record {
                 id,
                 decision,
@@ -1041,6 +1133,7 @@ pub fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
                 source,
                 session,
                 metadata,
+                access,
             })
         }
         "forget" => {
@@ -1195,6 +1288,7 @@ mod tests {
                     source: None,
                     session: 20733,
                     metadata: Vec::new(),
+                    access: Access::default(),
                 })
                 .unwrap();
             assert_eq!((s1, i1), (1, 0));
@@ -1207,6 +1301,7 @@ mod tests {
                     source: None,
                     session: 20733,
                     metadata: Vec::new(),
+                    access: Access::default(),
                 })
                 .unwrap();
             let (s3, i3) = j.append(JournalEvent::Forget { id: 1 }).unwrap();
@@ -1239,6 +1334,7 @@ mod tests {
                     source: None,
                     session: 20733,
                     metadata: Vec::new(),
+                    access: Access::default(),
                 },
             )
         };
@@ -1278,6 +1374,7 @@ mod tests {
                     source: None,
                     session: 20733,
                     metadata: Vec::new(),
+                    access: Access::default(),
                 })
                 .unwrap();
         }
@@ -1294,6 +1391,7 @@ mod tests {
                     source: None,
                     session: 20733,
                     metadata: Vec::new(),
+                    access: Access::default(),
                 })
                 .unwrap();
             assert_eq!(
@@ -1324,6 +1422,7 @@ mod tests {
             source: None,
             session: 1,
             metadata: Vec::new(),
+            access: Access::default(),
         };
         let (seq_a, id_a) = a.append(rec("from handle A")).unwrap();
         let (seq_b, id_b) = b.append(rec("from handle B")).unwrap();
@@ -1388,6 +1487,7 @@ mod tests {
                     source: None,
                     session: 20733,
                     metadata: Vec::new(),
+                    access: Access::default(),
                 })
                 .unwrap();
         }
@@ -1410,6 +1510,7 @@ mod tests {
                     source: None,
                     session: 20733,
                     metadata: Vec::new(),
+                    access: Access::default(),
                 })
                 .unwrap();
             assert_eq!(
@@ -1488,6 +1589,7 @@ mod tests {
             source: None,
             session: 20733,
             metadata: Vec::new(),
+            access: Access::default(),
         });
         if res.is_ok() {
             // root; restore and skip
@@ -1703,5 +1805,41 @@ mod tests {
             "garbage and non-hex lines are counted"
         );
         let _ = fs::remove_dir_all(parent_dir(&path));
+    }
+
+    #[test]
+    fn access_round_trips_through_the_codec_and_old_lines_default() {
+        let ev = JournalEvent::Record {
+            id: 7,
+            decision: RecordDecision::Add,
+            text: "beacon".into(),
+            scope: "scope-a".into(),
+            source: Some("doc".into()),
+            session: 1,
+            metadata: Vec::new(),
+            access: Access {
+                tenant: "t-a".into(),
+                scope: "scope-a".into(),
+                readers: vec![Reader {
+                    principal: "agent-b".into(),
+                    scopes: vec!["scope-b".into()],
+                }],
+            },
+        };
+        let line = render_event_v3(1, 7, &ev);
+        assert_eq!(parse_event_json(&line).unwrap(), ev);
+
+        // A line written before the feature: the recorded scope is the namespace, the tenant
+        // is applied at replay, no readers.
+        let old =
+            r#"{"op":"record","id":1,"decision":"add","text":"x","scope":"legacy","session":1}"#;
+        match parse_event_json(old).unwrap() {
+            JournalEvent::Record { access, .. } => {
+                assert_eq!(access.tenant, "");
+                assert_eq!(access.scope, "legacy");
+                assert!(access.readers.is_empty());
+            }
+            _ => panic!("a record line"),
+        }
     }
 }

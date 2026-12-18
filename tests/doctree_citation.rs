@@ -122,7 +122,13 @@ fn a_downstream_caller_can_answer_from_memory_and_cite_the_record() {
     let store = iotadb::memory::MemoryStore::from_records(vec![record]);
 
     let question = "Who leads the payments team?";
-    let hits = store.search(question, 1, 3, &iotadb::memory::FusionModel::default());
+    let hits = store.search(
+        &iotadb::memory::access::QueryContext::from_launch_env(),
+        question,
+        1,
+        3,
+        &iotadb::memory::FusionModel::default(),
+    );
     let hit = &hits[0];
     // Provenance rides the hit — no store.record(hit.id) needed just to name the source.
     assert_eq!(hit.source_id.as_deref(), Some("D3:4"));
