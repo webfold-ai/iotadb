@@ -2860,20 +2860,40 @@ pub fn verify_sigv4(req: &Request, cred: &SigV4Cred, now: i64) -> Result<(), Str
     }
 }
 
+/// Whether the router would treat `path` as an S3 path. The router matches by segments after
+/// discarding empty ones (`servelet-router`), so a raw prefix test asks a different question:
+/// `//s3/<bucket>/<key>` reaches the `/s3` routes (the empty segment is dropped) and must be
+/// gated too.
+fn is_s3_path(path: &str) -> bool {
+    path.split('/').filter(|s| !s.is_empty()).next() == Some("s3")
+}
+
+pub(crate) fn require_sigv4_from_env() -> bool {
+    // Any value except `0` or empty means required: `IOTADB_S3_REQUIRE_SIGV4=0` must not turn the
+    // requirement ON (the old `var_os(..).is_some()` read did).
+    matches!(
+        std::env::var("IOTADB_S3_REQUIRE_SIGV4").as_deref(),
+        Ok(v) if !v.is_empty() && v != "0"
+    )
+}
+
 /// Gate the WHOLE HTTP router for `/s3`: SigV4 when credentials are configured (mandatory when
-/// `IOTADB_S3_REQUIRE_SIGV4` is set). Seal-before-ack is main's own durable router and is not
-/// touched here.
+/// `IOTADB_S3_REQUIRE_SIGV4` is set to anything but `0` or empty). Seal-before-ack is main's own
+/// durable router and is not touched here.
 pub fn sigv4_gate(inner: Router) -> Router {
-    let cred = SigV4Cred::from_env();
-    let required = std::env::var_os("IOTADB_S3_REQUIRE_SIGV4").is_some();
+    sigv4_gate_with(inner, SigV4Cred::from_env(), require_sigv4_from_env())
+}
+
+/// [`sigv4_gate`] with its configuration passed in, so the gate and its placement can be tested
+/// without process-global environment.
+pub(crate) fn sigv4_gate_with(inner: Router, cred: Option<SigV4Cred>, required: bool) -> Router {
     inner.layer(move |next: crate::http_stack::BoxHandler| {
         let cred = cred.clone();
         std::sync::Arc::new(move |req: Request| {
             let cred = cred.clone();
             let next = next.clone();
             Box::pin(async move {
-                let is_s3 = req.uri().path() == "/s3" || req.uri().path().starts_with("/s3/");
-                if is_s3 {
+                if is_s3_path(req.uri().path()) {
                     match (&cred, required) {
                         (Some(c), _) => {
                             let now = std::time::SystemTime::now()
@@ -2902,93 +2922,219 @@ pub fn sigv4_gate(inner: Router) -> Router {
     })
 }
 
+/// Signed requests for the tests, shared by the `s3` and `http` test modules.
 #[cfg(test)]
-mod sigv4_verify_tests {
+pub(crate) mod sigv4_test_support {
     use super::*;
+    use crate::http_stack::HeaderName;
     use transport::sync::{crypto, sigv4};
 
-    fn cred() -> SigV4Cred {
+    pub(crate) fn cred() -> SigV4Cred {
         SigV4Cred {
             access_key: "AK".into(),
             secret: "SECRET".into(),
             region: "auto".into(),
         }
     }
-    fn now() -> i64 {
-        days_from_civil(2026, 12, 18) * 86400 + 12 * 3600
+
+    pub(crate) fn unix_now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
     }
-    fn request(method: Method, path: &str, body: &[u8]) -> Request {
-        let amz = "20261218T120000Z";
+
+    fn civil_from_days(z: i64) -> (i64, i64, i64) {
+        let z = z + 719468;
+        let era = if z >= 0 { z } else { z - 146096 } / 146097;
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (if m <= 2 { y + 1 } else { y }, m, d)
+    }
+
+    /// The `x-amz-date` and credential-scope date for a unix time, in SigV4's format.
+    fn amz_of(secs: i64) -> (String, String) {
+        let days = secs.div_euclid(86400);
+        let rem = secs.rem_euclid(86400);
+        let (y, mo, d) = civil_from_days(days);
+        let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+        (
+            format!("{y:04}{mo:02}{d:02}T{h:02}{mi:02}{s:02}Z"),
+            format!("{y:04}{mo:02}{d:02}"),
+        )
+    }
+
+    /// A SigV4-signed request. `tamper` is `None`, `"body"` (the body changes after signing),
+    /// `"signature"` (the MAC is replaced) or `"date"` (the request is signed for a stale date, so
+    /// only the clock is wrong).
+    pub(crate) fn request_tampered(
+        method: Method,
+        path: &str,
+        body: &[u8],
+        tamper: Option<&str>,
+    ) -> Request {
+        let (mut amz, mut ds) = amz_of(unix_now());
+        if tamper == Some("date") {
+            amz = "20200101T000000Z".into();
+            ds = "20200101".into();
+        }
+        let payload = crypto::hex(&crypto::sha256(body));
+        let headers = vec![
+            ("host".to_string(), "s3.local".to_string()),
+            ("x-amz-content-sha256".to_string(), payload.clone()),
+            ("x-amz-date".to_string(), amz.clone()),
+        ];
         let c = sigv4::Cred {
             access_key: "AK",
             secret: "SECRET",
             region: "auto",
             service: "s3",
         };
-        let payload = crypto::hex(&crypto::sha256(body));
-        let headers = vec![
-            ("host".to_string(), "s3.local".to_string()),
-            ("x-amz-content-sha256".to_string(), payload.clone()),
-            ("x-amz-date".to_string(), amz.to_string()),
-        ];
         let signed = sigv4::sign(
             method.as_str(),
             path,
             "",
             &headers,
             &payload,
-            amz,
-            "20261218",
+            &amz,
+            &ds,
             &c,
         );
-        let mut r = Request::new(method, format!("http://s3.local{path}").parse().unwrap());
-        for (k, v) in headers {
-            let name = match k.as_str() {
-                "host" => "host",
-                "x-amz-content-sha256" => "x-amz-content-sha256",
-                "x-amz-date" => "x-amz-date",
-                other => panic!("unexpected header {other}"),
-            };
-            r.headers.insert(name, crate::http_stack::header_value(v));
+        let mut auth = signed.authorization;
+        if tamper == Some("signature") {
+            auth = auth.replace(&signed.signature, &"0".repeat(64));
         }
-        r.headers.insert(
-            "authorization",
-            crate::http_stack::header_value(signed.authorization),
+        let mut req = Request::new(method, format!("http://s3.local{path}").parse().unwrap());
+        for (k, v) in headers {
+            req = req.with_header(
+                HeaderName::try_from(k.as_str()).expect("a header name"),
+                crate::http_stack::header_value(v),
+            );
+        }
+        req = req.with_header(
+            HeaderName::try_from("authorization").expect("a header name"),
+            crate::http_stack::header_value(auth),
         );
-        r.with_body(body.to_vec())
+        let body = match tamper {
+            Some("body") => [body, b"tampered"].concat(),
+            _ => body.to_vec(),
+        };
+        req.with_body(body)
     }
+
+    pub(crate) fn request(method: Method, path: &str, body: &[u8]) -> Request {
+        request_tampered(method, path, body, None)
+    }
+}
+
+#[cfg(test)]
+mod sigv4_verify_tests {
+    use super::sigv4_test_support::{cred, request, unix_now};
+    use super::*;
+    use crate::http_stack::HeaderName;
 
     #[test]
     fn the_mac_the_payload_and_the_clock_are_all_checked() {
         let r = request(Method::PUT, "/s3/b/k", b"sealed");
-        assert_eq!(verify_sigv4(&r, &cred(), now()), Ok(()));
+        assert_eq!(verify_sigv4(&r, &cred(), unix_now()), Ok(()));
         // The signature covers the body through x-amz-content-sha256.
         let changed = r.clone().with_body(b"tampered".to_vec());
-        assert!(verify_sigv4(&changed, &cred(), now())
+        assert!(verify_sigv4(&changed, &cred(), unix_now())
             .unwrap_err()
             .contains("body"));
         // A wrong secret, a wrong key and a stale clock are each refused.
         let mut wrong = cred();
         wrong.secret = "OTHER".into();
-        assert!(verify_sigv4(&r, &wrong, now()).is_err());
+        assert!(verify_sigv4(&r, &wrong, unix_now()).is_err());
         let mut other_key = cred();
         other_key.access_key = "OTHER".into();
-        assert!(verify_sigv4(&r, &other_key, now())
+        assert!(verify_sigv4(&r, &other_key, unix_now())
             .unwrap_err()
             .contains("access key"));
-        assert!(verify_sigv4(&r, &cred(), now() + 1000)
+        assert!(verify_sigv4(&r, &cred(), unix_now() + 1000)
             .unwrap_err()
             .contains("15 minute"));
         // A malformed or missing Authorization is a refusal, not an open door.
-        let mut bare = r.clone();
-        bare.headers.insert(
-            "authorization",
+        let bare = r.clone().with_header(
+            HeaderName::try_from("authorization").expect("a header name"),
             crate::http_stack::header_value("AWS4-HMAC-SHA256 Signature=00"),
         );
-        assert!(verify_sigv4(&bare, &cred(), now()).is_err());
+        assert!(verify_sigv4(&bare, &cred(), unix_now()).is_err());
         let none = Request::new(Method::GET, "http://s3.local/s3/b/k".parse().unwrap());
-        assert!(verify_sigv4(&none, &cred(), now())
+        assert!(verify_sigv4(&none, &cred(), unix_now())
             .unwrap_err()
             .contains("missing Authorization"));
+    }
+}
+
+#[cfg(test)]
+mod sigv4_gate_tests {
+    use super::sigv4_test_support::{cred, request, request_tampered};
+    use super::*;
+
+    fn gated() -> Router {
+        let ok = move |_req: Request| async move { Response::new(StatusCode::OK, "ok") };
+        sigv4_gate_with(
+            Router::new()
+                .get("/s3", ok)
+                .get("/s3/:bucket/*key", ok)
+                .route(Method::PUT, "/s3/:bucket/*key", ok)
+                .get("/elsewhere", ok),
+            Some(cred()),
+            true,
+        )
+    }
+
+    fn plain(method: Method, path: &str) -> Request {
+        Request::new(
+            method,
+            format!("http://s3.local{path}").parse().unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_gate_runs_for_every_spelling_of_the_s3_prefix() {
+        let r = gated();
+        // Unsigned is refused, in every form the router accepts as the /s3 route: the router
+        // drops empty segments, so //s3 and ///s3 reach the same handlers.
+        for path in ["/s3", "/s3/b/k", "//s3", "//s3/b/k", "///s3/b/k"] {
+            assert_eq!(
+                r.handle(plain(Method::GET, path)).await.status(),
+                StatusCode::FORBIDDEN,
+                "unsigned {path}"
+            );
+        }
+        // Signed is admitted, including through the empty-segment spelling.
+        for path in ["/s3/b/k", "//s3/b/k"] {
+            assert_eq!(
+                r.handle(request(Method::PUT, path, b"sealed")).await.status(),
+                StatusCode::OK,
+                "signed {path}"
+            );
+        }
+        // The gate is for /s3 only: another route is untouched.
+        assert_eq!(
+            r.handle(plain(Method::GET, "/elsewhere")).await.status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn the_gate_refuses_a_tampered_body_signature_or_stale_date() {
+        let r = gated();
+        for tamper in ["body", "signature", "date"] {
+            assert_eq!(
+                r.handle(request_tampered(Method::PUT, "/s3/b/k", b"sealed", Some(tamper)))
+                    .await
+                    .status(),
+                StatusCode::FORBIDDEN,
+                "{tamper}"
+            );
+        }
     }
 }

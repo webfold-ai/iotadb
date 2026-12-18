@@ -1053,6 +1053,20 @@ async fn clear_stream(state: SharedStream, req: Request) -> Response {
 /// Build the router over `state` — `Router::new().get(...)`, matching `opsfold::platform::http::router`'s
 /// own shape (a plain function from shared state to a `monolith::Router`, no hidden global).
 pub fn router(state: AppState) -> Router {
+    router_with_sigv4(
+        state,
+        s3::SigV4Cred::from_env(),
+        s3::require_sigv4_from_env(),
+    )
+}
+
+/// [`router`] with the S3 gate's configuration passed in, so the gate's top-level placement can
+/// be tested without process-global environment.
+fn router_with_sigv4(
+    state: AppState,
+    sigv4_cred: Option<s3::SigV4Cred>,
+    require_sigv4: bool,
+) -> Router {
     macro_rules! bind {
         ($field:ident, $handler:expr) => {{
             let s = state.$field.clone();
@@ -1108,7 +1122,7 @@ pub fn router(state: AppState) -> Router {
         )
         .nest("/meili", meili::router(state.meili));
     // The SigV4 gate is applied to the whole router: a layer inside `.nest("/s3", ...)` is dropped.
-    s3::sigv4_gate(router)
+    s3::sigv4_gate_with(router, sigv4_cred, require_sigv4)
 }
 
 /// Run the full HTTP surface on `addr`. The caller owns the tokio runtime, matching
@@ -1929,5 +1943,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(poll_again.text().await.unwrap(), "");
+    }
+}
+
+#[cfg(test)]
+mod sigv4_wiring_tests {
+    use super::*;
+    use crate::s3::sigv4_test_support::{cred, request};
+
+    fn plain(method: Method, path: &str) -> Request {
+        Request::new(method, format!("http://s3.local{path}").parse().unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_top_level_router_gates_the_s3_face() {
+        let r = router_with_sigv4(demo_state(), Some(cred()), true);
+        // Unsigned is refused, in the plain spelling and in the empty-segment spelling the
+        // router also accepts (//s3 reaches the same nested routes).
+        for path in ["/s3/isolated/obj", "//s3/isolated/obj"] {
+            assert_eq!(
+                r.handle(plain(Method::GET, path)).await.status(),
+                StatusCode::FORBIDDEN,
+                "unsigned {path}"
+            );
+        }
+        // Signed is admitted and reaches the real S3 handlers.
+        assert_eq!(
+            r.handle(request(Method::PUT, "/s3/isolated/obj", b"sealed"))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            r.handle(request(Method::GET, "/s3/isolated/obj", b""))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        // A non-S3 route is not gated.
+        assert_ne!(
+            r.handle(plain(Method::GET, "/")).await.status(),
+            StatusCode::FORBIDDEN
+        );
     }
 }
