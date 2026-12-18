@@ -155,6 +155,7 @@ fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
                 source,
                 session,
                 metadata,
+                ..
             } => {
                 records += 1;
                 let (d, sup) = match &decision {

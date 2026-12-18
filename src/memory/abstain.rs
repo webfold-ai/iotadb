@@ -45,13 +45,14 @@ pub const CALIBRATION_INTERVAL_95: (f64, f64) = (0.004263433627784252, 0.0042634
 #[must_use]
 pub fn top_score(
     store: &MemoryStore,
+    ctx: &crate::memory::access::QueryContext<'_>,
     query: &str,
     query_session: usize,
     limit: usize,
     fusion: &FusionModel,
 ) -> Option<f32> {
     store
-        .search(query, query_session, limit, fusion)
+        .search(ctx, query, query_session, limit, fusion)
         .first()
         .map(|hit| hit.score)
 }

@@ -237,7 +237,13 @@ pub fn evaluate_qa(cases: &[BenchmarkCase], k: usize, fusion: &FusionModel) -> Q
         }
         let store = store.as_ref().expect("group store built");
         let started = Instant::now();
-        let hits = store.search(&case.question, case.question_session, k, fusion);
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            &case.question,
+            case.question_session,
+            k,
+            fusion,
+        );
         let produced = answer(&case.question, &hits, store);
         search_nanos += started.elapsed().as_nanos();
         if hits.iter().any(|hit| {
@@ -307,7 +313,13 @@ mod tests {
             MemoryRecord::from_text(1, 0, 1, None, false, "Bob races sailboats on weekends."),
             &policy,
         );
-        let hits = store.search("Where does Alice live?", 0, 5, &FusionModel::default());
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            "Where does Alice live?",
+            0,
+            5,
+            &FusionModel::default(),
+        );
         let produced = answer("Where does Alice live?", &hits, &store).expect("answer");
         assert!(produced.contains("Paris"), "got: {produced}");
         assert!(!produced.contains("sailboats"));
@@ -323,7 +335,13 @@ mod tests {
             false,
             "Bob races sailboats on weekends.",
         )]);
-        let hits = store.search("quantum chromodynamics", 0, 5, &FusionModel::default());
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            "quantum chromodynamics",
+            0,
+            5,
+            &FusionModel::default(),
+        );
         assert!(answer("quantum chromodynamics", &hits, &store).is_none());
     }
 
@@ -367,7 +385,13 @@ mod tests {
             ),
             MemoryOp::Supersede { .. }
         ));
-        let hits = store.search("Where does Alice live?", 1, 5, &FusionModel::default());
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            "Where does Alice live?",
+            1,
+            5,
+            &FusionModel::default(),
+        );
         let produced = answer("Where does Alice live?", &hits, &store).expect("answer");
         let verdict = judge(&produced, "Berlin");
         assert!(
@@ -415,7 +439,13 @@ mod tests {
             MemoryRecord::from_text(1, 1, 1, None, false, "Carol deploys the invoice pipeline."),
             &policy,
         );
-        let hits = store.search("Where does Alice live?", 1, 5, &FusionModel::default());
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            "Where does Alice live?",
+            1,
+            5,
+            &FusionModel::default(),
+        );
         let plain = answer("Where does Alice live?", &hits, &store).expect("answer");
         let span = answer_span("Where does Alice live?", &hits, &store).expect("span");
         assert_eq!(
@@ -467,7 +497,13 @@ mod tests {
             MemoryRecord::from_text(0, 1, 0, None, false, "Alice lives in Berlin."),
             &policy,
         );
-        let hits = store.search("Where does Alice live?", 1, 5, &FusionModel::default());
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            "Where does Alice live?",
+            1,
+            5,
+            &FusionModel::default(),
+        );
         // No shared token: both faces abstain, the span face returns None rather than a guess.
         assert_eq!(answer("zzz qqq", &hits, &store), None);
         assert_eq!(answer_span("zzz qqq", &hits, &store), None);

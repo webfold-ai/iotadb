@@ -161,6 +161,7 @@ fn write_claim(dir: &Path, steps: &[ClaimStep<'_>]) -> usize {
                 source: None,
                 session: 0,
                 metadata,
+                access: iotadb::memory::access::Access::default(),
             })
             .unwrap();
         id

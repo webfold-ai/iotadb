@@ -277,7 +277,13 @@ fn collect_samples(
     samples: &mut Vec<[f64; 6]>,
     targets: &mut Vec<f64>,
 ) {
-    let hits = store.search(&case.question, case.question_session, k, fusion);
+    let hits = store.search(
+        &crate::memory::access::QueryContext::from_launch_env(),
+        &case.question,
+        case.question_session,
+        k,
+        fusion,
+    );
     let question_tokens = unique_tokens(&case.question);
     let df = df_of(store);
     let store_len = store.len();
@@ -332,7 +338,13 @@ pub fn evaluate(
     let mut train_supported = 0usize;
     for case in &cases[..n_train] {
         let store = store_for(&store_ids, &stores, case);
-        let hits = store.search(&case.question, case.question_session, k, fusion);
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            &case.question,
+            case.question_session,
+            k,
+            fusion,
+        );
         if let Some(text) = answer_scored(&case.question, &hits, store, &model) {
             if crate::memory::qa::judge(&text, &case.answer).supported {
                 train_supported += 1;
@@ -343,7 +355,13 @@ pub fn evaluate(
     let mut heldout_f1 = 0.0f64;
     for case in &cases[n_train..] {
         let store = store_for(&store_ids, &stores, case);
-        let hits = store.search(&case.question, case.question_session, k, fusion);
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            &case.question,
+            case.question_session,
+            k,
+            fusion,
+        );
         if let Some(text) = answer_scored(&case.question, &hits, store, &model) {
             let verdict = crate::memory::qa::judge(&text, &case.answer);
             if verdict.supported {
@@ -421,7 +439,13 @@ mod tests {
                 "Bob enjoys sailing in summer.",
             ),
         ]);
-        let hits = store.search("Did Alice move to Berlin?", 0, 5, &FusionModel::default());
+        let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
+            "Did Alice move to Berlin?",
+            0,
+            5,
+            &FusionModel::default(),
+        );
         let answer =
             answer_scored("Did Alice move to Berlin?", &hits, &store, &model).expect("must answer");
         assert!(
@@ -474,6 +498,7 @@ mod tests {
             );
         }
         let hits = store.search(
+            &crate::memory::access::QueryContext::from_launch_env(),
             "Where does Alice live?",
             1,
             5,

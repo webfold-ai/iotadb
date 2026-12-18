@@ -268,7 +268,13 @@ fn cmd_retrieve(args: &[String]) -> Result<(), String> {
     let store = MemoryStore::from_records(records);
     let fusion = FusionModel::with_weights(Weights::hybrid_control());
     let vantage = ordered.len();
-    let hits = store.search(&query, vantage, k, &fusion);
+    let hits = store.search(
+        &iotadb::memory::access::QueryContext::from_launch_env(),
+        &query,
+        vantage,
+        k,
+        &fusion,
+    );
     let out = hits
         .iter()
         .map(|h| {

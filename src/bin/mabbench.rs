@@ -195,7 +195,13 @@ fn main() {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let query_started = Instant::now();
-            let hits = store.search(question, 0, k, &fusion);
+            let hits = store.search(
+                &iotadb::memory::access::QueryContext::from_launch_env(),
+                question,
+                0,
+                k,
+                &fusion,
+            );
             let query_us = query_started.elapsed().as_secs_f64() * 1_000_000.0;
 
             let mut entry = stats.get(&subset).copied().unwrap_or_default();

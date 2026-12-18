@@ -16,6 +16,10 @@ use iotadb::memory::conflict::{
 use iotadb::memory::json_compat::{parse_json, TermExt, Value};
 use iotadb::memory::{MemoryOp, MemoryRecord, MemoryStore, Methodology, RetrieveResult};
 
+fn ctx() -> iotadb::memory::access::QueryContext<'static> {
+    iotadb::memory::access::QueryContext::from_launch_env()
+}
+
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conflict-resolution")
 }
@@ -164,7 +168,7 @@ fn store_for(case: &SeedCase) -> MemoryStore {
 fn two_documents_that_disagree_return_one_answer_with_both_citations() {
     let case = case("recency");
     let store = store_for(&case);
-    let report = store.answer(&case.query, 10);
+    let report = store.answer(&ctx(), &case.query, 10);
 
     assert_eq!(
         report.conflicts.len(),
@@ -220,7 +224,10 @@ fn two_documents_that_disagree_return_one_answer_with_both_citations() {
 
     // The Qa arm routes through the same assembly, so a caller using retrieve() sees the
     // same conflict record - the mutation this test pins is "the assembly is removed".
-    match store.retrieve(Methodology::Qa { head: None }, &case.query, 10) {
+    match store
+        .retrieve(&ctx(), Methodology::Qa { head: None }, &case.query, 10)
+        .result
+    {
         RetrieveResult::Qa {
             report: qa_report,
             answer,
@@ -243,13 +250,13 @@ fn two_documents_that_disagree_return_one_answer_with_both_citations() {
 fn removing_the_losing_document_removes_the_record_and_keeps_the_answer() {
     let case = case("recency");
     let mut store = store_for(&case);
-    let before = store.answer(&case.query, 10);
+    let before = store.answer(&ctx(), &case.query, 10);
     assert_eq!(before.conflicts.len(), 1);
 
     let loser = store_id(&case, case.loser.expect("seed loser"));
     assert!(store.retract(loser), "the loser is retractable");
 
-    let after = store.answer(&case.query, 10);
+    let after = store.answer(&ctx(), &case.query, 10);
     assert!(
         after.conflicts.is_empty(),
         "nothing is persisted: the pair cannot form, so no record is emitted"
@@ -271,7 +278,7 @@ fn removing_the_losing_document_removes_the_record_and_keeps_the_answer() {
 fn a_tie_with_no_rule_is_unresolved_not_picked() {
     let case = case("tie");
     let store = store_for(&case);
-    let report = store.answer(&case.query, 10);
+    let report = store.answer(&ctx(), &case.query, 10);
 
     assert_eq!(report.conflicts.len(), 1);
     assert!(!case.resolved, "the seed expects a tie");
@@ -313,7 +320,7 @@ fn a_tie_with_no_rule_is_unresolved_not_picked() {
 fn every_citation_verifies_and_a_mutated_quote_does_not() {
     let case = case("recency");
     let store = store_for(&case);
-    let report = store.answer(&case.query, 10);
+    let report = store.answer(&ctx(), &case.query, 10);
     assert!(!report.conflicts.is_empty());
     let mut checked = 0;
     for conflict in &report.conflicts {
@@ -345,13 +352,13 @@ fn a_superseded_document_is_not_a_conflict_side() {
 
     // Control: with both live the pair IS a conflict, so the assertion below is not vacuous.
     let both = MemoryStore::from_records(vec![first.clone(), second.clone()]);
-    assert_eq!(both.answer(&case.query, 10).conflicts.len(), 1);
+    assert_eq!(both.answer(&ctx(), &case.query, 10).conflicts.len(), 1);
 
     let mut store = MemoryStore::from_records(Vec::new());
     store.add(first);
     store.apply_recorded(second, &MemoryOp::Supersede { supersedes: 0 });
 
-    let report = store.answer(&case.query, 10);
+    let report = store.answer(&ctx(), &case.query, 10);
     assert!(
         report.conflicts.is_empty(),
         "a superseded record leaves search results, so it cannot be a side"
