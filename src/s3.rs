@@ -2872,8 +2872,7 @@ pub fn sigv4_gate(inner: Router) -> Router {
             let cred = cred.clone();
             let next = next.clone();
             Box::pin(async move {
-                let is_s3 =
-                    req.uri().path() == "/s3" || req.uri().path().starts_with("/s3/");
+                let is_s3 = req.uri().path() == "/s3" || req.uri().path().starts_with("/s3/");
                 if is_s3 {
                     match (&cred, required) {
                         (Some(c), _) => {
