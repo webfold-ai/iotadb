@@ -44,6 +44,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use iotadb::memory::access::{
+    Access, CapturingAudit, Identity, LaunchEnvAuthorizer, QueryContext, RetrievalAuthorizer,
+};
 use iotadb::memory::claim_book::{ClaimBook, ClaimState};
 use iotadb::memory::claims::{
     is_claim_key, keys as ckeys, status_after, Evidence, LinkIndex, Status, Triple,
@@ -97,6 +100,14 @@ struct Server {
     store: MemoryStore,
     fusion: FusionModel,
     policy: MemOpsPolicy,
+    /// Who this process is. Built once at startup from the launch environment; the JSON
+    /// request never reaches it.
+    identity: Identity,
+    /// The authorizer seam. Telos/conduit supplies the Cedar-backed implementation; this
+    /// process uses the launch-environment one until that slice lands.
+    authorizer: Box<dyn RetrievalAuthorizer>,
+    /// The one decision per query, kept for the reply.
+    audit: CapturingAudit,
     /// record id -> (scope, source, retracted)
     meta: HashMap<usize, (String, Option<String>, bool)>,
     /// None only in explicit ephemeral mode (tests, `MEMORYFOLD_EPHEMERAL=1`).
@@ -127,6 +138,9 @@ impl Server {
             store: MemoryStore::from_records(Vec::new()),
             fusion: FusionModel::default(),
             policy: MemOpsPolicy::default(),
+            identity: Identity::from_launch_env(),
+            authorizer: Box::new(LaunchEnvAuthorizer),
+            audit: CapturingAudit::new(),
             meta: HashMap::new(),
             journal: None,
             next_id: 0,
@@ -194,7 +208,17 @@ impl Server {
                 source,
                 session,
                 metadata,
+                access,
             } => {
+                // Old lines carry no tenant: the launch tenant applies on replay.
+                let access = if access.tenant.is_empty() {
+                    Access {
+                        tenant: self.identity.tenant.clone(),
+                        ..access
+                    }
+                } else {
+                    access
+                };
                 // Pad the store so the assigned id matches the journal's id (defends
                 // against a writer that allocated a future id we haven't seen yet — the
                 // journal seq+id monotonically increase, so this is only the case for
@@ -219,12 +243,13 @@ impl Server {
                     },
                 };
                 let record = MemoryRecord::from_text(id, session, 0, source.clone(), false, &text)
-                    .with_metadata_pairs(metadata.clone());
+                    .with_metadata_pairs(metadata.clone())
+                    .with_access(access);
                 self.store.apply_recorded(record, &op);
                 if !matches!(decision, RecordDecision::Noop { .. }) {
                     self.book.apply_record(id, &metadata, &source);
                 }
-                self.meta.insert(id, (scope, source, false));
+                self.meta.insert(id, (scope.clone(), source, false));
                 if id >= self.next_id {
                     self.next_id = id + 1;
                 }
@@ -258,6 +283,49 @@ impl Server {
         self.journal.is_some()
     }
 
+    /// The scope an ingest is stored under: the requested one only when the identity holds
+    /// it, else `global`. The reply says which was stored.
+    fn stored_scope(&self, requested: Option<&str>) -> String {
+        match requested {
+            Some(s) if self.identity.scopes.iter().any(|x| x == s || x == "*") => s.to_string(),
+            _ => "global".to_string(),
+        }
+    }
+
+    /// The ACL an ingest is stamped with: from the identity, never from the request.
+    fn access_for(&self, scope: &str) -> Access {
+        Access::namespace(self.identity.tenant.clone(), scope)
+    }
+
+    /// The one query context for one request: the process identity plus the payload scope
+    /// FILTER (never a claim).
+    fn query_context<'a>(&'a self, scope: Option<&'a str>) -> QueryContext<'a> {
+        QueryContext {
+            identity: self.identity.clone(),
+            authorizer: &*self.authorizer,
+            audit: &self.audit,
+            payload_scope: scope,
+        }
+    }
+
+    /// Render the one decision of the last query into a reply.
+    fn render_decision(&self, reply: &mut Value) {
+        if let Some(d) = self.audit.last() {
+            reply["decision"] = json!({
+                "allowed": d.allowed,
+                "reason": d.reason,
+                "policy_versions": d.policy_versions,
+                "decision_id": d.decision_id_hex(),
+                "resource": d.resource,
+            });
+            if !d.allowed {
+                // The refusal names the SOURCE, never the content.
+                reply["denied"] = json!(d.resource);
+                reply["memories"] = json!([]);
+            }
+        }
+    }
+
     fn print_startup_warning_if_any(&self) {
         for w in &self.warnings {
             eprintln!("memoryfold-mcp: warning: {w}");
@@ -266,6 +334,14 @@ impl Server {
 
     fn record(&mut self, args: &Value) -> Result<Value, String> {
         Self::refuse_claim_keys(args)?;
+        // Identity is not an argument. A request that carries it is refused by name.
+        for key in ["tenant", "principal", "access", "readers"] {
+            if args.get(key).is_some() {
+                return Err(format!(
+                    "`{key}` is not a memory_record argument: the identity comes from the launch context / verified key, never from the request"
+                ));
+            }
+        }
         let mut metadata: Vec<(String, String)> = Vec::new();
         match args.get("metadata") {
             None | Some(Value::Null) => {}
@@ -288,11 +364,9 @@ impl Server {
             .filter(|t| !t.trim().is_empty())
             .ok_or("`text` is required")?
             .to_string();
-        let scope = args
-            .get("scope")
-            .and_then(Value::as_str)
-            .unwrap_or("global")
-            .to_string();
+        let requested_scope = args.get("scope").and_then(Value::as_str);
+        let scope = self.stored_scope(requested_scope);
+        let access = self.access_for(&scope);
         let source = args
             .get("source")
             .and_then(Value::as_str)
@@ -304,7 +378,8 @@ impl Server {
         self.refresh_and_apply()?;
         let id = self.next_id;
         let record = MemoryRecord::from_text(id, session, 0, source.clone(), false, &text)
-            .with_metadata_pairs(metadata.clone());
+            .with_metadata_pairs(metadata.clone())
+            .with_access(access.clone());
         let op = self.store.decide(&record, &self.policy);
         let outcome = match &op {
             MemoryOp::Add => json!({"op": "add", "id": id}),
@@ -331,6 +406,7 @@ impl Server {
                 source: source.clone(),
                 session,
                 metadata: metadata.clone(),
+                access: access.clone(),
             };
             let (seq, new_id) = match self.journal.as_mut() {
                 Some(j) => j.append(event)?,
@@ -342,15 +418,17 @@ impl Server {
             debug_assert_eq!(new_id, id);
             self.store.apply_recorded(
                 MemoryRecord::from_text(id, session, 0, source.clone(), false, &text)
-                    .with_metadata_pairs(metadata.clone()),
+                    .with_metadata_pairs(metadata.clone())
+                    .with_access(access.clone()),
                 &op,
             );
-            self.meta.insert(id, (scope, source, false));
+            self.meta.insert(id, (scope.clone(), source, false));
             self.next_id = id + 1;
             let _ = seq; // surfaced in the reply below for callers that want the journal seq
             let mut out = outcome;
             out["durable"] = json!(self.durable());
             out["seq"] = json!(seq);
+            out["scope"] = json!(scope);
             if !self.durable() {
                 out["warning"] = json!(
                     "EPHEMERAL store: this memory is NOT saved and is lost when the server exits"
@@ -381,9 +459,22 @@ impl Server {
             .unwrap_or(8)
             .clamp(1, 50) as usize;
         let scope = args.get("scope").and_then(Value::as_str);
+        for key in ["tenant", "principal", "access", "readers"] {
+            if args.get(key).is_some() {
+                return Err(format!(
+                    "`{key}` is not a memory_recall argument: the identity comes from the launch context / verified key, never from the request"
+                ));
+            }
+        }
         // Pull any new events so the search sees what other processes just wrote.
         self.refresh_and_apply()?;
-        let hits = self.store.search(query, today(), limit * 4, &self.fusion);
+        self.audit.clear();
+        // ONE decision for this query, recorded by the store before any ranking. The payload
+        // `scope` is a filter inside the identity's scopes, never a claim.
+        let ctx = self.query_context(scope);
+        let hits = self
+            .store
+            .search(&ctx, query, today(), limit * 4, &self.fusion);
         let mut out = Vec::new();
         for hit in hits {
             let Some((rec_scope, source, retracted)) = self.meta.get(&hit.id) else {
@@ -410,6 +501,7 @@ impl Server {
             "store_path": self.store_path_for_reply(),
             "store_kind": "kvlog",
         });
+        self.render_decision(&mut reply);
         if let Some(threshold) = self.abstain_threshold {
             let top = reply["memories"]
                 .as_array()
@@ -768,6 +860,7 @@ impl Server {
             source: source_id,
             session: today(),
             metadata,
+            access: self.access_for("claims"),
         })?;
         let mut out = json!({
             "claim_id": id, "status": Status::Suggested.name(), "existing": false,
@@ -845,6 +938,7 @@ impl Server {
             source: c.source_id.clone(),
             session: today(),
             metadata,
+            access: self.access_for("claims"),
         })?;
         Ok(json!({
             "claim_id": root, "record_id": id, "supersedes": c.current,
@@ -942,6 +1036,7 @@ impl Server {
             source: c.source_id.clone(),
             session: today(),
             metadata,
+            access: self.access_for("claims"),
         })?;
         Ok(json!({
             "claim_id": root, "record_id": id, "supersedes": c.current, "status": c.status().name(),
@@ -1005,6 +1100,7 @@ impl Server {
             source: c.source_id.clone(),
             session: today(),
             metadata,
+            access: self.access_for("claims"),
         })?;
         Ok(json!({
             "claim_id": root, "record_id": id, "supersedes": c.current, "withdrawn": reason,
@@ -2352,6 +2448,7 @@ mod tests {
                     md("claim.valid_time", "1"),
                     md("claim.status", "established"),
                 ],
+                access: Access::default(),
             })
             .unwrap();
             // a second forged record that supersedes it and claims three evidence entries at once
@@ -2372,6 +2469,7 @@ mod tests {
                     md("claim.status", "established"),
                     md("claim.log", "source:1;run:11;replication"),
                 ],
+                access: Access::default(),
             })
             .unwrap();
         }
@@ -2626,5 +2724,68 @@ mod tests {
         );
         assert_eq!(reply["abstained"], json!(false));
         assert!(!reply["memories"].as_array().unwrap().is_empty());
+    }
+    // ── permission-aware retrieval (Orca item 363) ────────────────────────────────
+    // Identity is not an argument: the JSON request never reaches the identity.
+    #[test]
+    fn identity_keys_are_refused_by_name() {
+        let mut s = Server::ephemeral();
+        for key in ["tenant", "principal", "access", "readers"] {
+            let mut record = serde_json::Map::new();
+            record.insert("text".to_string(), json!("x"));
+            record.insert(key.to_string(), json!("victim"));
+            assert!(
+                is_error(&mut s, "memory_record", Value::Object(record)),
+                "memory_record must refuse `{key}`"
+            );
+            let mut recall = serde_json::Map::new();
+            recall.insert("query".to_string(), json!("x"));
+            recall.insert(key.to_string(), json!("victim"));
+            assert!(
+                is_error(&mut s, "memory_recall", Value::Object(recall)),
+                "memory_recall must refuse `{key}`"
+            );
+        }
+    }
+
+    // The deny arm: no hit text, and the refusal names the SOURCE.
+    #[test]
+    fn a_denied_recall_names_the_source_and_returns_no_text() {
+        use iotadb::memory::access::{DecisionReceipt, RetrievalAuthorizer};
+
+        struct Deny;
+        impl RetrievalAuthorizer for Deny {
+            fn authorize(
+                &self,
+                identity: &Identity,
+                resource: &str,
+                payload_scope: Option<&str>,
+            ) -> DecisionReceipt {
+                DecisionReceipt::new(
+                    format!("agent-{}", identity.tenant),
+                    "invoke",
+                    resource,
+                    false,
+                    "policy test.deny forbids this query",
+                    vec![("test.deny".to_string(), "1".to_string())],
+                    identity.effective_scopes(payload_scope),
+                )
+            }
+        }
+
+        let mut s = Server::ephemeral();
+        call(
+            &mut s,
+            "memory_record",
+            json!({"text": "beacon charging takes 2 hours", "scope": "global"}),
+        );
+        s.authorizer = Box::new(Deny);
+        let reply = call(&mut s, "memory_recall", json!({"query": "beacon charging"}));
+        assert_eq!(reply["decision"]["allowed"], false, "{reply}");
+        assert_eq!(reply["denied"], "memoryfold.memory_recall", "{reply}");
+        assert!(
+            reply["memories"].as_array().unwrap().is_empty(),
+            "a deny returns no memory text: {reply}"
+        );
     }
 }
