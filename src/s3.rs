@@ -2865,7 +2865,7 @@ pub fn verify_sigv4(req: &Request, cred: &SigV4Cred, now: i64) -> Result<(), Str
 /// `//s3/<bucket>/<key>` reaches the `/s3` routes (the empty segment is dropped) and must be
 /// gated too.
 fn is_s3_path(path: &str) -> bool {
-    path.split('/').filter(|s| !s.is_empty()).next() == Some("s3")
+    path.split('/').find(|s| !s.is_empty()) == Some("s3")
 }
 
 pub(crate) fn require_sigv4_from_env() -> bool {
@@ -2995,16 +2995,7 @@ pub(crate) mod sigv4_test_support {
             region: "auto",
             service: "s3",
         };
-        let signed = sigv4::sign(
-            method.as_str(),
-            path,
-            "",
-            &headers,
-            &payload,
-            &amz,
-            &ds,
-            &c,
-        );
+        let signed = sigv4::sign(method.as_str(), path, "", &headers, &payload, &amz, &ds, &c);
         let mut auth = signed.authorization;
         if tamper == Some("signature") {
             auth = auth.replace(&signed.signature, &"0".repeat(64));
@@ -3091,10 +3082,7 @@ mod sigv4_gate_tests {
     }
 
     fn plain(method: Method, path: &str) -> Request {
-        Request::new(
-            method,
-            format!("http://s3.local{path}").parse().unwrap(),
-        )
+        Request::new(method, format!("http://s3.local{path}").parse().unwrap())
     }
 
     #[tokio::test]
@@ -3112,7 +3100,9 @@ mod sigv4_gate_tests {
         // Signed is admitted, including through the empty-segment spelling.
         for path in ["/s3/b/k", "//s3/b/k"] {
             assert_eq!(
-                r.handle(request(Method::PUT, path, b"sealed")).await.status(),
+                r.handle(request(Method::PUT, path, b"sealed"))
+                    .await
+                    .status(),
                 StatusCode::OK,
                 "signed {path}"
             );
@@ -3129,9 +3119,14 @@ mod sigv4_gate_tests {
         let r = gated();
         for tamper in ["body", "signature", "date"] {
             assert_eq!(
-                r.handle(request_tampered(Method::PUT, "/s3/b/k", b"sealed", Some(tamper)))
-                    .await
-                    .status(),
+                r.handle(request_tampered(
+                    Method::PUT,
+                    "/s3/b/k",
+                    b"sealed",
+                    Some(tamper)
+                ))
+                .await
+                .status(),
                 StatusCode::FORBIDDEN,
                 "{tamper}"
             );
