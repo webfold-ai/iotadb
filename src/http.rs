@@ -1064,7 +1064,7 @@ pub fn router(state: AppState) -> Router {
     }
     let poll_state = (state.stream.clone(), state.stream_groups.clone());
     let status_state = (state.stream.clone(), state.stream_groups.clone());
-    Router::new()
+    let router = Router::new()
         .nest("/code", codeface_http::router(state.lake.clone()))
         .get("/", bind!(fold, list_tables))
         .get("/:table", bind!(fold, read_table))
@@ -1106,7 +1106,9 @@ pub fn router(state: AppState) -> Router {
                 None => s3::router(state.lake),
             },
         )
-        .nest("/meili", meili::router(state.meili))
+        .nest("/meili", meili::router(state.meili));
+    // The SigV4 gate is applied to the whole router: a layer inside `.nest("/s3", ...)` is dropped.
+    s3::sigv4_gate(router)
 }
 
 /// Run the full HTTP surface on `addr`. The caller owns the tokio runtime, matching

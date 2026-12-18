@@ -2642,3 +2642,354 @@ pub fn router_with_auth(state: SharedLake, auth: S3Auth) -> Router {
         })
     })
 }
+
+// ── SigV4 verification ──────────────────────────────────────────────────────────────────────
+//
+// `S3Auth` above is a presence check: it never verifies the MAC. This adds the verification a
+// SigV4 request is supposed to carry, reusing the one signer in `transport::sync::sigv4` (never a
+// second implementation). It gates the WHOLE router, not the nested `/s3` router: a layer on a
+// `.nest()`ed router is dropped by the router (measured: an unsigned GET through a nested gate
+// answered 200), so a gate that lives inside the nest is not a gate.
+
+/// The credentials the S3 face verifies against: `IOTADB_S3_ACCESS_KEY` and
+/// `IOTADB_S3_SECRET_KEY` (read from a 0400 slot into the environment by the launcher, never
+/// argv), `IOTADB_S3_REGION` (default `auto`). Without them the face keeps its historical open
+/// behaviour unless `IOTADB_S3_REQUIRE_SIGV4` is set.
+#[derive(Clone, Debug)]
+pub struct SigV4Cred {
+    pub access_key: String,
+    pub secret: String,
+    pub region: String,
+}
+
+impl SigV4Cred {
+    pub fn from_env() -> Option<Self> {
+        let access_key = std::env::var("IOTADB_S3_ACCESS_KEY")
+            .ok()
+            .filter(|s| !s.is_empty())?;
+        let secret = std::env::var("IOTADB_S3_SECRET_KEY")
+            .ok()
+            .filter(|s| !s.is_empty())?;
+        Some(Self {
+            access_key,
+            secret,
+            region: std::env::var("IOTADB_S3_REGION").unwrap_or_else(|_| "auto".into()),
+        })
+    }
+}
+
+struct Presented<'a> {
+    access_key: &'a str,
+    datestamp: &'a str,
+    region: &'a str,
+    service: &'a str,
+    signed_headers: &'a str,
+    signature: &'a str,
+}
+
+fn parse_authorization(h: &str) -> Option<Presented<'_>> {
+    let rest = h.strip_prefix("AWS4-HMAC-SHA256 ")?;
+    let mut credential = None;
+    let mut signed_headers = None;
+    let mut signature = None;
+    for part in rest.split(',') {
+        let part = part.trim();
+        if let Some(c) = part.strip_prefix("Credential=") {
+            let mut it = c.split('/');
+            let access_key = it.next()?;
+            let datestamp = it.next()?;
+            let region = it.next()?;
+            let service = it.next()?;
+            if it.next()? != "aws4_request" || access_key.is_empty() {
+                return None;
+            }
+            credential = Some((access_key, datestamp, region, service));
+        } else if let Some(s) = part.strip_prefix("SignedHeaders=") {
+            signed_headers = Some(s);
+        } else if let Some(s) = part.strip_prefix("Signature=") {
+            signature = Some(s);
+        }
+    }
+    let (access_key, datestamp, region, service) = credential?;
+    Some(Presented {
+        access_key,
+        datestamp,
+        region,
+        service,
+        signed_headers: signed_headers?,
+        signature: signature?,
+    })
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// `YYYYMMDDTHHMMSSZ` -> unix seconds. `None` for anything else (a wrong date is a refusal, not
+/// "now").
+fn parse_amz_date(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 16 || b[8] != b'T' || b[15] != b'Z' {
+        return None;
+    }
+    let n = |a: usize, z: usize| s.get(a..z)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, se) = (
+        n(0, 4)?,
+        n(4, 6)?,
+        n(6, 8)?,
+        n(9, 11)?,
+        n(11, 13)?,
+        n(13, 15)?,
+    );
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 59 {
+        return None;
+    }
+    Some(days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se)
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+/// The canonical query string: the request's own encoded pairs, sorted by name then value,
+/// joined by `&`.
+fn canonical_query(raw: Option<&str>) -> String {
+    let mut pairs: Vec<(&str, &str)> = raw
+        .unwrap_or("")
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split_once('=').unwrap_or((p, "")))
+        .collect();
+    pairs.sort();
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Verify AWS SigV4 on one request. `now` is unix seconds (injected so the skew rule is
+/// testable). Checks: a known access key, service `s3`, the configured region, `x-amz-date`
+/// within 15 minutes, the credential scope date, the payload hash when one is present, and the
+/// MAC itself.
+pub fn verify_sigv4(req: &Request, cred: &SigV4Cred, now: i64) -> Result<(), String> {
+    use transport::sync::{crypto, sigv4};
+    let auth = req
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "missing Authorization".to_string())?;
+    let p = parse_authorization(auth).ok_or_else(|| "malformed Authorization".to_string())?;
+    if !ct_eq(p.access_key, &cred.access_key) {
+        return Err("unknown access key".into());
+    }
+    if p.service != "s3" {
+        return Err("credential scope is not s3".into());
+    }
+    if p.region != cred.region {
+        return Err("credential scope region does not match".into());
+    }
+    let amz_date = req
+        .headers()
+        .get("x-amz-date")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "missing x-amz-date".to_string())?;
+    let ts = parse_amz_date(amz_date).ok_or_else(|| "malformed x-amz-date".to_string())?;
+    if (now - ts).abs() > 900 {
+        return Err("x-amz-date is outside the 15 minute window".into());
+    }
+    if amz_date.get(..8) != Some(p.datestamp) {
+        return Err("credential scope date does not match x-amz-date".into());
+    }
+    let body = req.body();
+    let computed = crypto::hex(&crypto::sha256(body));
+    let payload_hash = req
+        .headers()
+        .get("x-amz-content-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| computed.clone());
+    if payload_hash != "UNSIGNED-PAYLOAD" && !ct_eq(&payload_hash, &computed) {
+        return Err("x-amz-content-sha256 does not match the body".into());
+    }
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for name in p.signed_headers.split(';') {
+        let value = req
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| format!("signed header {name} is missing"))?;
+        headers.push((name.to_string(), value.to_string()));
+    }
+    let uri = req.uri();
+    let canonical_uri = uri.path().to_string();
+    let query = canonical_query(uri.path_and_query().split_once('?').map(|(_, q)| q));
+    let signed = sigv4::sign(
+        req.method().as_str(),
+        &canonical_uri,
+        &query,
+        &headers,
+        &payload_hash,
+        amz_date,
+        p.datestamp,
+        &sigv4::Cred {
+            access_key: &cred.access_key,
+            secret: &cred.secret,
+            region: &cred.region,
+            service: "s3",
+        },
+    );
+    if ct_eq(&signed.signature, p.signature) && ct_eq(&signed.signed_headers, p.signed_headers) {
+        Ok(())
+    } else {
+        Err("signature does not match".into())
+    }
+}
+
+/// Gate the WHOLE HTTP router for `/s3`: SigV4 when credentials are configured (mandatory when
+/// `IOTADB_S3_REQUIRE_SIGV4` is set). Seal-before-ack is main's own durable router and is not
+/// touched here.
+pub fn sigv4_gate(inner: Router) -> Router {
+    let cred = SigV4Cred::from_env();
+    let required = std::env::var_os("IOTADB_S3_REQUIRE_SIGV4").is_some();
+    inner.layer(move |next: crate::http_stack::BoxHandler| {
+        let cred = cred.clone();
+        std::sync::Arc::new(move |req: Request| {
+            let cred = cred.clone();
+            let next = next.clone();
+            Box::pin(async move {
+                let is_s3 =
+                    req.uri().path() == "/s3" || req.uri().path().starts_with("/s3/");
+                if is_s3 {
+                    match (&cred, required) {
+                        (Some(c), _) => {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            if let Err(why) = verify_sigv4(&req, c, now) {
+                                return Response::new(
+                                    StatusCode::FORBIDDEN,
+                                    format!("S3 SigV4 refused: {why}"),
+                                );
+                            }
+                        }
+                        (None, true) => {
+                            return Response::new(
+                                StatusCode::FORBIDDEN,
+                                "S3 SigV4 credentials are not configured",
+                            )
+                        }
+                        (None, false) => {}
+                    }
+                }
+                next(req).await
+            })
+        })
+    })
+}
+
+#[cfg(test)]
+mod sigv4_verify_tests {
+    use super::*;
+    use transport::sync::{crypto, sigv4};
+
+    fn cred() -> SigV4Cred {
+        SigV4Cred {
+            access_key: "AK".into(),
+            secret: "SECRET".into(),
+            region: "auto".into(),
+        }
+    }
+    fn now() -> i64 {
+        days_from_civil(2026, 12, 18) * 86400 + 12 * 3600
+    }
+    fn request(method: Method, path: &str, body: &[u8]) -> Request {
+        let amz = "20261218T120000Z";
+        let c = sigv4::Cred {
+            access_key: "AK",
+            secret: "SECRET",
+            region: "auto",
+            service: "s3",
+        };
+        let payload = crypto::hex(&crypto::sha256(body));
+        let headers = vec![
+            ("host".to_string(), "s3.local".to_string()),
+            ("x-amz-content-sha256".to_string(), payload.clone()),
+            ("x-amz-date".to_string(), amz.to_string()),
+        ];
+        let signed = sigv4::sign(
+            method.as_str(),
+            path,
+            "",
+            &headers,
+            &payload,
+            amz,
+            "20261218",
+            &c,
+        );
+        let mut r = Request::new(method, format!("http://s3.local{path}").parse().unwrap());
+        for (k, v) in headers {
+            let name = match k.as_str() {
+                "host" => "host",
+                "x-amz-content-sha256" => "x-amz-content-sha256",
+                "x-amz-date" => "x-amz-date",
+                other => panic!("unexpected header {other}"),
+            };
+            r.headers.insert(name, crate::http_stack::header_value(v));
+        }
+        r.headers.insert(
+            "authorization",
+            crate::http_stack::header_value(signed.authorization),
+        );
+        r.with_body(body.to_vec())
+    }
+
+    #[test]
+    fn the_mac_the_payload_and_the_clock_are_all_checked() {
+        let r = request(Method::PUT, "/s3/b/k", b"sealed");
+        assert_eq!(verify_sigv4(&r, &cred(), now()), Ok(()));
+        // The signature covers the body through x-amz-content-sha256.
+        let changed = r.clone().with_body(b"tampered".to_vec());
+        assert!(verify_sigv4(&changed, &cred(), now())
+            .unwrap_err()
+            .contains("body"));
+        // A wrong secret, a wrong key and a stale clock are each refused.
+        let mut wrong = cred();
+        wrong.secret = "OTHER".into();
+        assert!(verify_sigv4(&r, &wrong, now()).is_err());
+        let mut other_key = cred();
+        other_key.access_key = "OTHER".into();
+        assert!(verify_sigv4(&r, &other_key, now())
+            .unwrap_err()
+            .contains("access key"));
+        assert!(verify_sigv4(&r, &cred(), now() + 1000)
+            .unwrap_err()
+            .contains("15 minute"));
+        // A malformed or missing Authorization is a refusal, not an open door.
+        let mut bare = r.clone();
+        bare.headers.insert(
+            "authorization",
+            crate::http_stack::header_value("AWS4-HMAC-SHA256 Signature=00"),
+        );
+        assert!(verify_sigv4(&bare, &cred(), now()).is_err());
+        let none = Request::new(Method::GET, "http://s3.local/s3/b/k".parse().unwrap());
+        assert!(verify_sigv4(&none, &cred(), now())
+            .unwrap_err()
+            .contains("missing Authorization"));
+    }
+}
