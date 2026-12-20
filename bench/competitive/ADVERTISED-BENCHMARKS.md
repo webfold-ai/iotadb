@@ -91,7 +91,7 @@ observability-shaped data.
 | WZ-1 | Scale/multi-platform claims are **qualitative** on the README ("scalability and multi-platform support"); no first-party public perf benchmark number found on it | README.md L58 | honest finding recorded as such: Wazuh's published material leads with compliance/integration, not throughput numbers; the C3 robustness lane (R1/R2/R4) still applies since Wazuh's indexer is OpenSearch-shaped |
 | WZ-2 | "fully integrated with the **Elastic Stack**" for search/visualization | README.md L14 | the indexer-under-test is therefore comparable to the ES numbers already referenced via OpenObserve/SigNoz claims |
 
-Wazuh relevance to iotadb is the **sangsec** plane (rule-engine alerting over event
+Wazuh relevance to iotadb is the **talon** plane (rule-engine alerting over event
 streams), not the metrics lane — it belongs in C3's robustness/ingestion lanes and the
 capability probe, not C2.
 
