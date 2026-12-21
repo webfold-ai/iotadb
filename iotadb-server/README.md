@@ -211,6 +211,128 @@ Oxynote links should resolve through Nexus and keep iotaDB as the only source of
 evidence. Removing a document link must never trigger global retraction.
 This API does not install the session adapter or update the editor.
 
+### Verified Nexus viewers and live read grants
+
+The Kleis store operator controls the service launcher and already provisions
+accounts and their account-bound keys. Before binding, this operator must check
+the immutable user ID in the authenticated Nexus identity authority for the
+configured tenant and independently verify the corresponding active Kleis
+account. The server trusts that operator's explicit attestation. It cannot
+verify an external directory by itself. Never derive this association from
+email, matching names, a workspace, key labels or browser input.
+
+On Linux, the operator can give iotaDB one end of an unnamed Unix stream
+socketpair as standard input. The kernel-reported peer UID must own the Kleis
+directory. Keep the parent end private to that supervisor. Never forward the
+channel to a client or expose it over a listener. The server uses its existing
+Kleis writer. No separate process opens the store during service.
+
+Here is a synthetic Python launcher for a pre-provisioned test directory with
+an active `editor` account, its own viewer key and the usual workspace, page
+and repository grants. Use the built binary and unique ports for each fixture.
+The supervisor holds no viewer key.
+
+```python
+import json, socket, subprocess
+
+def start(binary, auth_dir, data_dir, ports):
+    parent, child = socket.socketpair()
+    parent.settimeout(10)
+    with child:
+        server = subprocess.Popen([binary, *map(str, ports)], stdin=child, env={
+            "IOTADB_AUTH_TENANT": "alpha", "IOTADB_KLEIS_DIR": str(auth_dir),
+            "IOTADB_DATA_DIR": str(data_dir), "IOTADB_REVIEW_CONTROL": "socketpair",
+        })
+    return server, parent.makefile("rwb", buffering=0)
+
+def change(channel, op, **fields):
+    line = dict(tenant="alpha", account="editor", op=op, **fields)
+    channel.write(json.dumps(line).encode() + b"\n")
+    reply = json.loads(channel.readline())
+    if reply != {"ok": True}:
+        raise RuntimeError(reply)
+
+# server, channel = start(binary, auth_dir, data_dir, (8081, 6380, 5433))
+# change(channel, "bind", nexus_user_id="nx-104")
+# After the first successful viewer call, exercise each change separately.
+# change(channel, "revoke_repo_read", repo="github.com/example/app")
+# change(channel, "grant_repo_read", repo="github.com/example/app")
+# change(channel, "revoke_page_read", workspace="w", page="p")
+# change(channel, "grant_page_read", workspace="w", page="p")
+```
+
+The protocol accepts one JSON object per line, at most 4096 bytes including
+the newline. Wait for the reply before sending another command. A successful
+reply is `{"ok":true}`. The bind operation stores one direct Kleis tuple
+`user:editor#review_nexus @ nexus:nx-104` in the configured tenant. Retrying
+the same pair is safe. Reassigning either side is refused. The tuple follows
+the account's deletion lifecycle. Tenant, account, immutable ID, workspace
+and page must each use 1–128 ASCII letters, digits, dots, underscores or
+hyphens, excluding `.` and `..`. Repository coordinates use the review
+API's canonical format. Bind grants no permissions. Only the named bound
+account's direct `read` on one page or repository can change.
+
+Errors return `{"ok":false,"error":"invalid"}`, or the code `conflict`,
+`unbound`, `storage` or `still_granted`. The last code means Kleis removed
+the direct grant and an inherited read still applies. Resolve that separate
+grant with the identity operator. A lost reply is inconclusive. Reissue the
+same desired state and check the next request. Successful changes are synced
+before acknowledgment. Each new request rechecks the applicable permissions,
+including exact retries and status lookups. A response already in flight
+cannot be recalled.
+
+* With the variable unset, there is no control channel. Previously standalone
+  tenants keep the ordinary account-bound review API. They have no mapped
+  viewers. Enabling control durably requires explicit bindings for all human
+  review access in that tenant, including on later unsupervised starts.
+  Provision before directing users to the service. Older binaries do not
+  enforce this requirement. Keep them away from enrolled stores.
+* Invalid configuration, missing authentication, an unsuitable socket or a
+  different owner prevents startup. Invalid complete commands are rejected.
+  Disconnect, truncated or oversized input ends control for this process.
+  Existing bindings, permissions and the binding requirement persist. Restart
+  with a fresh pair to administer it again.
+* Import remains a separate record-only role. No setup issues a key or
+  exchanges a Nexus session. The operator still provisions each viewer's
+  own key through the trusted account issuer.
+
+For each signed-in viewer, including recovery, the Nexus backend calls
+`GET /review/v1/viewer` with the same per-viewer bearer it will use on the
+review operation. A successful private, non-cacheable response looks like
+`{"tenant":"alpha","nexus_user_id":"nx-104","actor":"user:editor"}`.
+Compare tenant and authenticated immutable ID exactly and match the returned
+actor on receipts. A 401 or 403 from the face, neutral 404 for an unavailable
+binding, mismatched response or transport error must stop the operation.
+Identity alone never authorizes a read or proves a retraction succeeded.
+
+The following fixture client uses the same in-memory credential and loopback
+server for both calls. In a paired run pass the authenticated session's ID,
+the tenant from trusted configuration and the key selected for that session.
+After a read revocation the identity still resolves and the recall returns
+404. Never log credentials or cache review responses.
+
+```python
+from http.client import HTTPConnection
+
+def recall(port, tenant, session_id, key):
+    def call(method, path, body=None):
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request(method, path, body, {"Authorization": "Bearer " + key,
+                                               "Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise PermissionError(response.status)
+            return json.loads(response.read())
+        finally:
+            conn.close()
+    viewer = call("GET", "/review/v1/viewer")
+    if (viewer["tenant"], viewer["nexus_user_id"]) != (tenant, session_id):
+        raise PermissionError("identity mismatch")
+    return call("POST", "/review/v1", json.dumps({"workspace":"w", "page":"p",
+        "action":{"op":"recall", "repo":"github.com/example/app"}}))
+```
+
 ### Removing a link and recovering a retraction
 
 Use the current generation from `link` or `resolve`. Compare it and the evidence

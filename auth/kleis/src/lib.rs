@@ -820,10 +820,23 @@ impl CredentialStore {
         rel::check(&self.rel, tenant, &format!("key:{id}"), "perm", perm)
     }
 
-    fn rel_has_direct(&self, tenant: &str, object: &str, relation: &str, subject: &str) -> bool {
+    /// Direct tuple members, without expanding groups or usersets. Callers that
+    /// need a single leaf (such as an identity binding) must enforce both conditions.
+    pub fn rel_direct_subjects(
+        &self,
+        tenant: &str,
+        object: &str,
+        relation: &str,
+    ) -> impl Iterator<Item = &str> {
         self.rel
             .get(&rel::tuple_key(tenant, object, relation))
-            .is_some_and(|v| v.split(' ').any(|m| m == subject))
+            .into_iter()
+            .flat_map(|v| v.split(' '))
+    }
+
+    fn rel_has_direct(&self, tenant: &str, object: &str, relation: &str, subject: &str) -> bool {
+        self.rel_direct_subjects(tenant, object, relation)
+            .any(|m| m == subject)
     }
 
     fn is_monotone(&self, object: &str, relation: &str) -> bool {

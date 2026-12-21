@@ -148,11 +148,13 @@ fn identifier(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-fn component(s: &str) -> bool {
+/// One workspace or page component, safe in a review permission object.
+pub fn component(s: &str) -> bool {
     identifier(s) && !matches!(s, "." | "..")
 }
 
-fn valid_repo(repo: &str) -> bool {
+/// A canonical repository coordinate accepted by the review face.
+pub fn valid_repo(repo: &str) -> bool {
     matches!(repo.split('/').collect::<Vec<_>>().as_slice(),
         ["github.com", owner, name] if component(owner) && component(name))
         && repo == repo.to_ascii_lowercase()
