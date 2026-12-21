@@ -152,8 +152,8 @@ fn a_term_the_fixture_holds(view: &IndexView, rows: &[Row]) -> String {
 
 fn print_table(run: &super::ValidationRun) {
     println!(
-        "{:<78} {:<6} {:>14} {}",
-        "expectation", "result", "measured", "detail"
+        "{:<78} {:<6} {:>14} detail",
+        "expectation", "result", "measured"
     );
     for o in &run.outcomes {
         println!(
