@@ -230,6 +230,19 @@ async fn denied(s: &Server, w: &Workspace, retry: &Value) {
 #[tokio::test]
 async fn external_revocation_is_immediate_and_survives_crash_and_disconnect() {
     let w = Workspace::new(REPO);
+    // Give both active readers the same permissions before starting the sole
+    // writer. Only the viewer gets a Nexus binding on the first boot.
+    {
+        let mut keys = CredentialStore::open(w.dir.join("auth")).unwrap();
+        let repo = format!("repo:{REPO}");
+        keys.rel_write("alpha", &repo, "read", "user:stranger")
+            .unwrap();
+        for subject in ["user:viewer", "user:stranger"] {
+            for object in ["workspace:w", "oxynote:w:p", &repo] {
+                assert!(keys.rel_check("alpha", object, "read", subject));
+            }
+        }
+    }
     let (s, mut admin) = Supervisor::start(&w).await;
     admin.expect(bind("editor", "nx-104"), None);
     admin.expect(bind("viewer", "nx-205"), None);
@@ -278,17 +291,19 @@ async fn external_revocation_is_immediate_and_survives_crash_and_disconnect() {
 
     // No supervisor on this boot. The tenant still requires a binding.
     let s = w.start(true).await;
+    assert_eq!(s.call(&w.editor, VIEWER, None, 200).await, identity);
     denied(&s, &w, &retry).await;
     s.preview(&w.editor, "/oxynote/v1/w/q/live", 200).await;
+    let resolve = request(json!({"op":"resolve","block":"live"}));
+    assert_eq!(s.post(&w.viewer, resolve.clone(), 200).await["id"], *live);
     s.call(&w.stranger, VIEWER, None, 404).await;
-    s.post(
-        &w.stranger,
-        request(json!({"op":"resolve","block":"live"})),
-        404,
-    )
-    .await;
+    s.call(&w.stranger, LIVE, None, 404).await;
+    s.post(&w.stranger, resolve.clone(), 404).await;
     drop(s);
     let (s, mut admin) = Supervisor::start(&w).await;
+    // Binding alone now lets that same account resolve the same evidence.
+    admin.expect(bind("stranger", "nx-306"), None);
+    assert_eq!(s.post(&w.stranger, resolve, 200).await["id"], *live);
     admin.expect(read("grant_page_read"), None);
     drop(s);
     let s = w.start(true).await;
