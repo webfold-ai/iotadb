@@ -129,6 +129,7 @@ fn absorb_stream(path: &Path) -> Result<NormalizedRun, AdapterError> {
         shards: Vec::new(),
         artifacts: Vec::new(),
         metrics: Vec::new(),
+        annotations: Vec::new(),
         timeline: Vec::new(),
     };
 

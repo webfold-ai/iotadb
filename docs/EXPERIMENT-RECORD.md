@@ -1,7 +1,7 @@
 # The experiment record — `iotadb.experiment/1`
 
-One place where a run of anything is recorded. Four historical formats are absorbed into one
-schema with five record kinds, written through one writer, into iotadb's own faces.
+One place where a run of anything is recorded. Six formats are absorbed into one
+schema with five measurement kinds plus annotations, written through one writer, into iotadb's own faces.
 
 Code: `src/experiment/` (schema, adapters, writer) and `src/bin/experiment_record.rs` (the CLI).
 
@@ -18,6 +18,8 @@ same way:
 | caretaker-evidence | a JSONL stream | ED25519-signed events, 15 kinds, plus the QA row shapes (`qa_run`, `qa_visual`, `qa_baseline`, `qa_finding`, `qa_publication`) |
 | agent-evals | one `MetricsReport`, or one promptfoo results export | `benchmark_id`, `runner`, `queries*`, phases, tokens, tools, system usage, per-query samples; promptfoo's `evalId`, per-result pass/fail and stats |
 | the experiment binaries | a binary's stdout | a human report: `label: value` lines, and for the evolve bins `→ … [verdict]` candidate lines |
+| MLflow | `mlruns/` file store | `meta.yaml`, `params/`, `metrics/`, `tags/`, `artifacts/`, `inputs/` |
+| ATIF v2.0 / Harbor (`atif-v2`) | `.atif.jsonl`, `.atif-e.jsonl`, v1.x `trajectory.json`, or Harbor trial/job dir | consolidated trajectories, streaming event logs with `response_id` dedup and branching, Harbor `result.json` verifier rewards, and inner extension metadata |
 
 Nobody could ask "did we already run this?" across them, because the identity of a run lived in
 four different vocabularies and in four different directories.
@@ -108,7 +110,7 @@ source ──adapter──▶ NormalizedRun ──▶ records ──▶ artifact
 A crash between 2 and 3 loses nothing: the event log is the source of truth and the projection is
 rebuilt from it on the next open.
 
-There is **one** write path. The four adapters differ only in how they read their format; they
+There is **one** write path. The adapters differ only in how they read their format; they
 all produce the same `NormalizedRun`.
 
 ---
@@ -249,6 +251,51 @@ The same mapping serves the tracking HTTP face (`iotadb::experiment::mlflow`), s
 over MLflow's API and a run absorbed from `mlruns/` share a fingerprint. See
 `docs/experiment/mlflow.md` for the endpoint table and what is lossy.
 
+### 4.6 ATIF v2.0 and Harbor (`atif-v2`)
+
+Format name: `atif-v2`.
+
+Accepted shapes:
+
+- Consolidated ATIF v2.0 `.atif.jsonl` files (`meta` line with `schema_version` starting `"ATIF-v2"` and `document_type`/`content_type` of `trajectories`, `trajectory`, or `consolidated`, plus `session`, `trajectory`, `step`, `action`, and `extension` records).
+- Streaming ATIF v2.0 `.atif-e.jsonl` files (`meta` line with `document_type`/`content_type` of `events`, or headerless event streams), supporting official `EventRecord` envelopes (including `response_id` deduplication and `branch.after_event_id` displaced child trajectories) as well as flat lifecycle events (`session_start`, `trajectory_start`, `step_start`, `message`, `action_call`, `action_result`, `step_end`, `trajectory_end`, `session_end`).
+- ATIF v1.x monolithic `trajectory.json` files (`schema_version` starting `"ATIF-v1."` with a `steps` array).
+- Harbor trial directories with `result.json` plus a trajectory file directly in the trial directory or under `agent/` (preferring `.atif.jsonl` over `.atif-e.jsonl` over `trajectory.json`).
+- Harbor job directories containing one or more trial subdirectories discovered recursively (optional job-level `result.json`).
+- Standalone directories of ATIF files: non-ATIF sidecars (`*.meta.json`, `meta.json`, `config.json`, logs, unrelated JSON/JSONL) are skipped. Empty directories, corrupt JSON, unsupported schema versions, and missing trajectory records fail closed with `AdapterError::Shape`.
+
+| ATIF v2.0 / Harbor | the record |
+|---|---|
+| session / trial / job | one `RunRecord` (`atif-v2:<id>` with `#` and `@` sanitized so owner-id splitting stays unambiguous) |
+| each trial dir in a Harbor job | one `ShardRecord` (`kind = "trial"`) |
+| each trajectory (including displaced branches and v1 subagents) | one `AttemptRecord` (`terminal`, `reward`, `wall_ms`, `graded`, `model`, `events`, `started_at`, `finished_at`, `shard_id`) |
+| original source files | `SourceArtifact` with sha256 digest (`application/x-ndjson` for `.jsonl`, `application/json` for `.json`) |
+| `final_metrics` / deduplicated step metrics | `MetricRecord`s: `tokens_prompt`, `tokens_completion`, `tokens_cached`, `tokens_total` (`input + output` without double-counting inclusive cache tokens), optional `tokens_cache_write` / `tokens_reasoning`, `cost_usd` (including `0.0`), `total_steps`, `total_llm_calls`, `total_duration_ms` |
+| Harbor `verifier_result.rewards` / `com.harborframework.evaluation` breakdown | attempt `reward`, `score`, and `verifier_<name>` metrics; run mean `score` |
+| RFC 3339 timestamps across meta, session, trajectory, steps, actions, events, and `result.json` | run `timeline` (UTC unix seconds, sorted and deduplicated) |
+
+**Fingerprint fields** (fail-closed `unknown` when a source omits a field; `agent.name` is never used as `model`):
+
+| field | precedence |
+|---|---|
+| `suite` | sidecar `suite`/`family` → Harbor job/trial `source`/`suite`/`job_name` → `com.harborframework.evaluation.{suite,benchmark}` → `ai.webfold.safety.family` → `ai.webfold.{telos,trace-ledger,trace_ledger}.{suite,family}` → v1 `extra.{suite,family,benchmark}` → `unknown` |
+| `target` | sidecar `target`/`benchmark`/`benchmark_id` → Harbor `result.task_name` / `task_id.path` → `com.harborframework.evaluation.{target,task_id}` → `ai.webfold.{telos,trace-ledger,trace_ledger}.{target,task_id,benchmark_id}` → v1 `extra.{target,task_id,benchmark_id}` → `unknown` |
+| `model` | sidecar `model` → trajectory `agent.model.name` / `agent.model_name` → step `model.name` / `model_name` → Harbor `config.agent.model_name` / `agent_info.model_info.name` → `unknown` |
+| `config_digest` | sidecar `config_digest` → shared sidecar `config_digest(meta)` → extension/v1 `config_digest` → sha256 of canonical Harbor `config` JSON → `unknown` |
+| `dataset_digest` | sidecar `dataset_digest` → sha256 of sidecar `dataset` file → extension/v1 `dataset_digest` → Harbor `result.task_checksum` → `unknown` |
+| `source_digest` | sidecar/extension/v1 `source_digest` (or `--source` via `absorb_with_sources`) → `unknown` |
+
+Because the adapter reads the shared `<file>.meta.json` / `meta.json` sidecar contract, an ATIF v2.0 run and an `agent-evals` run describing the same `(suite, target, model, config_digest, dataset_digest, source_digest)` yield the same fingerprint key.
+
+**Extension annotations** (extracted only from inner `session`, `trajectory`, `step`, `action`, and top-level `extension` records — transport-only outer `event.extensions` are never promoted):
+
+| namespace | stored `AnnotationRecord` |
+|---|---|
+| `org.opentelemetry.trace` | `tag` rows `org.opentelemetry.trace.trace_id`, `org.opentelemetry.trace.span_id`, `org.opentelemetry.trace.parent_span_id` |
+| `com.harborframework.evaluation` | `tag` row keyed by namespace with canonical JSON value |
+| `ai.webfold.trace-ledger` (and `ai.webfold.trace_ledger`) | `tag` row keyed by namespace with canonical JSON value |
+| `ai.webfold.telos` | `tag` row keyed by namespace with canonical JSON value |
+
 ---
 
 ## 5. Controls this is bound to
@@ -287,7 +334,7 @@ experiment_record runs --data-dir D
 experiment_record window --data-dir D --from UNIX --to UNIX
 ```
 
-Formats: `peregrine-agent`, `caretaker-evidence`, `agent-evals`, `experiments-bin`.
+Formats: `peregrine-agent`, `caretaker-evidence`, `agent-evals`, `experiments-bin`, `mlflow`, `atif-v2`.
 
 ---
 

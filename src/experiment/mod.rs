@@ -1,8 +1,8 @@
 //! `iotadb::experiment` — the **experiment record**: the one place a run of anything is recorded.
 //!
-//! Five historical formats (peregrine-agent's intent artifacts, caretaker-evidence's signed
-//! event stream, agent-evals' `MetricsReport`, the experiment binaries' stdout, and MLflow's file
-//! store) are
+//! Six formats (peregrine-agent's intent artifacts, caretaker-evidence's signed event stream,
+//! agent-evals' `MetricsReport`, the experiment binaries' stdout, MLflow's file store, and ATIF
+//! v2.0 / Harbor trajectories and event streams) are
 //! absorbed into **one schema** with five measurement kinds — run, attempt, shard, artifact,
 //! metric — plus the annotation kind a tracking client's params, tags and run-info updates use, and
 //! written through **one writer** into iotadb's own faces. There is no second store: the

@@ -1,4 +1,4 @@
-//! The source side of the record: five formats, one normalised shape.
+//! The source side of the record: six formats, one normalised shape.
 //!
 //! Each source format gets one adapter. An adapter's only job is to turn a directory or file in
 //! that format into [`NormalizedRun`]s — the format-independent shape the writer stores. Nothing
@@ -8,9 +8,11 @@
 use std::fmt;
 use std::path::Path;
 
-use crate::experiment::schema::{sha256_hex, AttemptRecord, MetricRecord, RunRecord, ShardRecord};
+use crate::experiment::schema::{
+    sha256_hex, AnnotationRecord, AttemptRecord, MetricRecord, RunRecord, ShardRecord,
+};
 
-/// The five historical formats the record absorbs.
+/// The six formats the record absorbs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceFormat {
     /// peregrine-agent `crates/intent/artifacts/` — the richest: per-trial event logs with a
@@ -25,6 +27,9 @@ pub enum SourceFormat {
     /// MLflow's file store (`mlruns/<experiment_id>/<run_id>/`): `meta.yaml`, `params/`, `metrics/`,
     /// `tags/`, `artifacts/`.
     Mlflow,
+    /// ATIF v2.0 trajectories (`.atif.jsonl`), streaming events (`.atif-e.jsonl`), and Harbor
+    /// trial/job directories (including v1.x `trajectory.json`).
+    AtifV2,
 }
 
 impl SourceFormat {
@@ -37,18 +42,20 @@ impl SourceFormat {
             SourceFormat::AgentEvals => "agent-evals",
             SourceFormat::ExperimentsBin => "experiments-bin",
             SourceFormat::Mlflow => "mlflow",
+            SourceFormat::AtifV2 => "atif-v2",
         }
     }
 
     /// Every format, in the order the migration notes list them.
     #[must_use]
-    pub fn all() -> [SourceFormat; 5] {
+    pub fn all() -> [SourceFormat; 6] {
         [
             SourceFormat::PeregrineAgent,
             SourceFormat::CaretakerEvidence,
             SourceFormat::AgentEvals,
             SourceFormat::ExperimentsBin,
             SourceFormat::Mlflow,
+            SourceFormat::AtifV2,
         ]
     }
 
@@ -136,6 +143,8 @@ pub struct NormalizedRun {
     pub artifacts: Vec<SourceArtifact>,
     /// The run's metrics.
     pub metrics: Vec<MetricRecord>,
+    /// The run's and attempts' key/value annotations (extensions, tags, parameters, stop reasons).
+    pub annotations: Vec<AnnotationRecord>,
     /// The run's timeline (unix seconds) — the zone map of the time index segment.
     pub timeline: Vec<u64>,
 }
@@ -195,6 +204,7 @@ pub fn adapter_for(format: SourceFormat) -> Box<dyn SourceAdapter> {
             Box::new(crate::experiment::adapters::experiments_bin::ExperimentsBinAdapter)
         }
         SourceFormat::Mlflow => Box::new(crate::experiment::adapters::mlflow::MlflowAdapter),
+        SourceFormat::AtifV2 => Box::new(crate::experiment::adapters::atif::AtifV2Adapter),
     }
 }
 
@@ -235,7 +245,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_five_formats_have_stable_names() {
+    fn the_six_formats_have_stable_names() {
         let names: Vec<&str> = SourceFormat::all().iter().map(|f| f.as_str()).collect();
         assert_eq!(
             names,
@@ -244,7 +254,8 @@ mod tests {
                 "caretaker-evidence",
                 "agent-evals",
                 "experiments-bin",
-                "mlflow"
+                "mlflow",
+                "atif-v2",
             ]
         );
         assert_eq!(
@@ -252,6 +263,7 @@ mod tests {
             Some(SourceFormat::AgentEvals)
         );
         assert_eq!(SourceFormat::parse("mlflow"), Some(SourceFormat::Mlflow));
+        assert_eq!(SourceFormat::parse("atif-v2"), Some(SourceFormat::AtifV2));
         assert_eq!(SourceFormat::parse("nope"), None);
     }
 
