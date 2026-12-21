@@ -1,4 +1,4 @@
-//! Review memory requires a viewer-bound Kleis principal, even on a trusted network.
+//! Review memory requires a bound Kleis account or a record-only importer.
 //! The generic HTTP gate runs first. Never accept a subject or tenant in the request.
 use crate::face_auth::{bearer, FaceAuth};
 use iotadb::http::SharedPosting;
@@ -48,13 +48,23 @@ fn run(store: &SharedPosting, auth: &FaceAuth, req: &Request, command: ReviewReq
     let Some(meta) = bearer(req).and_then(|k| auth.principal(k).ok()) else {
         return missing();
     };
-    if meta.owner_sub.is_empty()
-        || meta.owner_sub.contains('#')
-        || meta.owner_sub.chars().any(char::is_whitespace)
-    {
+    // Kleis defaults owner_sub to the key owner even for unbound machine keys.
+    // Only a verified account binding can exercise a person's grants.
+    let (kind, id) = if meta.scopes.iter().any(|s| s == "iotadb:review:import") {
+        if meta.account_bound || !matches!(command.action, Action::Record { .. }) {
+            return missing();
+        }
+        // Bind service grants to the issued key, never to a reusable owner name.
+        ("importer", &meta.id)
+    } else if meta.account_bound {
+        ("user", &meta.owner_sub)
+    } else {
+        return missing();
+    };
+    if id.is_empty() || id.contains('#') || id.chars().any(char::is_whitespace) {
         return missing();
     }
-    let subject = format!("user:{}", meta.owner_sub);
+    let subject = format!("{kind}:{id}");
     let result = store
         .lock()
         .map_err(|_| Error::Storage)

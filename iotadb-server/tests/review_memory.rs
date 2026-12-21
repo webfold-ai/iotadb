@@ -2,7 +2,7 @@
 mod common;
 
 use iotadb::http_stack::{header_value, Client};
-use kleis::{CreateKeyMeta, CredentialStore};
+use kleis::{CreateKeyMeta, CredentialStore, NewKey};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -11,6 +11,7 @@ use std::time::Duration;
 struct Workspace {
     dir: PathBuf,
     ports: [u16; 3],
+    preexisting_machine: String,
     editor: String,
     viewer: String,
     stranger: String,
@@ -32,26 +33,36 @@ impl Drop for Server {
     }
 }
 
+fn mint(keys: &mut CredentialStore, tenant: &str, owner: &str, mut meta: CreateKeyMeta) -> NewKey {
+    meta.scopes.push("iotadb:access".into());
+    keys.create_with_meta(tenant, owner, "fixture", None, 1, meta)
+        .unwrap()
+}
+
 impl Workspace {
     fn new(repo: &str) -> Self {
         let ports = std::array::from_fn(|_| common::free_port());
         let dir = std::env::temp_dir().join(format!("review-{}-{}", std::process::id(), ports[0]));
         std::fs::create_dir(&dir).unwrap();
         let mut keys = CredentialStore::open(dir.join("auth")).unwrap();
-        let mut mint = |tenant: &str, user: &str| {
+        // The unbound key predates the account. Kleis defaults its subject to the owner.
+        let preexisting_machine = mint(&mut keys, "alpha", "editor", Default::default()).key;
+        let mut human = |tenant: &str, user: &str| {
+            let email = format!("{user}@example.invalid");
+            assert!(keys
+                .create_account(tenant, user, "fixture", &email, user)
+                .unwrap());
             let meta = CreateKeyMeta {
                 owner_sub: user.to_owned(),
-                scopes: vec!["iotadb:access".into()],
+                account_bound: true,
                 ..Default::default()
             };
-            keys.create_with_meta(tenant, user, "fixture", None, 1, meta)
-                .unwrap()
-                .key
+            mint(&mut keys, tenant, "session", meta).key
         };
-        let editor = mint("alpha", "editor");
-        let viewer = mint("alpha", "viewer");
-        let stranger = mint("alpha", "stranger");
-        let other = mint("beta", "viewer");
+        let editor = human("alpha", "editor");
+        let viewer = human("alpha", "viewer");
+        let stranger = human("alpha", "stranger");
+        let other = human("beta", "viewer");
         let object = format!("repo:{repo}");
         for subject in ["user:editor", "user:viewer", "user:stranger"] {
             for resource in ["workspace:w", "oxynote:w:p", "oxynote:w:q", &object] {
@@ -71,6 +82,7 @@ impl Workspace {
         Self {
             dir,
             ports,
+            preexisting_machine,
             editor,
             viewer,
             stranger,
@@ -170,6 +182,103 @@ fn fixture() -> Value {
         "date":"2026-01-02T01:02:03Z","revision":"ab".repeat(20),"comment":123,
         "source_url":"https://github.com/example/app/pull/5#discussion_r123"
     }}))
+}
+
+#[tokio::test]
+async fn only_bound_accounts_can_use_viewer_and_editor_grants() {
+    let repo = "github.com/example/app";
+    let w = Workspace::new(repo);
+    let mut keys = CredentialStore::open(w.dir.join("auth")).unwrap();
+    let same_subject = mint(
+        &mut keys,
+        "alpha",
+        "machine",
+        CreateKeyMeta {
+            owner_sub: "editor".into(),
+            ..Default::default()
+        },
+    );
+    let importer_meta = CreateKeyMeta {
+        scopes: vec!["iotadb:review:import".into()],
+        ..Default::default()
+    };
+    let importer = mint(&mut keys, "alpha", "editor", importer_meta.clone());
+    let replacement = mint(&mut keys, "alpha", "editor", importer_meta.clone());
+    let mixed = mint(
+        &mut keys,
+        "alpha",
+        "editor",
+        CreateKeyMeta {
+            account_bound: true,
+            ..importer_meta
+        },
+    );
+    // Even excessive service grants cannot turn an importer into a viewer or
+    // editor. The same tuples on an ordinary machine key do not enable import.
+    let source = format!("repo:{repo}");
+    for service in [&importer, &same_subject] {
+        let subject = format!("importer:{}", service.id);
+        for (object, relation) in [
+            ("workspace:w", "read"),
+            ("oxynote:w:p", "read"),
+            ("oxynote:w:p", "edit"),
+            (&source, "read"),
+            (&source, "record"),
+            (&source, "link"),
+            (&source, "retract"),
+        ] {
+            keys.rel_write("alpha", object, relation, &subject).unwrap();
+        }
+    }
+    drop(keys);
+    let s = w.start(true).await;
+    let id = &s.post(&importer.key, fixture(), 200).await["id"];
+    let mut other = fixture();
+    other["action"]["review"]["repo"] = json!("github.com/example/other");
+    other["action"]["review"]["source_url"] =
+        json!("https://github.com/example/other/pull/5#discussion_r123");
+    s.post(&importer.key, other, 404).await;
+    let link = request(json!({"op":"link","block":"b","id":id}));
+    let retract = request(json!({"op":"retract","block":"b","id":id}));
+    let resolve = request(json!({"op":"resolve","block":"b"}));
+    let href = "/oxynote/v1/w/p/b";
+    s.post(&w.editor, link.clone(), 200).await;
+    for (key, record_status) in [
+        (&w.preexisting_machine, 404),
+        (&same_subject.key, 404),
+        (&replacement.key, 404),
+        (&mixed.key, 404),
+        (&importer.key, 200),
+    ] {
+        s.post(key, fixture(), record_status).await;
+        s.preview(key, href, 404).await;
+        s.call(key, href, None, 404).await;
+        s.post(key, resolve.clone(), 404).await;
+        for op in ["recall", "expertise"] {
+            s.post(key, request(json!({"op":op,"repo":repo})), 404)
+                .await;
+        }
+        s.post(key, link.clone(), 404).await;
+        s.post(key, retract.clone(), 404).await;
+    }
+    assert_eq!(s.post(&w.viewer, resolve.clone(), 200).await["id"], *id);
+    drop(s);
+
+    // The account and service tuples are still present after revocation.
+    let mut keys = CredentialStore::open(w.dir.join("auth")).unwrap();
+    assert!(keys.revoke("alpha", &importer.id).unwrap());
+    assert!(keys.disable_account("alpha", "viewer").unwrap());
+    assert!(keys.rel_check("alpha", &source, "read", "user:viewer"));
+    let service = format!("importer:{}", importer.id);
+    assert!(keys.rel_check("alpha", &source, "record", &service));
+    drop(keys);
+    let s = w.start(true).await;
+    s.post(&importer.key, fixture(), 401).await;
+    s.post(&replacement.key, fixture(), 404).await;
+    s.post(&w.viewer, resolve.clone(), 401).await;
+    assert_eq!(s.post(&w.editor, resolve, 200).await["id"], *id);
+    s.post(&w.editor, retract, 200).await;
+    s.preview(&w.editor, href, 404).await;
 }
 
 #[tokio::test]

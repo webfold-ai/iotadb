@@ -150,11 +150,20 @@ metadata in the existing iotaDB posting journal. Reserve the posting table prefi
 for existing tables with that prefix before upgrading. Keep the journal private
 and do not expose it through an older binary without the route guard.
 
-Every request needs `iotadb:access` and a named principal. The server derives the
-tenant and `user:<owner_sub>` from the verified key. In that tenant, Kleis must
-grant the principal `read` on `workspace:<workspace>`, `oxynote:<workspace>:<page>`
-and `repo:github.com/<owner>/<name>`. The public relationship routes cannot grant
-these Kleis permissions. Use the trusted identity provisioner for the grants.
+Every request needs `iotadb:access`. The server takes the tenant from the verified
+key. Only a key bound to an active Kleis account can use `user:<owner_sub>`
+permissions. A machine key with the same owner or subject gets no user grants.
+In that tenant, Kleis must grant the principal `read` on `workspace:<workspace>`,
+`oxynote:<workspace>:<page>` and `repo:github.com/<owner>/<name>`. The public
+relationship routes cannot grant these Kleis permissions. Use the trusted
+identity provisioner for the grants.
+
+For unattended import, issue an unbound key with the additional scope
+`iotadb:review:import`. Grant `importer:<key_id>` the three reads above and
+repository `record` only for its inputs. This key can only submit `record`,
+even if granted other relations. A replacement key needs its own grants.
+An account-bound key carrying the importer scope is refused. Keep ordinary
+viewer accounts free of `record`, `link` and `retract` grants.
 
 Send a JSON object such as
 `{"workspace":"w","page":"p","action":{"op":"recall","repo":"github.com/example/app"}}`.
@@ -189,12 +198,13 @@ an HTML preview with a source link for `Accept: text/html`. Missing, withdrawn
 and disallowed links give an authenticated viewer the same 404. Responses
 disable caching. Keep only the opaque reference on the page.
 
-An Oxynote gateway must check the current signed-in viewer and page membership,
-bind that viewer to the corresponding Kleis identity and keep repository grants
-current. Never put a bearer in a URL or give a browser an iotaDB service key.
-The Nexus observability connector supplies workspace navigation and health
-checks. Its shared probe credential cannot represent a viewer. This API does
-not install an Oxynote session adapter or change the editor.
+Nexus must map each signed-in session to its own account-bound identity and
+recheck workspace, document and repository access on every request, including
+previews and rankings. Fail closed on stale authorization. A shared probe key
+cannot represent a viewer. Keep keys out of URLs and browsers. The transitional
+Oxynote links should resolve through Nexus and keep iotaDB as the only source of
+evidence. Removing a document link must never trigger global retraction.
+This API does not install the session adapter or update the editor.
 
 ## Planner API (`/plan/v1/*`)
 
