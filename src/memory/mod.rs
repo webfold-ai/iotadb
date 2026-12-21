@@ -32,6 +32,7 @@ pub mod memos;
 pub mod paper;
 pub mod pyramid;
 pub mod qa;
+pub mod review;
 pub mod room;
 pub mod room_context_tree;
 pub mod screen;

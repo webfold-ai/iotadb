@@ -459,6 +459,11 @@ async fn ingest_table(state: SharedFold, req: Request) -> Response {
 
 // ── posting face — ingest / delete / drop, GET /<table>/search, .../search_prefix, .../bm25 ─────────────────────
 
+// Never let a raw posting operation bypass a review's page and repository ACLs.
+fn posting_param(req: &Request) -> Option<String> {
+    table_param(req).filter(|name| !name.starts_with(crate::memory::review::PREFIX))
+}
+
 /// A JSON string literal for `s`, escaping every control character (the module's older `json_escape` leaves most of
 /// them raw, which is not valid JSON and is not good enough for payloads that came from arbitrary pages).
 fn json_str(s: &str) -> String {
@@ -561,7 +566,7 @@ fn parse_posting_doc(line: &str) -> Result<PostingDoc, String> {
 /// that is not valid, or a journal write that fails, rejects the whole request and applies none of it. When the store is
 /// durable the documents are on disk before the `200`.
 async fn ingest_posting(state: SharedPosting, req: Request) -> Response {
-    let Some(name) = table_param(&req) else {
+    let Some(name) = posting_param(&req) else {
         return missing_table_name();
     };
     let Ok(body) = std::str::from_utf8(req.body()) else {
@@ -602,7 +607,7 @@ async fn ingest_posting(state: SharedPosting, req: Request) -> Response {
 
 /// `POST /<table>/posting/delete` — NDJSON `{"id":N}` lines; ids that are not in the table are ignored.
 async fn delete_posting(state: SharedPosting, req: Request) -> Response {
-    let Some(name) = table_param(&req) else {
+    let Some(name) = posting_param(&req) else {
         return missing_table_name();
     };
     let Ok(body) = std::str::from_utf8(req.body()) else {
@@ -647,7 +652,7 @@ async fn delete_posting(state: SharedPosting, req: Request) -> Response {
 
 /// `DELETE /<table>/posting` — drop the whole table.
 async fn drop_posting(state: SharedPosting, req: Request) -> Response {
-    let Some(name) = table_param(&req) else {
+    let Some(name) = posting_param(&req) else {
         return missing_table_name();
     };
     let mut store = match lock_posting(&state) {
@@ -667,7 +672,7 @@ async fn drop_posting(state: SharedPosting, req: Request) -> Response {
 /// `GET /<table>/search?q=<token>` — the ids whose text contains `q` as a whole (case-folded) token, read from the
 /// cached `LXS3` segment (`PostingStore::member`). Membership only: no score. See `bm25` for ranked search.
 async fn search_posting(state: SharedPosting, req: Request) -> Response {
-    let Some(name) = table_param(&req) else {
+    let Some(name) = posting_param(&req) else {
         return missing_table_name();
     };
     let Some(q) = query_param(&req, "q") else {
@@ -695,7 +700,7 @@ async fn search_posting(state: SharedPosting, req: Request) -> Response {
 
 /// `GET /<table>/search_prefix?q=<prefix>` — [`search_posting`]'s prefix form, via the same index's trie.
 async fn search_prefix_posting(state: SharedPosting, req: Request) -> Response {
-    let Some(name) = table_param(&req) else {
+    let Some(name) = posting_param(&req) else {
         return missing_table_name();
     };
     let Some(q) = query_param(&req, "q") else {
@@ -727,7 +732,7 @@ async fn search_prefix_posting(state: SharedPosting, req: Request) -> Response {
 /// (`all=1` makes bare terms required, `relax=1` reruns a short all-terms query as any-term); the `x-iotadb-plan`
 /// response header says what ran. Phrases are not order-checked (no positions are stored) and the header says so. A query with no indexable term returns an empty body.
 async fn bm25_posting(state: SharedPosting, req: Request) -> Response {
-    let Some(name) = table_param(&req) else {
+    let Some(name) = posting_param(&req) else {
         return missing_table_name();
     };
     let Some(q) = query_param(&req, "q") else {

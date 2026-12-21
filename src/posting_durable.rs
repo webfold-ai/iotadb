@@ -356,6 +356,18 @@ impl PostingStore {
         self.tables.contains_key(table)
     }
 
+    /// Exact reads for permission-checked references. No search window or ranking cutoff.
+    pub(crate) fn payload(&self, table: &str, id: u64) -> Option<&str> {
+        Some(&self.tables.get(table)?.docs.get(&id)?.1)
+    }
+
+    pub(crate) fn payloads<'a>(&'a self, table: &str) -> impl Iterator<Item = &'a str> {
+        self.tables
+            .get(table)
+            .into_iter()
+            .flat_map(|t| t.docs.values().map(|(_, payload)| payload.as_str()))
+    }
+
     /// Exact-token membership: the ids (ascending) whose text contains `token` as a whole indexed token, read from the
     /// cached `LXS3` segment. `None` for an unknown table. Tokens are `lex_bm25_tokenize` tokens: ASCII alphanumerics,
     /// case-folded, at least two bytes.

@@ -142,6 +142,60 @@ explicit opt-ins (`IOTADB_ALLOW_NON_LOOPBACK_BIND`, `IOTADB_ALLOW_UNAUTHENTICATE
 `IOTADB_AUTH_TENANT` are required; a key needs the scope `iotadb:access`. HTTP: `Authorization: Bearer <key>`; RESP2:
 `AUTH <key>` first; Postgres wire: the key is the password.
 
+## Review memory and Oxynote links
+
+On a Kleis-authenticated server, `POST /review/v1` stores GitHub review comment
+metadata in the existing iotaDB posting journal. Reserve the posting table prefix
+`__iotadb_review_v1_` for this API. Raw posting routes refuse that prefix. Check
+for existing tables with that prefix before upgrading. Keep the journal private
+and do not expose it through an older binary without the route guard.
+
+Every request needs `iotadb:access` and a named principal. The server derives the
+tenant and `user:<owner_sub>` from the verified key. In that tenant, Kleis must
+grant the principal `read` on `workspace:<workspace>`, `oxynote:<workspace>:<page>`
+and `repo:github.com/<owner>/<name>`. The public relationship routes cannot grant
+these Kleis permissions. Use the trusted identity provisioner for the grants.
+
+Send a JSON object such as
+`{"workspace":"w","page":"p","action":{"op":"recall","repo":"github.com/example/app"}}`.
+The request limit is 8192 bytes. Workspace, page and block IDs use ASCII letters,
+digits, dots, underscores and hyphens, up to 128 bytes. The actions are as follows.
+
+| Operation | Input in action | Effect and additional grants |
+| --- | --- | --- |
+| `record` | `review` from the miner | Requires repository `record`. Returns an opaque evidence ID and durability flag. |
+| `link` | `block`, `id` | Requires page `edit` and repository `link`. Returns a relative `href`. |
+| `resolve` | `block` | Reads the current evidence for this page block. |
+| `recall`, `expertise` | `repo`, optional `file` and numeric `pr` | Reads distinct live evidence linked on this page. Expertise cites each record and orders reviewers by distinct PRs, distinct files, latest review time, then login. |
+| `retract` | `block`, `id` | Requires page `edit` and repository `retract`. A repeat succeeds. The tombstone applies to every reference in the tenant. |
+
+Run `scripts/review-memory.py w p record COMMENT_ID` from the reviewed
+checkout. The script uses the GitHub CLI to project comment metadata and emits
+the JSON request for an authenticated client. A trusted importer must verify
+origin and source. The server checks the tuple, UTC timestamp, revision and
+source URL for consistency but cannot attest GitHub authorship offline. Treat
+`record` as an importer privilege. The tenant, canonical repository and comment
+ID identify one immutable observation. A changed tuple for the same ID or a
+re-import after retraction returns 409. No comment body enters the journal.
+
+Link the returned ID to a block before recall. Run the script with `w p recall`
+or `w p expertise --file src/lib.rs` from another checkout of the same origin.
+A block binds once. A page holds at most 1000 bindings, including retracted
+ones. A retraction hides evidence on subsequent lookups and leaves historical
+journal entries subject to normal compaction.
+
+The returned `GET /oxynote/v1/<workspace>/<page>/<block>` resolves to JSON or
+an HTML preview with a source link for `Accept: text/html`. Missing, withdrawn
+and disallowed links give an authenticated viewer the same 404. Responses
+disable caching. Keep only the opaque reference on the page.
+
+An Oxynote gateway must check the current signed-in viewer and page membership,
+bind that viewer to the corresponding Kleis identity and keep repository grants
+current. Never put a bearer in a URL or give a browser an iotaDB service key.
+The Nexus observability connector supplies workspace navigation and health
+checks. Its shared probe credential cannot represent a viewer. This API does
+not install an Oxynote session adapter or change the editor.
+
 ## Planner API (`/plan/v1/*`)
 
 The ontology planner over HTTP: store action specs and incident goals, plan an incident, have a named human approve the
