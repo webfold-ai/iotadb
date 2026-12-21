@@ -198,6 +198,7 @@ fn absorb_agent_evals_report(path: &Path, text: &str) -> Result<NormalizedRun, A
         shards: Vec::new(),
         artifacts: Vec::new(),
         metrics: Vec::new(),
+        annotations: Vec::new(),
         timeline: Vec::new(),
     };
 
@@ -432,6 +433,7 @@ fn absorb_promptfoo(
         shards: Vec::new(),
         artifacts: Vec::new(),
         metrics: Vec::new(),
+        annotations: Vec::new(),
         timeline: started_at.into_iter().chain(finished_at).collect(),
     };
 

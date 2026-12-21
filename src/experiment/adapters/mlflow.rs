@@ -246,6 +246,7 @@ fn assemble(mut parsed: Vec<ParsedRun>) -> Vec<NormalizedRun> {
             shards: Vec::new(),
             artifacts: run.artifacts.clone(),
             metrics: run.metrics.clone(),
+            annotations: Vec::new(),
             timeline,
         });
     }

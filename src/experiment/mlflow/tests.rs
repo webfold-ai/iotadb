@@ -736,6 +736,7 @@ fn store_run(dir: &Path, run_id: &str, digest: Option<&str>) -> String {
         shards: Vec::new(),
         artifacts: Vec::new(),
         metrics: Vec::new(),
+        annotations: Vec::new(),
         timeline: Vec::new(),
     };
     writer.record(normalized).expect("the run is written");

@@ -142,6 +142,7 @@ fn absorb_stdout(path: &Path, root: &Path) -> Result<NormalizedRun, AdapterError
         shards: Vec::new(),
         artifacts: Vec::new(),
         metrics: Vec::new(),
+        annotations: Vec::new(),
         timeline: Vec::new(),
     };
     normalized.artifacts.push(

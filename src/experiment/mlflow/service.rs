@@ -540,6 +540,7 @@ impl MlflowService {
                 shards: Vec::new(),
                 artifacts: Vec::new(),
                 metrics: Vec::new(),
+                annotations: Vec::new(),
                 timeline: vec![(start_ms.max(0) as u64) / 1000],
             })
             .map_err(MlflowError::io)?;

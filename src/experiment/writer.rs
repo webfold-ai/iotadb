@@ -325,6 +325,9 @@ impl ExperimentRecordWriter {
         for metric in &metrics {
             records.push(Record::Metric(metric.clone()));
         }
+        for annotation in &run.annotations {
+            records.push(Record::Annotation(annotation.clone()));
+        }
 
         // 3. the bytes are durable before anything is acknowledged.
         self.seal()?;

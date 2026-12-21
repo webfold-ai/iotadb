@@ -190,6 +190,7 @@ fn absorb_campaign(
         shards: Vec::new(),
         artifacts: Vec::new(),
         metrics: Vec::new(),
+        annotations: Vec::new(),
         timeline: Vec::new(),
     };
 

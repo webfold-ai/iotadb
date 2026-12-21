@@ -30,6 +30,10 @@ fn main() -> ExitCode {
         "already-ran" => already_ran(&args),
         "runs" => runs(&args),
         "window" => window(&args),
+        "--help" | "-h" | "help" => {
+            usage();
+            ExitCode::SUCCESS
+        }
         other => {
             eprintln!("unknown command: {other}");
             usage();
@@ -39,11 +43,17 @@ fn main() -> ExitCode {
 }
 
 fn usage() {
+    let formats = SourceFormat::all()
+        .iter()
+        .map(|f| f.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     eprintln!("usage: experiment_record <ingest|already-ran|runs|window> [options]");
     eprintln!("  ingest      --data-dir D --format F --path P [--source PATH]...");
     eprintln!("  already-ran --data-dir D --suite S --target T --model M [--config C] [--dataset DS] [--source PATH]...");
     eprintln!("  runs        --data-dir D");
     eprintln!("  window      --data-dir D --from UNIX --to UNIX");
+    eprintln!("  formats:    {formats}");
 }
 
 /// The value of `--name`, if given.
@@ -260,5 +270,68 @@ fn window(args: &[String]) -> ExitCode {
             eprintln!("query failed: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_formats_include_atif_v2() {
+        let names: Vec<&str> = SourceFormat::all().iter().map(|f| f.as_str()).collect();
+        assert!(names.contains(&"atif-v2"));
+    }
+
+    #[test]
+    fn ingest_accepts_atif_v2_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("record");
+        let src = dir.path().join("run.atif.jsonl");
+        std::fs::write(
+            &src,
+            concat!(
+                r#"{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}"#,
+                "\n",
+                r#"{"type":"trajectory","session_id":"cli-s1","trajectory_id":"cli-t1","trajectory":{"status":"completed","agent":{"name":"runner","model":{"name":"model-cli"}},"final_metrics":{"total_input_tokens":10,"total_output_tokens":5,"total_steps":1}}}"#,
+                "\n",
+                r#"{"type":"step","session_id":"cli-s1","trajectory_id":"cli-t1","step":{"step_id":1,"source":"agent","stop_reason":"completed"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let args = vec![
+            "ingest".to_string(),
+            "--data-dir".to_string(),
+            data_dir.display().to_string(),
+            "--format".to_string(),
+            "atif-v2".to_string(),
+            "--path".to_string(),
+            src.display().to_string(),
+        ];
+        assert_eq!(ingest(&args), ExitCode::SUCCESS);
+        let first_count = ExperimentRecordWriter::open(&data_dir)
+            .unwrap()
+            .count_records()
+            .unwrap();
+        assert!(first_count > 0);
+        assert_eq!(ingest(&args), ExitCode::SUCCESS);
+        assert_eq!(
+            ExperimentRecordWriter::open(&data_dir)
+                .unwrap()
+                .count_records()
+                .unwrap(),
+            first_count
+        );
+
+        let query_args = vec![
+            "already-ran".to_string(),
+            "--data-dir".to_string(),
+            data_dir.display().to_string(),
+            "--model".to_string(),
+            "model-cli".to_string(),
+        ];
+        assert_eq!(already_ran(&query_args), ExitCode::SUCCESS);
     }
 }
