@@ -21,7 +21,7 @@ The on-disk and wire formats are unchanged.
 
 ### Dependencies removed
 
-Six direct dependencies are gone: ferroplan, sangsec (talon), pii-core (terredactal), modelfold,
+Six direct dependencies are gone: ferroplan, talon (talon), pii-core (terredactal), modelfold,
 guardfold and aim-core. The lock resolves one apeiron, one wirefold and one servelet source.
 
 - **Planning:** ontology action planning is a bounded breadth-first STRIPS search in `ontology::plan`
@@ -64,7 +64,7 @@ design (item 451). The lake-profile fixture passes at the release commit.
 
 ### Dependencies
 
-- iotadb consumes sangsec v0.1.2 and transport v0.5.1 by tag (Orca item 426) (`5265a6d`)
+- iotadb consumes talon v0.1.2 and transport v0.5.1 by tag (Orca item 426) (`5265a6d`)
 
 **Diff vs 0.2.1:** see the compare view, e.g. `git diff v0.2.1...v0.2.2`.
 

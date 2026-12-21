@@ -2436,12 +2436,12 @@ mod tests {
     #[test]
     fn first_sentence_survives_badges_html_and_abbreviations() {
         let text = "# title\n\n<!-- a note -->\n[![ci](https://x/y)](https://x/y)\n\n\
-                    SangSec.lean ported to native Rust, no Lean runtime dependency. \
+                    Talon.lean ported to native Rust, no Lean runtime dependency. \
                     One SecRule form for YARA / Sigma detection. Rest of the readme.\n";
         // Terminator excluded, so callers can re-punctuate without doubling it.
         assert_eq!(
             first_sentence(text),
-            "SangSec.lean ported to native Rust, no Lean runtime dependency"
+            "Talon.lean ported to native Rust, no Lean runtime dependency"
         );
         // A decimal is not a sentence end.
         assert_eq!(
