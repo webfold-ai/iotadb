@@ -173,10 +173,12 @@ digits, dots, underscores and hyphens, up to 128 bytes. The actions are as follo
 | Operation | Input in action | Effect and additional grants |
 | --- | --- | --- |
 | `record` | `review` from the miner | Requires repository `record`. Returns an opaque evidence ID and durability flag. |
-| `link` | `block`, `id` | Requires page `edit` and repository `link`. Returns a relative `href`. |
-| `resolve` | `block` | Reads the current evidence for this page block. |
+| `link` | `block`, `id` | Requires page `edit` and repository `link`. Returns a relative `href` and positive integer `generation`. |
+| `resolve` | `block` | Reads the current evidence and `generation` for this page block. |
+| `unlink` | `block`, `id`, `generation` | Requires page `edit` and repository `link`. Removes just this binding. |
 | `recall`, `expertise` | `repo`, optional `file` and numeric `pr` | Reads distinct live evidence linked on this page. Expertise cites each record and orders reviewers by distinct PRs, distinct files, latest review time, then login. |
-| `retract` | `block`, `id` | Requires page `edit` and repository `retract`. A repeat succeeds. The tombstone applies to every reference in the tenant. |
+| `retract` | `block`, `id`, `generation`, `operation_id`, `reason` | Requires page `edit` and repository `retract`. Permanently withdraws this evidence everywhere in the tenant and returns a receipt. |
+| `retract_status` | `operation_id` | Returns the same receipt to the original account with the original workspace, page and current retraction permissions. |
 
 Run `scripts/review-memory.py w p record COMMENT_ID` from the reviewed
 checkout. The script uses the GitHub CLI to project comment metadata and emits
@@ -189,9 +191,12 @@ re-import after retraction returns 409. No comment body enters the journal.
 
 Link the returned ID to a block before recall. Run the script with `w p recall`
 or `w p expertise --file src/lib.rs` from another checkout of the same origin.
-A block binds once. A page holds at most 1000 bindings, including retracted
-ones. A retraction hides evidence on subsequent lookups and leaves historical
-journal entries subject to normal compaction.
+A page holds at most 1000 distinct block IDs including retired ones. A retry
+of an active link to the same evidence returns its current generation. Linking
+different evidence to an occupied block returns 409. After unlink, a new link
+increments the generation even if it points to the same evidence. Existing
+bindings start at generation 1. Never serve an upgraded journal with a
+pre-unlink reader, which would ignore the retired flag.
 
 The returned `GET /oxynote/v1/<workspace>/<page>/<block>` resolves to JSON or
 an HTML preview with a source link for `Accept: text/html`. Missing, withdrawn
@@ -205,6 +210,55 @@ cannot represent a viewer. Keep keys out of URLs and browsers. The transitional
 Oxynote links should resolve through Nexus and keep iotaDB as the only source of
 evidence. Removing a document link must never trigger global retraction.
 This API does not install the session adapter or update the editor.
+
+### Removing a link and recovering a retraction
+
+Use the current generation from `link` or `resolve`. Compare it and the evidence
+ID with the saved document relation before confirmation. These example actions
+use `E` for the returned 64-character evidence ID.
+
+```json
+{"workspace":"w","page":"p","action":{"op":"unlink","block":"b","id":"E","generation":1}}
+```
+
+The response is `{"unlinked":true,"generation":1}`. An exact repeat succeeds
+until the block is reused. Reads of the removed link fail immediately. Page
+recall and rankings retain an observation only if another live block on that
+page still cites it. Other pages keep their links.
+
+For a tenant-wide retraction, persist a unique operation ID and the full
+request before sending. Use 1–128 ASCII letters, digits, dots, underscores or
+hyphens for the ID. The reason must be `incorrect`, `superseded` or `sensitive`.
+Requests missing the operation ID, reason or generation are refused.
+
+```json
+{"workspace":"w","page":"p","action":{"op":"retract","block":"b","id":"E","generation":1,"operation_id":"op-123","reason":"incorrect"}}
+```
+
+The first successful call writes the tombstone and receipt together in one
+durable posting journal record. All links, recall results and expertise
+citations for this evidence disappear on the next read. RAM-only mode cannot
+issue a durable receipt. The server derives the actor, tenant, repository,
+scope and UTC time. A successful response looks like this.
+
+```json
+{"retracted":true,"operation_id":"op-123","actor":"user:alice","tenant":"alpha","workspace":"w","page":"p","block":"b","generation":1,"id":"E","repo":"github.com/example/app","reason":"incorrect","scope":"tenant","at":"2026-12-21T00:00:00Z"}
+```
+
+After a lost reply, retry the exact request or ask for status directly,
+without first resolving the withdrawn evidence.
+
+```json
+{"workspace":"w","page":"p","action":{"op":"retract_status","operation_id":"op-123"}}
+```
+
+Both paths recheck the initiating account's current rights on the original
+workspace, page and repository and return the original receipt even after
+restart or block reuse. Confirm only a matching 200 receipt. Keep uncertain
+outcomes pending. Malformed requests return 400, authentication failures
+401 or 403, and changed arguments for an authorized operation 409.
+Denial, an unknown operation, a stale binding and withdrawal by a different
+operation can all return the same 404. None proves success.
 
 ## Planner API (`/plan/v1/*`)
 

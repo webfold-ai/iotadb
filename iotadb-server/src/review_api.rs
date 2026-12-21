@@ -69,7 +69,7 @@ fn run(store: &SharedPosting, auth: &FaceAuth, req: &Request, command: ReviewReq
         .lock()
         .map_err(|_| Error::Storage)
         .and_then(|mut posting| {
-            command.apply(&mut posting, &meta.tenant, |obj, rel| {
+            command.apply(&mut posting, &meta.tenant, &subject, |obj, rel| {
                 auth.permits(&subject, obj, rel)
             })
         });
