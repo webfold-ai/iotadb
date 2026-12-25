@@ -311,6 +311,10 @@ async fn main() {
         }
         face_auth::AuthMode::Unauthenticated => (None, None),
     };
+    iotadb_server::review_control::start(&policy.auth, kleis_store.as_ref()).unwrap_or_else(|e| {
+        eprintln!("iotadb-server: review control refused: {e}");
+        std::process::exit(2);
+    });
     let access = match &face_guard {
         Some(g) => iotadb::resp::Access::Keyed(g.clone()),
         None => iotadb::resp::Access::Open,

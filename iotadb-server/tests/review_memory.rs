@@ -1,5 +1,8 @@
 //! Review memory over real HTTP, with disposable identities and a SIGKILL control.
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "review_memory/supervised.rs"]
+mod supervised;
 
 use iotadb::http_stack::{header_value, Client};
 use kleis::{CreateKeyMeta, CredentialStore, NewKey};
@@ -52,8 +55,9 @@ impl Workspace {
             assert!(keys
                 .create_account(tenant, user, "fixture", &email, user)
                 .unwrap());
+            let signed_in = keys.authenticate(tenant, user, "fixture").unwrap();
             let meta = CreateKeyMeta {
-                owner_sub: user.to_owned(),
+                owner_sub: signed_in.username,
                 account_bound: true,
                 ..Default::default()
             };
@@ -90,7 +94,7 @@ impl Workspace {
         }
     }
 
-    async fn start(&self, durable: bool) -> Server {
+    fn command(&self, durable: bool) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
         cmd.env_clear()
             .args(self.ports.map(|p| p.to_string()))
@@ -102,6 +106,14 @@ impl Workspace {
         } else {
             cmd.env("IOTADB_EPHEMERAL", "1");
         }
+        cmd
+    }
+
+    async fn start(&self, durable: bool) -> Server {
+        self.launch(self.command(durable)).await
+    }
+
+    async fn launch(&self, mut cmd: Command) -> Server {
         let mut server = Server(
             cmd.spawn().unwrap(),
             format!("http://127.0.0.1:{}", self.ports[0]),
@@ -449,6 +461,9 @@ async fn only_bound_accounts_can_use_viewer_and_editor_grants() {
     }
     drop(keys);
     let s = w.start(true).await;
+    for key in [&w.editor, &w.preexisting_machine, &mixed.key, &importer.key] {
+        s.call(key, "/review/v1/viewer", None, 404).await;
+    }
     let id = &s.post(&importer.key, fixture(), 200).await["id"];
     let mut other = fixture();
     other["action"]["review"]["repo"] = json!("github.com/example/other");
