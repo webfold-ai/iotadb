@@ -667,6 +667,10 @@ fn emit_contiguous_range(
     }
 
     // Nested bounded spill when `range_len > MAX_OPEN_SPILLS` (bucket_count > 65536).
+    if records.is_empty() {
+        buf.clear();
+        return Ok(());
+    }
     let sub_group = range_len / MAX_OPEN_SPILLS as usize;
     let mut sub_paths: Vec<PathBuf> = Vec::with_capacity(MAX_OPEN_SPILLS as usize);
     let mut writers: Vec<BufWriter<std::fs::File>> = Vec::with_capacity(MAX_OPEN_SPILLS as usize);
@@ -688,9 +692,23 @@ fn emit_contiguous_range(
                 range_start + range_len
             ))
         })?;
+        if offset >= range_len {
+            return Err(invalid_data(format!(
+                "posting_pack: spill record bucket {b} out of range {range_start}..{}",
+                range_start + range_len
+            )));
+        }
         let sub = offset / sub_group;
-        let path = &sub_paths[sub];
-        writers[sub]
+        let (path, writer) = sub_paths
+            .get(sub)
+            .zip(writers.get_mut(sub))
+            .ok_or_else(|| {
+                invalid_data(format!(
+                    "posting_pack: nested spill index {sub} out of bounds for bucket {b} in {range_start}..{}",
+                    range_start + range_len
+                ))
+            })?;
+        writer
             .write_all(rec)
             .map_err(|e| io_err("phase-b nested write_all", bucket_count, path, e))?;
     }
@@ -884,7 +902,6 @@ where
         bucket_bytes.push(bytes);
     }
     drop(guard);
-    let _ = std::fs::remove_dir(tmp_dir);
 
     let directory = PackDirectory {
         head: head.to_string(),
@@ -1349,5 +1366,97 @@ mod tests {
             err.to_string().contains("key collision"),
             "error must name key collision: {err}"
         );
+    }
+
+    #[test]
+    fn build_checked_preserves_preexisting_tmp_dir_and_removes_created_tmp_dir() {
+        let seg = segment(&[(0, "climate reef"), (1, "cyclone coast")]);
+
+        // (a) Pre-existing empty caller tmp_dir must still exist and be empty after success.
+        let preexisting = tmp("preserve-preexisting");
+        std::fs::create_dir_all(&preexisting).unwrap();
+        build_checked("head", vec![("aa".to_string(), &seg[..])], 16, &preexisting)
+            .expect("build with pre-existing tmp_dir");
+        assert!(
+            preexisting.exists(),
+            "pre-existing caller tmp_dir must be preserved on success"
+        );
+        assert!(
+            std::fs::read_dir(&preexisting).unwrap().next().is_none(),
+            "pre-existing caller tmp_dir must have no leftover spill files"
+        );
+        let _ = std::fs::remove_dir_all(&preexisting);
+
+        // (b) Non-existent tmp_dir created by build_checked must be removed after success.
+        let created = tmp("remove-created");
+        assert!(!created.exists());
+        build_checked("head", vec![("aa".to_string(), &seg[..])], 16, &created)
+            .expect("build with newly created tmp_dir");
+        assert!(
+            !created.exists(),
+            "tmp_dir created by build_checked must be removed on success"
+        );
+    }
+
+    #[test]
+    fn emit_contiguous_range_refuses_out_of_range_record_in_nested_spill() {
+        let bucket_count = 131_072u32;
+        let range_start = 0usize;
+        let range_len = 512usize;
+        assert!(range_len > MAX_OPEN_SPILLS as usize);
+
+        let dir = tmp("nested-out-of-range");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut guard = SpillGuard::new(&dir, false);
+        let mut emitter = PackEmitter::new();
+        let mut buckets: Vec<Vec<([u8; PACK_KEY_LEN], PackEntry)>> = vec![Vec::new(); range_len];
+
+        // Empty coarse partition in nested path must return Ok without creating sub-spill files.
+        let mut empty_buf = Vec::new();
+        emit_contiguous_range(
+            &dir,
+            bucket_count,
+            range_start,
+            range_len,
+            1,
+            &mut empty_buf,
+            &mut guard,
+            &mut emitter,
+            &mut buckets,
+        )
+        .expect("empty nested range must succeed");
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "empty nested range must not create sub-spill files"
+        );
+
+        // Out-of-range spill record hashing to bucket 1000 (>= range_len 512) must return InvalidData.
+        let mut key = [0u8; PACK_KEY_LEN];
+        key[..4].copy_from_slice(&1000u32.to_le_bytes());
+        assert_eq!(key_bucket(&key, bucket_count), 1000);
+        let mut buf = encode_spill_record(&key, 77, 1, 1, 10).to_vec();
+        let err = emit_contiguous_range(
+            &dir,
+            bucket_count,
+            range_start,
+            range_len,
+            1,
+            &mut buf,
+            &mut guard,
+            &mut emitter,
+            &mut buckets,
+        )
+        .expect_err("out-of-range nested record must be refused without panicking");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string().contains("out of range"),
+            "error must report out-of-range bucket: {err}"
+        );
+        drop(guard);
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "nested sub-spill files must be cleaned up on error"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

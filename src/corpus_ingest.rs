@@ -1721,8 +1721,9 @@ pub fn pack_bucket_count(distinct_terms_upper_bound: u64) -> u32 {
 /// Build (or rebuild) the contiguous posting pack for one shard ref and commit it to `lake`.
 ///
 /// This pass reads every `LXS3` segment of the shard's history ONCE, spills the postings into
-/// `bucket_count` partition files under `tmp_dir`, then writes one contiguous run per term. It
-/// writes only new chunks and one new ref — no existing chunk or manifest is rewritten.
+/// bounded-FD partition files under `tmp_dir` (at most [`crate::posting_pack::MAX_OPEN_SPILLS`]
+/// open files at a time), then writes one contiguous run per term. It writes only new chunks and
+/// one new ref — no existing chunk or manifest is rewritten.
 pub fn build_shard_posting_pack(
     lake: &mut Lorelake,
     shard_ref: &str,
@@ -4366,6 +4367,84 @@ mod tests {
             pack_bucket_count(sum_of_segment_terms),
             "assertion fails if sum(s.terms) is used instead of TermDirectory.bucket_count"
         );
+    }
+
+    /// When no `TermDirectory` exists or when its head is stale, `commit_shard_posting_pack`
+    /// must fall back to `pack_bucket_count(estimated_terms)` rather than trusting stale sizing.
+    #[test]
+    fn commit_shard_posting_pack_falls_back_when_term_directory_absent_or_stale() {
+        let mut lake = Lorelake::new(64, 256, 1024);
+        let shard = "crawl_shard_0";
+        let vocab: String = (0..70_000)
+            .map(|i| format!("t{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let seg0 = crate::lex_bm25::Bm25Index::build(std::iter::once((0u64, vocab.as_str())))
+            .segment_bytes();
+        let input0 = crate::IndexInput {
+            kind: IndexKind::Lex,
+            bytes: &seg0,
+            zone: crate::partition::PartitionStats {
+                min: 0,
+                max: 0,
+                rows: 1,
+            },
+        };
+        lake.commit_indexed(shard, b"", &[input0]);
+
+        // (a) No TermDirectory exists: fallback sizing from raw segment bytes applies.
+        let expected_fallback_absent = pack_bucket_count((seg0.len() as u64 / 64).max(1));
+        assert_eq!(expected_fallback_absent, 16);
+        let tmp_absent = tempfile::tempdir().unwrap();
+        let built_absent =
+            build_shard_posting_pack(&mut lake, shard, tmp_absent.path()).expect("pack absent");
+        assert_eq!(
+            built_absent.directory.bucket_count, expected_fallback_absent,
+            "absent TermDirectory must use fallback bucket sizing"
+        );
+
+        // Build a current TermDirectory at head 0 (70,000 distinct terms -> 32 buckets).
+        let term_dir = build_shard_term_directory(&mut lake, shard).expect("term directory");
+        assert_eq!(term_dir.bucket_count, 32);
+        let tmp_current = tempfile::tempdir().unwrap();
+        let built_current =
+            build_shard_posting_pack(&mut lake, shard, tmp_current.path()).expect("pack current");
+        assert_eq!(
+            built_current.directory.bucket_count, 32,
+            "current TermDirectory must supply bucket_count=32"
+        );
+
+        // (b) Advance the shard head so the TermDirectory is stale: must fall back (16 != 32).
+        let seg1 = crate::lex_bm25::Bm25Index::build(std::iter::once((1u64, "coastal update")))
+            .segment_bytes();
+        let input1 = crate::IndexInput {
+            kind: IndexKind::Lex,
+            bytes: &seg1,
+            zone: crate::partition::PartitionStats {
+                min: 1,
+                max: 1,
+                rows: 1,
+            },
+        };
+        lake.commit_indexed(shard, b"", &[input1]);
+
+        let expected_fallback_stale =
+            pack_bucket_count(((seg0.len() as u64 / 64) + (seg1.len() as u64 / 64)).max(1));
+        assert_eq!(expected_fallback_stale, 16);
+        assert_ne!(
+            expected_fallback_stale, term_dir.bucket_count,
+            "fixture must separate stale TermDirectory.bucket_count (32) from fallback (16)"
+        );
+        let tmp_stale = tempfile::tempdir().unwrap();
+        let built_stale =
+            build_shard_posting_pack(&mut lake, shard, tmp_stale.path()).expect("pack stale");
+        let parsed_stale =
+            crate::posting_pack::PackDirectory::from_bytes(&built_stale.top).expect("top");
+        assert_eq!(
+            built_stale.directory.bucket_count, expected_fallback_stale,
+            "stale TermDirectory must fall back to pack_bucket_count"
+        );
+        assert_eq!(parsed_stale.bucket_count, expected_fallback_stale);
     }
 
     /// The doc-id index must return exactly the scan's answer for every metadata field, at
