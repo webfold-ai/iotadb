@@ -1745,9 +1745,10 @@ pub fn commit_shard_posting_pack(
     segments: &ShardSegments,
     tmp_dir: &std::path::Path,
 ) -> io::Result<crate::posting_pack::BuiltPack> {
-    // The term directory, when it is bound to this head, already knows the shard's vocabulary
-    // size; sizing the buckets from it keeps a bucket read ~100 KB instead of guessing.
-    let upper_bound: u64 = lake
+    // The term directory, when it is bound to this head, already sized the shard's distinct
+    // vocabulary; reuse its bucket count directly instead of summing per-segment term counts
+    // across segments (which over-counts repeated terms and inflates the bucket count).
+    let bucket_count = lake
         .resolve_ref(&term_dir_ref(shard_ref))
         .and_then(|dir_head| lake.get_version(&dir_head).cloned())
         .and_then(|version| {
@@ -1762,24 +1763,28 @@ pub fn commit_shard_posting_pack(
             lake.read_chunk_into(&top_hash, &mut bytes).then_some(bytes)
         })
         .and_then(|bytes| crate::term_dir::TermDirectory::from_bytes(&bytes))
-        .filter(|d| d.head == segments.head)
-        .map(|d| d.segments.iter().map(|s| s.terms).sum::<u64>())
+        .filter(|d| {
+            d.head == segments.head && d.bucket_count > 0 && d.bucket_count.is_power_of_two()
+        })
+        .map(|d| d.bucket_count)
         .unwrap_or_else(|| {
-            segments
+            let upper_bound: u64 = segments
                 .segments
                 .iter()
                 .map(|(_, b)| b.len() as u64 / 64)
                 .sum::<u64>()
-                .max(1)
+                .max(1);
+            pack_bucket_count(upper_bound)
         });
-    let bucket_count = pack_bucket_count(upper_bound);
-    let built = crate::posting_pack::build(
+    let built = crate::posting_pack::build_checked(
         &segments.head,
-        segments.segments.iter().map(|(hash, bytes)| (hash.clone(), bytes.as_slice())),
+        segments
+            .segments
+            .iter()
+            .map(|(hash, bytes)| (hash.clone(), bytes.as_slice())),
         bucket_count,
         tmp_dir,
-    )
-    .ok_or_else(|| io::Error::other("a segment could not be opened, a key collided, or a run overflowed; posting pack refused"))?;
+    )?;
 
     let mut chunks: Vec<Vec<u8>> =
         Vec::with_capacity(1 + built.buckets.len() + built.pack_chunks.len());
@@ -4305,6 +4310,62 @@ mod tests {
                 "a pre-pack reader must disagree: that mismatch is the 'manifest hash mismatch' it refuses on"
             );
         }
+    }
+
+    /// Regression test: when a current `TermDirectory` exists for the shard head,
+    /// `commit_shard_posting_pack` must reuse `term_dir.bucket_count` directly instead of
+    /// sizing from the sum of per-segment term counts (which over-counts repeated terms).
+    #[test]
+    fn commit_shard_posting_pack_uses_term_directory_bucket_count_directly() {
+        let mut lake = Lorelake::new(64, 256, 1024);
+        let shard = "crawl_shard_0";
+        let vocab: String = (0..300)
+            .map(|i| format!("repterm{i:03}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for seg_idx in 0..250u64 {
+            let index =
+                crate::lex_bm25::Bm25Index::build(std::iter::once((seg_idx, vocab.as_str())));
+            let seg_bytes = index.segment_bytes();
+            let input = crate::IndexInput {
+                kind: IndexKind::Lex,
+                bytes: &seg_bytes,
+                zone: crate::partition::PartitionStats {
+                    min: seg_idx,
+                    max: seg_idx,
+                    rows: 1,
+                },
+            };
+            lake.commit_indexed(shard, b"", &[input]);
+        }
+
+        let term_dir = build_shard_term_directory(&mut lake, shard).expect("term directory");
+        let sum_of_segment_terms: u64 = term_dir.segments.iter().map(|s| s.terms).sum();
+        assert_eq!(sum_of_segment_terms, 250 * 300);
+        assert_eq!(term_dir.bucket_count, 16);
+        assert_ne!(
+            pack_bucket_count(sum_of_segment_terms),
+            term_dir.bucket_count,
+            "fixture must separate TermDirectory.bucket_count (16) from pack_bucket_count(sum_of_segment_terms) (32)"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let built = build_shard_posting_pack(&mut lake, shard, tmp.path()).expect("posting pack");
+        let parsed_top = crate::posting_pack::PackDirectory::from_bytes(&built.top)
+            .expect("valid pack top chunk");
+        assert_eq!(
+            built.directory.bucket_count, term_dir.bucket_count,
+            "posting pack must reuse TermDirectory.bucket_count"
+        );
+        assert_eq!(
+            parsed_top.bucket_count, term_dir.bucket_count,
+            "serialized pack top chunk must carry TermDirectory.bucket_count"
+        );
+        assert_ne!(
+            parsed_top.bucket_count,
+            pack_bucket_count(sum_of_segment_terms),
+            "assertion fails if sum(s.terms) is used instead of TermDirectory.bucket_count"
+        );
     }
 
     /// The doc-id index must return exactly the scan's answer for every metadata field, at
