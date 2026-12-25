@@ -116,7 +116,7 @@ impl ClaimBook {
                 }
             }
             JournalEvent::Forget { id } => self.retract(*id),
-            JournalEvent::Doc { .. } => {}
+            JournalEvent::Doc { .. } | JournalEvent::Ledger(_) => {}
         }
     }
 

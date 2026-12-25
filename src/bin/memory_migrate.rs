@@ -184,6 +184,9 @@ fn decode(kvlog: &Path, out: &Path) -> Result<(), String> {
                 let row = json!({"seq": seq, "doc_id": doc_id, "format": format, "path": path, "text_sha256": sha, "text": text});
                 writeln!(doc_out, "{row}").map_err(|e| e.to_string())?;
             }
+            // A citation-ledger line is neither a record nor a doc: it stays in the journal
+            // and is replayed by `CitationLedger::open`.
+            JournalEvent::Ledger(_) => {}
         }
     }
     for w in [&mut rec_out, &mut forget_out, &mut doc_out] {
