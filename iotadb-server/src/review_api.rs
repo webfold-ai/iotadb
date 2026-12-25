@@ -43,8 +43,18 @@ fn preview(evidence: &Value) -> Response {
         .with_header("referrer-policy", header_value("no-referrer"))
 }
 
+fn missing() -> Response {
+    response(StatusCode::NOT_FOUND, json!({"error":"unavailable"}))
+}
+
+fn viewer(auth: &FaceAuth, meta: &kleis::KeyMeta) -> Result<Option<String>, ()> {
+    if !meta.account_bound || meta.scopes.iter().any(|s| s == "iotadb:review:import") {
+        return Err(());
+    }
+    auth.review_binding(&meta.owner_sub)
+}
+
 fn run(store: &SharedPosting, auth: &FaceAuth, req: &Request, command: ReviewRequest) -> Response {
-    let missing = || response(StatusCode::NOT_FOUND, json!({"error":"unavailable"}));
     let Some(meta) = bearer(req).and_then(|k| auth.principal(k).ok()) else {
         return missing();
     };
@@ -56,7 +66,7 @@ fn run(store: &SharedPosting, auth: &FaceAuth, req: &Request, command: ReviewReq
         }
         // Bind service grants to the issued key, never to a reusable owner name.
         ("importer", &meta.id)
-    } else if meta.account_bound {
+    } else if viewer(auth, &meta).is_ok() {
         ("user", &meta.owner_sub)
     } else {
         return missing();
@@ -69,7 +79,7 @@ fn run(store: &SharedPosting, auth: &FaceAuth, req: &Request, command: ReviewReq
         .lock()
         .map_err(|_| Error::Storage)
         .and_then(|mut posting| {
-            command.apply(&mut posting, &meta.tenant, |obj, rel| {
+            command.apply(&mut posting, &meta.tenant, &subject, |obj, rel| {
                 auth.permits(&subject, obj, rel)
             })
         });
@@ -103,7 +113,26 @@ fn run(store: &SharedPosting, auth: &FaceAuth, req: &Request, command: ReviewReq
 
 pub fn router(store: SharedPosting, auth: Arc<FaceAuth>) -> Router {
     let (writer, guard) = (store.clone(), auth.clone());
+    let identity = auth.clone();
     Router::new()
+        .get("/review/v1/viewer", move |req: Request| {
+            let auth = identity.clone();
+            async move {
+                let Some(meta) = bearer(&req).and_then(|k| auth.principal(k).ok()) else {
+                    return missing();
+                };
+                let Ok(Some(id)) = viewer(&auth, &meta) else {
+                    return missing();
+                };
+                response(
+                    StatusCode::OK,
+                    json!({
+                        "tenant":meta.tenant, "nexus_user_id":id,
+                        "actor":format!("user:{}",meta.owner_sub)
+                    }),
+                )
+            }
+        })
         .post("/review/v1", move |req: Request| {
             let (writer, guard) = (writer.clone(), guard.clone());
             async move {

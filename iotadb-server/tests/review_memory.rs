@@ -1,5 +1,8 @@
 //! Review memory over real HTTP, with disposable identities and a SIGKILL control.
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "review_memory/supervised.rs"]
+mod supervised;
 
 use iotadb::http_stack::{header_value, Client};
 use kleis::{CreateKeyMeta, CredentialStore, NewKey};
@@ -52,8 +55,9 @@ impl Workspace {
             assert!(keys
                 .create_account(tenant, user, "fixture", &email, user)
                 .unwrap());
+            let signed_in = keys.authenticate(tenant, user, "fixture").unwrap();
             let meta = CreateKeyMeta {
-                owner_sub: user.to_owned(),
+                owner_sub: signed_in.username,
                 account_bound: true,
                 ..Default::default()
             };
@@ -90,7 +94,7 @@ impl Workspace {
         }
     }
 
-    async fn start(&self, durable: bool) -> Server {
+    fn command(&self, durable: bool) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_iotadb-server"));
         cmd.env_clear()
             .args(self.ports.map(|p| p.to_string()))
@@ -102,6 +106,14 @@ impl Workspace {
         } else {
             cmd.env("IOTADB_EPHEMERAL", "1");
         }
+        cmd
+    }
+
+    async fn start(&self, durable: bool) -> Server {
+        self.launch(self.command(durable)).await
+    }
+
+    async fn launch(&self, mut cmd: Command) -> Server {
         let mut server = Server(
             cmd.spawn().unwrap(),
             format!("http://127.0.0.1:{}", self.ports[0]),
@@ -184,6 +196,223 @@ fn fixture() -> Value {
     }}))
 }
 
+fn retract(id: &Value, generation: u64) -> Value {
+    request(
+        json!({"op":"retract","block":"b","id":id,"generation":generation,
+        "operation_id":"op-123","reason":"incorrect"}),
+    )
+}
+
+fn status() -> Value {
+    request(json!({"op":"retract_status","operation_id":"op-123"}))
+}
+
+fn unlink(id: &Value, generation: u64) -> Value {
+    request(json!({"op":"unlink","block":"b","id":id,"generation":generation}))
+}
+
+#[tokio::test]
+async fn unlink_is_scoped_and_stale_mutations_cannot_follow_a_relink() {
+    let repo = "github.com/example/app";
+    let w = Workspace::new(repo);
+    let s = w.start(true).await;
+    let id = &s.post(&w.editor, fixture(), 200).await["id"];
+    let link = request(json!({"op":"link","block":"b","id":id}));
+    let resolve = request(json!({"op":"resolve","block":"b"}));
+    for page in ["p", "q"] {
+        let mut command = link.clone();
+        command["page"] = json!(page);
+        let first = s.post(&w.editor, command.clone(), 200).await;
+        assert_eq!(first["generation"], 1);
+        assert_eq!(s.post(&w.editor, command, 200).await, first);
+    }
+    let mut duplicate = link.clone();
+    duplicate["action"]["block"] = json!("second");
+    s.post(&w.editor, duplicate, 200).await;
+    s.post(&w.viewer, unlink(id, 1), 404).await;
+    s.post(&w.other, unlink(id, 1), 401).await;
+    let ack = s.post(&w.editor, unlink(id, 1), 200).await;
+    assert_eq!(ack, json!({"unlinked":true,"generation":1}));
+    s.preview(&w.viewer, "/oxynote/v1/w/p/b", 404).await;
+    s.post(&w.viewer, resolve.clone(), 404).await;
+    s.preview(&w.viewer, "/oxynote/v1/w/p/second", 200).await;
+    for (op, field) in [("recall", "records"), ("expertise", "experts")] {
+        let result = s
+            .post(&w.viewer, request(json!({"op":op,"repo":repo})), 200)
+            .await;
+        assert_eq!(result[field].as_array().unwrap().len(), 1);
+    }
+    let mut second = unlink(id, 1);
+    second["action"]["block"] = json!("second");
+    s.post(&w.editor, second, 200).await;
+    drop(s);
+    let s = w.start(true).await;
+    assert_eq!(s.post(&w.editor, unlink(id, 1), 200).await, ack);
+    for (op, field) in [("recall", "records"), ("expertise", "experts")] {
+        let mut query = request(json!({"op":op,"repo":repo}));
+        assert_eq!(
+            s.post(&w.viewer, query.clone(), 200).await[field],
+            json!([])
+        );
+        query["page"] = json!("q");
+        assert_eq!(
+            s.post(&w.viewer, query, 200).await[field]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    s.preview(&w.viewer, "/oxynote/v1/w/q/b", 200).await;
+    assert_eq!(s.post(&w.editor, link, 200).await["generation"], 2);
+    s.post(&w.editor, unlink(id, 1), 404).await;
+    s.post(&w.editor, retract(id, 1), 404).await;
+    s.post(&w.editor, status(), 404).await;
+    assert_eq!(s.post(&w.viewer, resolve, 200).await["generation"], 2);
+    s.post(&w.editor, retract(id, 2), 200).await;
+    s.preview(&w.viewer, "/oxynote/v1/w/q/b", 404).await;
+}
+
+#[tokio::test]
+async fn a_lost_reply_can_be_recovered_after_restart_and_block_reuse() {
+    let repo = "github.com/example/app";
+    let w = Workspace::new(repo);
+    // A second account with the same rights must not receive the actor's receipt.
+    let mut keys = CredentialStore::open(w.dir.join("auth")).unwrap();
+    keys.rel_write("alpha", "oxynote:w:p", "edit", "user:viewer")
+        .unwrap();
+    keys.rel_write("alpha", &format!("repo:{repo}"), "retract", "user:viewer")
+        .unwrap();
+    drop(keys);
+    let s = w.start(true).await;
+    let id = &s.post(&w.editor, fixture(), 200).await["id"];
+    let link = |id: &Value| request(json!({"op":"link","block":"b","id":id}));
+    s.post(&w.editor, link(id), 200).await;
+    let command = retract(id, 1);
+    for field in ["operation_id", "reason", "generation"] {
+        let mut malformed = command.clone();
+        malformed["action"].as_object_mut().unwrap().remove(field);
+        s.post(&w.editor, malformed, 400).await;
+    }
+    for (field, value) in [
+        ("reason", json!("free text")),
+        ("operation_id", json!("")),
+        ("operation_id", json!("a".repeat(129))),
+        ("operation_id", json!("a/b")),
+        ("generation", json!(0)),
+        ("actor", json!("user:viewer")),
+        ("scope", json!("page")),
+    ] {
+        let mut malformed = command.clone();
+        malformed["action"][field] = value;
+        s.post(&w.editor, malformed, 400).await;
+    }
+    s.post(&w.editor, status(), 404).await;
+    // Discard the first response before parsing it. SIGKILL the server and recover
+    // only from the operation ID, without resolving the now unavailable evidence.
+    let response = Client::new()
+        .post(format!("{}/review/v1", s.1))
+        .header(
+            "authorization",
+            header_value(format!("Bearer {}", w.editor)),
+        )
+        .body(command.to_string())
+        .send()
+        .await
+        .unwrap();
+    drop(response);
+    drop(s);
+    let s = w.start(true).await;
+    s.preview(&w.editor, "/oxynote/v1/w/p/b", 404).await;
+    let receipt = s.post(&w.editor, status(), 200).await;
+    let at = receipt["at"].as_str().unwrap();
+    assert!(at.ends_with('Z') && at.len() == 20);
+    assert_eq!(
+        receipt,
+        json!({"retracted":true,"operation_id":"op-123","actor":"user:editor",
+        "tenant":"alpha","workspace":"w","page":"p","block":"b","generation":1,"id":id,
+        "repo":repo,"reason":"incorrect","scope":"tenant","at":at})
+    );
+    for request in [command.clone(), status()] {
+        s.post(&w.viewer, request.clone(), 404).await;
+        s.post(&w.other, request.clone(), 401).await;
+        let mut elsewhere = request;
+        elsewhere["page"] = json!("q");
+        s.post(&w.editor, elsewhere, 404).await;
+    }
+    let mut different = command.clone();
+    different["action"]["operation_id"] = json!("op-456");
+    s.post(&w.editor, different, 404).await;
+    s.post(
+        &w.editor,
+        request(json!({"op":"retract_status","operation_id":"op-456"})),
+        404,
+    )
+    .await;
+    s.post(&w.editor, unlink(id, 1), 200).await;
+    let mut other = fixture();
+    other["action"]["review"]["comment"] = json!(456);
+    other["action"]["review"]["source_url"] =
+        json!(format!("https://{repo}/pull/5#discussion_r456"));
+    let new_id = &s.post(&w.editor, other, 200).await["id"];
+    assert_eq!(s.post(&w.editor, link(new_id), 200).await["generation"], 2);
+    drop(s);
+    let s = w.start(true).await;
+    let journal_len = || {
+        std::fs::metadata(w.dir.join("data/posting.log"))
+            .unwrap()
+            .len()
+    };
+    let before = journal_len();
+    assert_eq!(s.post(&w.editor, status(), 200).await, receipt);
+    assert_eq!(s.post(&w.editor, command.clone(), 200).await, receipt);
+    for (field, value) in [
+        ("id", new_id.clone()),
+        ("block", json!("other")),
+        ("generation", json!(2)),
+        ("reason", json!("sensitive")),
+    ] {
+        let mut changed = command.clone();
+        changed["action"][field] = value;
+        s.post(&w.editor, changed, 409).await;
+    }
+    s.post(&w.editor, retract(new_id, 2), 409).await;
+    assert_eq!(journal_len(), before);
+    assert_eq!(
+        s.call(&w.viewer, "/oxynote/v1/w/p/b", None, 200).await["id"],
+        *new_id
+    );
+}
+
+#[tokio::test]
+async fn an_incomplete_final_record_publishes_neither_tombstone_nor_receipt() {
+    let w = Workspace::new("github.com/example/app");
+    let s = w.start(true).await;
+    let id = &s.post(&w.editor, fixture(), 200).await["id"];
+    s.post(
+        &w.editor,
+        request(json!({"op":"link","block":"b","id":id})),
+        200,
+    )
+    .await;
+    s.post(&w.editor, retract(id, 1), 200).await;
+    drop(s);
+    // Model a torn append in this stopped fixture. If the two changes were
+    // separate journal entries, one of them would survive the missing byte.
+    let log = std::fs::OpenOptions::new()
+        .write(true)
+        .open(w.dir.join("data/posting.log"))
+        .unwrap();
+    log.set_len(log.metadata().unwrap().len() - 1).unwrap();
+    drop(log);
+    let s = w.start(true).await;
+    s.post(&w.editor, status(), 404).await;
+    s.preview(&w.viewer, "/oxynote/v1/w/p/b", 200).await;
+    let receipt = s.post(&w.editor, retract(id, 1), 200).await;
+    assert_eq!(s.post(&w.editor, status(), 200).await, receipt);
+    s.preview(&w.viewer, "/oxynote/v1/w/p/b", 404).await;
+}
+
 #[tokio::test]
 async fn only_bound_accounts_can_use_viewer_and_editor_grants() {
     let repo = "github.com/example/app";
@@ -232,6 +461,9 @@ async fn only_bound_accounts_can_use_viewer_and_editor_grants() {
     }
     drop(keys);
     let s = w.start(true).await;
+    for key in [&w.editor, &w.preexisting_machine, &mixed.key, &importer.key] {
+        s.call(key, "/review/v1/viewer", None, 404).await;
+    }
     let id = &s.post(&importer.key, fixture(), 200).await["id"];
     let mut other = fixture();
     other["action"]["review"]["repo"] = json!("github.com/example/other");
@@ -239,7 +471,7 @@ async fn only_bound_accounts_can_use_viewer_and_editor_grants() {
         json!("https://github.com/example/other/pull/5#discussion_r123");
     s.post(&importer.key, other, 404).await;
     let link = request(json!({"op":"link","block":"b","id":id}));
-    let retract = request(json!({"op":"retract","block":"b","id":id}));
+    let retract = retract(id, 1);
     let resolve = request(json!({"op":"resolve","block":"b"}));
     let href = "/oxynote/v1/w/p/b";
     s.post(&w.editor, link.clone(), 200).await;
@@ -259,6 +491,7 @@ async fn only_bound_accounts_can_use_viewer_and_editor_grants() {
                 .await;
         }
         s.post(key, link.clone(), 404).await;
+        s.post(key, unlink(id, 1), 404).await;
         s.post(key, retract.clone(), 404).await;
     }
     assert_eq!(s.post(&w.viewer, resolve.clone(), 200).await["id"], *id);
@@ -278,6 +511,8 @@ async fn only_bound_accounts_can_use_viewer_and_editor_grants() {
     s.post(&w.viewer, resolve.clone(), 401).await;
     assert_eq!(s.post(&w.editor, resolve, 200).await["id"], *id);
     s.post(&w.editor, retract, 200).await;
+    s.post(&w.preexisting_machine, status(), 404).await;
+    s.post(&replacement.key, status(), 404).await;
     s.preview(&w.editor, href, 404).await;
 }
 
@@ -293,7 +528,7 @@ async fn a_revoked_grant_stops_a_live_viewer_on_the_next_lookup() {
         CredentialStore::open(w.dir.join("auth")).unwrap(),
     ));
     let guard = Arc::new(face_auth::FaceAuth::new(keys.clone(), "alpha"));
-    let posting = Arc::new(Mutex::new(PostingStore::ephemeral()));
+    let posting = Arc::new(Mutex::new(PostingStore::open(&w.dir.join("data")).unwrap()));
     let router = review_api::router(posting, guard.clone()).layer(face_auth::http_gate(guard));
     let edit = |body: Value| {
         Request::new(Method::POST, "/review/v1".parse().unwrap())
@@ -324,6 +559,61 @@ async fn a_revoked_grant_stops_a_live_viewer_on_the_next_lookup() {
             .unwrap()
             .rel_write("alpha", resource, "read", "user:viewer")
             .unwrap();
+    }
+    let repo = "repo:github.com/example/app";
+    let remove = unlink(&saved["id"], 1);
+    let retract = retract(&saved["id"], 1);
+    let grants = [
+        ("workspace:w", "read"),
+        ("oxynote:w:p", "read"),
+        ("oxynote:w:p", "edit"),
+        (repo, "read"),
+        (repo, "link"),
+        (repo, "retract"),
+    ];
+    for (object, relation) in grants {
+        keys.lock()
+            .unwrap()
+            .rel_delete("alpha", object, relation, "user:editor")
+            .unwrap();
+        if relation != "retract" {
+            assert_eq!(
+                router.handle(edit(remove.clone())).await.status().as_u16(),
+                404
+            );
+        }
+        if relation != "link" {
+            assert_eq!(
+                router.handle(edit(retract.clone())).await.status().as_u16(),
+                404
+            );
+        }
+        keys.lock()
+            .unwrap()
+            .rel_write("alpha", object, relation, "user:editor")
+            .unwrap();
+    }
+    assert_eq!(
+        router.handle(edit(retract.clone())).await.status().as_u16(),
+        200
+    );
+    for (object, relation) in grants {
+        keys.lock()
+            .unwrap()
+            .rel_delete("alpha", object, relation, "user:editor")
+            .unwrap();
+        let expected = if relation == "link" { 200 } else { 404 };
+        for command in [status(), retract.clone()] {
+            assert_eq!(
+                router.handle(edit(command)).await.status().as_u16(),
+                expected
+            );
+        }
+        keys.lock()
+            .unwrap()
+            .rel_write("alpha", object, relation, "user:editor")
+            .unwrap();
+        assert_eq!(router.handle(edit(status())).await.status().as_u16(), 200);
     }
 }
 
@@ -471,8 +761,13 @@ async fn exercise(record: Value, recall: Value, expertise: Value, durable: bool)
         s.post(&w.viewer, recall.clone(), 200).await["records"][0]["id"],
         *id
     );
-    let retract = request(json!({"op":"retract","block":"b","id":id}));
+    let retract = retract(id, 1);
     s.post(&w.viewer, retract.clone(), 404).await;
+    if !durable {
+        s.post(&w.editor, retract.clone(), 500).await;
+        s.post(&w.editor, status(), 404).await;
+        s.preview(&w.viewer, &href, 200).await;
+    }
     drop(s);
     // Remove only the viewer's page grant. The same principal can still read q.
     CredentialStore::open(w.dir.join("auth"))
@@ -501,8 +796,8 @@ async fn exercise(record: Value, recall: Value, expertise: Value, durable: bool)
         ranked["experts"][0]["records"][0]["source_url"],
         review["source_url"]
     );
-    s.post(&w.editor, retract.clone(), 200).await;
-    s.post(&w.editor, retract, 200).await;
+    let receipt = s.post(&w.editor, retract.clone(), 200).await;
+    assert_eq!(s.post(&w.editor, retract.clone(), 200).await, receipt);
     assert_eq!(s.preview(&w.editor, &href, 404).await, denied);
     assert_eq!(
         s.call(&w.viewer, "/oxynote/v1/w/q/b", None, 404).await,
@@ -518,6 +813,8 @@ async fn exercise(record: Value, recall: Value, expertise: Value, durable: bool)
     );
     drop(s);
     let s = w.start(true).await;
+    assert_eq!(s.post(&w.editor, status(), 200).await, receipt);
+    assert_eq!(s.post(&w.editor, retract, 200).await, receipt);
     assert_eq!(s.call(&w.editor, &href, None, 404).await, missing);
     s.post(&w.editor, record, 409).await;
     s.post(&w.editor, link, 404).await;

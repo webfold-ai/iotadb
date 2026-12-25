@@ -247,6 +247,11 @@ impl FaceAuth {
         Ok(meta)
     }
 
+    pub(crate) fn review_binding(&self, account: &str) -> Result<Option<String>, ()> {
+        let store = self.store.lock().map_err(|_| ())?;
+        crate::review_control::binding(&store, &self.tenant, account)
+    }
+
     pub(crate) fn permits(&self, subject: &str, object: &str, relation: &str) -> bool {
         self.store
             .lock()

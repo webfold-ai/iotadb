@@ -173,10 +173,12 @@ digits, dots, underscores and hyphens, up to 128 bytes. The actions are as follo
 | Operation | Input in action | Effect and additional grants |
 | --- | --- | --- |
 | `record` | `review` from the miner | Requires repository `record`. Returns an opaque evidence ID and durability flag. |
-| `link` | `block`, `id` | Requires page `edit` and repository `link`. Returns a relative `href`. |
-| `resolve` | `block` | Reads the current evidence for this page block. |
+| `link` | `block`, `id` | Requires page `edit` and repository `link`. Returns a relative `href` and positive integer `generation`. |
+| `resolve` | `block` | Reads the current evidence and `generation` for this page block. |
+| `unlink` | `block`, `id`, `generation` | Requires page `edit` and repository `link`. Removes just this binding. |
 | `recall`, `expertise` | `repo`, optional `file` and numeric `pr` | Reads distinct live evidence linked on this page. Expertise cites each record and orders reviewers by distinct PRs, distinct files, latest review time, then login. |
-| `retract` | `block`, `id` | Requires page `edit` and repository `retract`. A repeat succeeds. The tombstone applies to every reference in the tenant. |
+| `retract` | `block`, `id`, `generation`, `operation_id`, `reason` | Requires page `edit` and repository `retract`. Permanently withdraws this evidence everywhere in the tenant and returns a receipt. |
+| `retract_status` | `operation_id` | Returns the same receipt to the original account with the original workspace, page and current retraction permissions. |
 
 Run `scripts/review-memory.py w p record COMMENT_ID` from the reviewed
 checkout. The script uses the GitHub CLI to project comment metadata and emits
@@ -189,9 +191,12 @@ re-import after retraction returns 409. No comment body enters the journal.
 
 Link the returned ID to a block before recall. Run the script with `w p recall`
 or `w p expertise --file src/lib.rs` from another checkout of the same origin.
-A block binds once. A page holds at most 1000 bindings, including retracted
-ones. A retraction hides evidence on subsequent lookups and leaves historical
-journal entries subject to normal compaction.
+A page holds at most 1000 distinct block IDs including retired ones. A retry
+of an active link to the same evidence returns its current generation. Linking
+different evidence to an occupied block returns 409. After unlink, a new link
+increments the generation even if it points to the same evidence. Existing
+bindings start at generation 1. Never serve an upgraded journal with a
+pre-unlink reader, which would ignore the retired flag.
 
 The returned `GET /oxynote/v1/<workspace>/<page>/<block>` resolves to JSON or
 an HTML preview with a source link for `Accept: text/html`. Missing, withdrawn
@@ -205,6 +210,177 @@ cannot represent a viewer. Keep keys out of URLs and browsers. The transitional
 Oxynote links should resolve through Nexus and keep iotaDB as the only source of
 evidence. Removing a document link must never trigger global retraction.
 This API does not install the session adapter or update the editor.
+
+### Verified Nexus viewers and live read grants
+
+The Kleis store operator controls the service launcher and already provisions
+accounts and their account-bound keys. Before binding, this operator must check
+the immutable user ID in the authenticated Nexus identity authority for the
+configured tenant and independently verify the corresponding active Kleis
+account. The server trusts that operator's explicit attestation. It cannot
+verify an external directory by itself. Never derive this association from
+email, matching names, a workspace, key labels or browser input.
+
+On Linux, the operator can give iotaDB one end of an unnamed Unix stream
+socketpair as standard input. The kernel-reported peer UID must own the Kleis
+directory. Keep the parent end private to that supervisor. Never forward the
+channel to a client or expose it over a listener. The server uses its existing
+Kleis writer. No separate process opens the store during service.
+
+Here is a synthetic Python launcher for a pre-provisioned test directory with
+an active `editor` account, its own viewer key and the usual workspace, page
+and repository grants. Use the built binary and unique ports for each fixture.
+The supervisor holds no viewer key.
+
+```python
+import json, socket, subprocess
+
+def start(binary, auth_dir, data_dir, ports):
+    parent, child = socket.socketpair()
+    parent.settimeout(10)
+    with child:
+        server = subprocess.Popen([binary, *map(str, ports)], stdin=child, env={
+            "IOTADB_AUTH_TENANT": "alpha", "IOTADB_KLEIS_DIR": str(auth_dir),
+            "IOTADB_DATA_DIR": str(data_dir), "IOTADB_REVIEW_CONTROL": "socketpair",
+        })
+    return server, parent.makefile("rwb", buffering=0)
+
+def change(channel, op, **fields):
+    line = dict(tenant="alpha", account="editor", op=op, **fields)
+    channel.write(json.dumps(line).encode() + b"\n")
+    reply = json.loads(channel.readline())
+    if reply != {"ok": True}:
+        raise RuntimeError(reply)
+
+# server, channel = start(binary, auth_dir, data_dir, (8081, 6380, 5433))
+# change(channel, "bind", nexus_user_id="nx-104")
+# After the first successful viewer call, exercise each change separately.
+# change(channel, "revoke_repo_read", repo="github.com/example/app")
+# change(channel, "grant_repo_read", repo="github.com/example/app")
+# change(channel, "revoke_page_read", workspace="w", page="p")
+# change(channel, "grant_page_read", workspace="w", page="p")
+```
+
+The protocol accepts one JSON object per line, at most 4096 bytes including
+the newline. Wait for the reply before sending another command. A successful
+reply is `{"ok":true}`. The bind operation stores one direct Kleis tuple
+`user:editor#review_nexus @ nexus:nx-104` in the configured tenant. Retrying
+the same pair is safe. Reassigning either side is refused. The tuple follows
+the account's deletion lifecycle. Tenant, account, immutable ID, workspace
+and page must each use 1–128 ASCII letters, digits, dots, underscores or
+hyphens, excluding `.` and `..`. Repository coordinates use the review
+API's canonical format. Bind grants no permissions. Only the named bound
+account's direct `read` on one page or repository can change.
+
+Errors return `{"ok":false,"error":"invalid"}`, or the code `conflict`,
+`unbound`, `storage` or `still_granted`. The last code means Kleis removed
+the direct grant and an inherited read still applies. Resolve that separate
+grant with the identity operator. A lost reply is inconclusive. Reissue the
+same desired state and check the next request. Successful changes are synced
+before acknowledgment. Each new request rechecks the applicable permissions,
+including exact retries and status lookups. A response already in flight
+cannot be recalled.
+
+* With the variable unset, there is no control channel. Previously standalone
+  tenants keep the ordinary account-bound review API. They have no mapped
+  viewers. Enabling control durably requires explicit bindings for all human
+  review access in that tenant, including on later unsupervised starts.
+  Provision before directing users to the service. Older binaries do not
+  enforce this requirement. Keep them away from enrolled stores.
+* Invalid configuration, missing authentication, an unsuitable socket or a
+  different owner prevents startup. Invalid complete commands are rejected.
+  Disconnect, truncated or oversized input ends control for this process.
+  Existing bindings, permissions and the binding requirement persist. Restart
+  with a fresh pair to administer it again.
+* Import remains a separate record-only role. No setup issues a key or
+  exchanges a Nexus session. The operator still provisions each viewer's
+  own key through the trusted account issuer.
+
+For each signed-in viewer, including recovery, the Nexus backend calls
+`GET /review/v1/viewer` with the same per-viewer bearer it will use on the
+review operation. A successful private, non-cacheable response looks like
+`{"tenant":"alpha","nexus_user_id":"nx-104","actor":"user:editor"}`.
+Compare tenant and authenticated immutable ID exactly and match the returned
+actor on receipts. A 401 or 403 from the face, neutral 404 for an unavailable
+binding, mismatched response or transport error must stop the operation.
+Identity alone never authorizes a read or proves a retraction succeeded.
+
+The following fixture client uses the same in-memory credential and loopback
+server for both calls. In a paired run pass the authenticated session's ID,
+the tenant from trusted configuration and the key selected for that session.
+After a read revocation the identity still resolves and the recall returns
+404. Never log credentials or cache review responses.
+
+```python
+from http.client import HTTPConnection
+
+def recall(port, tenant, session_id, key):
+    def call(method, path, body=None):
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request(method, path, body, {"Authorization": "Bearer " + key,
+                                               "Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise PermissionError(response.status)
+            return json.loads(response.read())
+        finally:
+            conn.close()
+    viewer = call("GET", "/review/v1/viewer")
+    if (viewer["tenant"], viewer["nexus_user_id"]) != (tenant, session_id):
+        raise PermissionError("identity mismatch")
+    return call("POST", "/review/v1", json.dumps({"workspace":"w", "page":"p",
+        "action":{"op":"recall", "repo":"github.com/example/app"}}))
+```
+
+### Removing a link and recovering a retraction
+
+Use the current generation from `link` or `resolve`. Compare it and the evidence
+ID with the saved document relation before confirmation. These example actions
+use `E` for the returned 64-character evidence ID.
+
+```json
+{"workspace":"w","page":"p","action":{"op":"unlink","block":"b","id":"E","generation":1}}
+```
+
+The response is `{"unlinked":true,"generation":1}`. An exact repeat succeeds
+until the block is reused. Reads of the removed link fail immediately. Page
+recall and rankings retain an observation only if another live block on that
+page still cites it. Other pages keep their links.
+
+For a tenant-wide retraction, persist a unique operation ID and the full
+request before sending. Use 1–128 ASCII letters, digits, dots, underscores or
+hyphens for the ID. The reason must be `incorrect`, `superseded` or `sensitive`.
+Requests missing the operation ID, reason or generation are refused.
+
+```json
+{"workspace":"w","page":"p","action":{"op":"retract","block":"b","id":"E","generation":1,"operation_id":"op-123","reason":"incorrect"}}
+```
+
+The first successful call writes the tombstone and receipt together in one
+durable posting journal record. All links, recall results and expertise
+citations for this evidence disappear on the next read. RAM-only mode cannot
+issue a durable receipt. The server derives the actor, tenant, repository,
+scope and UTC time. A successful response looks like this.
+
+```json
+{"retracted":true,"operation_id":"op-123","actor":"user:alice","tenant":"alpha","workspace":"w","page":"p","block":"b","generation":1,"id":"E","repo":"github.com/example/app","reason":"incorrect","scope":"tenant","at":"2026-12-21T00:00:00Z"}
+```
+
+After a lost reply, retry the exact request or ask for status directly,
+without first resolving the withdrawn evidence.
+
+```json
+{"workspace":"w","page":"p","action":{"op":"retract_status","operation_id":"op-123"}}
+```
+
+Both paths recheck the initiating account's current rights on the original
+workspace, page and repository and return the original receipt even after
+restart or block reuse. Confirm only a matching 200 receipt. Keep uncertain
+outcomes pending. Malformed requests return 400, authentication failures
+401 or 403, and changed arguments for an authorized operation 409.
+Denial, an unknown operation, a stale binding and withdrawal by a different
+operation can all return the same 404. None proves success.
 
 ## Planner API (`/plan/v1/*`)
 

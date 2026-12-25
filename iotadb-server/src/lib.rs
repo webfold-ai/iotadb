@@ -14,5 +14,6 @@ pub mod ontology_api;
 pub mod operations;
 pub mod plan_api;
 pub mod review_api;
+pub mod review_control;
 /// The server's TLS configuration: the certificate and key the remote faces are served with.
 pub mod tls;

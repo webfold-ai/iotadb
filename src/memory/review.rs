@@ -28,6 +28,11 @@ pub enum Action {
         block: String,
         id: String,
     },
+    Unlink {
+        block: String,
+        id: String,
+        generation: u64,
+    },
     Resolve {
         block: String,
     },
@@ -44,7 +49,41 @@ pub enum Action {
     Retract {
         block: String,
         id: String,
+        generation: u64,
+        operation_id: String,
+        reason: Reason,
     },
+    #[serde(rename = "retract_status")]
+    RetractStatus {
+        operation_id: String,
+    },
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Reason {
+    Superseded,
+    Incorrect,
+    Sensitive,
+}
+
+// Stored beside the tenant's evidence in the same journal write as the tombstone.
+// A receipt is private to the initiating account and the original authorization scope.
+#[derive(Deserialize, Serialize)]
+struct Receipt {
+    retracted: bool,
+    scope: String,
+    operation_id: String,
+    actor: String,
+    tenant: String,
+    workspace: String,
+    page: String,
+    block: String,
+    generation: u64,
+    id: String,
+    repo: String,
+    reason: Reason,
+    at: String,
 }
 
 // Missing fields take invalid sentinels so validate() can name them without echoing input.
@@ -70,10 +109,28 @@ struct Evidence {
     review: Option<Review>,
 }
 
+// The tenant table also holds receipts. Preserve the existing evidence format
+// and treat a slot occupied by the other record type as unavailable.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Row {
+    Evidence(Evidence),
+    Receipt(Receipt),
+}
+
 #[derive(Deserialize, Serialize)]
 struct Link {
     block: String,
     id: String,
+    // Bindings written before scoped unlink are the first generation.
+    #[serde(default = "first_generation")]
+    generation: u64,
+    #[serde(default)]
+    unlinked: bool,
+}
+
+fn first_generation() -> u64 {
+    1
 }
 
 #[derive(Debug)]
@@ -84,15 +141,20 @@ pub enum Error {
     Storage,
 }
 
-fn component(s: &str) -> bool {
+fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
-        && !matches!(s, "." | "..")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-fn valid_repo(repo: &str) -> bool {
+/// One workspace or page component, safe in a review permission object.
+pub fn component(s: &str) -> bool {
+    identifier(s) && !matches!(s, "." | "..")
+}
+
+/// A canonical repository coordinate accepted by the review face.
+pub fn valid_repo(repo: &str) -> bool {
     matches!(repo.split('/').collect::<Vec<_>>().as_slice(),
         ["github.com", owner, name] if component(owner) && component(name))
         && repo == repo.to_ascii_lowercase()
@@ -166,22 +228,22 @@ fn block_slot(block: &str) -> Result<u64, Error> {
     slot(&sha256_hex(block.as_bytes()))
 }
 
+fn document(id: u64, value: &impl Serialize) -> Result<PostingDoc, Error> {
+    Ok(PostingDoc {
+        id,
+        text: String::new(),
+        payload: serde_json::to_string(value).map_err(|_| Error::Storage)?,
+    })
+}
+
 fn put(
     store: &mut PostingStore,
     table: &str,
     key: u64,
     value: &impl Serialize,
 ) -> Result<(), Error> {
-    let payload = serde_json::to_string(value).map_err(|_| Error::Storage)?;
     store
-        .upsert(
-            table,
-            vec![PostingDoc {
-                id: key,
-                text: String::new(),
-                payload,
-            }],
-        )
+        .upsert(table, vec![document(key, value)?])
         .map(|_| ())
         .map_err(|_| Error::Storage)
 }
@@ -253,12 +315,13 @@ fn expertise(records: Vec<Evidence>) -> Value {
 }
 
 impl Request {
-    /// The server supplies tenant and permission checks from the authenticated principal.
+    /// The server supplies tenant, actor and permission checks from the authenticated principal.
     /// Hold the posting lock across each read/modify/write, including tombstone checks.
     pub fn apply(
         self,
         store: &mut PostingStore,
         tenant: &str,
+        actor: &str,
         permits: impl Fn(&str, &str) -> bool,
     ) -> Result<Value, Error> {
         use Error::{Conflict, Invalid, Unavailable};
@@ -281,7 +344,9 @@ impl Request {
             let Some(raw) = store.payload(&table, slot(id)?) else {
                 return Ok(None);
             };
-            let e: Evidence = decode(raw)?;
+            let Row::Evidence(e) = decode(raw)? else {
+                return Err(Unavailable);
+            };
             if e.tenant != tenant || e.id != id {
                 return Err(Unavailable);
             }
@@ -304,6 +369,37 @@ impl Request {
                 return Err(Unavailable);
             }
             Ok(Some(target))
+        };
+        // A completed operation outlives its page binding. Reauthorize against its
+        // recorded source, even if that block is now absent or points elsewhere.
+        let receipt = |store: &PostingStore, operation_id: &str| -> Result<_, Error> {
+            if !identifier(operation_id) {
+                return Err(Invalid("operation_id"));
+            }
+            if !permits(&doc, "edit") {
+                return Err(Unavailable);
+            }
+            let key = slot(&sha256_hex(format!("retract\0{operation_id}").as_bytes()))?;
+            let Some(raw) = store.payload(&table, key) else {
+                return Ok((key, None));
+            };
+            let Row::Receipt(saved) = decode(raw)? else {
+                return Err(Unavailable);
+            };
+            let source = format!("repo:{}", saved.repo);
+            if !saved.retracted
+                || saved.scope != "tenant"
+                || saved.operation_id != operation_id
+                || saved.tenant != tenant
+                || saved.actor != actor
+                || saved.workspace != workspace
+                || saved.page != page
+                || !permits(&source, "read")
+                || !permits(&source, "retract")
+            {
+                return Err(Unavailable);
+            }
+            Ok((key, Some(saved)))
         };
         let rank = matches!(action, Action::Expertise { .. });
         match action {
@@ -342,33 +438,61 @@ impl Request {
                 {
                     return Err(Unavailable);
                 }
-                if let Some(old) = link(store, &block)? {
-                    if old.id != id {
-                        return Err(Conflict);
-                    }
-                } else {
-                    if store.payloads(&links).count() >= MAX_LINKS {
-                        return Err(Conflict);
-                    }
-                    put(
-                        store,
-                        &links,
-                        block_slot(&block)?,
-                        &Link {
-                            block: block.clone(),
-                            id,
-                        },
-                    )?;
+                let old = link(store, &block)?;
+                let generation = match &old {
+                    Some(l) if l.unlinked => l.generation.checked_add(1).ok_or(Conflict)?,
+                    Some(l) if l.id == id => l.generation,
+                    Some(_) => return Err(Conflict),
+                    None if store.payloads(&links).count() >= MAX_LINKS => return Err(Conflict),
+                    None => first_generation(),
+                };
+                if old.is_none_or(|l| l.unlinked) {
+                    let binding = Link {
+                        block: block.clone(),
+                        id,
+                        generation,
+                        unlinked: false,
+                    };
+                    put(store, &links, block_slot(&block)?, &binding)?;
                 }
-                Ok(json!({"href":format!("/oxynote/v1/{workspace}/{page}/{block}")}))
+                Ok(
+                    json!({"href":format!("/oxynote/v1/{workspace}/{page}/{block}"),"generation":generation}),
+                )
+            }
+            Action::Unlink {
+                block,
+                id,
+                generation,
+            } => {
+                if generation == 0 {
+                    return Err(Invalid("generation"));
+                }
+                let mut target = link(store, &block)?.ok_or(Unavailable)?;
+                if !permits(&doc, "edit") || target.id != id || target.generation != generation {
+                    return Err(Unavailable);
+                }
+                let e = evidence(store, &id)?.ok_or(Unavailable)?;
+                if !permits(&e.source_auth, "read") || !permits(&e.source_auth, "link") {
+                    return Err(Unavailable);
+                }
+                // Retain the generation so a retry cannot detach a later re-link.
+                if !target.unlinked {
+                    target.unlinked = true;
+                    put(store, &links, block_slot(&block)?, &target)?;
+                }
+                Ok(json!({"unlinked":true,"generation":generation}))
             }
             Action::Resolve { block } => {
-                let target = link(store, &block)?.ok_or(Unavailable)?;
+                let target = link(store, &block)?
+                    .filter(|l| !l.unlinked)
+                    .ok_or(Unavailable)?;
                 let e = evidence(store, &target.id)?.ok_or(Unavailable)?;
                 if e.review.is_none() || !permits(&e.source_auth, "read") {
                     return Err(Unavailable);
                 }
-                Ok(json!(e))
+                let mut result = json!(e);
+                result["generation"] = json!(target.generation);
+                Ok(result)
             }
             Action::Recall { repo, file, pr } | Action::Expertise { repo, file, pr } => {
                 if !valid_repo(&repo) {
@@ -381,7 +505,7 @@ impl Request {
                 let mut records = Vec::new();
                 for raw in store.payloads(&links) {
                     let target: Link = decode(raw)?;
-                    if !seen.insert(target.id.clone()) {
+                    if target.unlinked || !seen.insert(target.id.clone()) {
                         continue;
                     }
                     let Some(e) = evidence(store, &target.id)? else {
@@ -401,18 +525,69 @@ impl Request {
                     json!({"records":records})
                 })
             }
-            Action::Retract { block, id } => {
-                if !permits(&doc, "edit") || link(store, &block)?.is_none_or(|l| l.id != id) {
+            Action::RetractStatus { operation_id } => {
+                let (_, saved) = receipt(store, &operation_id)?;
+                Ok(json!(saved.ok_or(Unavailable)?))
+            }
+            Action::Retract {
+                block,
+                id,
+                generation,
+                operation_id,
+                reason,
+            } => {
+                if generation == 0 {
+                    return Err(Invalid("generation"));
+                }
+                let (key, saved) = receipt(store, &operation_id)?;
+                if let Some(saved) = saved {
+                    if saved.block != block
+                        || saved.id != id
+                        || saved.generation != generation
+                        || saved.reason != reason
+                    {
+                        return Err(Conflict);
+                    }
+                    return Ok(json!(saved));
+                }
+                let target = link(store, &block)?.ok_or(Unavailable)?;
+                if target.unlinked || target.id != id || target.generation != generation {
                     return Err(Unavailable);
                 }
                 let mut e = evidence(store, &id)?.ok_or(Unavailable)?;
                 if !permits(&e.source_auth, "read") || !permits(&e.source_auth, "retract") {
                     return Err(Unavailable);
                 }
-                if e.review.take().is_some() {
-                    put(store, &table, slot(&id)?, &e)?;
+                // A prior tombstone with no matching receipt never proves this request succeeded.
+                let review = e.review.take().ok_or(Unavailable)?;
+                let evidence_key = slot(&id)?;
+                if !store.is_durable() || key == evidence_key {
+                    return Err(Error::Storage);
                 }
-                Ok(json!({"retracted":true}))
+                let saved = Receipt {
+                    retracted: true,
+                    scope: "tenant".to_owned(),
+                    operation_id,
+                    actor: actor.to_owned(),
+                    tenant: tenant.to_owned(),
+                    workspace,
+                    page,
+                    block,
+                    generation,
+                    id,
+                    repo: review.repo,
+                    reason,
+                    at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                };
+                // One PUT_DOCS record, fsynced before publication. Neither part can
+                // become visible alone, including after restart or a torn append.
+                store
+                    .upsert(
+                        &table,
+                        vec![document(evidence_key, &e)?, document(key, &saved)?],
+                    )
+                    .map_err(|_| Error::Storage)?;
+                Ok(json!(saved))
             }
         }
     }
