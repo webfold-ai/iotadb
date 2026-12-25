@@ -451,6 +451,7 @@ async fn main() {
     };
 
     let geo_state = geo::GeoState::default();
+    let posting = http_state.posting.clone();
     let mut http_router = iotadb::http::router(http_state)
         .merge(rel_router(rel_state))
         .merge(geo::geo_router(geo_state))
@@ -541,6 +542,9 @@ async fn main() {
         }
     }
 
+    if let Some(guard) = &face_guard {
+        http_router = http_router.merge(iotadb_server::review_api::router(posting, guard.clone()));
+    }
     if let Some(plan) = plan_surface(kleis_store) {
         println!("  PLAN  /plan/v1/* (kleis-authenticated; scopes plan:read plan:write plan:approve plan:run, plus {})", face_auth::ACCESS_SCOPE);
         http_router = http_router.merge(plan.router());

@@ -221,6 +221,10 @@ impl FaceAuth {
     }
 
     pub fn check(&self, key: &str) -> Result<(), Refusal> {
+        self.principal(key).map(|_| ())
+    }
+
+    pub(crate) fn principal(&self, key: &str) -> Result<kleis::KeyMeta, Refusal> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -240,7 +244,13 @@ impl FaceAuth {
         if !meta.scopes.iter().any(|s| s == ACCESS_SCOPE) {
             return Err(Refusal::MissingScope);
         }
-        Ok(())
+        Ok(meta)
+    }
+
+    pub(crate) fn permits(&self, subject: &str, object: &str, relation: &str) -> bool {
+        self.store
+            .lock()
+            .is_ok_and(|store| store.rel_check(&self.tenant, object, relation, subject))
     }
 }
 
