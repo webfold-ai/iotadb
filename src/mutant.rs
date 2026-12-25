@@ -7,7 +7,9 @@
 //! switch cannot be a release build.
 //!
 //! Names in use: `s3-skip-seal`, `s3-union-refs` (src/s3.rs), `resp-accept-fatal` (src/resp.rs:
-//! the historical accept-error defect, so the accept-resilience row has a control that fails).
+//! the historical accept-error defect, so the accept-resilience row has a control that fails),
+//! `ledger-skip-uncited`, `gate-ignore-failed` (src/memory/citation_ledger.rs: a ledger that keeps
+//! only what was cited, and a gate that looks past failed assertions).
 
 #[cfg(all(feature = "mutants", not(debug_assertions)))]
 compile_error!("the `mutants` feature is for debug test builds only: it must not be enabled with debug assertions off");

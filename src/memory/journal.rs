@@ -59,6 +59,7 @@ use std::path::{Path, PathBuf};
 use kleis::kvlog::Kvlog;
 
 use crate::memory::access::{Access, Reader};
+use crate::memory::citation_ledger::LedgerEvent;
 
 /// Current journal line format. v3 carries `id`, `decision`, `supersedes`. Lines without
 /// `"v"` are legacy (replayed through the policy as the v1 build did).
@@ -92,15 +93,18 @@ pub enum JournalEvent {
         path: Option<String>,
         format: String,
     },
+    /// A citation-ledger line (`src/memory/citation_ledger.rs`): a passage read, or an
+    /// assertion laid on one. Allocates no record id; replayed by `CitationLedger::open`.
+    Ledger(LedgerEvent),
 }
 
 impl JournalEvent {
-    /// The stored `id` (record or forget) — `None` for `Doc` lines.
+    /// The stored `id` (record or forget) — `None` for `Doc` and `Ledger` lines.
     pub fn id(&self) -> Option<usize> {
         match self {
             JournalEvent::Record { id, .. } => Some(*id),
             JournalEvent::Forget { id } => Some(*id),
-            JournalEvent::Doc { .. } => None,
+            JournalEvent::Doc { .. } | JournalEvent::Ledger(_) => None,
         }
     }
 }
@@ -255,6 +259,12 @@ impl KvlogJournal {
                             max_seq = max_seq.max(seq);
                             new_events.push((seq, ev));
                         }
+                        // A line this build cannot read but a newer build wrote (a well-formed
+                        // event of an unknown op) still holds its seq: reserve it, so the next
+                        // append allocates past it instead of overwriting that line's key.
+                        Err(e) if e.starts_with("unknown op") => {
+                            max_seq = max_seq.max(seq);
+                        }
                         Err(_) => continue, // corrupt: skip (counts surface via warning)
                     }
                 }
@@ -325,7 +335,7 @@ impl Journal for KvlogJournal {
         // id in the event and we render with that id (the journal's allocator is not
         // involved — the next Record after a Forget still uses `next_id`).
         let new_id = match &event {
-            JournalEvent::Doc { .. } => 0,
+            JournalEvent::Doc { .. } | JournalEvent::Ledger(_) => 0,
             JournalEvent::Forget { id } => *id,
             JournalEvent::Record { .. } => self.next_id,
         };
@@ -513,7 +523,7 @@ pub fn ingest_events(
             JournalEvent::Forget { id } => {
                 seen_forgets.insert(*id);
             }
-            JournalEvent::Doc { .. } => {}
+            JournalEvent::Doc { .. } | JournalEvent::Ledger(_) => {}
         }
     }
     // Legacy positional id → canonical id, so a legacy forget hits the record the
@@ -581,6 +591,12 @@ pub fn ingest_events(
                     path,
                     format,
                 })?;
+                report.out_count += 1;
+            }
+            // Ledger lines are carried forward in order: a `Cite` names its `Read` by
+            // position in the matter's ledger, which the order preserves.
+            JournalEvent::Ledger(line) => {
+                target.append(JournalEvent::Ledger(line))?;
                 report.out_count += 1;
             }
         }
@@ -998,6 +1014,10 @@ pub fn render_event_v3(seq: u64, id: usize, ev: &JournalEvent) -> String {
             ));
             top.push(("format".to_string(), atom_str(format)));
         }
+        JournalEvent::Ledger(line) => {
+            top.push(("op".to_string(), atom_str("ledger")));
+            top.push(("ledger".to_string(), line.to_term()));
+        }
     }
     render_surface(&SyntaxTerm::Bu(top), Surface::Json)
 }
@@ -1151,6 +1171,12 @@ pub fn parse_event_json(line: &str) -> Result<JournalEvent, String> {
                 path,
                 format,
             })
+        }
+        "ledger" => {
+            let line = map
+                .remove("ledger")
+                .ok_or_else(|| "ledger line missing `ledger`".to_string())?;
+            Ok(JournalEvent::Ledger(LedgerEvent::from_term(line)?))
         }
         other => Err(format!("unknown op `{other}`")),
     }
@@ -1527,6 +1553,41 @@ mod tests {
             "both whole lines survive, torn line is dropped: {events:?}"
         );
         let _ = fs::remove_file(&path);
+    }
+
+    // Version skew: a well-formed event line of an op this build does not know (a newer
+    // build's) is skipped on replay but keeps its seq, so the next append lands past it
+    // instead of overwriting its key.
+    #[test]
+    fn an_unknown_op_line_keeps_its_seq_so_the_next_append_does_not_overwrite_it() {
+        let path = scratch_path("unknown-op");
+        let dir = parent_dir(&path);
+        {
+            let mut j = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
+            j.append(JournalEvent::Forget { id: 0 }).unwrap();
+        }
+        let aof_path = dir.join(format!("{KVLOG_COLL}.kvlog"));
+        let mut f = OpenOptions::new().append(true).open(&aof_path).unwrap();
+        f.write_all(b"S\te/000000000002\t{\"v\":99,\"op\":\"future\",\"x\":1}\n")
+            .unwrap();
+        drop(f);
+        let mut j = KvlogJournal::open(&dir, KVLOG_COLL).unwrap();
+        assert_eq!(
+            j.replay().unwrap().len(),
+            1,
+            "the future line is not understood, so not replayed"
+        );
+        let (seq, _) = j.append(JournalEvent::Forget { id: 0 }).unwrap();
+        assert_eq!(
+            seq, 3,
+            "the next seq is past the unknown line, not on top of it"
+        );
+        let on_disk = fs::read_to_string(&aof_path).unwrap();
+        assert!(
+            on_disk.contains("\"op\":\"future\""),
+            "the future line is still on disk"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     // C5 control: a legacy JSONL store can be imported losslessly into the canonical

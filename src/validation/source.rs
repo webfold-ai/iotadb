@@ -98,7 +98,7 @@ pub fn memory_rows(dir: &Path, collection: &str) -> Result<Vec<Row>, String> {
                 row.insert("metadata".to_string(), Value::Object(meta));
                 out.push(row);
             }
-            JournalEvent::Forget { .. } => {}
+            JournalEvent::Forget { .. } | JournalEvent::Ledger(_) => {}
         }
     }
     Ok(out)

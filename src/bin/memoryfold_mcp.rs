@@ -276,6 +276,9 @@ impl Server {
                     ));
                 }
             }
+            // The citation ledger is replayed by `CitationLedger::open`, never by the memory
+            // store: it indexes passages, it is not a record.
+            JournalEvent::Ledger(_) => {}
         }
     }
 
