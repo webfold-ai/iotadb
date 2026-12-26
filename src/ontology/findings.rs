@@ -1,10 +1,15 @@
 //! findings — the security-finding record as an ontology object type (Orca item 949, slice 2).
 //!
-//! The upstream findings table (0security `packages/engine/src/storage/schema.ts`, matrix row
-//! S01) lands here as a `finding` object type in the shared ontology store, the same home the
-//! SonarQube-grade `issue` uses ([`super::codebase_memory`]): one schema, one store, provenance
-//! explicit. Scanning stays in talon — this module is the record, its ingest parsing and its
-//! provenance materialisation, not an engine.
+//! The record shape follows the upstream findings table (webfold-ai/0security,
+//! `packages/engine/src/storage/schema.ts`, branch `webfold/v0.49.0` at
+//! [`UPSTREAM_SOURCE_REVISION`], engine licence `MIT OR Apache-2.0`; see `ATTRIBUTION.md` and
+//! `NOTICE`): all 48 upstream columns ([`UPSTREAM_COLUMNS`]) are entity properties with their
+//! supplied values and their absent/null state preserved, the mapping for renamed, relational
+//! and structured columns recorded in [`FINDING_COLUMN_NOTES`]. It lands as a `finding` object
+//! type in the shared ontology store, the same home the SonarQube-grade `issue` uses
+//! ([`super::codebase_memory`]): one schema, one store, provenance explicit. Scanning stays in
+//! talon — this module is the record, its ingest parsing and its provenance materialisation,
+//! not an engine.
 //!
 //! Three producer shapes are accepted, the matrix rows S01/S02's list:
 //!
@@ -74,6 +79,118 @@ pub const FINDING_STATUSES: [&str; 7] = [
     "false-positive",
 ];
 
+/// The record's own scope annotation — upstream `scope`, the in-scope/out-of-scope verdict a
+/// declared scan scope names for the vector. A DIFFERENT fact from the ingest envelope's
+/// namespace `scope`, which only names where the record lands.
+pub const FINDING_SCOPE_ANNOTATIONS: [&str; 2] = ["in-scope", "out-of-scope"];
+
+/// The upstream findings table this record follows: webfold-ai/0security,
+/// `packages/engine/src/storage/schema.ts`, branch `webfold/v0.49.0` at this revision (the
+/// engine package declares `MIT OR Apache-2.0`; the notice is retained in `NOTICE`, the
+/// record in `ATTRIBUTION.md`).
+pub const UPSTREAM_SOURCE_REVISION: &str = "d0a0de73b5f34143e2b34d89539446bd0c72e4d3";
+
+/// The complete upstream column census and its source-column mapping: every column of the
+/// upstream findings table, paired with the record property that carries it. Renames and
+/// the one relational value are named in [`FINDING_COLUMN_NOTES`]; a property here is never
+/// dropped or defaulted away — absent and null land as NULL properties.
+pub const UPSTREAM_COLUMNS: [(&str, &str); 48] = [
+    ("id", "id"),
+    ("scanId", "scan_id"),
+    ("templateId", "template_id"),
+    ("title", "title"),
+    ("description", "description"),
+    ("severity", "severity"),
+    ("category", "category"),
+    ("status", "status"),
+    ("fingerprint", "fingerprint"),
+    ("triageStatus", "triage_status"),
+    ("triageNote", "triage_note"),
+    ("triagedAt", "triaged_at"),
+    ("triageExpiresAt", "triage_expires_at"),
+    ("triageApprover", "triage_approver"),
+    ("scope", "scope"),
+    ("scopeReason", "scope_reason"),
+    ("scopeSource", "scope_source"),
+    ("businessContext", "business_context"),
+    ("workflowStatus", "workflow_status"),
+    ("workflowAssignee", "workflow_assignee"),
+    ("workflowUpdatedAt", "workflow_updated_at"),
+    ("score", "score"),
+    ("confidence", "confidence"),
+    ("cvssVector", "cvss_vector"),
+    ("cvssScore", "cvss_score"),
+    ("evidenceRequest", "evidence_request"),
+    ("evidenceResponse", "evidence_response"),
+    ("evidenceAnalysis", "evidence_analysis"),
+    ("layerVerdicts", "layer_verdicts"),
+    ("impactAssessment", "impact_assessment"),
+    ("pocSteps", "poc_steps"),
+    ("verificationSpec", "verification_spec"),
+    ("semanticDedupe", "semantic_dedupe"),
+    ("findingRank", "rank"),
+    ("pocExecution", "poc_execution"),
+    ("verificationResult", "verification_result"),
+    ("sourceVerification", "source_verification"),
+    ("reviewAnnotation", "review_annotation"),
+    ("modelVerification", "model_verification"),
+    ("liveVerification", "live_verification"),
+    ("reproduction", "reproduction"),
+    ("executedPoc", "executed_poc"),
+    ("rootCause", "root_cause"),
+    ("variantOf", "variants"),
+    ("tool", "tool"),
+    ("repo", "repository"),
+    ("source", "source"),
+    ("timestamp", "timestamp"),
+];
+
+/// The mapping notes for the census columns that are renamed, relational or derived rather
+/// than carried under their own name: the upstream column, the kind of mapping, and what the
+/// record keeps.
+pub const FINDING_COLUMN_NOTES: [(&str, &str, &str); 8] = [
+    (
+        "id",
+        "renamed",
+        "the upstream row key is carried as `id`; the dedup identity stays the fingerprint",
+    ),
+    (
+        "scanId",
+        "relational",
+        "a reference to the upstream scans table, recorded as the supplied identifier string",
+    ),
+    (
+        "findingRank",
+        "renamed",
+        "the per-scan post-process rank lands as `rank`",
+    ),
+    (
+        "variantOf",
+        "renamed",
+        "the shared-root-cause target fingerprints land as `variants` with a `variant_of` edge per ingested target",
+    ),
+    (
+        "repo",
+        "renamed",
+        "the repository label lands as `repository`; the ingest envelope fills it when the record omits it",
+    ),
+    (
+        "pocSteps",
+        "structured",
+        "presence-aware: absent and null land NULL, an empty array lands an empty array, each step keeps its supplied shape (string or PocStep document)",
+    ),
+    (
+        "scope",
+        "distinct",
+        "the upstream in-scope/out-of-scope annotation is a different fact from the ingest envelope's namespace scope and is never collapsed into it",
+    ),
+    (
+        "timestamp",
+        "typed",
+        "the upstream integer epoch lands as a number beside `observed_at`, the ISO-8601 convenience value",
+    ),
+];
+
 /// One finding record — the upstream findings columns. The two machine producers' field
 /// names (`rule`/`evidence`/`url` from talon JSONL, `path`/`explanation`/`start_line`/`repo`
 /// from caretaker review) are folded onto these names by [`normalized_record_object`] before
@@ -103,13 +220,32 @@ pub struct FindingRecord {
     #[serde(default)]
     pub triage_note: String,
     #[serde(default)]
+    pub triaged_at: String,
+    #[serde(default)]
     pub triage_expires_at: String,
     #[serde(default)]
     pub triage_approver: String,
+    /// The upstream finding's in-scope/out-of-scope annotation (a declared scan scope naming
+    /// the vector). This is the RECORD's own column, carried as supplied — it is a different
+    /// fact from the ingest envelope's namespace `scope`, which names where the record lands,
+    /// and the two are never collapsed: the route fills the envelope labels onto `source` and
+    /// `repository` only, never here.
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub scope_reason: String,
+    #[serde(default)]
+    pub scope_source: String,
+    /// The operator's business-context declaration, upstream `businessContext` — a JSON
+    /// document carried whole (an operator declaration, never observed impact).
+    #[serde(default)]
+    pub business_context: Value,
     #[serde(default)]
     pub workflow_status: String,
     #[serde(default)]
     pub workflow_assignee: String,
+    #[serde(default)]
+    pub workflow_updated_at: String,
     /// CVSS-like 0-100 score, upstream `score`. Distinct from the 0-10 `cvss_score`.
     #[serde(default)]
     pub score: Option<f64>,
@@ -126,23 +262,66 @@ pub struct FindingRecord {
     pub evidence_response: String,
     #[serde(default)]
     pub evidence_analysis: String,
+    /// Upstream `layerVerdicts` — the JSON-stringified verdict array, carried whole.
     #[serde(default)]
-    pub poc_steps: Vec<String>,
+    pub layer_verdicts: Value,
+    /// Upstream `impactAssessment` — reachability/blast/weaponizability/business, carried
+    /// whole.
+    #[serde(default)]
+    pub impact_assessment: Value,
+    /// Upstream `pocSteps`, presence-aware and structured: absent and explicit-null are
+    /// `None` (the property lands NULL, like the upstream nullable column), an empty array is
+    /// `Some(vec![])`, and each step is preserved as supplied — a plain string or a structured
+    /// upstream `PocStep` document. Never defaulted to an empty array.
+    #[serde(default)]
+    pub poc_steps: Option<Vec<Value>>,
+    /// Upstream `verificationSpec` — the deterministic re-check contract the verifier reads
+    /// whole, carried as supplied (absent and null both land NULL).
+    #[serde(default)]
+    pub verification_spec: Value,
+    /// Upstream `semanticDedupe` — the post-process canonical anchors, carried whole.
+    #[serde(default)]
+    pub semantic_dedupe: Value,
+    /// Per-scan post-process rank, upstream `findingRank`.
+    #[serde(default)]
+    pub rank: Option<i64>,
+    /// Upstream `pocExecution` — the executed-PoC report from a live run, carried whole.
+    #[serde(default)]
+    pub poc_execution: Value,
     /// The last verification result attached to the finding, upstream `verificationResult` —
     /// an opaque JSON document (or pre-stringified blob) carried whole, never queried per
     /// predicate, exactly like upstream.
     #[serde(default)]
     pub verification_result: Value,
+    /// Upstream `sourceVerification` — the safe code-only verification summary, carried
+    /// whole; never carries canonical replay status.
+    #[serde(default)]
+    pub source_verification: Value,
+    /// Upstream `reviewAnnotation` — the scoped source reference cited at finding time,
+    /// carried whole.
+    #[serde(default)]
+    pub review_annotation: Value,
+    /// Upstream `modelVerification` — the advisory second-pass model verdict, carried whole;
+    /// advisory only, never changes severity or status by itself.
+    #[serde(default)]
+    pub model_verification: Value,
+    /// Upstream `liveVerification` — the replay recipe and last live verdict, carried whole;
+    /// separate from the code-based verdict.
+    #[serde(default)]
+    pub live_verification: Value,
     /// The reproduction recipe and harness result, upstream `reproduction`.
     #[serde(default)]
     pub reproduction: Value,
+    /// Upstream `executedPoc` — outcome and sandbox run record, carried whole.
+    #[serde(default)]
+    pub executed_poc: Value,
+    /// Upstream `rootCause` — the structured root cause, carried whole.
+    #[serde(default)]
+    pub root_cause: Value,
     /// Fingerprints of findings whose root cause this one shares, upstream `variantOf`'s
-    /// targets.
+    /// targets. Presence-aware: absent lands NULL, `[]` lands an empty array.
     #[serde(default)]
-    pub variants: Vec<String>,
-    /// Per-scan post-process rank, upstream `findingRank`.
-    #[serde(default)]
-    pub rank: Option<i64>,
+    pub variants: Option<Vec<String>>,
     /// The scanner that produced the finding when it was imported; empty for manual records.
     #[serde(default)]
     pub tool: String,
@@ -163,6 +342,21 @@ pub struct FindingRecord {
     /// fills it when absent.
     #[serde(default)]
     pub observed_at: String,
+    /// The upstream row's own primary key (`id`), carried as supplied. The dedup identity is
+    /// the fingerprint, never this.
+    #[serde(default)]
+    pub id: String,
+    /// Upstream `scanId` — a relational reference to the upstream scans table, recorded as
+    /// the supplied identifier string.
+    #[serde(default)]
+    pub scan_id: String,
+    /// Upstream `templateId` — the template that produced the finding.
+    #[serde(default)]
+    pub template_id: String,
+    /// Upstream `timestamp` — the integer epoch the producer wrote. Distinct from
+    /// `observed_at`, which carries an ISO-8601 convenience value.
+    #[serde(default)]
+    pub timestamp: Option<i64>,
 }
 
 /// An ingest error. One variant per failure mode — never a bare "bad payload".
@@ -185,66 +379,95 @@ impl fmt::Display for FindingIngestError {
 
 impl std::error::Error for FindingIngestError {}
 
-/// The one entry the ingest route calls: sniff the payload shape and lift it into records.
+/// One lifted record with the source object it came from. The episode carries `source` whole
+/// — the complete record as received, before normalisation, with every upstream column and
+/// its absent/null state — while the store's read face carries the normalised `record`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindingEntry {
+    pub source: Value,
+    pub record: FindingRecord,
+}
+
+/// The one entry the ingest route calls: sniff the payload shape and lift it into entries.
 /// An array is a list of record objects; an object with `runs` is a SARIF log; an object with
 /// a `findings` list is a report document (talon's JSON report, caretaker's findings report);
 /// any other object is one record; a string is JSON (SARIF or a report) or JSON Lines.
-pub fn parse_findings_payload(payload: &Value) -> Result<Vec<FindingRecord>, FindingIngestError> {
+pub fn parse_findings_entries(payload: &Value) -> Result<Vec<FindingEntry>, FindingIngestError> {
     match payload {
-        Value::Array(items) => items.iter().map(record_from_value).collect(),
+        Value::Array(items) => items.iter().map(entry_from_value).collect(),
         Value::Object(map) => {
             if map.contains_key("runs") {
-                return sarif_doc_to_findings(payload);
+                return sarif_doc_to_entries(payload);
             }
             if let Some(list) = map.get("findings").and_then(Value::as_array) {
-                return list.iter().map(record_from_value).collect();
+                return list.iter().map(entry_from_value).collect();
             }
-            Ok(vec![record_from_value(payload)?])
+            Ok(vec![entry_from_value(payload)?])
         }
-        Value::String(text) => parse_findings_text(text),
+        Value::String(text) => parse_findings_text_entries(text),
         _ => Err(FindingIngestError::Invalid(
             "payload must be an object, array or string".into(),
         )),
     }
 }
 
+/// The record-only view over [`parse_findings_entries`], for callers that do not need the
+/// source objects.
+pub fn parse_findings_payload(payload: &Value) -> Result<Vec<FindingRecord>, FindingIngestError> {
+    Ok(parse_findings_entries(payload)?
+        .into_iter()
+        .map(|entry| entry.record)
+        .collect())
+}
+
 /// A string payload: one JSON document (SARIF log, report or record) or JSON Lines. A leading
 /// `[` or `{` means JSON — a document that fails to parse there is a parse error, never
 /// silently re-read as lines.
-pub fn parse_findings_text(text: &str) -> Result<Vec<FindingRecord>, FindingIngestError> {
+pub fn parse_findings_text_entries(text: &str) -> Result<Vec<FindingEntry>, FindingIngestError> {
     let trimmed = text.trim_start();
     if trimmed.starts_with('[') {
         let doc: Value = serde_json::from_str(text)
             .map_err(|e| FindingIngestError::Parse(format!("JSON payload: {e}")))?;
-        return parse_findings_payload(&doc);
+        return parse_findings_entries(&doc);
     }
     if trimmed.starts_with('{') {
         // One JSON document or JSON Lines whose first line is itself an object: try the
         // whole payload first; when that fails, the line-by-line read decides — a JSONL
         // feed re-reads, a genuinely malformed document reports the whole-document error.
         return match serde_json::from_str::<Value>(text) {
-            Ok(doc) => parse_findings_payload(&doc),
-            Err(doc_err) => match parse_scan_jsonl_findings(text) {
-                Ok(records) if !records.is_empty() => Ok(records),
+            Ok(doc) => parse_findings_entries(&doc),
+            Err(doc_err) => match parse_scan_jsonl_entries(text) {
+                Ok(entries) if !entries.is_empty() => Ok(entries),
                 _ => Err(FindingIngestError::Parse(format!(
                     "JSON payload: {doc_err}"
                 ))),
             },
         };
     }
-    parse_scan_jsonl_findings(text)
+    parse_scan_jsonl_entries(text)
+}
+
+/// The record-only view over [`parse_findings_text_entries`].
+pub fn parse_findings_text(text: &str) -> Result<Vec<FindingRecord>, FindingIngestError> {
+    Ok(parse_findings_text_entries(text)?
+        .into_iter()
+        .map(|entry| entry.record)
+        .collect())
 }
 
 /// SARIF 2.1.0 → finding records.
 pub fn parse_sarif_findings(text: &str) -> Result<Vec<FindingRecord>, FindingIngestError> {
     let doc: Value = serde_json::from_str(text)
         .map_err(|e| FindingIngestError::Parse(format!("SARIF log: {e}")))?;
-    sarif_doc_to_findings(&doc)
+    Ok(sarif_doc_to_entries(&doc)?
+        .into_iter()
+        .map(|entry| entry.record)
+        .collect())
 }
 
 /// talon-scan's JSON Lines → finding records. Blank lines and `#` comments are skipped so a
 /// curated hand-written feed works the same as the scanner's.
-pub fn parse_scan_jsonl_findings(text: &str) -> Result<Vec<FindingRecord>, FindingIngestError> {
+pub fn parse_scan_jsonl_entries(text: &str) -> Result<Vec<FindingEntry>, FindingIngestError> {
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -253,9 +476,17 @@ pub fn parse_scan_jsonl_findings(text: &str) -> Result<Vec<FindingRecord>, Findi
         }
         let v: Value = serde_json::from_str(line)
             .map_err(|e| FindingIngestError::Parse(format!("JSONL line {}: {e}", n + 1)))?;
-        out.push(record_from_value(&v)?);
+        out.push(entry_from_value(&v)?);
     }
     Ok(out)
+}
+
+/// The record-only view over [`parse_scan_jsonl_entries`].
+pub fn parse_scan_jsonl_findings(text: &str) -> Result<Vec<FindingRecord>, FindingIngestError> {
+    Ok(parse_scan_jsonl_entries(text)?
+        .into_iter()
+        .map(|entry| entry.record)
+        .collect())
 }
 
 /// Derive a stable fingerprint from a finding's identifying parts. SHA-256, hex, 32 chars —
@@ -290,7 +521,7 @@ fn sarif_level_to_severity(level: &str) -> String {
     .to_string()
 }
 
-fn sarif_doc_to_findings(doc: &Value) -> Result<Vec<FindingRecord>, FindingIngestError> {
+fn sarif_doc_to_entries(doc: &Value) -> Result<Vec<FindingEntry>, FindingIngestError> {
     let runs = doc
         .get("runs")
         .and_then(Value::as_array)
@@ -381,7 +612,7 @@ fn sarif_doc_to_findings(doc: &Value) -> Result<Vec<FindingRecord>, FindingInges
                         &message,
                     ])
                 });
-            out.push(FindingRecord {
+            let record = FindingRecord {
                 fingerprint,
                 title,
                 description: message,
@@ -392,10 +623,27 @@ fn sarif_doc_to_findings(doc: &Value) -> Result<Vec<FindingRecord>, FindingInges
                 line,
                 cvss_score,
                 ..Default::default()
+            };
+            // Every lifted record is validated, SARIF included: the rule's title, the result
+            // message and a supplied partial fingerprint all obey the same record bounds as
+            // manual input, before anything reaches the write transaction.
+            validate_record(&record)?;
+            out.push(FindingEntry {
+                source: result.clone(),
+                record,
             });
         }
     }
     Ok(out)
+}
+
+fn entry_from_value(item: &Value) -> Result<FindingEntry, FindingIngestError> {
+    Ok(FindingEntry {
+        // The episode retains the complete record as received — every field the producer
+        // supplied, before normalisation folds the producer names onto the record's own.
+        source: item.clone(),
+        record: record_from_value(item)?,
+    })
 }
 
 fn record_from_value(item: &Value) -> Result<FindingRecord, FindingIngestError> {
@@ -452,13 +700,36 @@ fn validate_record(r: &FindingRecord) -> Result<(), FindingIngestError> {
             r.workflow_status
         )));
     }
+    // The record's own scope column is the upstream in-scope/out-of-scope annotation, a
+    // two-value vocabulary when a declared scan scope names the vector. It is never the
+    // ingest envelope's namespace scope.
+    if !r.scope.is_empty() && !FINDING_SCOPE_ANNOTATIONS.contains(&r.scope.as_str()) {
+        return Err(FindingIngestError::Invalid(format!(
+            "scope annotation {:?} is outside the vocabulary",
+            r.scope
+        )));
+    }
     if r.title.len() > 512
         || r.description.len() > 8192
         || r.category.len() > 256
-        || r.poc_steps.len() > 64
-        || r.variants.len() > 64
-        || r.poc_steps.iter().any(|s| s.len() > 4096)
-        || r.variants.iter().any(|s| s.len() > 256)
+        || r.id.len() > 256
+        || r.scan_id.len() > 256
+        || r.template_id.len() > 256
+        || r.triaged_at.len() > 64
+        || r.scope_reason.len() > 4096
+        || r.scope_source.len() > 4096
+        || r.workflow_updated_at.len() > 64
+        || r.variants
+            .as_ref()
+            .is_some_and(|v| v.len() > 64 || v.iter().any(|s| s.len() > 256))
+        || r.poc_steps.as_ref().is_some_and(|v| {
+            v.len() > 64
+                || v.iter().any(|s| match s {
+                    Value::String(text) => text.len() > 4096,
+                    Value::Object(_) => serde_json::to_string(s).is_ok_and(|t| t.len() > 8192),
+                    _ => false,
+                })
+        })
         || r.triage_note.len() > 4096
         || r.triage_approver.len() > 256
         || r.cvss_vector.len() > 256
@@ -473,9 +744,11 @@ fn validate_record(r: &FindingRecord) -> Result<(), FindingIngestError> {
     Ok(())
 }
 
-/// The producer field names and the record names they fill. The record's own name wins
-/// when both appear; among aliases of one target, the first present wins.
-const FIELD_ALIASES: [(&str, &str); 7] = [
+/// The producer field names and the record names they fill — the two machine producers'
+/// short names and the upstream table's own camelCase column names, so an upstream-shaped
+/// record deserialises directly. The record's own name wins when both appear; among aliases
+/// of one target, the first present wins.
+const FIELD_ALIASES: [(&str, &str); 40] = [
     ("rule", "category"),
     ("evidence", "description"),
     ("explanation", "description"),
@@ -483,6 +756,39 @@ const FIELD_ALIASES: [(&str, &str); 7] = [
     ("path", "file"),
     ("start_line", "line"),
     ("repo", "repository"),
+    ("scanId", "scan_id"),
+    ("templateId", "template_id"),
+    ("triageStatus", "triage_status"),
+    ("triageNote", "triage_note"),
+    ("triagedAt", "triaged_at"),
+    ("triageExpiresAt", "triage_expires_at"),
+    ("triageApprover", "triage_approver"),
+    ("scopeReason", "scope_reason"),
+    ("scopeSource", "scope_source"),
+    ("businessContext", "business_context"),
+    ("workflowStatus", "workflow_status"),
+    ("workflowAssignee", "workflow_assignee"),
+    ("workflowUpdatedAt", "workflow_updated_at"),
+    ("cvssVector", "cvss_vector"),
+    ("cvssScore", "cvss_score"),
+    ("evidenceRequest", "evidence_request"),
+    ("evidenceResponse", "evidence_response"),
+    ("evidenceAnalysis", "evidence_analysis"),
+    ("layerVerdicts", "layer_verdicts"),
+    ("impactAssessment", "impact_assessment"),
+    ("pocSteps", "poc_steps"),
+    ("verificationSpec", "verification_spec"),
+    ("semanticDedupe", "semantic_dedupe"),
+    ("findingRank", "rank"),
+    ("pocExecution", "poc_execution"),
+    ("verificationResult", "verification_result"),
+    ("sourceVerification", "source_verification"),
+    ("reviewAnnotation", "review_annotation"),
+    ("modelVerification", "model_verification"),
+    ("liveVerification", "live_verification"),
+    ("executedPoc", "executed_poc"),
+    ("rootCause", "root_cause"),
+    ("variantOf", "variants"),
 ];
 
 /// Fold [`FIELD_ALIASES`] onto the record's own names so deserialisation sees one name per
@@ -532,11 +838,17 @@ pub fn findings_ontology() -> Ontology {
                 field("category", "string"),
                 field("status", "string"),
                 field("triage_status", "string"),
+                field("triaged_at", "datetime"),
                 field("triage_expires_at", "datetime"),
                 field("triage_note", "string"),
                 field("triage_approver", "string"),
+                field("scope", "string"),
+                field("scope_reason", "string"),
+                field("scope_source", "string"),
+                field("business_context", "json"),
                 field("workflow_status", "string"),
                 field("workflow_assignee", "string"),
+                field("workflow_updated_at", "datetime"),
                 field("score", "number"),
                 field("confidence", "number"),
                 field("cvss_vector", "string"),
@@ -544,9 +856,20 @@ pub fn findings_ontology() -> Ontology {
                 field("evidence_request", "string"),
                 field("evidence_response", "string"),
                 field("evidence_analysis", "string"),
+                field("layer_verdicts", "json"),
+                field("impact_assessment", "json"),
                 field("poc_steps", "json"),
+                field("verification_spec", "json"),
+                field("semantic_dedupe", "json"),
+                field("poc_execution", "json"),
                 field("verification_result", "json"),
+                field("source_verification", "json"),
+                field("review_annotation", "json"),
+                field("model_verification", "json"),
+                field("live_verification", "json"),
                 field("reproduction", "json"),
+                field("executed_poc", "json"),
+                field("root_cause", "json"),
                 field("variants", "json"),
                 field("rank", "number"),
                 field("tool", "string"),
@@ -556,6 +879,10 @@ pub fn findings_ontology() -> Ontology {
                 field("line", "number"),
                 field("end_line", "number"),
                 field("observed_at", "datetime"),
+                field("id", "string"),
+                field("scan_id", "string"),
+                field("template_id", "string"),
+                field("timestamp", "number"),
             ],
         }],
         edges: vec![GraphEdgeSnapshot {
@@ -601,20 +928,23 @@ fn optional_number(value: Option<f64>) -> PropertyValue {
         .unwrap_or(PropertyValue::Null)
 }
 
-/// The record's upstream columns as entity properties — every declared field present, `Null`
-/// for the absent ones, the same all-shape the quality `issue` writes for its optional line.
+/// The record's upstream columns as entity properties, in the upstream table's own column
+/// order: every declared field present, `Null` for the absent ones, the same all-shape the
+/// quality `issue` writes for its optional line. Presence-aware arrays keep the upstream
+/// nullable state: an absent `pocSteps`/`variantOf` lands NULL, an explicit empty array
+/// lands an empty array.
 fn finding_properties(record: &FindingRecord, received_at: &str) -> Vec<Property> {
     let observed_at = if record.observed_at.is_empty() {
         received_at
     } else {
         &record.observed_at
     };
+    let document = |v: &Value| value_to_property_value(v);
     let empty = Value::Null;
     vec![
-        Property::new(
-            "fingerprint",
-            PropertyValue::String(record.fingerprint.clone()),
-        ),
+        Property::new("id", optional_text(&record.id)),
+        Property::new("scan_id", optional_text(&record.scan_id)),
+        Property::new("template_id", optional_text(&record.template_id)),
         Property::new("title", optional_text(&record.title)),
         Property::new("description", optional_text(&record.description)),
         Property::new("severity", PropertyValue::Enum(record.severity.clone())),
@@ -628,6 +958,10 @@ fn finding_properties(record: &FindingRecord, received_at: &str) -> Vec<Property
             }),
         ),
         Property::new(
+            "fingerprint",
+            PropertyValue::String(record.fingerprint.clone()),
+        ),
+        Property::new(
             "triage_status",
             PropertyValue::Enum(if record.triage_status.is_empty() {
                 "new".into()
@@ -635,12 +969,19 @@ fn finding_properties(record: &FindingRecord, received_at: &str) -> Vec<Property
                 record.triage_status.clone()
             }),
         ),
+        Property::new("triage_note", optional_text(&record.triage_note)),
+        Property::new("triaged_at", optional_text(&record.triaged_at)),
         Property::new(
             "triage_expires_at",
             optional_text(&record.triage_expires_at),
         ),
-        Property::new("triage_note", optional_text(&record.triage_note)),
         Property::new("triage_approver", optional_text(&record.triage_approver)),
+        // The record's own in-scope/out-of-scope annotation — never the envelope's
+        // namespace scope, which the route writes nowhere on the entity.
+        Property::new("scope", optional_text(&record.scope)),
+        Property::new("scope_reason", optional_text(&record.scope_reason)),
+        Property::new("scope_source", optional_text(&record.scope_source)),
+        Property::new("business_context", document(&record.business_context)),
         Property::new(
             "workflow_status",
             PropertyValue::Enum(if record.workflow_status.is_empty() {
@@ -652,6 +993,10 @@ fn finding_properties(record: &FindingRecord, received_at: &str) -> Vec<Property
         Property::new(
             "workflow_assignee",
             optional_text(&record.workflow_assignee),
+        ),
+        Property::new(
+            "workflow_updated_at",
+            optional_text(&record.workflow_updated_at),
         ),
         Property::new("score", optional_number(record.score)),
         Property::new("confidence", optional_number(record.confidence)),
@@ -666,42 +1011,19 @@ fn finding_properties(record: &FindingRecord, received_at: &str) -> Vec<Property
             "evidence_analysis",
             optional_text(&record.evidence_analysis),
         ),
+        Property::new("layer_verdicts", document(&record.layer_verdicts)),
+        Property::new("impact_assessment", document(&record.impact_assessment)),
         Property::new(
             "poc_steps",
-            PropertyValue::Array(
-                record
-                    .poc_steps
-                    .iter()
-                    .map(|s| PropertyValue::Text(s.clone()))
-                    .collect(),
-            ),
+            match &record.poc_steps {
+                None => PropertyValue::Null,
+                Some(steps) => {
+                    PropertyValue::Array(steps.iter().map(value_to_property_value).collect())
+                }
+            },
         ),
-        Property::new(
-            "verification_result",
-            value_to_property_value(if record.verification_result.is_null() {
-                &empty
-            } else {
-                &record.verification_result
-            }),
-        ),
-        Property::new(
-            "reproduction",
-            value_to_property_value(if record.reproduction.is_null() {
-                &empty
-            } else {
-                &record.reproduction
-            }),
-        ),
-        Property::new(
-            "variants",
-            PropertyValue::Array(
-                record
-                    .variants
-                    .iter()
-                    .map(|s| PropertyValue::String(s.clone()))
-                    .collect(),
-            ),
-        ),
+        Property::new("verification_spec", document(&record.verification_spec)),
+        Property::new("semantic_dedupe", document(&record.semantic_dedupe)),
         Property::new(
             "rank",
             record
@@ -709,16 +1031,48 @@ fn finding_properties(record: &FindingRecord, received_at: &str) -> Vec<Property
                 .map(|r| PropertyValue::Number(r as f64))
                 .unwrap_or(PropertyValue::Null),
         ),
-        Property::new("tool", optional_text(&record.tool)),
+        Property::new("poc_execution", document(&record.poc_execution)),
         Property::new(
-            "repository",
-            optional_text(if record.repository.is_empty() {
-                ""
+            "verification_result",
+            document(if record.verification_result.is_null() {
+                &empty
             } else {
-                &record.repository
+                &record.verification_result
             }),
         ),
+        Property::new("source_verification", document(&record.source_verification)),
+        Property::new("review_annotation", document(&record.review_annotation)),
+        Property::new("model_verification", document(&record.model_verification)),
+        Property::new("live_verification", document(&record.live_verification)),
+        Property::new(
+            "reproduction",
+            document(if record.reproduction.is_null() {
+                &empty
+            } else {
+                &record.reproduction
+            }),
+        ),
+        Property::new("executed_poc", document(&record.executed_poc)),
+        Property::new("root_cause", document(&record.root_cause)),
+        Property::new(
+            "variants",
+            match &record.variants {
+                None => PropertyValue::Null,
+                Some(v) => PropertyValue::Array(
+                    v.iter().map(|s| PropertyValue::String(s.clone())).collect(),
+                ),
+            },
+        ),
+        Property::new("tool", optional_text(&record.tool)),
+        Property::new("repository", optional_text(&record.repository)),
         Property::new("source", optional_text(&record.source)),
+        Property::new(
+            "timestamp",
+            optional_number(record.timestamp.map(|t| t as f64)),
+        ),
+        // The producer-face extras: the SARIF artifact location and the ISO-8601
+        // convenience value. They are additions beside the upstream columns, never
+        // replacements for them.
         Property::new("file", optional_text(&record.file)),
         Property::new("line", optional_number(record.line.map(|l| l as f64))),
         Property::new(
@@ -763,6 +1117,9 @@ pub fn load_finding_instances(
     record: &FindingRecord,
     provenance: &FindingProvenance,
 ) -> Result<FindingLanded, String> {
+    // Every record is validated at the write transaction's entry, whatever lift produced it —
+    // the constructors validate too, so this is the belt under the braces.
+    validate_record(record).map_err(|e| e.to_string())?;
     let key = canonical_key(&record.fingerprint)
         .ok_or_else(|| "invalid finding fingerprint".to_string())?;
     let entity_id = canonical_subject_id(scope, FINDING_TYPE_ID, &key)
@@ -832,24 +1189,27 @@ pub fn load_finding_instances(
         Vec::new(),
     ));
     let mut edges = 1usize;
-    for variant in &record.variants {
-        let Some(vkey) = canonical_key(variant) else {
-            continue;
-        };
-        let Some(variant_id) = canonical_subject_id(scope, FINDING_TYPE_ID, &vkey) else {
-            continue;
-        };
-        // The edge lands only when the variant's own entity exists in this scope; a forward
-        // reference to a not-yet-ingested variant stays on the record's fingerprint list.
-        if variant_id != entity_id && store.get_row::<Entity>("entity", &variant_id).is_some() {
-            store.put_relationship(Relationship::new(
-                format!("{entity_id}:{FINDING_VARIANT_OF}:{variant_id}"),
-                entity_id.clone(),
-                variant_id.clone(),
-                FINDING_VARIANT_OF,
-                Vec::new(),
-            ));
-            edges += 1;
+    if let Some(variants) = &record.variants {
+        for variant in variants {
+            let Some(vkey) = canonical_key(variant) else {
+                continue;
+            };
+            let Some(variant_id) = canonical_subject_id(scope, FINDING_TYPE_ID, &vkey) else {
+                continue;
+            };
+            // The edge lands only when the variant's own entity exists in this scope; a
+            // forward reference to a not-yet-ingested variant stays on the record's
+            // fingerprint list.
+            if variant_id != entity_id && store.get_row::<Entity>("entity", &variant_id).is_some() {
+                store.put_relationship(Relationship::new(
+                    format!("{entity_id}:{FINDING_VARIANT_OF}:{variant_id}"),
+                    entity_id.clone(),
+                    variant_id.clone(),
+                    FINDING_VARIANT_OF,
+                    Vec::new(),
+                ));
+                edges += 1;
+            }
         }
     }
 
@@ -865,6 +1225,7 @@ pub fn load_finding_instances(
 mod tests {
     use super::*;
     use crate::ontology::PropertyValue;
+    use serde_json::json;
 
     fn talon_sarif() -> String {
         serde_json::json!({
@@ -937,7 +1298,7 @@ mod tests {
             let doc = serde_json::json!({
                 "runs": [{"results": [{"ruleId": "R", "level": level, "message": {"text": "m"}}]}]
             });
-            let r = sarif_doc_to_findings(&doc).unwrap().remove(0);
+            let r = sarif_doc_to_entries(&doc).unwrap().remove(0).record;
             assert_eq!(r.severity, want, "level {level}");
         }
     }
@@ -1136,7 +1497,7 @@ mod tests {
         // The variant is ingested before its base exists: a forward reference stays on the
         // fingerprint list, no edge yet.
         let mut variant = finding_record("fp-var", "medium");
-        variant.variants = vec!["fp-base".into(), "fp-ghost".into()];
+        variant.variants = Some(vec!["fp-base".into(), "fp-ghost".into()]);
         let variant_raw = serde_json::to_string(&variant).unwrap();
         let variant_landed =
             load_finding_instances(&mut store, scope, &variant, &provenance(&variant_raw)).unwrap();
@@ -1190,5 +1551,331 @@ mod tests {
         let edges = reloaded.relationships_from("ep:acme:upload-1:fp-1");
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].relationship_type, SOURCE_OF);
+    }
+
+    #[test]
+    fn the_upstream_column_census_is_total_and_declared() {
+        // The census is the upstream table's 48 columns, each mapped to the record property
+        // that carries it, with no duplicate property names.
+        assert_eq!(UPSTREAM_COLUMNS.len(), 48);
+        let mut props: Vec<&str> = UPSTREAM_COLUMNS.iter().map(|(_, p)| *p).collect();
+        props.sort_unstable();
+        let before = props.len();
+        props.dedup();
+        assert_eq!(
+            props.len(),
+            before,
+            "no two upstream columns map to one property"
+        );
+
+        // Every mapped property is declared on the object type.
+        let ontology = findings_ontology();
+        let declared: Vec<&str> = ontology.object_types[0]
+            .property_types
+            .iter()
+            .map(|p| p.property_type_id.as_str())
+            .collect();
+        for (column, property) in UPSTREAM_COLUMNS {
+            assert!(
+                declared.contains(&property),
+                "upstream column {column} maps to {property}, which the ontology does not declare"
+            );
+        }
+
+        // The mapping notes name every kind of non-identity mapping.
+        for (column, kind, note) in FINDING_COLUMN_NOTES {
+            assert!(
+                !note.is_empty(),
+                "column {column} carries an empty {kind} note"
+            );
+        }
+    }
+
+    #[test]
+    fn an_upstream_shaped_record_lifts_all_48_columns_with_values_and_nulls() {
+        // One record carrying every upstream column (camelCase, as the upstream table writes
+        // them): supplied values survive and untouched columns land NULL, never defaulted.
+        let mut payload = serde_json::Map::new();
+        payload.insert("id".into(), json!("row-1"));
+        payload.insert("scanId".into(), json!("scan-9"));
+        payload.insert("templateId".into(), json!("tmpl-7"));
+        payload.insert("title".into(), json!("synthetic"));
+        payload.insert("description".into(), json!("synthetic"));
+        payload.insert("severity".into(), json!("high"));
+        payload.insert("category".into(), json!("synthetic-cat"));
+        payload.insert("status".into(), json!("discovered"));
+        payload.insert("fingerprint".into(), json!("fp-census"));
+        payload.insert("triageStatus".into(), json!("accepted"));
+        payload.insert("triageNote".into(), json!("synthetic"));
+        payload.insert("triagedAt".into(), json!("2026-01-01T00:00:00Z"));
+        payload.insert("triageExpiresAt".into(), json!("2026-02-01T00:00:00Z"));
+        payload.insert("triageApprover".into(), json!("synthetic"));
+        payload.insert("scope".into(), json!("in-scope"));
+        payload.insert("scopeReason".into(), json!("synthetic"));
+        payload.insert("scopeSource".into(), json!("synthetic"));
+        payload.insert("businessContext".into(), json!({"synthetic": true}));
+        payload.insert("workflowStatus".into(), json!("todo"));
+        payload.insert("workflowAssignee".into(), json!("synthetic"));
+        payload.insert("workflowUpdatedAt".into(), json!("2026-01-02T00:00:00Z"));
+        payload.insert("score".into(), json!(80));
+        payload.insert("confidence".into(), json!(0.9));
+        payload.insert("cvssVector".into(), json!("CVSS:3.1/synthetic"));
+        payload.insert("cvssScore".into(), json!(7.5));
+        payload.insert("evidenceRequest".into(), json!("synthetic"));
+        payload.insert("evidenceResponse".into(), json!("synthetic"));
+        payload.insert("evidenceAnalysis".into(), json!("synthetic"));
+        payload.insert("layerVerdicts".into(), json!([{"verdict": "synthetic"}]));
+        payload.insert("impactAssessment".into(), json!({"blast": "synthetic"}));
+        payload.insert(
+            "pocSteps".into(),
+            json!([
+                "synthetic step",
+                {"id": "s1", "kind": "setup", "action": {"type": "note"}}
+            ]),
+        );
+        payload.insert("verificationSpec".into(), json!({"synthetic": true}));
+        payload.insert("semanticDedupe".into(), json!({"anchor": "synthetic"}));
+        payload.insert("findingRank".into(), json!(3));
+        payload.insert("pocExecution".into(), json!({"outcome": "synthetic"}));
+        payload.insert("verificationResult".into(), json!({"status": "synthetic"}));
+        payload.insert("sourceVerification".into(), json!({"synthetic": true}));
+        payload.insert("reviewAnnotation".into(), json!({"path": "synthetic.rs"}));
+        payload.insert("modelVerification".into(), json!({"verdict": "synthetic"}));
+        payload.insert("liveVerification".into(), json!({"live": "synthetic"}));
+        payload.insert("reproduction".into(), json!({"recipe": "synthetic"}));
+        payload.insert("executedPoc".into(), json!({"outcome": "script-matched"}));
+        payload.insert("rootCause".into(), json!({"bugClass": "synthetic"}));
+        payload.insert("variantOf".into(), json!(["fp-other"]));
+        payload.insert("tool".into(), json!("synthetic-tool"));
+        payload.insert("repo".into(), json!("synthetic/repo"));
+        payload.insert("source".into(), json!("synthetic-ci"));
+        payload.insert("timestamp".into(), json!(1_767_139_200_000i64));
+        let record = parse_findings_payload(&Value::Object(payload))
+            .unwrap()
+            .remove(0);
+
+        let mut store = OntologyStore::with_ontology_defaults();
+        let raw = serde_json::to_string(&record).unwrap();
+        let landed =
+            load_finding_instances(&mut store, "acme", &record, &provenance(&raw)).unwrap();
+        let entity: Entity = store.get_row("entity", &landed.entity_id).unwrap();
+
+        // Every one of the 48 mapped properties exists on the entity.
+        for (_, property) in UPSTREAM_COLUMNS {
+            assert!(
+                entity.property(property).is_some(),
+                "property {property} is missing from the entity"
+            );
+        }
+        // Supplied values survive the round trip. The string columns land as Text values
+        // (the all-shape the issue type writes), so the read helper matches every text form.
+        let text_of = |name: &str| -> Option<String> {
+            entity.property(name).and_then(|v| match v {
+                PropertyValue::String(s) | PropertyValue::Text(s) | PropertyValue::Enum(s) => {
+                    Some(s.clone())
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(text_of("scan_id"), Some("scan-9".to_string()));
+        assert_eq!(text_of("scope"), Some("in-scope".to_string()));
+        assert_eq!(text_of("id"), Some("row-1".to_string()));
+        assert_eq!(text_of("template_id"), Some("tmpl-7".to_string()));
+        assert_eq!(
+            entity.property("timestamp").map(|v| match v {
+                PropertyValue::Number(n) => *n as i64,
+                _ => 0,
+            }),
+            Some(1_767_139_200_000)
+        );
+        match entity.property("poc_steps") {
+            Some(PropertyValue::Array(steps)) => {
+                assert_eq!(steps.len(), 2);
+                assert!(matches!(steps[0], PropertyValue::Text(_)));
+                assert!(matches!(steps[1], PropertyValue::Object(_)));
+            }
+            other => panic!("structured poc steps lost: {other:?}"),
+        }
+        match entity.property("variants") {
+            Some(PropertyValue::Array(v)) => assert_eq!(v.len(), 1),
+            other => panic!("variants lost: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn poc_steps_and_variants_keep_their_presence_state() {
+        // Absent and explicit-null are NULL; an empty array is an empty array; a structured
+        // object survives inside the array. Variants behave the same.
+        let cases: [(Value, PropertyValue); 4] = [
+            (
+                json!({"severity": "low", "fingerprint": "p1"}),
+                PropertyValue::Null,
+            ),
+            (
+                json!({"severity": "low", "fingerprint": "p2", "poc_steps": Value::Null}),
+                PropertyValue::Null,
+            ),
+            (
+                json!({"severity": "low", "fingerprint": "p3", "poc_steps": []}),
+                PropertyValue::Array(vec![]),
+            ),
+            (
+                json!({"severity": "low", "fingerprint": "p4", "poc_steps": [{"kind": "setup"}]}),
+                PropertyValue::Array(vec![PropertyValue::Object(vec![Property::new(
+                    "kind",
+                    PropertyValue::Text("setup".into()),
+                )])]),
+            ),
+        ];
+        for (payload, want) in cases {
+            let record = parse_findings_payload(&payload).unwrap().remove(0);
+            let mut store = OntologyStore::with_ontology_defaults();
+            let raw = serde_json::to_string(&record).unwrap();
+            let landed =
+                load_finding_instances(&mut store, "acme", &record, &provenance(&raw)).unwrap();
+            let entity: Entity = store.get_row("entity", &landed.entity_id).unwrap();
+            assert_eq!(entity.property("poc_steps"), Some(&want));
+            assert_eq!(
+                entity.property("variants"),
+                Some(&PropertyValue::Null),
+                "absent variants stay NULL"
+            );
+        }
+
+        // An explicit empty variants array is an empty array, not NULL.
+        let record = parse_findings_payload(&json!({
+            "severity": "low",
+            "fingerprint": "p5",
+            "variants": []
+        }))
+        .unwrap()
+        .remove(0);
+        let mut store = OntologyStore::with_ontology_defaults();
+        let raw = serde_json::to_string(&record).unwrap();
+        let landed =
+            load_finding_instances(&mut store, "acme", &record, &provenance(&raw)).unwrap();
+        let entity: Entity = store.get_row("entity", &landed.entity_id).unwrap();
+        assert_eq!(
+            entity.property("variants"),
+            Some(&PropertyValue::Array(vec![]))
+        );
+    }
+
+    #[test]
+    fn the_episode_retains_the_complete_source_record() {
+        // The episode's content is the record as received — producer names and untouched
+        // columns included — not the normalised read face.
+        let source = json!({
+            "severity": "low",
+            "fingerprint": "fp-ep",
+            "scanId": "scan-9",
+            "rule": "synthetic-rule",
+            "rootCause": {"bugClass": "synthetic"}
+        });
+        let entries = parse_findings_entries(&source).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].source, source,
+            "the entry keeps the source object"
+        );
+        assert_eq!(
+            entries[0].record.category, "synthetic-rule",
+            "the normalised record carries the folded name"
+        );
+        assert_eq!(
+            entries[0].record.scan_id, "scan-9",
+            "the normalised record carries the upstream column"
+        );
+
+        let mut store = OntologyStore::with_ontology_defaults();
+        let raw = entries[0].source.to_string();
+        load_finding_instances(&mut store, "acme", &entries[0].record, &provenance(&raw)).unwrap();
+        let episode: Episode = store
+            .get_row("episode", "ep:acme:upload-1:fp-ep")
+            .expect("episode materialised");
+        let episode_content: Value = serde_json::from_str(&episode.content).unwrap();
+        assert_eq!(episode_content, source);
+        assert!(
+            episode_content.get("scanId").is_some(),
+            "the episode keeps the upstream camelCase column"
+        );
+    }
+
+    #[test]
+    fn sarif_records_obey_the_same_bounds_as_manual_input() {
+        // An 8193-character message is refused; 8192 passes; a too-long supplied fingerprint
+        // or title is refused. These are the record bounds, applied at the SARIF lift.
+        let mut doc = serde_json::from_str::<Value>(&talon_sarif()).unwrap();
+        doc["runs"][0]["results"][0]["message"]["text"] = json!("x".repeat(8193));
+        assert!(parse_sarif_findings(&doc.to_string()).is_err());
+        doc["runs"][0]["results"][0]["message"]["text"] = json!("x".repeat(8192));
+        assert!(parse_sarif_findings(&doc.to_string()).is_ok());
+        doc["runs"][0]["results"][0]["message"]["text"] = json!("fine");
+        doc["runs"][0]["results"][0]["partialFingerprints"] = json!({"k": "f".repeat(257)});
+        assert!(parse_sarif_findings(&doc.to_string()).is_err());
+        doc["runs"][0]["results"][0]["partialFingerprints"] = json!({"k": "f".repeat(256)});
+        assert!(parse_sarif_findings(&doc.to_string()).is_ok());
+        doc["runs"][0]["tool"]["driver"]["rules"][0]["shortDescription"]["text"] =
+            json!("t".repeat(513));
+        assert!(parse_sarif_findings(&doc.to_string()).is_err());
+        doc["runs"][0]["tool"]["driver"]["rules"][0]["shortDescription"]["text"] =
+            json!("t".repeat(512));
+        assert!(parse_sarif_findings(&doc.to_string()).is_ok());
+    }
+
+    #[test]
+    fn the_record_scope_is_the_upstream_annotation_not_the_envelope_namespace() {
+        // The record's `scope` column keeps the upstream annotation; the ingest envelope's
+        // namespace scope is written nowhere on the entity.
+        let record = parse_findings_payload(&json!({
+            "severity": "low",
+            "fingerprint": "fp-scope",
+            "scope": "out-of-scope"
+        }))
+        .unwrap()
+        .remove(0);
+        assert_eq!(record.scope, "out-of-scope");
+        assert!(record.scope_reason.is_empty());
+
+        let outside = parse_findings_payload(&json!({
+            "severity": "low",
+            "fingerprint": "fp-scope2",
+            "scope": "fixture"
+        }));
+        assert!(
+            outside.is_err(),
+            "the namespace word is not a scope annotation"
+        );
+    }
+
+    #[test]
+    fn upstream_attribution_is_recorded() {
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        for (name, needles) in [
+            (
+                "ATTRIBUTION.md",
+                vec![
+                    "0security",
+                    UPSTREAM_SOURCE_REVISION,
+                    "MIT OR Apache-2.0",
+                    "0 Labs",
+                ],
+            ),
+            (
+                "NOTICE",
+                vec![
+                    "0security",
+                    UPSTREAM_SOURCE_REVISION,
+                    "MIT OR Apache-2.0",
+                    "0 Labs",
+                ],
+            ),
+        ] {
+            let text = std::fs::read_to_string(format!("{manifest}/{name}"))
+                .unwrap_or_else(|e| panic!("{name} must exist beside the crate: {e}"));
+            for needle in needles {
+                assert!(text.contains(needle), "{name} must name {needle}");
+            }
+        }
     }
 }

@@ -10,6 +10,14 @@ retained; `THIRD-PARTY-LICENSES.md` lists every locked dependency with its licen
 |---|---|---|---|
 | The `Domain` trait — the benchmark-environment interface of the RRSI harness search loop (the method set, ported to Rust) | `src/memory/auto/rrsi/domain.rs` | google-research/rrsi, `rrsi/domain.py`, the reference implementation of Xia et al., "Regularized Recursive Self-Improvement of Agent Harnesses", arXiv:2609.24972; https://github.com/google-research/rrsi | Apache-2.0 (the upstream `LICENSE` file is the Apache License 2.0; the upstream repository has no `NOTICE` file; observed 2026-12-08) |
 
+## Upstream implementations (dual-licensed)
+
+| what | where | source | licence |
+|---|---|---|---|
+| The findings record shape — the upstream findings table's 48 columns (the field names, their nullable state and the triage/workflow/status vocabularies) restated as an ontology object type with provenance; the ingest, store and read face are this repository's own | `src/ontology/findings.rs` | webfold-ai/0security, `packages/engine/src/storage/schema.ts`, branch `webfold/v0.49.0`, commit d0a0de73b5f34143e2b34d89539446bd0c72e4d3; https://github.com/webfold-ai/0security | MIT OR Apache-2.0 (the engine package declares `MIT OR Apache-2.0`; at that revision `packages/engine/LICENSE-MIT` carries "Copyright (c) 2026 0 Labs" and `packages/engine/LICENSE-APACHE` is the Apache License 2.0; the MIT notice is retained in `NOTICE`; observed 2026-12-26) |
+
+How the findings record was done: the schema (column names, types, defaults and vocabularies) was restated as an iotadb ontology object type and record struct; the store, ingest parsing, dedup and provenance materialisation are this repository's own code. The census of the columns and their mapping is `UPSTREAM_COLUMNS` / `FINDING_COLUMN_NOTES` in the module, tested to stay total.
+
 How it was done: the trait's method set was ported to Rust for the in-house search loop in
 `src/memory/auto/rrsi/`. The loop's other ten primitives are either new code or reuse in-house crates; the
 table in `src/memory/auto/rrsi/mod.rs` says which is which.

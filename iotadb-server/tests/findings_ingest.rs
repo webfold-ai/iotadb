@@ -3,6 +3,8 @@
 //! explicit unauthenticated mode (the same mode the other faces' contract tests run), the
 //! findings route reached through the same merged router the kleis gate wraps.
 
+#![recursion_limit = "256"]
+
 use iotadb::http_stack::{Client, StatusCode};
 use serde_json::{json, Value};
 use std::net::TcpListener;
@@ -353,4 +355,269 @@ async fn ingested_findings_replay_after_a_restart() {
     let provenance = item["provenance"].as_array().unwrap();
     assert!(!provenance.is_empty(), "{item}");
     assert_eq!(item["properties"]["fingerprint"], "abcd1234abcd1234");
+}
+
+#[tokio::test]
+async fn sarif_records_obey_the_record_bounds_at_the_route() {
+    let server = start_at(&scratch("sarif-bounds")).await;
+    let mut over = sarif_payload("acme", "talon-scan", "acme/widgets", "abcd1234abcd1234");
+    over["payload"]["runs"][0]["results"][0]["message"]["text"] = json!("x".repeat(8193));
+    let (status, err) = send(
+        &server.base,
+        "POST",
+        "/ontology/v1/findings/ingest",
+        Some(over),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+
+    // The same record at the boundary is accepted: the bound is the record's, not an
+    // off-by-one.
+    let mut at = sarif_payload("acme", "talon-scan", "acme/widgets", "abcd1234abcd1234");
+    at["payload"]["runs"][0]["results"][0]["message"]["text"] = json!("x".repeat(8192));
+    let (status, ok) = send(
+        &server.base,
+        "POST",
+        "/ontology/v1/findings/ingest",
+        Some(at),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ok}");
+    assert_eq!(ok["created"], 1, "{ok}");
+
+    // A supplied fingerprint over the record bound is refused too.
+    let mut long_fp = sarif_payload("acme", "talon-scan", "acme/widgets", "");
+    long_fp["payload"]["runs"][0]["results"][0]["partialFingerprints"] =
+        json!({"talonWebV1": "f".repeat(257)});
+    let (status, err) = send(
+        &server.base,
+        "POST",
+        "/ontology/v1/findings/ingest",
+        Some(long_fp),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+
+    // A rule title over its bound is refused.
+    let mut long_title = sarif_payload("acme", "talon-scan", "acme/widgets", "abcd1234abcd1234");
+    long_title["payload"]["runs"][0]["tool"]["driver"]["rules"][0]["shortDescription"]["text"] =
+        json!("t".repeat(513));
+    let (status, err) = send(
+        &server.base,
+        "POST",
+        "/ontology/v1/findings/ingest",
+        Some(long_title),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+}
+
+/// An upstream-shaped record carrying every one of the 48 columns with synthetic values.
+fn upstream_shaped_record() -> Value {
+    json!({
+        "id": "row-synthetic-1",
+        "scanId": "scan-synthetic-9",
+        "templateId": "tmpl-synthetic-7",
+        "title": "synthetic",
+        "description": "synthetic",
+        "severity": "high",
+        "category": "synthetic-cat",
+        "status": "discovered",
+        "fingerprint": "fp-census-route",
+        "triageStatus": "accepted",
+        "triageNote": "synthetic",
+        "triagedAt": "2026-01-01T00:00:00Z",
+        "triageExpiresAt": "2026-02-01T00:00:00Z",
+        "triageApprover": "synthetic",
+        "scope": "in-scope",
+        "scopeReason": "synthetic",
+        "scopeSource": "synthetic",
+        "businessContext": {"synthetic": true},
+        "workflowStatus": "todo",
+        "workflowAssignee": "synthetic",
+        "workflowUpdatedAt": "2026-01-02T00:00:00Z",
+        "score": 80,
+        "confidence": 0.9,
+        "cvssVector": "CVSS:3.1/synthetic",
+        "cvssScore": 7.5,
+        "evidenceRequest": "synthetic",
+        "evidenceResponse": "synthetic",
+        "evidenceAnalysis": "synthetic",
+        "layerVerdicts": [{"verdict": "synthetic"}],
+        "impactAssessment": {"blast": "synthetic"},
+        "pocSteps": ["synthetic step", {"id": "s1", "kind": "setup"}],
+        "verificationSpec": {"synthetic": true},
+        "semanticDedupe": {"anchor": "synthetic"},
+        "findingRank": 3,
+        "pocExecution": {"outcome": "synthetic"},
+        "verificationResult": {"status": "synthetic"},
+        "sourceVerification": {"synthetic": true},
+        "reviewAnnotation": {"path": "synthetic.rs"},
+        "modelVerification": {"verdict": "synthetic"},
+        "liveVerification": {"live": "synthetic"},
+        "reproduction": {"recipe": "synthetic"},
+        "executedPoc": {"outcome": "script-matched"},
+        "rootCause": {"bugClass": "synthetic"},
+        "variantOf": ["fp-other-synthetic"],
+        "tool": "synthetic-tool",
+        "repo": "synthetic/repo",
+        "source": "synthetic-ci",
+        "timestamp": 1767139200000i64
+    })
+}
+
+#[tokio::test]
+async fn an_upstream_shaped_record_lands_all_48_columns_and_keeps_its_source() {
+    let server = start_at(&scratch("columns")).await;
+    let envelope = json!({
+        "scope": "fixture",
+        "source": "envelope",
+        "repository": "synthetic/repo",
+        "payload": upstream_shaped_record()
+    });
+    let (status, first) = send(
+        &server.base,
+        "POST",
+        "/ontology/v1/findings/ingest",
+        Some(envelope),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["created"], 1, "{first}");
+
+    // The record's own scope annotation survives beside the envelope namespace: the route
+    // writes the envelope scope nowhere on the entity.
+    let (_, list) = send(
+        &server.base,
+        "GET",
+        "/ontology/v1/findings?scope=fixture&episodes=full",
+        None,
+    )
+    .await;
+    assert_eq!(list["total"], 1, "{list}");
+    let item = &list["items"].as_array().unwrap()[0];
+    let props = &item["properties"];
+    let columns = [
+        "id",
+        "scan_id",
+        "template_id",
+        "title",
+        "description",
+        "severity",
+        "category",
+        "status",
+        "fingerprint",
+        "triage_status",
+        "triage_note",
+        "triaged_at",
+        "triage_expires_at",
+        "triage_approver",
+        "scope",
+        "scope_reason",
+        "scope_source",
+        "business_context",
+        "workflow_status",
+        "workflow_assignee",
+        "workflow_updated_at",
+        "score",
+        "confidence",
+        "cvss_vector",
+        "cvss_score",
+        "evidence_request",
+        "evidence_response",
+        "evidence_analysis",
+        "layer_verdicts",
+        "impact_assessment",
+        "poc_steps",
+        "verification_spec",
+        "semantic_dedupe",
+        "rank",
+        "poc_execution",
+        "verification_result",
+        "source_verification",
+        "review_annotation",
+        "model_verification",
+        "live_verification",
+        "reproduction",
+        "executed_poc",
+        "root_cause",
+        "variants",
+        "tool",
+        "repository",
+        "source",
+        "timestamp",
+    ];
+    for column in columns {
+        assert!(
+            props.as_object().unwrap().contains_key(column),
+            "property {column} missing from the read face"
+        );
+    }
+    assert_eq!(props["scope"], "in-scope");
+    assert_eq!(props["scan_id"], "scan-synthetic-9");
+    assert_eq!(props["repository"], "synthetic/repo");
+    assert_eq!(props["timestamp"].as_f64(), Some(1767139200000.0));
+    assert_eq!(props["poc_steps"].as_array().unwrap().len(), 2);
+    assert_eq!(props["poc_steps"][1]["kind"], "setup");
+
+    // The episode retains the complete source record: the upstream camelCase column names
+    // are still there, untouched by normalisation.
+    let provenance = item["provenance"].as_array().unwrap();
+    assert_eq!(provenance.len(), 1, "{item}");
+    let content: Value = serde_json::from_str(provenance[0]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(content["scanId"], "scan-synthetic-9");
+    assert_eq!(content["rootCause"]["bugClass"], "synthetic");
+    assert_eq!(content["scope"], "in-scope");
+}
+
+#[tokio::test]
+async fn poc_steps_and_variants_keep_their_presence_state_at_the_route() {
+    let server = start_at(&scratch("presence")).await;
+    let cases = [
+        (
+            "absent",
+            json!({"severity": "low", "fingerprint": "p-absent"}),
+        ),
+        (
+            "null",
+            json!({"severity": "low", "fingerprint": "p-null", "poc_steps": Value::Null}),
+        ),
+        (
+            "empty",
+            json!({"severity": "low", "fingerprint": "p-empty", "poc_steps": []}),
+        ),
+        (
+            "structured",
+            json!({"severity": "low", "fingerprint": "p-structured", "poc_steps": [{"kind": "setup"}]}),
+        ),
+    ];
+    for (tag, record) in cases {
+        let (status, v) = send(
+            &server.base,
+            "POST",
+            "/ontology/v1/findings/ingest",
+            Some(json!({"scope": "fixture", "payload": record})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{tag}: {v}");
+    }
+    let (_, list) = send(
+        &server.base,
+        "GET",
+        "/ontology/v1/findings?scope=fixture",
+        None,
+    )
+    .await;
+    let items = list["items"].as_array().unwrap();
+    let read = |fp: &str| -> Value {
+        items
+            .iter()
+            .find(|i| i["properties"]["fingerprint"] == fp)
+            .unwrap()["properties"]["poc_steps"]
+            .clone()
+    };
+    assert!(read("p-absent").is_null());
+    assert!(read("p-null").is_null());
+    assert_eq!(read("p-empty").as_array().unwrap().len(), 0);
+    assert_eq!(read("p-structured").as_array().unwrap()[0]["kind"], "setup");
 }
