@@ -89,6 +89,12 @@ pub use reflect::*;
 /// `codebase_memory.rs`.
 mod codebase_memory;
 pub use codebase_memory::*;
+// The security finding record (Orca item 949 slice 2, matrix rows S01/S02): the 0sec findings
+// table as a `finding` object type beside the quality `issue`, with the SARIF / scan-JSONL /
+// manual lifts and the provenance materialisation its ingest route lands through. Glob
+// re-exported like codebase_memory: `FindingRecord` and the loaders are called bare.
+mod findings;
+pub use findings::*;
 
 // Domain catalogues (civic/board/agent_sessions/geopolity/infra/trust_safety) -- clients of the
 // union machinery above, consolidated back in here (2026-09-21) since iotadb's own code already
@@ -499,7 +505,7 @@ impl Episode {
 // §4. PROVENANCE — sources, PII, and extractions
 // ═══════════════════════════════════════════════════════════════════════════════
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceType {
     Web,
@@ -513,7 +519,7 @@ pub enum SourceType {
     Warehouse,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct PiiFinding {
     pub entity_type: String,
     pub start: usize,
@@ -521,7 +527,7 @@ pub struct PiiFinding {
     pub score: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct DataSource {
     pub source_id: String,
     pub source_type: SourceType,
@@ -534,7 +540,7 @@ pub struct DataSource {
 }
 
 /// Result of applying a schema to a source. One extraction = one root entity.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, wirefold::Term)]
 pub struct Extraction {
     pub extraction_id: String,
     pub schema_id: String,
