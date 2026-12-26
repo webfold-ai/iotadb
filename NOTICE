@@ -14,4 +14,17 @@ Attributions retained under Apache-2.0:
   "Regularized Recursive Self-Improvement of Agent Harnesses" (Xia et al., arXiv:2609.24972).
   Upstream has no NOTICE file of its own.
 
+Attributions retained under MIT OR Apache-2.0:
+
+  webfold-ai/0security (MIT OR Apache-2.0), https://github.com/webfold-ai/0security
+  The findings record shape in src/ontology/findings.rs follows the upstream findings table
+  (`packages/engine/src/storage/schema.ts`), branch webfold/v0.49.0, commit
+  d0a0de73b5f34143e2b34d89539446bd0c72e4d3. The upstream engine declares "MIT OR Apache-2.0"
+  and its MIT notice reads:
+
+    Copyright (c) 2026 0 Labs
+
+  (packages/engine/LICENSE-MIT and packages/engine/LICENSE-APACHE at that revision; the
+  upstream Apache-2.0 text is the usual Apache License 2.0.)
+
 Dependencies and their licences are listed in THIRD-PARTY-LICENSES.md; provenance is in ATTRIBUTION.md.

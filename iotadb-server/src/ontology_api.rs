@@ -2,7 +2,7 @@
 use crate::corpus_explorer::{now, Explorer, Slice};
 use iotadb::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
 use iotadb::ontology::{
-    derive_fingerprint, load_finding_instances, parse_findings_payload, Cardinality, Entity,
+    derive_fingerprint, load_finding_instances, parse_findings_entries, Cardinality, Entity,
     Episode, FieldType, FindingProvenance, LinkType, ObjectType, Ontology, OntologyStore, Property,
     PropertyType, PropertyValue, Relationship, Relationships, ValueType, FINDING_TYPE_ID,
     SOURCE_OF,
@@ -218,22 +218,25 @@ fn property_json(v: &PropertyValue) -> Value {
 
 /// The episodes supporting one finding entity, walked from the edge face (episode → source_of
 /// → finding). Sorted by episode id so a page is deterministic; a finding re-ingested under a
-/// new upload carries every episode it ever had.
-fn finding_episodes(store: &OntologyStore, entity_id: &str) -> Vec<Value> {
+/// new upload carries every episode it ever had. `with_content` includes each episode's
+/// content — the complete source record as received — under an explicit `episodes=full` query
+/// flag, so a page can prove source retention without paying for it by default.
+fn finding_episodes(store: &OntologyStore, entity_id: &str, with_content: bool) -> Vec<Value> {
     let mut eps: Vec<(String, Value)> = Vec::new();
     for ((from, to), rel) in store.edges.iter() {
         if to == entity_id && rel.relationship_type == SOURCE_OF {
             if let Some(ep) = store.get_row::<Episode>("episode", from) {
-                eps.push((
-                    from.clone(),
-                    json!({
-                        "episode_id": from,
-                        "source_id": ep.source_id,
-                        "verified": ep.verified,
-                        "ingested_at": ep.ingested_at,
-                        "tags": ep.tags,
-                    }),
-                ));
+                let mut item = json!({
+                    "episode_id": from,
+                    "source_id": ep.source_id,
+                    "verified": ep.verified,
+                    "ingested_at": ep.ingested_at,
+                    "tags": ep.tags,
+                });
+                if with_content {
+                    item["content"] = json!(ep.content);
+                }
+                eps.push((from.clone(), item));
             }
         }
     }
@@ -529,20 +532,22 @@ impl OntologyApi {
         if body.source.len() > 128 || body.repository.len() > 256 {
             return Err("findings labels exceed bounds".into());
         }
-        let records = parse_findings_payload(&body.payload).map_err(|e| e.to_string())?;
-        if records.len() > 512 {
+        let entries = parse_findings_entries(&body.payload).map_err(|e| e.to_string())?;
+        if entries.len() > 512 {
             return Err("findings upload exceeds 512 records".into());
         }
         // The envelope's S02 labels fill any record that does not carry its own, so a SARIF
         // or JSONL upload (whose per-result records have no repository field) is labelled
-        // with the repository and source the request declares.
-        let mut records = records;
-        for record in &mut records {
-            if record.source.is_empty() && !body.source.is_empty() {
-                record.source = body.source.clone();
+        // with the repository and source the request declares. The envelope scope is the
+        // record's NAMESPACE, written nowhere on the entity — the record's own `scope`
+        // column stays the upstream in-scope/out-of-scope annotation.
+        let mut entries = entries;
+        for entry in &mut entries {
+            if entry.record.source.is_empty() && !body.source.is_empty() {
+                entry.record.source = body.source.clone();
             }
-            if record.repository.is_empty() && !body.repository.is_empty() {
-                record.repository = body.repository.clone();
+            if entry.record.repository.is_empty() && !body.repository.is_empty() {
+                entry.record.repository = body.repository.clone();
             }
         }
         // The upload id is content-derived: the same payload re-sent lands on the same
@@ -560,17 +565,21 @@ impl OntologyApi {
         let mut updated = 0usize;
         let mut entity_ids = Vec::new();
         self.write(|store| {
-            for record in &records {
+            for entry in &entries {
+                // The episode retains the COMPLETE record as received — the source object
+                // before normalisation, with every upstream column and its absent/null
+                // state — while the store's read face carries the normalised record.
+                let raw = entry.source.to_string();
                 let provenance = FindingProvenance {
                     upload_id: &upload_id,
                     source_label: &source_label,
                     repository: &body.repository,
-                    raw: &serde_json::to_string(record).unwrap_or_default(),
+                    raw: &raw,
                     verified: body.verified,
                     received_at: &received_at,
                 };
-                let landed = load_finding_instances(store, &body.scope, record, &provenance)
-                    .map_err(|e| format!("finding {}: {e}", record.fingerprint))?;
+                let landed = load_finding_instances(store, &body.scope, &entry.record, &provenance)
+                    .map_err(|e| format!("finding {}: {e}", entry.record.fingerprint))?;
                 if landed.created {
                     created += 1;
                 } else {
@@ -581,7 +590,7 @@ impl OntologyApi {
             Ok(json!({
                 "scope": body.scope,
                 "upload_id": upload_id,
-                "received": records.len(),
+                "received": entries.len(),
                 "created": created,
                 "updated": updated,
                 "entities": entity_ids,
@@ -715,7 +724,11 @@ impl OntologyApi {
                             .iter()
                             .map(|p| (p.name.clone(), property_json(&p.value)))
                             .collect::<BTreeMap<_, _>>(),
-                        "provenance": finding_episodes(&store, &id),
+                        "provenance": finding_episodes(
+                            &store,
+                            &id,
+                            p.get("episodes").map(String::as_str) == Some("full"),
+                        ),
                     })
                 })
                 .collect();
