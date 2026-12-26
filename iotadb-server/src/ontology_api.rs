@@ -2,8 +2,10 @@
 use crate::corpus_explorer::{now, Explorer, Slice};
 use iotadb::http_stack::{Method, PathParams, Request, Response, Router, StatusCode};
 use iotadb::ontology::{
-    Cardinality, Entity, FieldType, LinkType, ObjectType, Ontology, OntologyStore, Property,
-    PropertyType, PropertyValue, Relationship, Relationships, ValueType,
+    derive_fingerprint, load_finding_instances, parse_findings_payload, Cardinality, Entity,
+    Episode, FieldType, FindingProvenance, LinkType, ObjectType, Ontology, OntologyStore, Property,
+    PropertyType, PropertyValue, Relationship, Relationships, ValueType, FINDING_TYPE_ID,
+    SOURCE_OF,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -75,6 +77,20 @@ struct Rule {
     field: Option<String>,
     pattern: Option<String>,
     label: Option<String>,
+}
+/// One findings ingest (Orca item 949 slice 2, matrix row S02): a scope, the S02 producer
+/// labels, whether the caller vouches for the source, and the payload in any accepted shape
+/// (SARIF log, scan JSONL, report document, or record objects).
+#[derive(Deserialize)]
+struct FindingsIngest {
+    scope: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    repository: String,
+    #[serde(default)]
+    verified: bool,
+    payload: Value,
 }
 
 fn valid(s: &str) -> bool {
@@ -176,6 +192,53 @@ impl Definition {
             models: vec![],
         }
     }
+}
+/// One property value as plain JSON: every [`PropertyValue`] variant unwrapped, so a page
+/// reads `"medium"` and `9.8` instead of the serde-tagged forms.
+fn property_json(v: &PropertyValue) -> Value {
+    match v {
+        PropertyValue::Null => Value::Null,
+        PropertyValue::Boolean(b) => json!(b),
+        PropertyValue::Number(n) => json!(n),
+        PropertyValue::String(s)
+        | PropertyValue::Text(s)
+        | PropertyValue::Enum(s)
+        | PropertyValue::Date(s)
+        | PropertyValue::Url(s)
+        | PropertyValue::Email(s)
+        | PropertyValue::Phone(s) => json!(s),
+        PropertyValue::Array(items) => Value::Array(items.iter().map(property_json).collect()),
+        PropertyValue::Object(props) => props
+            .iter()
+            .map(|p| (p.name.clone(), property_json(&p.value)))
+            .collect::<serde_json::Map<String, Value>>()
+            .into(),
+    }
+}
+
+/// The episodes supporting one finding entity, walked from the edge face (episode → source_of
+/// → finding). Sorted by episode id so a page is deterministic; a finding re-ingested under a
+/// new upload carries every episode it ever had.
+fn finding_episodes(store: &OntologyStore, entity_id: &str) -> Vec<Value> {
+    let mut eps: Vec<(String, Value)> = Vec::new();
+    for ((from, to), rel) in store.edges.iter() {
+        if to == entity_id && rel.relationship_type == SOURCE_OF {
+            if let Some(ep) = store.get_row::<Episode>("episode", from) {
+                eps.push((
+                    from.clone(),
+                    json!({
+                        "episode_id": from,
+                        "source_id": ep.source_id,
+                        "verified": ep.verified,
+                        "ingested_at": ep.ingested_at,
+                        "tags": ep.tags,
+                    }),
+                ));
+            }
+        }
+    }
+    eps.sort_by(|a, b| a.0.cmp(&b.0));
+    eps.into_iter().map(|(_, v)| v).collect()
 }
 fn counts(d: &Document) -> (BTreeMap<String, usize>, BTreeMap<String, usize>, usize) {
     let mut entities = BTreeMap::new();
@@ -453,6 +516,78 @@ impl OntologyApi {
             doc.updated_at=now();store.put_row("corpus_ontology",&id,&doc);Ok(json!({"entities_created":created,"entities_updated":updated,"links_created":links,"pages_scanned":pages.len(),"provenance_records":provenance}))
         })).await.map_err(|_|"ontology worker failed")?
     }
+    /// POST /ontology/v1/findings/ingest — the findings ingest route (matrix row S02). A
+    /// finding arrives from talon SARIF or JSONL, a caretaker-review report, or a manual
+    /// object; every record lands as a `finding` entity with its provenance triple and the
+    /// fingerprint is the dedup identity, so the same payload re-sent updates instead of
+    /// duplicating. Authenticated like every route on this router (the final-router kleis
+    /// gate); scoped by the body's `scope` validated like an ontology id.
+    fn ingest_findings(&self, body: FindingsIngest) -> Result<Value, String> {
+        if !valid(&body.scope) {
+            return Err("invalid findings scope".into());
+        }
+        if body.source.len() > 128 || body.repository.len() > 256 {
+            return Err("findings labels exceed bounds".into());
+        }
+        let records = parse_findings_payload(&body.payload).map_err(|e| e.to_string())?;
+        if records.len() > 512 {
+            return Err("findings upload exceeds 512 records".into());
+        }
+        // The envelope's S02 labels fill any record that does not carry its own, so a SARIF
+        // or JSONL upload (whose per-result records have no repository field) is labelled
+        // with the repository and source the request declares.
+        let mut records = records;
+        for record in &mut records {
+            if record.source.is_empty() && !body.source.is_empty() {
+                record.source = body.source.clone();
+            }
+            if record.repository.is_empty() && !body.repository.is_empty() {
+                record.repository = body.repository.clone();
+            }
+        }
+        // The upload id is content-derived: the same payload re-sent lands on the same
+        // data-source row, so a retry is a replay, not a second scan.
+        let payload_text = body.payload.to_string();
+        let upload_id =
+            derive_fingerprint(&[&body.scope, &body.source, &body.repository, &payload_text]);
+        let source_label = if body.source.is_empty() {
+            "manual".to_string()
+        } else {
+            body.source.clone()
+        };
+        let received_at = now().to_string();
+        let mut created = 0usize;
+        let mut updated = 0usize;
+        let mut entity_ids = Vec::new();
+        self.write(|store| {
+            for record in &records {
+                let provenance = FindingProvenance {
+                    upload_id: &upload_id,
+                    source_label: &source_label,
+                    repository: &body.repository,
+                    raw: &serde_json::to_string(record).unwrap_or_default(),
+                    verified: body.verified,
+                    received_at: &received_at,
+                };
+                let landed = load_finding_instances(store, &body.scope, record, &provenance)
+                    .map_err(|e| format!("finding {}: {e}", record.fingerprint))?;
+                if landed.created {
+                    created += 1;
+                } else {
+                    updated += 1;
+                }
+                entity_ids.push(landed.entity_id);
+            }
+            Ok(json!({
+                "scope": body.scope,
+                "upload_id": upload_id,
+                "received": records.len(),
+                "created": created,
+                "updated": updated,
+                "entities": entity_ids,
+            }))
+        })
+    }
     async fn handle(&self, req: Request, action: &'static str) -> Response {
         let id = req
             .extensions()
@@ -471,6 +606,16 @@ impl OntologyApi {
                 Ok(d) => {
                     let api = self.clone();
                     tokio::task::spawn_blocking(move || api.create(d))
+                        .await
+                        .unwrap_or_else(|_| Err("ontology worker failed".into()))
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        } else if action == "ingest_findings" {
+            match serde_json::from_slice(req.body()) {
+                Ok(m) => {
+                    let api = self.clone();
+                    tokio::task::spawn_blocking(move || api.ingest_findings(m))
                         .await
                         .unwrap_or_else(|_| Err("ontology worker failed".into()))
                 }
@@ -503,6 +648,78 @@ impl OntologyApi {
                 }
             }
             return Ok(json!({"items":items}));
+        }
+        // GET /ontology/v1/findings — the read face of the finding record. The id-less
+        // action returns before the corpus-document lookup; scoping is the required
+        // `scope` parameter, filters are the enum properties, and each item carries the
+        // episodes that support it (the provenance walk the ingest wrote).
+        if action == "findings" {
+            let p = crate::corpus_explorer::params(req);
+            let scope = p.get("scope").map(String::as_str).unwrap_or("");
+            if scope.is_empty() || !valid(scope) {
+                return Err("findings list needs a valid scope".into());
+            }
+            let limit = p
+                .get("limit")
+                .map(|v| v.parse::<usize>().unwrap_or(usize::MAX))
+                .unwrap_or(200);
+            let offset = p
+                .get("offset")
+                .map(|v| v.parse::<usize>().unwrap_or(usize::MAX))
+                .unwrap_or(0);
+            if limit > 2000 || offset > 100_000 {
+                return Err("findings pagination exceeds bounds".into());
+            }
+            let prefix = format!("{scope}/{FINDING_TYPE_ID}/");
+            let mut matched: Vec<(String, Entity)> = Vec::new();
+            for ((kind, id), _) in store.rows.iter() {
+                if kind != "entity" || !id.starts_with(&prefix) {
+                    continue;
+                }
+                let Some(entity) = store.get_row::<Entity>("entity", id) else {
+                    continue;
+                };
+                let prop_is = |name: &str, want: Option<&String>| -> bool {
+                    want.is_none_or(|s| {
+                        entity
+                            .property(name)
+                            .and_then(|v| match v {
+                                PropertyValue::Enum(e) => Some(e.clone()),
+                                PropertyValue::String(e) => Some(e.clone()),
+                                _ => None,
+                            })
+                            .as_deref()
+                            == Some(s.as_str())
+                    })
+                };
+                if !prop_is("severity", p.get("severity"))
+                    || !prop_is("status", p.get("status"))
+                    || !prop_is("triage_status", p.get("triage_status"))
+                    || !prop_is("workflow_status", p.get("workflow_status"))
+                {
+                    continue;
+                }
+                matched.push((id.clone(), entity));
+            }
+            matched.sort_by(|a, b| a.0.cmp(&b.0));
+            let total = matched.len();
+            let items: Vec<_> = matched
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|(id, entity)| {
+                    json!({
+                        "entity_id": id,
+                        "properties": entity
+                            .properties
+                            .iter()
+                            .map(|p| (p.name.clone(), property_json(&p.value)))
+                            .collect::<BTreeMap<_, _>>(),
+                        "provenance": finding_episodes(&store, &id),
+                    })
+                })
+                .collect();
+            return Ok(json!({"scope": scope, "total": total, "items": items}));
         }
         let d = Self::document(&store, id)?;
         let p = crate::corpus_explorer::params(req);
@@ -620,6 +837,12 @@ impl OntologyApi {
         for (method, path, action) in [
             (Method::GET, "/ontology/v1/ontologies", "list"),
             (Method::POST, "/ontology/v1/ontologies", "create"),
+            (
+                Method::POST,
+                "/ontology/v1/findings/ingest",
+                "ingest_findings",
+            ),
+            (Method::GET, "/ontology/v1/findings", "findings"),
             (Method::GET, "/ontology/v1/ontologies/:id", "detail"),
             (
                 Method::POST,
