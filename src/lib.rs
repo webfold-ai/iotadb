@@ -175,6 +175,7 @@ pub mod lsh;
 pub mod mrl; // MRL truncation + quantised coarse store; `examples/mrl_bench.rs` already imports `iotadb::mrl`, but nothing declared it
 pub mod partition;
 pub mod raw_sync;
+pub mod root_transaction;
 pub mod resp;
 pub mod shuffle;
 /// The write side of the SQL face: CREATE/ALTER/DROP/INSERT/UPDATE/DELETE over the same
