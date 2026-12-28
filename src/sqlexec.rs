@@ -586,9 +586,9 @@ fn col_lookup(cols: &[String], name: &str) -> Option<usize> {
 // vector per row through `split_top_commas`. Measured on the PG-wire face: 1M rows of 96 B took
 // 11.2 s (~90k rows/s) at ~95 % of one core regardless of statement size, i.e. the cost is
 // per-row parse/allocation, not I/O or round trips. This path walks the statement text once for
-// `INSERT INTO <table> VALUES (...),(...)` — no `Tok` vector, no intermediate row buffer, values
-// pushed straight into the table — and returns None for anything else so the generic path keeps
-// handling column lists, DEFAULT, expressions and every other shape.
+// `INSERT INTO <table> VALUES (...),(...)` — no `Tok` vector. Stage only the newly parsed row
+// vectors and move them into the table after full validation, so a failed tuple never mutates
+// the registry or consumes row ids. Other shapes still go to the generic path.
 
 struct Cursor<'a> {
     s: &'a [u8],
@@ -696,6 +696,34 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// Publish already-shaped rows into the existing table only after the complete
+/// statement has been admitted. No whole-table clone, second store or undo log:
+/// the newly parsed row vectors move directly into the native Wirefold table.
+fn publish_insert(
+    db: &mut Table<String, SqlTable>,
+    name: String,
+    rows: Vec<Vec<SqlValue>>,
+) -> Result<ExecOut, String> {
+    let table = db
+        .get(&name)
+        .ok_or_else(|| format!("relation \"{name}\" does not exist"))?;
+    if rows.is_empty() || rows.iter().any(|row| row.len() != table.columns.len()) {
+        return Err("malformed INSERT rows".into());
+    }
+    let n = u64::try_from(rows.len()).map_err(|_| "INSERT row count exceeds u64")?;
+    if table.next_id.checked_add(n).is_none() {
+        return Err("INSERT row id range overflow".into());
+    }
+    let mut table = db
+        .remove(&name)
+        .expect("validated table, exclusive registry borrow");
+    for row in rows {
+        table.insert(row);
+    }
+    db.insert_with(name, table, |_o, n| n);
+    Ok(ExecOut::RowCount(as_count(n as usize)))
+}
+
 fn exec_insert_fast(
     db: &mut Table<String, SqlTable>,
     stmt: &str,
@@ -715,24 +743,20 @@ fn exec_insert_fast(
     if !kw.eq_ignore_ascii_case("values") {
         return None;
     }
-    let mut table = match db.remove(&name) {
-        Some(t) => t,
+    let ncols = match db.get(&name) {
+        Some(t) => t.columns.len(),
         None => return Some(Err(format!("relation \"{name}\" does not exist"))),
     };
-    let ncols = table.columns.len();
-    let mut n: i64 = 0;
+    let mut rows = Vec::new();
     loop {
         if !c.eat(b'(') {
-            break;
+            return Some(Err(format!("malformed INSERT tuple: {stmt}")));
         }
         let mut row: Vec<SqlValue> = Vec::with_capacity(ncols);
         loop {
             match c.value() {
                 Some(v) => row.push(v),
-                None => {
-                    db.insert_with(name.clone(), table, |_o, nn| nn);
-                    return Some(Err(format!("malformed INSERT value: {stmt}")));
-                }
+                None => return Some(Err(format!("malformed INSERT value: {stmt}"))),
             }
             if c.eat(b',') {
                 continue;
@@ -740,25 +764,21 @@ fn exec_insert_fast(
             if c.eat(b')') {
                 break;
             }
-            db.insert_with(name.clone(), table, |_o, nn| nn);
             return Some(Err(format!("malformed INSERT tuple: {stmt}")));
         }
         if row.len() != ncols {
-            db.insert_with(name.clone(), table, |_o, nn| nn);
             return Some(Err(format!("column/value count mismatch: {stmt}")));
         }
-        table.insert(row);
-        n += 1;
+        rows.push(row);
         if c.eat(b',') {
             continue;
         }
         break;
     }
-    db.insert_with(name, table, |_o, nn| nn);
-    if n == 0 {
-        return Some(Err(format!("malformed INSERT (no rows): {stmt}")));
+    if c.peek().is_some() {
+        return Some(Err(format!("unsupported INSERT suffix: {stmt}")));
     }
-    Some(Ok(ExecOut::RowCount(n)))
+    Some(publish_insert(db, name, rows))
 }
 
 fn exec_stmt(db: &mut Table<String, SqlTable>, stmt: &str) -> Result<ExecOut, String> {
@@ -1567,10 +1587,16 @@ fn exec_insert(
     let mut columns: Option<Vec<String>> = None;
     if toks.get(i) == Some(&Tok::P("(".to_string())) {
         let close = match_paren(toks, i).map_err(|_| bad("column list"))?;
+        if close == i + 1 || toks.get(close - 1) == Some(&Tok::P(",".into())) {
+            return Err(bad("incomplete column list"));
+        }
         columns = Some(
             split_top_commas(&toks[i + 1..close])
                 .iter()
                 .map(|g| {
+                    if g.len() != 1 {
+                        return Err("malformed INSERT column list");
+                    }
                     let f = g.first().ok_or("malformed INSERT column list")?;
                     tok_str(f).ok_or("malformed INSERT column list")
                 })
@@ -1586,9 +1612,12 @@ fn exec_insert(
     let mut rows: Vec<Vec<SqlValue>> = Vec::new();
     loop {
         if toks.get(i) != Some(&Tok::P("(".to_string())) {
-            break;
+            return Err(bad("expected tuple"));
         }
         let close = match_paren(toks, i).map_err(|_| bad("values"))?;
+        if close == i + 1 || toks.get(close - 1) == Some(&Tok::P(",".into())) {
+            return Err(bad("incomplete tuple"));
+        }
         let mut row: Vec<SqlValue> = Vec::new();
         for g in split_top_commas(&toks[i + 1..close]) {
             if g.len() != 1 {
@@ -1604,42 +1633,40 @@ fn exec_insert(
             break;
         }
     }
-    let mut table = db
-        .remove(&name)
-        .ok_or_else(|| format!("relation \"{name}\" does not exist"))?;
-    let n = rows.len();
-    for row in rows {
-        let mut full = vec![SqlValue::Null; table.columns.len()];
-        match &columns {
-            Some(cols) => {
-                if cols.len() != row.len() {
-                    db.insert_with(name.clone(), table, |_o, nn| nn);
-                    return Err(bad("column/value count mismatch"));
-                }
-                for (c, v) in cols.iter().zip(row) {
-                    match col_lookup(&table.columns, c) {
-                        Some(idx) => full[idx] = v,
-                        None => {
-                            db.insert_with(name.clone(), table, |_o, nn| nn);
-                            return Err(format!(
-                                "column \"{c}\" of relation \"{name}\" does not exist"
-                            ));
-                        }
-                    }
-                }
-            }
-            None => {
-                if row.len() != table.columns.len() {
-                    db.insert_with(name.clone(), table, |_o, nn| nn);
-                    return Err(bad("column/value count mismatch"));
-                }
-                full = row;
-            }
-        }
-        table.insert(full);
+    if i != toks.len() {
+        return Err(bad("unsupported suffix"));
     }
-    db.insert_with(name, table, |_o, nn| nn);
-    Ok(ExecOut::RowCount(as_count(n)))
+    let table = db
+        .get(&name)
+        .ok_or_else(|| format!("relation \"{name}\" does not exist"))?;
+    if let Some(cols) = columns {
+        let mut indices = Vec::with_capacity(cols.len());
+        for c in cols {
+            let idx = col_lookup(&table.columns, &c)
+                .ok_or_else(|| format!("column \"{c}\" of relation \"{name}\" does not exist"))?;
+            if indices.contains(&idx) {
+                return Err(bad("duplicate column"));
+            }
+            indices.push(idx);
+        }
+        if rows.iter().any(|row| row.len() != indices.len()) {
+            return Err(bad("column/value count mismatch"));
+        }
+        let ncols = table.columns.len();
+        rows = rows
+            .into_iter()
+            .map(|row| {
+                let mut full = vec![SqlValue::Null; ncols];
+                for (idx, v) in indices.iter().copied().zip(row) {
+                    full[idx] = v;
+                }
+                full
+            })
+            .collect();
+    } else if rows.iter().any(|row| row.len() != table.columns.len()) {
+        return Err(bad("column/value count mismatch"));
+    }
+    publish_insert(db, name, rows)
 }
 
 // ── UPDATE / DELETE ──
@@ -1659,11 +1686,10 @@ fn exec_update(
     let mut set: Vec<(usize, SqlValue)> = Vec::new();
     {
         let table = db
-            .remove(&name)
+            .get(&name)
             .ok_or_else(|| format!("relation \"{name}\" does not exist"))?;
         for g in split_top_commas(&toks[3..set_end]) {
             if g.len() != 3 || g[1] != Tok::P("=".to_string()) {
-                db.insert_with(name.clone(), table, |_o, n| n);
                 return Err(bad("SET item"));
             }
             let col = tok_str(&g[0]).ok_or_else(|| bad("SET item"))?;
@@ -1671,14 +1697,15 @@ fn exec_update(
             match col_lookup(&table.columns, &col) {
                 Some(idx) => set.push((idx, v)),
                 None => {
-                    db.insert_with(name.clone(), table, |_o, n| n);
                     return Err(format!(
                         "column \"{col}\" of relation \"{name}\" does not exist"
                     ));
                 }
             }
         }
-        db.insert_with(name.clone(), table, |_o, n| n);
+    }
+    if set.is_empty() {
+        return Err(bad("empty SET"));
     }
     let wh_toks: Option<&[Tok]> = if set_end < toks.len() {
         Some(&toks[set_end + 1..])
@@ -1993,5 +2020,127 @@ mod tests {
         assert_eq!(parts[2], "SELECT ''';' ");
         assert!(split_statements("").is_empty());
         assert!(split_statements("  ;  ").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod statement_atomicity_tests {
+    use super::*;
+    fn setup() -> Table<String, SqlTable> {
+        let mut db = Table::new();
+        exec_batch(&mut db, "CREATE TABLE t (a INTEGER, b TEXT)").unwrap();
+        exec_batch(&mut db, "INSERT INTO t VALUES (1, 'initial')").unwrap();
+        db
+    }
+    fn unchanged(db: &Table<String, SqlTable>) {
+        let t = db
+            .get(&"t".to_string())
+            .expect("failed statement must not remove the table");
+        assert_eq!(t.rows.len(), 1);
+        assert_eq!(
+            t.rows.get(&0),
+            Some(&vec![SqlValue::Num(1), SqlValue::Str("initial".into())])
+        );
+    }
+    #[test]
+    fn malformed_later_fast_tuple_leaves_prior_rows_and_next_id_unchanged() {
+        let mut db = setup();
+        assert!(exec_batch(&mut db, "INSERT INTO t VALUES (2, 'new'), (3)").is_err());
+        unchanged(&db);
+        exec_batch(&mut db, "INSERT INTO t VALUES (4, 'after')").unwrap();
+        assert_eq!(
+            db.get(&"t".to_string()).unwrap().rows.get(&1),
+            Some(&vec![SqlValue::Num(4), SqlValue::Str("after".into())])
+        );
+    }
+    #[test]
+    fn malformed_later_generic_tuple_leaves_prior_rows_and_next_id_unchanged() {
+        let mut db = setup();
+        assert!(exec_batch(
+            &mut db,
+            r#"INSERT INTO "t" ("a", "b") VALUES (2, 'new'), (3)"#
+        )
+        .is_err());
+        unchanged(&db);
+        exec_batch(&mut db, r#"INSERT INTO "t" ("b", "a") VALUES ('after', 4)"#).unwrap();
+        assert_eq!(
+            db.get(&"t".to_string()).unwrap().rows.get(&1),
+            Some(&vec![SqlValue::Num(4), SqlValue::Str("after".into())])
+        );
+    }
+    #[test]
+    fn malformed_update_set_does_not_remove_the_table() {
+        for statement in ["UPDATE t SET a = *", "UPDATE t SET ( = 3"] {
+            let mut db = setup();
+            assert!(exec_batch(&mut db, statement).is_err());
+            unchanged(&db);
+        }
+    }
+    #[test]
+    fn incomplete_or_unsupported_insert_suffix_is_not_partial_success() {
+        for statement in [
+            "INSERT INTO t VALUES (2,'new'),",
+            "INSERT INTO t VALUES (2,'new') RETURNING a",
+            r#"INSERT INTO "t" (a,b) VALUES (2,'new'),"#,
+            r#"INSERT INTO "t" (a,b) VALUES (2,'new') RETURNING a"#,
+            r#"INSERT INTO "t" (a,b,) VALUES (2,'new')"#,
+            r#"INSERT INTO "t" (a,b) VALUES (2,'new',)"#,
+            r#"INSERT INTO "t" (a,A) VALUES (2,3)"#,
+        ] {
+            let mut db = setup();
+            assert!(exec_batch(&mut db, statement).is_err(), "{statement}");
+            unchanged(&db);
+        }
+    }
+    #[test]
+    fn insert_row_id_overflow_refuses_before_any_mutation() {
+        let mut db = setup();
+        let mut table = db.remove(&"t".to_string()).unwrap();
+        table.next_id = u64::MAX - 1;
+        db.insert_with("t".into(), table, |_o, n| n);
+        for statement in [
+            "INSERT INTO t VALUES (2,'new'),(3,'new')",
+            r#"INSERT INTO "t" (a,b) VALUES (2,'new'),(3,'new')"#,
+        ] {
+            assert!(exec_batch(&mut db, statement).is_err());
+            unchanged(&db);
+            assert_eq!(db.get(&"t".to_string()).unwrap().next_id, u64::MAX - 1);
+        }
+    }
+    #[test]
+    fn generated_fast_and_generic_valid_rows_have_exact_typed_parity() {
+        let mut a = setup();
+        let mut b = setup();
+        let tuples: Vec<_> = (2..258)
+            .map(|i| format!("({i}, 'héllo ''{i}''')"))
+            .collect();
+        assert_eq!(
+            exec_batch(
+                &mut a,
+                &format!("INSERT INTO t VALUES {}", tuples.join(","))
+            )
+            .unwrap(),
+            vec![ExecOut::RowCount(256)]
+        );
+        assert_eq!(
+            exec_batch(
+                &mut b,
+                &format!(r#"INSERT INTO "t" (a,b) VALUES {}"#, tuples.join(","))
+            )
+            .unwrap(),
+            vec![ExecOut::RowCount(256)]
+        );
+        let a = a.get(&"t".to_string()).unwrap();
+        let b = b.get(&"t".to_string()).unwrap();
+        assert_eq!(a.rows.len(), 257);
+        assert_eq!(a.next_id, b.next_id);
+        for i in 1..257u64 {
+            let expected = vec![
+                SqlValue::Num(i as i64 + 1),
+                SqlValue::Str(format!("héllo '{}'", i + 1)),
+            ];
+            assert_eq!(a.rows.get(&i), Some(&expected));
+            assert_eq!(b.rows.get(&i), Some(&expected));
+        }
     }
 }
