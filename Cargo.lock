@@ -3653,7 +3653,7 @@ dependencies = [
 [[package]]
 name = "servelet-client"
 version = "0.1.1"
-source = "git+https://github.com/webfold-ai/servelet?tag=v0.1.1#014381cab2ebe932e3d8fedc909d86e7615998e3"
+source = "git+https://github.com/webfold-ai/servelet?rev=2ddf2320fb07297f926921bace37032d63f4ac59#2ddf2320fb07297f926921bace37032d63f4ac59"
 dependencies = [
  "servelet-core",
  "tokio",
@@ -3663,7 +3663,7 @@ dependencies = [
 [[package]]
 name = "servelet-core"
 version = "0.1.1"
-source = "git+https://github.com/webfold-ai/servelet?tag=v0.1.1#014381cab2ebe932e3d8fedc909d86e7615998e3"
+source = "git+https://github.com/webfold-ai/servelet?rev=2ddf2320fb07297f926921bace37032d63f4ac59#2ddf2320fb07297f926921bace37032d63f4ac59"
 dependencies = [
  "wirefold",
 ]
@@ -3671,7 +3671,7 @@ dependencies = [
 [[package]]
 name = "servelet-h1"
 version = "0.1.1"
-source = "git+https://github.com/webfold-ai/servelet?tag=v0.1.1#014381cab2ebe932e3d8fedc909d86e7615998e3"
+source = "git+https://github.com/webfold-ai/servelet?rev=2ddf2320fb07297f926921bace37032d63f4ac59#2ddf2320fb07297f926921bace37032d63f4ac59"
 dependencies = [
  "servelet-core",
  "servelet-router",
@@ -3682,7 +3682,7 @@ dependencies = [
 [[package]]
 name = "servelet-router"
 version = "0.1.1"
-source = "git+https://github.com/webfold-ai/servelet?tag=v0.1.1#014381cab2ebe932e3d8fedc909d86e7615998e3"
+source = "git+https://github.com/webfold-ai/servelet?rev=2ddf2320fb07297f926921bace37032d63f4ac59#2ddf2320fb07297f926921bace37032d63f4ac59"
 dependencies = [
  "servelet-core",
  "tokio",
@@ -3693,7 +3693,7 @@ dependencies = [
 [[package]]
 name = "servelet-tls"
 version = "0.1.1"
-source = "git+https://github.com/webfold-ai/servelet?tag=v0.1.1#014381cab2ebe932e3d8fedc909d86e7615998e3"
+source = "git+https://github.com/webfold-ai/servelet?rev=2ddf2320fb07297f926921bace37032d63f4ac59#2ddf2320fb07297f926921bace37032d63f4ac59"
 dependencies = [
  "rustls",
  "rustls-pki-types",
@@ -4805,7 +4805,7 @@ dependencies = [
 [[package]]
 name = "wirefold"
 version = "0.2.1"
-source = "git+https://github.com/webfold-ai/wirefold?tag=v0.2.1#2e45322947c5883f6202728778f16807feb873af"
+source = "git+https://github.com/webfold-ai/wirefold?rev=6046162fa7adb39a9011d16229ffbdd566da119a#6046162fa7adb39a9011d16229ffbdd566da119a"
 dependencies = [
  "apeiron",
  "wirefold_derive",
@@ -4814,7 +4814,7 @@ dependencies = [
 [[package]]
 name = "wirefold_derive"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/wirefold?tag=v0.2.1#2e45322947c5883f6202728778f16807feb873af"
+source = "git+https://github.com/webfold-ai/wirefold?rev=6046162fa7adb39a9011d16229ffbdd566da119a#6046162fa7adb39a9011d16229ffbdd566da119a"
 
 [[package]]
 name = "wit-bindgen"

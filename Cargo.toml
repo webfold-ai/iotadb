@@ -57,7 +57,7 @@ zstd = "0.13"
 
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
 bm25 = { version = "0.1.0", path = "bm25", package = "iotadb-bm25" }
-wirefold = { version = "0.2.1", git = "https://github.com/webfold-ai/wirefold", tag = "v0.2.1", default-features = false, features = ["codec", "derive", "validate", "syntax", "error"] }
+wirefold = { version = "0.2.1", git = "https://github.com/webfold-ai/wirefold", rev = "6046162fa7adb39a9011d16229ffbdd566da119a", default-features = false, features = ["codec", "derive", "validate", "syntax", "error"] }
 # Pinned by rev, not left on transport's default branch: the default branch is whatever it names
 # for hashtrinity and relayfold, and every consumer must hold exactly one hashtrinity.
 # The two-slot algebra R[x]/(x^2 - sigma) and its Table. The planner's scores are cells and its merges are the algebra's
@@ -69,12 +69,12 @@ apeiron = { version = "0.2.0", git = "https://github.com/webfold-ai/apeiron", ta
 statfold = { version = "0.1.0", git = "https://github.com/webfold-ai/statfold", tag = "v0.1.0" }
 transport = { version = "0.5.1", git = "https://github.com/webfold-ai/transport", tag = "v0.5.1", features = ["syncfold"] }
 # The HTTP stack the wire modules (http/s3/meili/crud/client) serve and fetch with; re-exported through `http_stack`.
-servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", tag = "v0.1.1" }
-servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", tag = "v0.1.1" }
-servelet-h1 = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", tag = "v0.1.1" }
+servelet-core = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "2ddf2320fb07297f926921bace37032d63f4ac59" }
+servelet-router = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "2ddf2320fb07297f926921bace37032d63f4ac59" }
+servelet-h1 = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "2ddf2320fb07297f926921bace37032d63f4ac59" }
 # TLS termination for the HTTP face, from the same house stack as the HTTP stack itself.
-servelet-tls = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", tag = "v0.1.1" }
-servelet-client = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", tag = "v0.1.1" }
+servelet-tls = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "2ddf2320fb07297f926921bace37032d63f4ac59" }
+servelet-client = { version = "0.1.0", git = "https://github.com/webfold-ai/servelet", rev = "2ddf2320fb07297f926921bace37032d63f4ac59" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 async-trait = "0.1"
 bytes = "1"

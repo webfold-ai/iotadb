@@ -201,6 +201,8 @@ pub mod s3;
 /// (field-name reconciliation, scalar coercion, per-table parity accounting), so a new app
 /// supplies only its table→struct mapping.
 pub mod prisma;
+/// Retain the historical `iotadb::from_prisma!` macro import path.
+pub use wirefold::from_prisma;
 
 /// Native MQTT v3.1.1 client — the protocol itself lives here (no third-party MQTT crate),
 /// used by the ThingsBoard/SCADA edge for gateway publish + edge-broker subscribe.

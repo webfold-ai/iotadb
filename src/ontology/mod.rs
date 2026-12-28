@@ -347,51 +347,8 @@ impl Entity {
     }
 }
 
-/// Build the stable subject identity shared by ontology, planning, runtime,
-/// simulation, and billing projections.
-///
-/// This is deliberately a string contract over the existing `Entity` shape,
-/// not a second identity type. Each component is one path segment so the
-/// resulting value is unambiguous and safe to use as a IotaDB/ontology key.
-/// Source-specific ids remain aliases and must not replace this value.
-#[must_use]
-pub fn canonical_subject_id(scope: &str, kind: &str, key: &str) -> Option<String> {
-    let parts = [scope, kind, key];
-    if parts.iter().any(|part| {
-        let trimmed = part.trim();
-        trimmed.is_empty()
-            || trimmed != *part
-            || trimmed.contains('/')
-            || trimmed.contains('\n')
-            || trimmed.contains('\r')
-            || part.chars().any(char::is_control)
-    }) {
-        return None;
-    }
-    Some(parts.join("/"))
-}
-
-/// Encode a source key into one deterministic identity segment.
-///
-/// Paths and symbols legitimately contain `/` and `%`; callers must normalize those values
-/// before passing them to [`canonical_subject_id`]. Percent-encoding every non-safe byte keeps
-/// the operation reversible without permitting a source value to create a second identity path.
-#[must_use]
-pub fn canonical_key(raw: &str) -> Option<String> {
-    if raw.is_empty() || raw.trim() != raw || raw.chars().any(char::is_control) {
-        return None;
-    }
-    let mut encoded = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        if matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b':') {
-            encoded.push(byte as char);
-        } else {
-            encoded.push('%');
-            encoded.push_str(&format!("{byte:02X}"));
-        }
-    }
-    Some(encoded)
-}
+/// Stable cross-surface subject identity syntax is owned by Wirefold.
+pub use wirefold::identity::{canonical_key, canonical_subject_id};
 
 /// The canonical relation vocabulary used by projections. A digital twin is the existing
 /// [`Entity`] plus its [`Relationship`] rows: state, observation, desired, and simulation values
