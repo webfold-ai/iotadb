@@ -1747,17 +1747,23 @@ impl<P: Clone> VectorCollection<P> {
 
     /// Load a decoded column onto this store — the other half of shipping the TOC.
     ///
-    /// Refused (and the store left exactly as it was) unless the column actually answers for this
-    /// store: same row count, and every id in the column present with a vector of the column's
-    /// declared width. A column that covers only some rows would silently omit them from every
-    /// pruned read, which is the schema violation [`put`](Self::put) already drops the column over.
+    /// Refused (and the store left exactly as it was) unless every row is a deterministic encoding
+    /// of its current authoritative vector. Shape alone is insufficient: an older revision with
+    /// the same ids and widths can carry endpoints that prune a current true hit. Re-encode
+    /// once at admission using the column's persisted codebook and seed; no proof work is
+    /// repeated at read time and the existing on-disk format does not change.
     pub fn attach_quant(&mut self, idx: QuantIndex) -> bool {
         if idx.len() != self.order.len() {
             return false;
         }
         for id in &self.order {
             match self.points.get(id) {
-                Some(p) if p.vector.len() == idx.dim() && idx.code_of(*id).is_some() => {}
+                Some(p) if p.vector.len() == idx.dim() => {
+                    let (code, meta) = idx.encode_row(&p.vector);
+                    if idx.code_of(*id) != Some(code.as_slice()) || idx.meta_of(*id) != Some(meta) {
+                        return false;
+                    }
+                }
                 _ => return false,
             }
         }
@@ -2179,9 +2185,11 @@ impl<P: Clone> VectorCollection<P> {
             }
         }
 
-        pool.sort_by(|a, b| b.total_cmp(a));
+        // Only the kth lower endpoint matters; the fold never consumes the ordering of
+        // the other endpoints. Selection preserves total_cmp (including ties) and avoids
+        // sorting the entire candidate pool.
         let tau = if k <= pool.len() {
-            pool[k - 1]
+            *pool.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a)).1
         } else {
             f32::NEG_INFINITY
         };
@@ -2548,7 +2556,9 @@ impl<P: Clone> VectorCollection<P> {
             c.put(ids[r] as u64, vector, P::from_payload_term(&terms[r])?);
         }
         if q_hi > q_lo {
-            c.quant = Some(QuantIndex::from_segment(bytes.get(q_lo..q_hi)?)?);
+            if !c.attach_quant(QuantIndex::from_segment(bytes.get(q_lo..q_hi)?)?) {
+                return None;
+            }
         }
         Some(c)
     }
@@ -4494,5 +4504,97 @@ mod tests {
             .is_none());
         // The f32 reader is unaffected by any of it.
         assert_eq!(c.nearest(&seeded_vec(1, 64), 3, exact()).len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod version_binding_tests {
+    use super::*;
+    fn points(metric: Metric, changed: bool) -> VectorCollection<u64> {
+        let mut c = VectorCollection::new(metric);
+        for id in 0..64 {
+            let x = if id == 0 {
+                if changed {
+                    1.0
+                } else {
+                    -1.0
+                }
+            } else if id == 1 {
+                0.8
+            } else {
+                -0.8
+            };
+            let mut v = vec![0.0; 64];
+            v[0] = x;
+            v[1] = (1.0f32 - x * x).sqrt();
+            c.put(id, v, id);
+        }
+        c
+    }
+    fn query() -> Vec<f32> {
+        let mut v = vec![0.0; 64];
+        v[0] = 1.0;
+        v
+    }
+    #[test]
+    fn stale_same_shape_column_does_not_prune_current_best() {
+        for metric in [Metric::L2, Metric::Cosine] {
+            let mut old = points(metric, false);
+            old.quantize(64, CodeBits::Four, 7);
+            let stale = QuantIndex::from_segment(&old.quant_segment().unwrap()).unwrap();
+            let mut current = points(metric, true);
+            assert_eq!(current.nearest(&query(), 1, ReadMode::Exact)[0].id, 0);
+            assert!(!current.attach_quant(stale));
+            assert!(current.quant().is_none());
+            assert_eq!(current.nearest(&query(), 1, ReadMode::Exact)[0].id, 0);
+        }
+    }
+    #[test]
+    fn valid_attachment_is_order_independent_and_refusal_preserves_current_index() {
+        let mut source = points(Metric::L2, true);
+        source.quantize(64, CodeBits::Four, 7);
+        let packed = source.quant_segment().unwrap();
+        let mut reordered = VectorCollection::new(Metric::L2);
+        for id in (0..64).rev() {
+            reordered.put(id, source.get(id).unwrap().vector.clone(), id + 100);
+        }
+        assert!(reordered.attach_quant(QuantIndex::from_segment(&packed).unwrap()));
+        let before = reordered.quant_segment().unwrap();
+        let mut wrong = points(Metric::L2, true);
+        wrong.put(0, query().iter().map(|v| 2.0 * v).collect(), 0);
+        wrong.quantize(64, CodeBits::Four, 7);
+        assert!(!reordered
+            .attach_quant(QuantIndex::from_segment(&wrong.quant_segment().unwrap()).unwrap()));
+        assert_eq!(reordered.quant_segment().unwrap(), before);
+        let winner = reordered.nearest(&query(), 1, ReadMode::Exact);
+        assert_eq!((winner[0].id, *winner[0].payload), (0, 100));
+    }
+
+    #[test]
+    fn snapshot_requires_current_column_and_preserves_valid_roundtrip() {
+        let mut old = points(Metric::Cosine, false);
+        old.quantize(64, CodeBits::Four, 7);
+        let mut current = points(Metric::Cosine, true);
+        current.quantize(64, CodeBits::Four, 7);
+        let good = current.to_bytes();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vectors");
+        current.save_to(&path).unwrap();
+        assert_eq!(
+            VectorCollection::<u64>::load_from(&path)
+                .unwrap()
+                .to_bytes(),
+            good
+        );
+        assert_eq!(
+            VectorCollection::<u64>::from_bytes(&good)
+                .unwrap()
+                .to_bytes(),
+            good
+        );
+        // Construct a mismatched local snapshot through the module's private fields.
+        current.quant = Some(QuantIndex::from_segment(&old.quant_segment().unwrap()).unwrap());
+        let stale = current.to_bytes();
+        assert!(VectorCollection::<u64>::from_bytes(&stale).is_none());
     }
 }
