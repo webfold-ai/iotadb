@@ -1,0 +1,362 @@
+diff --git a/src/otlp.rs b/src/otlp.rs
+index ffa219d..88ec5ef 100644
+--- a/src/otlp.rs
++++ b/src/otlp.rs
+@@ -25,6 +25,7 @@
+ use serde_json::Value;
+ 
+ use super::{Law, Log};
++pub(crate) mod durable_receiver;
+ 
+ /// One ingested span record (the syndesi JSONL shape + any extra attributes).
+ #[derive(Clone, Debug, PartialEq)]
+diff --git a/src/otlp/durable_receiver.rs b/src/otlp/durable_receiver.rs
+new file mode 100644
+index 0000000..09a8927
+--- /dev/null
++++ b/src/otlp/durable_receiver.rs
+@@ -0,0 +1,344 @@
++//! Local durability boundary for an independently admitted owner scope and a
++//! Wirefold-validated OTLP envelope. No ingress, authentication, configuration
++//! lookup, network, or alternate store. The existing EventStore is the writer.
++//!
++//! Content preserves the full native span and the three enclosing metadata
++//! objects, excluding the repeated child arrays (each span is its own event).
++//! Source position is receipt metadata, not part of a span's identity. Stable
++//! lowercase hex identity and exact native JSON serialization allow an exact
++//! retry after restart/rebatching; different content under that identity refuses
++//! the entire batch. This is not semantic canonicalization of JSON object order.
++use crate::event_log::{
++    Appended, EventStore, NewEvent, MAX_BATCH, MAX_BATCH_BYTES, MAX_DATA_BYTES,
++};
++use std::io;
++use wirefold::codec::syntax::{
++    otlp::{Envelope, SpanView},
++    render_surface, Surface, SyntaxTerm, SyntaxTermRef,
++};
++
++const TABLE: &str = "otlp-span-v1";
++const MAX_SCOPE_BYTES: usize = 128;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct SpanReceipt {
++    pub source_path: [usize; 3],
++    pub append: Appended,
++}
++
++#[derive(Debug, PartialEq, Eq)]
++pub(crate) struct BatchReceipt {
++    pub head: u64,
++    pub spans: Vec<SpanReceipt>,
++}
++
++fn invalid(message: &'static str) -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidInput, message)
++}
++
++fn context_error() -> io::Error {
++    io::Error::new(
++        io::ErrorKind::InvalidData,
++        "validated OTLP native tree does not match span coordinate",
++    )
++}
++
++fn field<'r, 'a>(term: &'r SyntaxTermRef<'a>, key: &str) -> io::Result<&'r SyntaxTermRef<'a>> {
++    match term {
++        SyntaxTermRef::Bu(fields) => fields
++            .iter()
++            .find(|(k, _)| k.as_ref() == key)
++            .map(|(_, v)| v)
++            .ok_or_else(context_error),
++        _ => Err(context_error()),
++    }
++}
++fn at<'r, 'a>(term: &'r SyntaxTermRef<'a>, index: usize) -> io::Result<&'r SyntaxTermRef<'a>> {
++    match term {
++        SyntaxTermRef::Fourth(rows) => rows.get(index).ok_or_else(context_error),
++        _ => Err(context_error()),
++    }
++}
++/// Preserve unknown enclosing fields verbatim as native terms; the child array
++/// is represented by the individual stored span records, not copied N times.
++fn metadata(term: &SyntaxTermRef<'_>, child_array: &str) -> io::Result<SyntaxTerm> {
++    match term {
++        SyntaxTermRef::Bu(fields) => Ok(SyntaxTerm::Bu(
++            fields
++                .iter()
++                .filter(|(k, _)| k.as_ref() != child_array)
++                .map(|(k, v)| (k.to_string(), v.clone().into_owned()))
++                .collect(),
++        )),
++        _ => Err(context_error()),
++    }
++}
++fn payload(root: &SyntaxTermRef<'_>, span: &SpanView<'_, '_>) -> io::Result<Vec<u8>> {
++    let [ri, si, pi] = span.source_path;
++    let resource = at(field(root, "resourceSpans")?, ri)?;
++    let scope = at(field(resource, "scopeSpans")?, si)?;
++    let native = at(field(scope, "spans")?, pi)?;
++    if !std::ptr::eq(native, span.span) {
++        return Err(context_error());
++    }
++    let term = SyntaxTerm::Bu(vec![
++        ("envelope".into(), metadata(root, "resourceSpans")?),
++        ("resource_spans".into(), metadata(resource, "scopeSpans")?),
++        ("scope_spans".into(), metadata(scope, "spans")?),
++        ("span".into(), native.clone().into_owned()),
++    ]);
++    Ok(render_surface(&term, Surface::Json).into_bytes())
++}
++
++/// Internal storage adapter. Scope MUST come from an independently admitted
++/// owner/caller boundary (never resource attributes or arbitrary body fields).
++/// This helper only checks the scope's representation; it proves no authority.
++/// The caller supplies a Wirefold Envelope, not an unvalidated SpanView.
++/// Success means the existing EventStore assigned every span an exact durable
++/// revision; zero spans means no append, and storage unavailability still fails.
++/// Oversized input is refused whole, not silently split into non-atomic writes.
++pub(crate) fn append_verified_otlp(
++    store: &mut EventStore,
++    admitted_scope: &str,
++    envelope: &Envelope<'_>,
++) -> io::Result<BatchReceipt> {
++    if admitted_scope.is_empty()
++        || admitted_scope.len() > MAX_SCOPE_BYTES
++        || !admitted_scope
++            .bytes()
++            .all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b))
++    {
++        return Err(invalid("invalid admitted OTLP scope representation"));
++    }
++    if envelope.len() > MAX_BATCH {
++        return Err(invalid("OTLP batch exceeds atomic event limit"));
++    }
++    if envelope.is_empty() {
++        return Ok(BatchReceipt {
++            head: store.head(TABLE)?,
++            spans: Vec::new(),
++        });
++    }
++    let stream = format!("otlp-v1:{}:{admitted_scope}", admitted_scope.len());
++    let mut events = Vec::with_capacity(envelope.len());
++    let mut coordinates = Vec::with_capacity(envelope.len());
++    let mut total = 0usize;
++    for span in envelope.spans() {
++        let data = payload(envelope.native_tree(), &span)?;
++        total = total
++            .checked_add(data.len())
++            .ok_or_else(|| invalid("OTLP batch byte count overflow"))?;
++        if data.len() > MAX_DATA_BYTES || total > MAX_BATCH_BYTES {
++            return Err(invalid("OTLP batch exceeds atomic event bytes"));
++        }
++        coordinates.push(span.source_path);
++        events.push(NewEvent {
++            stream: stream.clone(),
++            id: format!(
++                "{}:{}",
++                span.trace_id.to_ascii_lowercase(),
++                span.span_id.to_ascii_lowercase()
++            ),
++            data,
++        });
++    }
++    let (results, head) = store.append_exact(TABLE, events)?;
++    if results.len() != coordinates.len() {
++        return Err(context_error());
++    }
++    let spans = coordinates
++        .into_iter()
++        .zip(results)
++        .map(|(source_path, append)| SpanReceipt {
++            source_path,
++            append,
++        })
++        .collect();
++    Ok(BatchReceipt { head, spans })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::path::PathBuf;
++    use wirefold::codec::syntax::otlp::decode;
++    struct Scratch(PathBuf);
++    impl Scratch {
++        fn new(tag: &str) -> Self {
++            let p =
++                std::env::temp_dir().join(format!("otlp-local-proof-{tag}-{}", std::process::id()));
++            std::fs::create_dir(&p).unwrap();
++            Self(p)
++        }
++    }
++    impl Drop for Scratch {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.0);
++        }
++    }
++    fn span(id: usize, name: &str) -> String {
++        format!(
++            r#"{{"traceId":"0123456789abcdef0123456789abcdef","spanId":"{id:016x}","name":"{name}","startTimeUnixNano":"1","endTimeUnixNano":"2","extraSpan":"retained"}}"#
++        )
++    }
++    fn envelope(spans: &[String]) -> String {
++        format!(
++            r#"{{"resourceSpans":[{{"resource":{{"attributes":[{{"key":"scope","value":{{"stringValue":"untrusted-source-label"}}}}]}},"schemaUrl":"synthetic-resource","extraResource":"retained","scopeSpans":[{{"scope":{{"name":"unit-proof"}},"schemaUrl":"synthetic-scope","extraScope":9,"spans":[{}]}}]}}],"extraEnvelope":true}}"#,
++            spans.join(",")
++        )
++    }
++    #[test]
++    fn all_typed_spans_rebatch_and_retry_after_restart_without_new_records() {
++        let root = Scratch::new("rebatch");
++        let a = span(1, "alpha");
++        let b = span(2, "beta");
++        let input = envelope(&[a.clone(), b.clone()]);
++        let typed = decode(&input).unwrap();
++        {
++            let mut store = EventStore::open(&root.0).unwrap();
++            let receipt = append_verified_otlp(&mut store, "scope-a", &typed).unwrap();
++            assert_eq!(receipt.head, 2);
++            assert_eq!(
++                receipt
++                    .spans
++                    .iter()
++                    .map(|r| (r.source_path, r.append.rev, r.append.duplicate))
++                    .collect::<Vec<_>>(),
++                vec![([0, 0, 0], 1, false), ([0, 0, 1], 2, false)]
++            );
++            let stream = "otlp-v1:7:scope-a";
++            let (rows, _) = store.read(TABLE, 0, Some(stream), 10).unwrap();
++            assert_eq!(rows.len(), 2);
++            let data = std::str::from_utf8(&rows[0].data).unwrap();
++            for field in [
++                "extraEnvelope",
++                "extraResource",
++                "extraScope",
++                "extraSpan",
++                "synthetic-resource",
++                "synthetic-scope",
++                "untrusted-source-label",
++                "alpha",
++            ] {
++                assert!(data.contains(field), "missing {field}");
++            }
++            assert!(!data.contains("beta"));
++            assert_eq!(rows[0].stream, stream);
++        }
++        let path = root.0.join("events").join(format!("{TABLE}.log"));
++        let before = std::fs::read(&path).unwrap();
++        let mut store = EventStore::open(&root.0).unwrap();
++        let reversed = envelope(&[b, a]);
++        let typed = decode(&reversed).unwrap();
++        let r = append_verified_otlp(&mut store, "scope-a", &typed).unwrap();
++        assert_eq!(r.head, 2);
++        assert_eq!(
++            r.spans
++                .iter()
++                .map(|r| (r.source_path, r.append.rev, r.append.duplicate))
++                .collect::<Vec<_>>(),
++            vec![([0, 0, 0], 2, true), ([0, 0, 1], 1, true)]
++        );
++        assert_eq!(std::fs::read(path).unwrap(), before);
++    }
++    #[test]
++    fn conflict_refuses_fresh_siblings_and_scope_is_not_payload_derived() {
++        let root = Scratch::new("conflict");
++        let mut store = EventStore::open(&root.0).unwrap();
++        let first = envelope(&[span(1, "alpha")]);
++        let typed = decode(&first).unwrap();
++        append_verified_otlp(&mut store, "scope-a", &typed).unwrap();
++        let path = root.0.join("events").join(format!("{TABLE}.log"));
++        let before = std::fs::read(&path).unwrap();
++        let changed = envelope(&[span(2, "fresh"), span(1, "different")]);
++        let typed = decode(&changed).unwrap();
++        assert_eq!(
++            append_verified_otlp(&mut store, "scope-a", &typed)
++                .unwrap_err()
++                .kind(),
++            io::ErrorKind::AlreadyExists
++        );
++        assert_eq!(store.head(TABLE).unwrap(), 1);
++        assert_eq!(std::fs::read(path).unwrap(), before);
++        assert_eq!(
++            append_verified_otlp(&mut store, "scope-b", &typed)
++                .unwrap()
++                .head,
++            3
++        );
++        assert_eq!(
++            store
++                .read(TABLE, 0, Some("otlp-v1:7:scope-a"), 10)
++                .unwrap()
++                .0
++                .len(),
++            1
++        );
++        assert_eq!(
++            store
++                .read(TABLE, 0, Some("otlp-v1:7:scope-b"), 10)
++                .unwrap()
++                .0
++                .len(),
++            2
++        );
++        assert_eq!(
++            store
++                .read(TABLE, 0, Some("untrusted-source-label"), 10)
++                .unwrap()
++                .0
++                .len(),
++            0
++        );
++    }
++    #[test]
++    fn budget_includes_repeated_enclosing_metadata() {
++        let root = Scratch::new("metadata-budget");
++        let mut store = EventStore::open(&root.0).unwrap();
++        let input = envelope(&(1..=17).map(|id| span(id, "synthetic")).collect::<Vec<_>>())
++            .replace(
++                "\"extraResource\":\"retained\"",
++                &format!("\"extraResource\":\"{}\"", "x".repeat(1024 * 1024)),
++            );
++        let typed = decode(&input).unwrap();
++        assert_eq!(typed.len(), 17);
++        assert_eq!(
++            append_verified_otlp(&mut store, "scope-a", &typed)
++                .unwrap_err()
++                .kind(),
++            io::ErrorKind::InvalidInput
++        );
++        assert_eq!(store.head(TABLE).unwrap(), 0);
++    }
++    #[test]
++    fn empty_malformed_and_overlimit_have_no_partial_append() {
++        let root = Scratch::new("bounds");
++        let mut store = EventStore::open(&root.0).unwrap();
++        let empty = envelope(&[]);
++        let typed = decode(&empty).unwrap();
++        assert_eq!(
++            append_verified_otlp(&mut store, "scope-a", &typed)
++                .unwrap()
++                .spans
++                .len(),
++            0
++        );
++        assert!(append_verified_otlp(&mut store, "", &typed).is_err());
++        assert!(append_verified_otlp(&mut EventStore::unavailable(), "scope-a", &typed).is_err());
++        let malformed = envelope(&[span(1, "alpha"), span(0, "invalid")]);
++        assert!(decode(&malformed).is_err());
++        let oversized = envelope(
++            &(1..=MAX_BATCH + 1)
++                .map(|id| span(id, "synthetic"))
++                .collect::<Vec<_>>(),
++        );
++        let typed = decode(&oversized).unwrap();
++        assert_eq!(
++            append_verified_otlp(&mut store, "scope-a", &typed)
++                .unwrap_err()
++                .kind(),
++            io::ErrorKind::InvalidInput
++        );
++        assert_eq!(store.head(TABLE).unwrap(), 0);
++    }
++}
