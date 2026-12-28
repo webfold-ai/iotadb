@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 
 use iotadb_log::{FileWriter, FsyncPolicy, Log, Offset, Writer};
 
-use crate::resp_durable::{err, now_ms, push_bytes, refuse_midfile_damage, take, take_bytes};
+use crate::resp_durable::{err, now_ms, push_bytes, refuse_midfile_damage, take, take_u32};
 
 const MAGIC: u8 = 0xE7;
 const VERSION: u8 = 1;
@@ -98,6 +98,13 @@ fn corrupt(msg: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("event log: {msg}"))
 }
 
+fn content_conflict() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "event identity already holds different content",
+    )
+}
+
 fn encode_batch(first_rev: u64, ts_ms: u64, events: &[&NewEvent]) -> Vec<u8> {
     let mut b = Vec::with_capacity(
         HEADER
@@ -119,7 +126,30 @@ fn encode_batch(first_rev: u64, ts_ms: u64, events: &[&NewEvent]) -> Vec<u8> {
     b
 }
 
-fn decode_batch(payload: &[u8]) -> io::Result<Vec<Event>> {
+#[derive(Debug)]
+struct EventRef<'a> {
+    rev: u64,
+    ts_ms: u64,
+    stream: &'a str,
+    id: &'a str,
+    data: &'a [u8],
+}
+impl EventRef<'_> {
+    fn owned(&self) -> Event {
+        Event {
+            rev: self.rev,
+            ts_ms: self.ts_ms,
+            stream: self.stream.to_owned(),
+            id: self.id.to_owned(),
+            data: self.data.to_vec(),
+        }
+    }
+}
+fn take_field<'a>(b: &mut &'a [u8]) -> io::Result<&'a [u8]> {
+    let n = take_u32(b)?;
+    take(b, n)
+}
+fn decode_batch(payload: &[u8]) -> io::Result<Vec<EventRef<'_>>> {
     let mut b = payload;
     let head = take(&mut b, HEADER).map_err(|_| corrupt("a record is shorter than its header"))?;
     if head[0] != MAGIC {
@@ -139,14 +169,17 @@ fn decode_batch(payload: &[u8]) -> io::Result<Vec<Event>> {
     if first_rev == 0 {
         return Err(corrupt("a record starts at rev 0 (revs start at 1)"));
     }
+    if first_rev.checked_add(count as u64 - 1).is_none() {
+        return Err(corrupt("a record's revision range overflows"));
+    }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let stream = String::from_utf8(take_bytes(&mut b)?)
+        let stream = std::str::from_utf8(take_field(&mut b)?)
             .map_err(|_| corrupt("a stream name is not UTF-8"))?;
-        let id = String::from_utf8(take_bytes(&mut b)?)
+        let id = std::str::from_utf8(take_field(&mut b)?)
             .map_err(|_| corrupt("an event id is not UTF-8"))?;
-        let data = take_bytes(&mut b)?;
-        out.push(Event {
+        let data = take_field(&mut b)?;
+        out.push(EventRef {
             rev: first_rev + i as u64,
             ts_ms,
             stream,
@@ -223,40 +256,53 @@ impl<W: Writer> EventLog<W> {
             poisoned: false,
             _lock: None,
         };
-        let mut records: Vec<(Offset, Vec<Event>)> = Vec::new();
+        // Replay indexes from one decoded record at a time. The log is immutably
+        // borrowed by its iterator; the index fields are disjoint mutable borrows.
+        // Retaining the whole replay payload is unnecessary and scales with log bytes.
         for rec in me.log.read_from(0) {
             let rec = rec.map_err(err)?;
-            records.push((rec.offset, decode_batch(&rec.payload)?));
-        }
-        for (offset, events) in records {
+            let offset = rec.offset;
+            let events = decode_batch(&rec.payload)?;
             let expect = me.locs.len() as u64 + 1;
             let first = events[0].rev;
             if first != expect {
                 return Err(corrupt(format!("a record starts at rev {first} but the log was at rev {}: refusing to open a history with a hole or a repeat", expect - 1)));
             }
             for e in events {
-                me.index(&e, offset)?;
+                Self::index_into(
+                    &mut me.locs,
+                    &mut me.ids,
+                    &mut me.streams,
+                    e.rev,
+                    e.stream,
+                    e.id,
+                    offset,
+                )?;
             }
         }
         Ok(me)
     }
 
-    fn index(&mut self, e: &Event, record: Offset) -> io::Result<()> {
-        if self
-            .ids
-            .insert((e.stream.clone(), e.id.clone()), e.rev)
+    fn index_into(
+        locs: &mut Vec<Loc>,
+        ids: &mut HashMap<(String, String), u64>,
+        streams: &mut BTreeMap<String, Vec<u64>>,
+        rev: u64,
+        stream: &str,
+        id: &str,
+        record: Offset,
+    ) -> io::Result<()> {
+        if ids
+            .insert((stream.to_owned(), id.to_owned()), rev)
             .is_some()
         {
             return Err(corrupt(format!(
                 "event id {:?} appears twice in stream {:?}",
-                e.id, e.stream
+                id, stream
             )));
         }
-        self.streams
-            .entry(e.stream.clone())
-            .or_default()
-            .push(e.rev);
-        self.locs.push(Loc { record });
+        streams.entry(stream.to_owned()).or_default().push(rev);
+        locs.push(Loc { record });
         Ok(())
     }
 
@@ -279,6 +325,19 @@ impl<W: Writer> EventLog<W> {
     /// event whose `(stream, id)` is already in the log, or repeated earlier in this same batch, gets that rev with
     /// `duplicate: true` and writes nothing. Durable when this returns `Ok`.
     pub fn append(&mut self, events: Vec<NewEvent>) -> io::Result<Vec<Appended>> {
+        self.append_with(events, false)
+    }
+
+    /// Opt-in byte-exact idempotency for evidence/telemetry producers. An existing
+    /// (stream,id) refers to immutable content, not just an accepted revision.
+    /// A different payload is a conflict (AlreadyExists), and the entire batch
+    /// is refused before any write. The legacy append contract stays unchanged.
+    /// No hash or new on-disk index: compare the original durable record bytes.
+    pub fn append_exact(&mut self, events: Vec<NewEvent>) -> io::Result<Vec<Appended>> {
+        self.append_with(events, true)
+    }
+
+    fn append_with(&mut self, events: Vec<NewEvent>, exact: bool) -> io::Result<Vec<Appended>> {
         if self.poisoned {
             return Err(io::Error::other("the event log hit a write error and must be reopened (restart the server) before it takes more writes"));
         }
@@ -309,27 +368,74 @@ impl<W: Writer> EventLog<W> {
 
         let first = self.head() + 1;
         let mut fresh: Vec<&NewEvent> = Vec::new();
-        let mut within: HashMap<(&str, &str), u64> = HashMap::new();
+        let mut within: HashMap<(&str, &str), (u64, &[u8])> = HashMap::new();
+        // In strict admission, group persisted duplicates by their existing WAL
+        // offsets. Each record is read once, and borrowed views live for only
+        // that record. The bounded append supplies at most MAX_BATCH requests.
+        let mut check: Vec<(Offset, u64, &NewEvent)> = Vec::new();
         let mut out = Vec::with_capacity(events.len());
         for e in &events {
             if let Some(rev) = self.ids.get(&(e.stream.clone(), e.id.clone())) {
+                if exact {
+                    let loc = self
+                        .locs
+                        .get((*rev - 1) as usize)
+                        .ok_or_else(|| corrupt("event identity index names a missing revision"))?;
+                    check.push((loc.record, *rev, e));
+                }
                 out.push(Appended {
                     rev: *rev,
                     duplicate: true,
                 });
-            } else if let Some(rev) = within.get(&(e.stream.as_str(), e.id.as_str())) {
+            } else if let Some((rev, data)) = within.get(&(e.stream.as_str(), e.id.as_str())) {
+                if exact && *data != e.data.as_slice() {
+                    return Err(content_conflict());
+                }
                 out.push(Appended {
                     rev: *rev,
                     duplicate: true,
                 });
             } else {
                 let rev = first + fresh.len() as u64;
-                within.insert((e.stream.as_str(), e.id.as_str()), rev);
+                within.insert((e.stream.as_str(), e.id.as_str()), (rev, &e.data));
                 fresh.push(e);
                 out.push(Appended {
                     rev,
                     duplicate: false,
                 });
+            }
+        }
+        check.sort_unstable_by_key(|(offset, _, _)| *offset);
+        let mut cursor = 0;
+        while cursor < check.len() {
+            let offset = check[cursor].0;
+            let record = self
+                .log
+                .read_from(offset)
+                .next()
+                .ok_or_else(|| corrupt(format!("no record at offset {offset}")))?
+                .map_err(err)?;
+            let batch = decode_batch(&record.payload)?;
+            let first_rev = batch
+                .first()
+                .ok_or_else(|| corrupt("empty indexed record"))?
+                .rev;
+            while cursor < check.len() && check[cursor].0 == offset {
+                let (_, rev, submitted) = check[cursor];
+                let stored = rev
+                    .checked_sub(first_rev)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| batch.get(n))
+                    .filter(|e| {
+                        e.rev == rev && e.stream == submitted.stream && e.id == submitted.id
+                    })
+                    .ok_or_else(|| {
+                        corrupt("event identity index does not match its durable record")
+                    })?;
+                if stored.data != submitted.data.as_slice() {
+                    return Err(content_conflict());
+                }
+                cursor += 1;
             }
         }
         if fresh.is_empty() {
@@ -348,26 +454,17 @@ impl<W: Writer> EventLog<W> {
             }
         };
         for (i, e) in fresh.iter().enumerate() {
-            let ev = Event {
-                rev: first + i as u64,
-                ts_ms: ts,
-                stream: e.stream.clone(),
-                id: e.id.clone(),
-                data: Vec::new(),
-            };
-            self.index(&ev, offset)?;
+            Self::index_into(
+                &mut self.locs,
+                &mut self.ids,
+                &mut self.streams,
+                first + i as u64,
+                &e.stream,
+                &e.id,
+                offset,
+            )?;
         }
         Ok(out)
-    }
-
-    fn load_record(&self, offset: Offset) -> io::Result<Vec<Event>> {
-        let rec = self
-            .log
-            .read_from(offset)
-            .next()
-            .ok_or_else(|| corrupt(format!("no record at offset {offset}")))?
-            .map_err(err)?;
-        decode_batch(&rec.payload)
     }
 
     /// The events with `rev > since`, in rev order, at most `limit`; only `stream`'s when given.
@@ -387,20 +484,40 @@ impl<W: Writer> EventLog<W> {
                     .collect(),
             },
         };
-        let mut cache: BTreeMap<Offset, Vec<Event>> = BTreeMap::new();
+        // Revisions are strictly ascending and every journal record holds one
+        // contiguous range. Group selections by record offset, borrow fields
+        // directly from that record, and allocate only selected output events.
+        // The raw record and its slice index die before decoding the next batch.
         let mut out = Vec::with_capacity(revs.len());
-        for rev in revs {
-            let off = self.locs[(rev - 1) as usize].record;
-            if let std::collections::btree_map::Entry::Vacant(e) = cache.entry(off) {
-                e.insert(self.load_record(off)?);
+        let mut cursor = 0;
+        while cursor < revs.len() {
+            let off = self.locs[(revs[cursor] - 1) as usize].record;
+            let record = self
+                .log
+                .read_from(off)
+                .next()
+                .ok_or_else(|| corrupt(format!("no record at offset {off}")))?
+                .map_err(err)?;
+            let batch = decode_batch(&record.payload)?;
+            let first_rev = batch
+                .first()
+                .ok_or_else(|| corrupt("empty indexed record"))?
+                .rev;
+            while cursor < revs.len() && self.locs[(revs[cursor] - 1) as usize].record == off {
+                let rev = revs[cursor];
+                let ev = rev
+                    .checked_sub(first_rev)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| batch.get(i))
+                    .filter(|e| e.rev == rev)
+                    .ok_or_else(|| {
+                        corrupt(format!(
+                            "rev {rev} is not in the record the index points at"
+                        ))
+                    })?;
+                out.push(ev.owned());
+                cursor += 1;
             }
-            let batch = &cache[&off];
-            let ev = batch.iter().find(|e| e.rev == rev).ok_or_else(|| {
-                corrupt(format!(
-                    "rev {rev} is not in the record the index points at"
-                ))
-            })?;
-            out.push(ev.clone());
         }
         Ok(out)
     }
@@ -490,6 +607,17 @@ impl EventStore {
     ) -> io::Result<(Vec<Appended>, u64)> {
         let t = self.table_mut(table)?;
         let out = t.append(events)?;
+        Ok((out, t.head()))
+    }
+
+    /// Same durable table and writer as append; opt in to immutable event content.
+    pub fn append_exact(
+        &mut self,
+        table: &str,
+        events: Vec<NewEvent>,
+    ) -> io::Result<(Vec<Appended>, u64)> {
+        let t = self.table_mut(table)?;
+        let out = t.append_exact(events)?;
         Ok((out, t.head()))
     }
 
@@ -896,5 +1024,223 @@ mod tests {
         assert_eq!(s.head("tenant-a").unwrap(), 1);
         assert_eq!(s.head("tenant-b").unwrap(), 1);
         assert_eq!(s.head("never-written").unwrap(), 0);
+    }
+
+    #[test]
+    fn ordered_read_from_partial_and_sparse_batches_matches_full_replay() {
+        let dir = scratch("ordered-batches");
+        let path = dir.join("t.log");
+        let mut expected = Vec::new();
+        {
+            let mut l = EventLog::open(&path).unwrap();
+            for n in 0..7 {
+                let batch: Vec<_> = (0..137)
+                    .map(|i| {
+                        let n = n * 137 + i;
+                        let data = vec![(n % 251) as u8; n % 129];
+                        NewEvent {
+                            stream: if n % 11 == 0 { "sparse" } else { "other" }.into(),
+                            id: format!("e{n}"),
+                            data,
+                        }
+                    })
+                    .collect();
+                expected.extend(batch.iter().cloned());
+                l.append(batch).unwrap();
+            }
+        }
+        let l = EventLog::open(&path).unwrap();
+        for since in [0, 11, 135, 136, 137, 138, 700, 959, 960, 961, u64::MAX] {
+            for stream in [None, Some("sparse"), Some("other"), Some("missing")] {
+                for limit in [0, 1, 17, 140, 1000] {
+                    let wanted: Vec<_> = expected
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, e)| {
+                            *i as u64 + 1 > since && stream.is_none_or(|s| s == e.stream)
+                        })
+                        .take(limit)
+                        .collect();
+                    let actual = l.read(since, stream, limit).unwrap();
+                    assert_eq!(actual.len(), wanted.len());
+                    for (e, (i, w)) in actual.iter().zip(wanted) {
+                        assert_eq!(
+                            (e.rev, &e.id, &e.stream, &e.data),
+                            (i as u64 + 1, &w.id, &w.stream, &w.data)
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(l.head(), expected.len() as u64);
+    }
+    #[test]
+    fn impossible_revision_range_returns_corrupt_not_arithmetic_overflow() {
+        let a = ev("s", "a", "x");
+        let b = ev("s", "b", "y");
+        let payload = encode_batch(u64::MAX, 1, &[&a, &b]);
+        assert_eq!(
+            decode_batch(&payload).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn exact_retry_conflict_is_atomic_and_survives_reopen() {
+        let dir = scratch("exact-retry");
+        let path = dir.join("t.log");
+        {
+            let mut l = EventLog::open(&path).unwrap();
+            assert_eq!(
+                revs(
+                    &l.append_exact(vec![ev("s", "a", "1"), ev("s", "b", "2")])
+                        .unwrap()
+                ),
+                vec![(1, false), (2, false)]
+            );
+            assert_eq!(
+                revs(
+                    &l.append_exact(vec![
+                        ev("other", "a", "x"),
+                        ev("s", "a", "1"),
+                        ev("s", "c", "3"),
+                        ev("s", "c", "3")
+                    ])
+                    .unwrap()
+                ),
+                vec![(3, false), (1, true), (4, false), (4, true)]
+            );
+            let bytes = std::fs::read(&path).unwrap();
+            // A fresh event can precede a conflicting one in the submitted order.
+            for batch in [
+                vec![ev("s", "fresh", "4"), ev("s", "a", "wrong")],
+                vec![ev("s", "fresh", "4"), ev("s", "fresh", "different")],
+                vec![ev("other", "a", "wrong")],
+            ] {
+                assert_eq!(
+                    l.append_exact(batch).unwrap_err().kind(),
+                    io::ErrorKind::AlreadyExists
+                );
+                assert_eq!(l.head(), 4);
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            }
+        }
+        let before = std::fs::read(&path).unwrap();
+        let mut l = EventLog::open(&path).unwrap();
+        // Intentionally reverse journal records; validation groups by durable offset.
+        assert_eq!(
+            revs(
+                &l.append_exact(vec![
+                    ev("s", "c", "3"),
+                    ev("s", "a", "1"),
+                    ev("other", "a", "x"),
+                    ev("s", "b", "2")
+                ])
+                .unwrap()
+            ),
+            vec![(4, true), (1, true), (3, true), (2, true)]
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            l.append_exact(vec![ev("s", "b", "different"), ev("s", "fresh", "4")])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(l.head(), 4);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // Legacy retry behavior is preserved, but strict admission still checks original bytes.
+        assert_eq!(
+            revs(&l.append(vec![ev("s", "b", "legacy-ignore")]).unwrap()),
+            vec![(2, true)]
+        );
+        assert!(l.append_exact(vec![ev("s", "b", "legacy-ignore")]).is_err());
+        assert_eq!(
+            revs(&l.append_exact(vec![ev("s", "fresh", "4")]).unwrap()),
+            vec![(5, false)]
+        );
+        assert_eq!(
+            l.read(0, None, 10)
+                .unwrap()
+                .iter()
+                .map(|e| e.data.as_slice())
+                .collect::<Vec<_>>(),
+            vec![b"1", b"2", b"x", b"3", b"4"]
+        );
+    }
+
+    #[test]
+    fn exact_store_scope_and_unavailable_errors_remain_distinct() {
+        let mut unavailable = EventStore::unavailable();
+        assert_eq!(
+            unavailable
+                .append_exact("telemetry", vec![ev("s", "a", "1")])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+        let dir = scratch("exact-store");
+        {
+            let mut store = EventStore::open(&dir).unwrap();
+            assert_eq!(
+                store
+                    .append_exact("tenant-a", vec![ev("stream", "id", "a")])
+                    .unwrap()
+                    .1,
+                1
+            );
+            assert_eq!(
+                store
+                    .append_exact("tenant-b", vec![ev("stream", "id", "b")])
+                    .unwrap()
+                    .1,
+                1
+            );
+        }
+        let mut store = EventStore::open(&dir).unwrap();
+        assert_eq!(
+            store
+                .append_exact("tenant-a", vec![ev("stream", "id", "b")])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            store
+                .append_exact("tenant-b", vec![ev("stream", "id", "b")])
+                .unwrap()
+                .0[0],
+            Appended {
+                rev: 1,
+                duplicate: true
+            }
+        );
+        assert_eq!(store.head("tenant-a").unwrap(), 1);
+        assert_eq!(store.head("tenant-b").unwrap(), 1);
+    }
+
+    #[test]
+    fn exact_append_failed_sync_assigns_no_rev_and_leaves_log_poisoned() {
+        let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (log, _) = Log::open(
+            Flaky {
+                inner: FaultyWriter::new(),
+                fail_sync: fail.clone(),
+            },
+            PathBuf::from("(in-memory)"),
+            FsyncPolicy::EveryRecord,
+        )
+        .unwrap();
+        let mut l = EventLog::over(log).unwrap();
+        l.append_exact(vec![ev("s", "a", "1")]).unwrap();
+        fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(l
+            .append_exact(vec![ev("s", "a", "1"), ev("s", "b", "2")])
+            .is_err());
+        assert_eq!(l.head(), 1);
+        assert_eq!(l.read(0, None, 10).unwrap().len(), 1);
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(l.append_exact(vec![ev("s", "b", "2")]).is_err());
+        assert_eq!(l.head(), 1);
     }
 }
