@@ -216,12 +216,24 @@ impl<Id: Clone> LshIndex<Id> {
         if cand.len() < k {
             cand = (0..self.points.len()).collect();
         }
-        cand.sort_by(|&a, &b| {
-            dist2(query, &self.points[a].0).total_cmp(&dist2(query, &self.points[b].0))
-        });
-        cand.into_iter()
-            .take(k)
-            .map(|i| self.points[i].1.clone())
+        // Score once per candidate, not at every comparison. Candidate ordinal is the
+        // previous stable sort tie break, independent of the index row number.
+        let mut ranked: Vec<_> = cand
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, i)| (dist2(query, &self.points[i].0), ordinal, i))
+            .collect();
+        let order = |a: &(f32, usize, usize), b: &(f32, usize, usize)| {
+            a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+        };
+        if k < ranked.len() {
+            ranked.select_nth_unstable_by(k, order);
+            ranked.truncate(k);
+        }
+        ranked.sort_unstable_by(order);
+        ranked
+            .into_iter()
+            .map(|(_, _, i)| self.points[i].1.clone())
             .collect()
     }
 }
@@ -346,5 +358,35 @@ mod tests {
             Some(truth),
             "must recover the true nearest neighbor at 768 dimensions"
         );
+    }
+}
+
+#[cfg(test)]
+mod ranked_selection_tests {
+    use super::*;
+    // Use the original candidate gather and stable comparator as the equivalence oracle.
+    // Include ties (duplicates), both sides of the brute-force threshold, and starvation.
+    #[test]
+    fn selected_prefix_matches_previous_stable_full_sort() {
+        for n in [1usize, 31, 255, 256, 1024] {
+            let mut idx = LshIndex::build_with(Vec::new(), 3, 8);
+            for id in 0..n {
+                let p = id % 37;
+                idx.insert(vec![(p % 7) as f32, (p / 7) as f32, -0.0], id);
+            }
+            for q in [[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [-4.0, 9.0, 0.0]] {
+                for k in [0, 1, 5, 16, 255, n, n + 1] {
+                    let mut cand = idx.scan_set(&q);
+                    if cand.len() < k {
+                        cand = (0..idx.points.len()).collect();
+                    }
+                    cand.sort_by(|&a, &b| {
+                        dist2(&q, &idx.points[a].0).total_cmp(&dist2(&q, &idx.points[b].0))
+                    });
+                    let want: Vec<_> = cand.into_iter().take(k).map(|i| idx.points[i].1).collect();
+                    assert_eq!(idx.k_nearest(&q, k), want, "n={n},k={k},q={q:?}");
+                }
+            }
+        }
     }
 }

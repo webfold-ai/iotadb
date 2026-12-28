@@ -1687,7 +1687,9 @@ impl<P: Clone> VectorCollection<P> {
     }
 
     /// STORE: insert or replace one point. New points also enter the approximate index, and the
-    /// TurboQuant column if one is enabled.
+    /// TurboQuant column if one is enabled. A changed vector or an incompatible new width
+    /// invalidates the LSH index as removal does: buckets and the stored rerank vector
+    /// describe the old points. Payload-only replacement preserves the index.
     ///
     /// The quantized write is `O(d log d)` and rewrites exactly one row — no refit, no re-scan
     /// (§4). A vector of the wrong width is a schema violation for a fixed-width column, so the
@@ -1695,7 +1697,27 @@ impl<P: Clone> VectorCollection<P> {
     /// sound `f32` reader stays authoritative, the same escalation shape [`remove`](Self::remove)
     /// uses on the approximate index.
     pub fn put(&mut self, id: u64, vector: Vec<f32>, payload: P) {
-        if self.points.get(&id).is_none() {
+        if let Some(previous) = self.points.get(&id) {
+            if self.ann.is_some()
+                && (previous.vector.len() != vector.len()
+                    || previous
+                        .vector
+                        .iter()
+                        .zip(&vector)
+                        .any(|(a, b)| a.to_bits() != b.to_bits()))
+            {
+                self.ann = None;
+            }
+        } else {
+            if self.ann.is_some()
+                && self
+                    .order
+                    .first()
+                    .and_then(|first| self.points.get(first))
+                    .is_some_and(|first| first.vector.len() != vector.len())
+            {
+                self.ann = None;
+            }
             self.order.push(id);
             if let Some(ann) = &mut self.ann {
                 ann.insert(vector.clone(), id);
@@ -4596,5 +4618,58 @@ mod version_binding_tests {
         current.quant = Some(QuantIndex::from_segment(&old.quant_segment().unwrap()).unwrap());
         let stale = current.to_bytes();
         assert!(VectorCollection::<u64>::from_bytes(&stale).is_none());
+    }
+}
+
+#[cfg(test)]
+mod ann_update_tests {
+    use super::*;
+    const MODE: ReadMode = ReadMode::Dispatch {
+        threshold: 1,
+        sample_budget: 4,
+    };
+    fn collection() -> VectorCollection<u64> {
+        let mut c = VectorCollection::new_ann(Metric::L2, 12, 10);
+        for id in 0..80 {
+            c.put(id, vec![80.0 - id as f32, 0.0], id);
+        }
+        c
+    }
+    #[test]
+    fn changed_ann_vector_uses_authoritative_exact_fallback() {
+        let mut c = collection();
+        c.put(0, vec![0.0, 0.0], 999);
+        let (hits, report) = c.nearest_reported(&[0.0, 0.0], 1, MODE);
+        assert_eq!((hits[0].id, *hits[0].payload), (0, 999));
+        assert!(report.escalated);
+        assert_eq!(c.len(), 80);
+        assert_eq!(c.ids()[0], 0);
+        c.put(80, vec![0.25, 0.0], 80);
+        assert_eq!(
+            c.nearest(&[0.0, 0.0], 2, MODE)
+                .iter()
+                .map(|h| h.id)
+                .collect::<Vec<_>>(),
+            vec![0, 80]
+        );
+        assert!(c.remove(0));
+        assert_eq!(c.nearest(&[0.0, 0.0], 1, MODE)[0].id, 80);
+    }
+    #[test]
+    fn payload_only_replacement_keeps_current_ann() {
+        let mut c = collection();
+        c.put(79, vec![1.0, 0.0], 999);
+        let (hits, report) = c.nearest_reported(&[0.0, 0.0], 1, MODE);
+        assert_eq!((hits[0].id, *hits[0].payload), (79, 999));
+        assert!(!report.escalated);
+    }
+    #[test]
+    fn width_change_disables_incompatible_ann_without_losing_rows() {
+        let mut c = collection();
+        c.put(80, vec![0.1, 0.0, 0.0], 80);
+        assert!(c.get(80).is_some());
+        let (hits, report) = c.nearest_reported(&[0.0, 0.0], 1, MODE);
+        assert_eq!(hits[0].id, 80);
+        assert!(report.escalated);
     }
 }
