@@ -189,7 +189,138 @@ fn tracenode_prefix(session_id: &str) -> String {
     format!("tracenode:{}:{session_id}:", session_id.len())
 }
 
+/// A local, optimistic write of one trace node plus its lexical/time columns.
+/// This token is scoped to the ref derived by the existing trace identity rule.
+/// It does not confer permissions, represent a SQL session, or publish a ref.
+pub struct TraceTransaction {
+    root: crate::root_transaction::RootTransaction,
+    ref_name: String,
+}
+
+pub struct PreparedTrace {
+    tx: TraceTransaction,
+    payload: Vec<u8>,
+    lex_bytes: Vec<u8>,
+    time_bytes: Vec<u8>,
+    stamps: [u64; 2],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TraceTransactionError {
+    InvalidRecord(TraceSinkError),
+    IdentityMismatch,
+    Root(crate::root_transaction::RootCommitError),
+}
+
+impl TraceTransaction {
+    pub fn expected_root(&self) -> Option<&str> {
+        self.root.expected_root()
+    }
+
+    /// Build only this node's working bytes and co-located indexes. No store writes.
+    pub fn stage(self, node: &TraceNodeRecord) -> Result<PreparedTrace, TraceTransactionError> {
+        if node.id.is_empty() {
+            return Err(TraceTransactionError::InvalidRecord(
+                TraceSinkError::EmptyId,
+            ));
+        }
+        if node.session_id.is_empty() {
+            return Err(TraceTransactionError::InvalidRecord(
+                TraceSinkError::EmptySession,
+            ));
+        }
+        if tracenode_ref(&node.session_id, &node.id) != self.ref_name {
+            return Err(TraceTransactionError::IdentityMismatch);
+        }
+        let (time_bytes, stamps) = node
+            .time_segment()
+            .map_err(TraceTransactionError::InvalidRecord)?;
+        Ok(PreparedTrace {
+            tx: self,
+            payload: node.to_bytes(),
+            lex_bytes: node.lex_segment_bytes(),
+            time_bytes,
+            stamps,
+        })
+    }
+
+    pub fn rollback(self) {
+        self.root.rollback();
+    }
+}
+
+impl PreparedTrace {
+    /// A stale token conflicts even when its staged payload equals the live node.
+    /// A fresh exact replay reuses the existing root only when both index bytes
+    /// and index metadata agree. Legacy index formats may thus be rewritten by
+    /// this opt-in API; the existing commit_tracenode behavior is unchanged.
+    pub fn commit(self, lake: &mut Lorelake) -> Result<String, TraceTransactionError> {
+        use crate::root_transaction::RootCommitError;
+        let actual = lake.resolve_ref(&self.tx.ref_name);
+        let expected = self.tx.root.expected_root();
+        if actual.as_deref() != expected {
+            return Err(TraceTransactionError::Root(RootCommitError::Conflict {
+                expected: expected.map(str::to_owned),
+                actual,
+            }));
+        }
+        let lex = LexBm25Segment::input(&self.lex_bytes).expect("newly built segment opens");
+        let indexes = [lex, IndexInput::time(&self.time_bytes, &self.stamps)];
+        if let Some(head) = expected {
+            let exact = lake.checkout(head).as_deref() == Some(self.payload.as_slice())
+                && lake.get_version(head).is_some_and(|version| {
+                    version.toc.len() == indexes.len()
+                        && version.toc.iter().zip(&indexes).enumerate().all(
+                            |(i, (segment, input))| {
+                                segment.kind == input.kind
+                                    && segment.len == input.bytes.len()
+                                    && segment.zone == input.zone
+                                    && lake.read_segment_bytes(head, i).as_deref()
+                                        == Some(input.bytes)
+                            },
+                        )
+                });
+            if exact {
+                return Ok(head.to_owned());
+            }
+        }
+        self.tx
+            .root
+            .stage_replace(&self.payload, &indexes)
+            .commit(lake)
+            .map(|receipt| receipt.version)
+            .map_err(TraceTransactionError::Root)
+    }
+
+    pub fn rollback(self) {
+        self.tx.rollback();
+    }
+}
+
 impl Lorelake {
+    /// Capture one trace-node root for later validated local publication.
+    pub fn begin_tracenode_transaction(
+        &self,
+        session_id: &str,
+        node_id: &str,
+    ) -> Result<TraceTransaction, TraceTransactionError> {
+        if session_id.is_empty() {
+            return Err(TraceTransactionError::InvalidRecord(
+                TraceSinkError::EmptySession,
+            ));
+        }
+        if node_id.is_empty() {
+            return Err(TraceTransactionError::InvalidRecord(
+                TraceSinkError::EmptyId,
+            ));
+        }
+        let ref_name = tracenode_ref(session_id, node_id);
+        Ok(TraceTransaction {
+            root: self.begin_root_transaction(&ref_name),
+            ref_name,
+        })
+    }
+
     /// Persist one trace node. Returns the version hash of the node's artifact.
     ///
     /// Idempotent: committing a byte-identical node again returns the existing head and writes
