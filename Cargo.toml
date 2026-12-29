@@ -57,7 +57,7 @@ zstd = "0.13"
 
 # The one BM25 formula (owner rule 2026-11-16): `lex_bm25` and memoryfold score through it.
 bm25 = { version = "0.1.0", path = "bm25", package = "iotadb-bm25" }
-wirefold = { version = "0.2.1", git = "https://github.com/webfold-ai/wirefold", tag = "v0.2.1", default-features = false, features = ["codec", "derive", "validate", "syntax", "error"] }
+wirefold = { version = "0.2.1", git = "https://github.com/webfold-ai/wirefold", rev = "4d79aef9e027562d5eeb44dc2513a0a5ac40f847", default-features = false, features = ["codec", "derive", "validate", "syntax", "error"] }
 # Pinned by rev, not left on transport's default branch: the default branch is whatever it names
 # for hashtrinity and relayfold, and every consumer must hold exactly one hashtrinity.
 # The two-slot algebra R[x]/(x^2 - sigma) and its Table. The planner's scores are cells and its merges are the algebra's

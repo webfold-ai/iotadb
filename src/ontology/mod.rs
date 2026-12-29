@@ -22,8 +22,8 @@
 use serde::{Deserialize, Serialize};
 
 /// The Foundry/Palantir catalogue: §3 object/link/action/value types and the `Ontology`
-/// catalogue itself, §5–§7 workflows, relationships and projects, and the tracker ontology
-/// built out of them.
+/// catalogue itself and generic workflow, relationship and project containers.
+/// Application tracker definitions live in domain-ontologies.
 ///
 /// PRIVATE and glob-re-exported. Every item keeps its `crate::…` path, so no
 /// caller changes and nothing needed opening — a child reads this module's private items
@@ -96,34 +96,9 @@ pub use codebase_memory::*;
 mod findings;
 pub use findings::*;
 
-// Domain catalogues (civic/board/agent_sessions/geopolity/infra/trust_safety) -- clients of the
-// union machinery above, consolidated back in here (2026-09-21) since iotadb's own code already
-// referenced crate::ontology::civic_ontology/board_ontology/etc unconditionally; they can't live
-// in a separate domain-ontologies crate without iotadb depending back on it, which would be the
-// exact cycle the original iotadb/bedrock split was designed to avoid. `twin` stays out --
-// already correctly extracted to the standalone `service-twin` crate.
-// agent_sessions stays namespaced -- iotadb's own catalogue registration already calls it
-// module-qualified (crate::ontology::agent_sessions::agent_sessions_ontology).
-pub mod agent_sessions;
-// The code-edge producer (source → file/definition/imported_symbol + defines/calls/imports/extends/
-// implements). Namespaced: its `extract`/`parse_rust` names would clash if glob-flattened.
+// Application catalogues are installed explicitly by domain-ontologies.
+// Code extraction is an engine adapter, independent of any installed catalogue.
 pub mod code_edges;
-// The other five are called bare (crate::ontology::civic_ontology, not ::civic::civic_ontology)
-// by that same pre-existing registration code, so they flatten like dbx/foundry above.
-mod board;
-pub use board::*;
-// Goals, check-ins, spaces, folders, attachments, custom fields and the cross-links that fuse the
-// tracker, the board and Operately. Called bare (`crate::ontology::portfolio_ontology`), like board.
-mod portfolio;
-pub use portfolio::*;
-mod civic;
-pub use civic::*;
-mod geopolity;
-pub use geopolity::*;
-mod infra;
-pub use infra::*;
-mod trust_safety;
-pub use trust_safety::*;
 // STRIPS planning over action specs. Not glob re-exported: `Plan`, `Fact` and
 // `Approval` would collide with names re-exported at the crate root.
 pub mod plan;
@@ -2291,94 +2266,3 @@ mod provenance_tests {
     }
 }
 
-#[cfg(all(test, feature = "native"))]
-mod tracker_tests {
-    use super::tracker_ontology;
-    use crate::FieldType;
-    use crate::OntologyStore;
-
-    #[test]
-    fn the_tracker_loads_into_the_store_as_rows() {
-        let mut store = OntologyStore::with_ontology_defaults();
-        store.load_ontology(&tracker_ontology());
-        // Object types are rows, not Rust types — the whole point of the steer.
-        for id in ["ot.issue", "ot.team", "ot.cycle", "ot.comment"] {
-            assert!(
-                store
-                    .get_row::<crate::ObjectType>("object_type", id)
-                    .is_some(),
-                "{id} did not land"
-            );
-        }
-        assert!(
-            !store.search_by_token("object_type", "Issue").is_empty(),
-            "indexed by name"
-        );
-    }
-
-    #[test]
-    fn priority_is_data_with_its_allowed_values_in_the_type() {
-        let ont = tracker_ontology();
-        let vt = ont
-            .value_types
-            .iter()
-            .find(|v| v.value_type_id == "vt.priority")
-            .unwrap();
-        match &vt.base_type {
-            FieldType::Enum(values) => {
-                assert_eq!(values.len(), 5);
-                assert!(values.contains(&"urgent".to_string()));
-            }
-            other => panic!("priority should carry its own value set: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn every_link_and_action_an_object_names_actually_exists() {
-        // A catalogue that references ids nothing defines is the failure mode a hand-written
-        // schema hides until something traverses it.
-        let ont = tracker_ontology();
-        for ot in &ont.object_types {
-            for l in &ot.link_type_ids {
-                assert!(
-                    ont.link_types.iter().any(|lt| &lt.link_type_id == l),
-                    "{} names missing link {l}",
-                    ot.name
-                );
-            }
-            for a in &ot.action_type_ids {
-                assert!(
-                    ont.action_types.iter().any(|at| &at.action_type_id == a),
-                    "{} names missing action {a}",
-                    ot.name
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_actions_effects_name_properties_the_issue_has() {
-        let ont = tracker_ontology();
-        let issue = ont
-            .object_types
-            .iter()
-            .find(|o| o.object_type_id == "ot.issue")
-            .unwrap();
-        let names: Vec<&str> = issue
-            .property_types
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect();
-        for at in &ont.action_types {
-            for e in &at.effects {
-                if let crate::ActionEffect::SetProperty { property_name, .. } = e {
-                    assert!(
-                        names.contains(&property_name.as_str()),
-                        "{} sets unknown property {property_name}",
-                        at.name
-                    );
-                }
-            }
-        }
-    }
-}

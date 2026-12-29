@@ -1486,8 +1486,7 @@ pub fn fill_store(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ontology::{into_store, lift_ontology, load_codegraph_instances, zero_collision};
-    use wirefold::codec::syntax::{parse_surface, Surface};
+    use crate::ontology::load_codegraph_instances;
 
     const FIXTURE: &str = r##"
 use std::collections::BTreeMap;
@@ -1624,20 +1623,6 @@ pub fn leaf() -> u8 { /* hidden() */ 1 }
         let b = extract(&files());
         assert_eq!(a.edges, b.edges);
         assert_eq!(a.defs, b.defs);
-    }
-
-    #[test]
-    fn vocabulary_is_complete_and_union_has_zero_collision() {
-        let raw = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/assets/ontologies/UNIVERSAL_ONTOLOGY.json"
-        ))
-        .unwrap();
-        let onto = lift_ontology(&parse_surface(Surface::Json, &raw).unwrap()).unwrap();
-        assert_eq!(missing_vocabulary(&onto), Vec::<String>::new());
-        zero_collision(&[&onto]).expect("zero collision");
-        let mut store = OntologyStore::with_ontology_defaults();
-        assert!(into_store(&mut store, &[&onto]) >= 4);
     }
 
     #[test]
