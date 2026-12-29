@@ -10880,7 +10880,7 @@ pub mod catalogue {
     /// so a module initialised twice does not double-count its types.
     ///
     /// For catalogues outside this crate — `investfold` registers the market catalogue this way.
-    /// The ones bedrock ships install themselves; see [`install_builtins`].
+    /// Only the engine reflection catalogue installs itself; domain owners call this explicitly.
     pub fn register(id: &'static str, build: fn() -> Ontology) {
         install_builtins(); // so an external catalogue never lands ahead of the core ones
         insert(id, build);
@@ -10923,16 +10923,6 @@ pub mod catalogue {
         }
     }
 
-    /// Lift a data-shaped catalogue from embedded JSON. An unparseable catalogue is empty, not a
-    /// panic — one malformed file must not take the whole global ontology down with it.
-    fn json_catalogue(id: &'static str, body: &str) -> Ontology {
-        use wirefold::codec::syntax::{parse_surface, Surface};
-        parse_surface(Surface::Json, body)
-            .ok()
-            .and_then(|t| crate::ontology::lift_ontology(&t).ok())
-            .unwrap_or_else(|| empty(id, id, "unparseable catalogue"))
-    }
-
     /// The reflection-shaped catalogue: whatever `iotadb` registered in **this** process.
     fn reflected_catalogue() -> Ontology {
         let mut o = empty(
@@ -10944,78 +10934,13 @@ pub mod catalogue {
         o
     }
 
-    /// The catalogues bedrock itself ships, installed on first read.
-    ///
-    /// Rust runs no static initialisers, so a registry holding only what someone remembered to
-    /// call [`register`] for is empty in exactly the process that needed it — there is no
-    /// definition-site registration without a link-section crate, and adding one is not worth a
-    /// dependency. This is the honest version: one line per catalogue, in one place, and
-    /// `all()` is correct with no caller ceremony.
+    /// Install the engine's reflection catalogue. Applications install their own
+    /// domain catalogues explicitly through `register` (for example via
+    /// `domain_ontologies::install_catalogues`). No application dependency points
+    /// back from iotaDB into its clients.
     fn install_builtins() {
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            // data-shaped — EMBEDDED, not read from disk. The example loaded these through a
-            // workspace-relative path, which is only correct when the binary runs from the
-            // workspace root; from any other cwd the catalogue silently vanished from the union.
-            //
-            // These paths are `../assets/`, inside this crate, and must stay that way. While
-            // iotadb lived at `bedrock/iotadb/` they were `../../assets/`, reaching up into
-            // bedrock's root — which survived the extraction as a path that escapes the repo
-            // entirely, so every consumer fetching this crate over git failed to compile with
-            // "couldn't read .../src/../../assets/ontologies/UNIVERSAL_ONTOLOGY.json".
-            // The files are ~307 KB total and now ship with the crate.
-            insert("universal", || {
-                json_catalogue(
-                    "universal",
-                    include_str!("../assets/ontologies/UNIVERSAL_ONTOLOGY.json"),
-                )
-            });
-            insert("medical", || {
-                json_catalogue(
-                    "medical",
-                    include_str!("../assets/ontologies/MEDICAL_ONTOLOGY.json"),
-                )
-            });
-            insert("manufacturing", || {
-                json_catalogue(
-                    "manufacturing",
-                    include_str!("../assets/ontologies/MANUFACTURING_ONTOLOGY.json"),
-                )
-            });
-            insert("grid", || {
-                json_catalogue(
-                    "grid",
-                    include_str!("../assets/ontologies/GRID_ONTOLOGY.json"),
-                )
-            });
-            // investfold owns the market domain but depends on bedrock, so it can never be a
-            // dependency here. The catalogue is data, not code — embedding the file costs nothing
-            // and keeps `investfold::ontology::market_ontology` (which lifts the same bytes)
-            // as the crate's own entry point.
-            insert("market", || {
-                json_catalogue(
-                    "market",
-                    include_str!("../assets/ontologies/MARKET_ONTOLOGY.json"),
-                )
-            });
-
-            // code-shaped — the half that never had a file.
-            insert("civic", crate::ontology::civic_ontology);
-            insert("infra", crate::ontology::infra_ontology);
-            insert("tracker", crate::ontology::tracker_ontology);
-            insert("board", crate::ontology::board_ontology);
-            insert("portfolio", crate::ontology::portfolio_ontology);
-            insert(
-                "agent_sessions",
-                crate::ontology::agent_sessions::agent_sessions_ontology,
-            );
-            insert("geopolity", crate::ontology::geopolity_ontology);
-            insert("trust_safety", crate::ontology::trust_safety_ontology);
-
-            // reflection-shaped — deployment-dependent, which is why a catalogue is a builder
-            // and not a value.
-            insert("iotadb", reflected_catalogue);
-        });
+        ONCE.call_once(|| insert("iotadb", reflected_catalogue));
     }
 
     /// What [`all`] did, so a union is auditable rather than a number that got bigger.
@@ -11100,42 +11025,12 @@ pub mod catalogue {
     mod catalogue_tests {
         use super::*;
 
-        /// Every shipped catalogue is present WITHOUT anyone calling `register` first — the whole
-        /// point of `install_builtins`. A registry that is empty until someone remembers to
-        /// populate it is empty in exactly the process that needed it.
         #[test]
-        fn builtins_install_themselves() {
-            let ids = ids();
-            for want in [
-                "universal",
-                "medical",
-                "manufacturing",
-                "grid",
-                "market",
-                "civic",
-                "tracker",
-                "board",
-                "portfolio",
-                "agent_sessions",
-                "geopolity",
-                "trust_safety",
-                "iotadb",
-            ] {
-                assert!(ids.contains(&want), "{want} missing from {ids:?}");
-            }
-        }
-
-        /// The embedded JSON catalogues actually lift. `json_catalogue` swallows a parse failure
-        /// into an empty ontology on purpose (one bad file must not sink the union), so an
-        /// unnoticed corruption would show up only as silence — this is what notices.
-        #[test]
-        fn embedded_json_catalogues_are_non_empty() {
-            for id in ["universal", "medical", "manufacturing", "grid", "market"] {
-                let o = get(id).unwrap_or_else(|| panic!("{id} not registered"));
-                assert!(
-                    !o.object_types.is_empty(),
-                    "{id} lifted to zero object types"
-                );
+        fn engine_registration_has_no_application_catalogues() {
+            let registered = ids();
+            assert!(registered.contains(&"iotadb"));
+            for domain in ["universal", "medical", "manufacturing", "grid", "market", "civic", "tracker", "board", "portfolio", "agent_sessions", "geopolity", "trust_safety"] {
+                assert!(!registered.contains(&domain), "application catalogue {domain} must be explicitly installed by its owner");
             }
         }
 
