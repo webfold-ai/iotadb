@@ -8,13 +8,13 @@
 //!
 //! ## What it does
 //!
-//! 1. **PUBLISH a segment set.** PUT every chunk object as `chunks/<hash>` (create-if-absent),
+//! 1. **PUBLISH a segment set.** On a proven CAS store, pin the observed ref and stage missing local ancestors in parent-first order; PUT each distinct chunk as `chunks/<hash>` (create-if-absent),
 //!    in parallel over N keep-alive connections. PUT the manifest as `manifests/<hash>`.
 //!    Then update the ref `refs/<name>` with an atomic compare-and-swap (If-Match: <etag>,
 //!    or If-None-Match: * for the first creation; if the store lacks it, the objlog
 //!    create-if-absent scheme is implemented and the actual guarantee is named in
 //!    [`StoreCapabilities`]).
-//! 2. **REPLICATE to an empty local dir.** LIST the store's manifests+refs, fast-forward
+//! 2. **REPLICATE to an empty local dir.** GET only the named ref and the manifests in its parent closure, fast-forward
 //!    the local ref with `Lorelake::is_ancestor_in` (report divergence, never overwrite),
 //!    compute `missing_chunks` against the local store, fetch only those with N keep-alive
 //!    range GETs, RE-HASH every fetched chunk (BLAKE3) and refuse a mismatch loudly.
@@ -1158,9 +1158,9 @@ pub struct PublishReport {
     pub new_ref: Option<String>,
     /// The version hash that was published.
     pub version_hash: String,
-    /// Bytes the publish moved for the manifest object (1 PUT, one object).
+    /// Sum of manifest bytes submitted during publication (possibly multiple ancestors).
     pub manifest_bytes: u64,
-    /// Whether the manifest was already present (PutOutcome::Exists) — i.e. the
+    /// Whether the head manifest was already present — i.e. the
     /// store already held these exact bytes. For a content-addressed key this
     /// is the common case on a re-publish.
     pub manifest_already_present: bool,
@@ -1197,7 +1197,7 @@ impl std::fmt::Display for RefUpdate {
     }
 }
 
-/// Publish a single commit to S3: chunks (create-if-absent), manifest (idempotent),
+/// Publish to S3: on proven atomic stores stage missing ancestry, chunks (create-if-absent), manifests (idempotent),
 /// ref (compare-and-swap). `lake` is the caller's local Lorelake, with the version
 /// `ref_name` already pointing at. Stats are written to `out_stats` and returned
 /// in [`PublishReport::stats`].
@@ -1212,6 +1212,11 @@ pub fn publish(
     let head = lake
         .resolve_ref(ref_name)
         .ok_or_else(|| io::Error::other(format!("ref {ref_name} not found in local lake")))?;
+    // A proven CAS store can publish a complete offline history in one ref advance.
+    // The legacy no-CAS mode remains explicitly last-writer-wins.
+    if caps.create_if_absent && caps.compare_and_swap {
+        return publish_atomic_history(client, lake, ref_name, &head, out_stats, caps, t0);
+    }
     let version = lake
         .get_version(&head)
         .ok_or_else(|| io::Error::other(format!("version {head} not found in local lake")))?
@@ -1367,6 +1372,266 @@ pub fn publish(
     })
 }
 
+/// Read a ref's content and ETag from the SAME GET response, not two observations.
+#[derive(Clone)]
+struct ObservedRef {
+    hash: String,
+    etag: String,
+}
+
+fn valid_address(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn get_wire_object(pool: &ConnPool, key: &str) -> io::Result<RawResponse> {
+    pool.with_conn_raw(0, |conn| {
+        let (path, headers, _, _) = signed_request_with_headers(
+            &pool.s3, &pool.bucket, "GET", key, "", &[], &[],
+        );
+        write_request_on(conn, &pool.s3.host, pool.s3.port, "GET", &path, &headers, &[])?;
+        let r = read_response_on(conn)?;
+        let down = r.body.len() as u64;
+        Ok((r, 0, down))
+    })
+}
+
+fn observe_atomic_ref(pool: &ConnPool, key: &str) -> io::Result<Option<ObservedRef>> {
+    let r = get_wire_object(pool, key)?;
+    if r.status == 404 { return Ok(None); }
+    if r.status != 200 {
+        return Err(io::Error::other(format!("ref GET failed: status {}", r.status)));
+    }
+    let hash = std::str::from_utf8(&r.body).map_err(io::Error::other)?;
+    if !valid_address(hash) { return Err(io::Error::other("invalid ref address")); }
+    let etag = r.header("etag").filter(|s| !s.is_empty())
+        .ok_or_else(|| io::Error::other("ref GET lacked ETag"))?;
+    Ok(Some(ObservedRef { hash: hash.to_owned(), etag: etag.to_owned() }))
+}
+
+/// Resolve the portable manifest, refusing noncanonical bytes and digest mismatches.
+fn remote_version(pool: &ConnPool, hash: &str) -> io::Result<Option<Version>> {
+    if !valid_address(hash) { return Err(io::Error::other("invalid manifest address")); }
+    let r = get_wire_object(pool, &format!("manifests/{hash}"))?;
+    if r.status == 404 { return Ok(None); }
+    if r.status != 200 {
+        return Err(io::Error::other(format!("manifest {hash} GET status {}", r.status)));
+    }
+    let line = std::str::from_utf8(&r.body).map_err(io::Error::other)?;
+    let (claimed, version) = manifest_from_tsv(line)
+        .ok_or_else(|| io::Error::other("malformed remote manifest"))?;
+    if claimed != hash || version.content_hash() != hash || manifest_to_tsv(hash, &version) != line {
+        return Err(io::Error::other(format!("noncanonical remote manifest {hash}")));
+    }
+    Ok(Some(version))
+}
+
+type RemoteVersions = std::collections::HashMap<String, Option<Version>>;
+
+fn inspected_remote(
+    pool: &ConnPool, hash: &str, inspected: &mut RemoteVersions,
+) -> io::Result<Option<Version>> {
+    if !inspected.contains_key(hash) {
+        inspected.insert(hash.to_owned(), remote_version(pool, hash)?);
+    }
+    Ok(inspected.get(hash).and_then(|v| v.clone()))
+}
+
+/// Stop at the observed head; ordinary sequential pushes only examine the delta.
+/// Fetch remote ancestors only if the local lake no longer has their manifest.
+fn extends_observed(
+    pool: &ConnPool, lake: &Lorelake, head: &str, old: &str, inspected: &mut RemoteVersions,
+) -> io::Result<bool> {
+    let mut todo = vec![head.to_owned()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(h) = todo.pop() {
+        if h == old { return Ok(true); }
+        if !seen.insert(h.clone()) { continue; }
+        let v = match lake.get_version(&h) {
+            Some(v) => v.clone(),
+            None => inspected_remote(pool, &h, inspected)?
+                .ok_or_else(|| io::Error::other(format!("missing ancestor {h}")))?,
+        };
+        if v.content_hash() != h { return Err(io::Error::other("invalid lineage digest")); }
+        todo.extend(v.parents.into_iter().rev());
+    }
+    Ok(false)
+}
+
+/// Iterative parent-first staging plan. Already published, byte-verified manifests
+/// stop the upload walk; a missing local ancestor is an error, never a skipped gap.
+fn plan_history(
+    pool: &ConnPool, lake: &Lorelake, head: &str, inspected: &mut RemoteVersions,
+) -> io::Result<Vec<(String, Version)>> {
+    use std::collections::HashSet;
+    let mut todo = vec![(head.to_owned(), false)];
+    let mut active = HashSet::new();
+    let mut done = HashSet::new();
+    let mut staged = Vec::new();
+    while let Some((h, expanded)) = todo.pop() {
+        if done.contains(&h) { continue; }
+        if expanded {
+            active.remove(&h);
+            done.insert(h.clone());
+            let v = lake.get_version(&h).ok_or_else(|| io::Error::other("local manifest vanished"))?;
+            staged.push((h, v.clone()));
+            continue;
+        }
+        if !valid_address(&h) || !active.insert(h.clone()) {
+            return Err(io::Error::other("invalid/cyclic version lineage"));
+        }
+        if let Some(remote) = inspected_remote(pool, &h, inspected)? {
+            if let Some(local) = lake.get_version(&h) {
+                if manifest_to_tsv(&h, local) != manifest_to_tsv(&h, &remote) {
+                    return Err(io::Error::other(format!("manifest {h} exists with different bytes")));
+                }
+            }
+            active.remove(&h);
+            done.insert(h);
+            continue;
+        }
+        let v = lake.get_version(&h)
+            .ok_or_else(|| io::Error::other(format!("missing unpublished ancestor {h}")))?;
+        if v.content_hash() != h { return Err(io::Error::other("invalid local manifest digest")); }
+        todo.push((h, true));
+        for p in v.parents.iter().rev() { todo.push((p.clone(), false)); }
+    }
+    Ok(staged)
+}
+
+/// Keep only a scratch chunk per connection; the native store is pinned read-only for the
+/// duration. No clone of the whole version payload, and each thread retains its own connection.
+fn stage_chunks(
+    pool: &ConnPool, lake: &Lorelake, hashes: &[String], caps: StoreCapabilities, parallel: usize,
+) -> io::Result<(u64,u64)> {
+    if hashes.is_empty() { return Ok((0,0)); }
+    let per = hashes.len().div_ceil(parallel);
+    std::thread::scope(|scope| -> io::Result<(u64,u64)> {
+        let mut jobs = Vec::new();
+        for (slot,group) in hashes.chunks(per).enumerate() {
+            jobs.push(scope.spawn(move || -> io::Result<(u64,u64)> {
+                let mut scratch = Vec::new();
+                let (mut uploaded,mut present) = (0,0);
+                for hash in group {
+                    if !valid_address(hash) || !lake.read_chunk_into(hash, &mut scratch) {
+                        return Err(io::Error::other(format!("missing local chunk {hash}")));
+                    }
+                    match put_create_if_absent_on(pool,slot,&format!("chunks/{hash}"),&scratch,caps)? {
+                        PutOutcome::Created => uploaded += 1,
+                        PutOutcome::Exists => present += 1,
+                        PutOutcome::Other(code) => return Err(io::Error::other(format!("chunk PUT status {code}"))),
+                    }
+                }
+                Ok((uploaded,present))
+            }));
+        }
+        let (mut uploaded,mut present) = (0,0);
+        for job in jobs {
+            let (u,p) = job.join().map_err(|_| io::Error::other("chunk worker panicked"))??;
+            uploaded += u;
+            present += p;
+        }
+        Ok((uploaded,present))
+    })
+}
+
+/// The only mutable publication step. A conflict or lost successful response is
+/// resolved by exact ref readback; we never rebase onto a newly observed ETag.
+fn commit_observed_ref(
+    pool: &ConnPool, key: &str, head: &str, observed: Option<&ObservedRef>,
+) -> io::Result<RefUpdate> {
+    let success = if observed.is_some() { RefUpdate::Swapped } else { RefUpdate::Created };
+    if observed.is_some_and(|o| o.hash == head) {
+        // Validate the current ref again, so a racing later writer cannot be mistaken for success.
+        return Ok(if observe_atomic_ref(pool, key)?.is_some_and(|r| r.hash == head) {
+            success
+        } else { RefUpdate::Rejected });
+    }
+    let condition = match observed {
+        Some(o) => ("if-match", o.etag.as_str()),
+        None => ("if-none-match", "*"),
+    };
+    let res = pool.with_conn(0, |conn| {
+        let (path, headers, _, _) = signed_request_with_headers(
+            &pool.s3, &pool.bucket, "PUT", key, "", head.as_bytes(), &[condition],
+        );
+        write_request_on(conn, &pool.s3.host, pool.s3.port, "PUT", &path, &headers, head.as_bytes())?;
+        let r = read_response_on(conn)?;
+        let down = r.body.len() as u64;
+        Ok((r.status, r.body, head.len() as u64, down))
+    });
+    match res {
+        Ok((200|201|204,_)) => Ok(success),
+        Ok((409|412,_)) => Ok(if observe_atomic_ref(pool,key)?.is_some_and(|r| r.hash == head) {
+            success
+        } else { RefUpdate::Rejected }),
+        Ok((status,_)) => Err(io::Error::other(format!("conditional ref status {status}"))),
+        Err(original) => match observe_atomic_ref(pool,key) {
+            Ok(Some(r)) if r.hash == head => Ok(success),
+            _ => Err(original),
+        },
+    }
+}
+
+fn publish_atomic_history(
+    client: &Client, lake: &Lorelake, ref_name: &str, head: &str, out_stats: &mut Stats,
+    caps: StoreCapabilities, t0: Instant,
+) -> io::Result<PublishReport> {
+    let parallel = client.cfg.concurrency.clamp(1,64);
+    let pool = ConnPool::new(client.s3.clone_handle(), client.bucket.clone(), parallel);
+    let ref_key = format!("refs/{ref_name}");
+    let observed = observe_atomic_ref(&pool, &ref_key)?;
+    let mut inspected = RemoteVersions::new();
+
+    // Sibling or divergent snapshots must not be allowed to overwrite the observed head.
+    if let Some(old) = &observed {
+        if !extends_observed(&pool, lake, head, &old.hash, &mut inspected)? {
+            let mut stats = pool.stats();
+            stats.wall_ms = t0.elapsed().as_millis() as u64;
+            out_stats.merge(&stats);
+            return Ok(PublishReport {stats,chunks_published:0,chunks_already_present:0,
+                ref_outcome:RefUpdate::Rejected,new_ref:None,version_hash:head.to_owned(),
+                manifest_bytes:0,manifest_already_present:false,ref_bytes:0,
+                overwritten_ref:Some(old.hash.clone())});
+        }
+    }
+    let staged = plan_history(&pool, lake, head, &mut inspected)?;
+    let mut already = !staged.iter().any(|(h,_)| h == head);
+    let (mut uploaded,mut present,mut manifest_bytes) = (0,0,0);
+    let mut seen_chunks = std::collections::HashSet::new();
+    for (hash,version) in staged {
+        let mut hashes = Vec::new();
+        for h in version.chunk_hashes.iter().chain(version.toc.iter().map(|s| &s.hash)) {
+            if seen_chunks.insert(h.clone()) { hashes.push(h.clone()); }
+        }
+        let (u,p) = stage_chunks(&pool, lake, &hashes, caps, parallel)?;
+        uploaded += u;
+        present += p;
+        let bytes = manifest_to_tsv(&hash, &version).into_bytes();
+        match put_create_if_absent(&pool, &format!("manifests/{hash}"), &bytes, caps)? {
+            PutOutcome::Created => {},
+            PutOutcome::Exists => {
+                if hash == head { already = true; }
+                let remote = remote_version(&pool,&hash)?.ok_or_else(|| io::Error::other("manifest disappeared"))?;
+                if manifest_to_tsv(&hash,&remote).as_bytes() != bytes {
+                    return Err(io::Error::other("manifest conflicts with exact local bytes"));
+                }
+            }
+            PutOutcome::Other(code) => return Err(io::Error::other(format!("manifest PUT status {code}"))),
+        }
+        manifest_bytes += bytes.len() as u64;
+    }
+    let ref_outcome = commit_observed_ref(&pool,&ref_key,head,observed.as_ref())?;
+    let mut stats = pool.stats();
+    stats.wall_ms = t0.elapsed().as_millis() as u64;
+    out_stats.merge(&stats);
+    let exact_retry = observed.as_ref().is_some_and(|r| r.hash == head);
+    Ok(PublishReport {stats,chunks_published:uploaded,chunks_already_present:present,
+        ref_outcome,new_ref:(ref_outcome!=RefUpdate::Rejected).then(||head.to_owned()),
+        version_hash:head.to_owned(),manifest_bytes,manifest_already_present:already,
+        ref_bytes:if exact_retry {0} else {head.len() as u64},
+        overwritten_ref:observed.map(|r| r.hash)})
+}
+
 // hashtrinity's S3 struct fields are pub; a cheap clone by re-building. We need
 // it for `ConnPool` ownership (each pool owns its `S3`).
 trait CloneHandle {
@@ -1403,13 +1668,23 @@ fn put_create_if_absent(
     body: &[u8],
     caps: StoreCapabilities,
 ) -> io::Result<PutOutcome> {
+    put_create_if_absent_on(pool,0,key,body,caps)
+}
+
+fn put_create_if_absent_on(
+    pool: &ConnPool,
+    slot: usize,
+    key: &str,
+    body: &[u8],
+    caps: StoreCapabilities,
+) -> io::Result<PutOutcome> {
     // If the store enforces If-None-Match: *, we use it; if not, we fall back to
     // HEAD-then-PUT (a race window exists: two publishers can both observe
     // "not there" and both PUT, the second overwriting the first with the same
     // bytes; for content-addressed chunks that's a no-op since the bytes ARE
     // the hash). Either way the result is correct.
     if caps.create_if_absent {
-        let (status, body_bytes) = pool.with_conn(0, |conn| {
+        let (status, body_bytes) = pool.with_conn(slot, |conn| {
             let (path, headers, _, _) = signed_request_with_headers(
                 &pool.s3,
                 &pool.bucket,
@@ -1429,7 +1704,8 @@ fn put_create_if_absent(
                 body,
             )?;
             let r = read_response_on(conn)?;
-            Ok((r.status, r.body, body.len() as u64, 0u64))
+            let down = r.body.len() as u64;
+            Ok((r.status, r.body, body.len() as u64, down))
         })?;
         classify_put_status(key, status, &body_bytes)
     } else {
@@ -1438,7 +1714,7 @@ fn put_create_if_absent(
         // "not there" and both PUT, the second overwriting the first. For
         // content-addressed chunks that's a no-op (bytes ARE the hash); for the
         // ref object (the only mutable one) the CAS path above is required.
-        let (head_status, _) = pool.with_conn(0, |conn| {
+        let (head_status, _) = pool.with_conn(slot, |conn| {
             let (path, headers, _, _) =
                 signed_request_with_headers(&pool.s3, &pool.bucket, "HEAD", key, "", &[], &[]);
             write_request_on(
@@ -1456,7 +1732,7 @@ fn put_create_if_absent(
         if head_status == 200 {
             return Ok(PutOutcome::Exists);
         }
-        let (status, body_bytes) = pool.with_conn(0, |conn| {
+        let (status, body_bytes) = pool.with_conn(slot, |conn| {
             let (path, headers, _, _) =
                 signed_request_with_headers(&pool.s3, &pool.bucket, "PUT", key, "", body, &[]);
             write_request_on(
@@ -1469,7 +1745,8 @@ fn put_create_if_absent(
                 body,
             )?;
             let r = read_response_on(conn)?;
-            Ok((r.status, r.body, body.len() as u64, 0u64))
+            let down = r.body.len() as u64;
+            Ok((r.status, r.body, body.len() as u64, down))
         })?;
         classify_put_status(key, status, &body_bytes)
     }
@@ -1691,6 +1968,7 @@ fn read_ref_value(pool: &ConnPool, key: &str) -> io::Result<String> {
 #[derive(Debug)]
 pub struct ReplicateReport {
     pub stats: Stats,
+    /// Manifests reachable from the pinned named ref; unrelated bucket objects are not read.
     pub manifests_seen: u64,
     pub manifests_added: u64,
     pub chunks_downloaded: u64,
@@ -1704,278 +1982,135 @@ pub struct ReplicateReport {
     pub bytes_skipped_already_have: u64,
 }
 
+/// Pin exactly the named remote ref. Neither pull path should list unrelated refs/manifests.
+fn target_ref(pool: &ConnPool, ref_name: &str) -> io::Result<String> {
+    let r = get_wire_object(pool,&format!("refs/{ref_name}"))?;
+    if r.status != 200 { return Err(io::Error::other(format!("ref {ref_name} GET status {}",r.status))); }
+    let hash=std::str::from_utf8(&r.body).map_err(io::Error::other)?;
+    if !valid_address(hash) { return Err(io::Error::other("malformed remote ref")); }
+    Ok(hash.to_owned())
+}
+
+/// Traverse exactly the target's parent closure, parent-first, without recursion
+/// or a bucket-wide listing. Existing local manifests already have content identity.
+fn target_history(
+    pool: &ConnPool, local: Option<&Lorelake>, target: &str
+) -> io::Result<Vec<(String,Version)>> {
+    use std::collections::{HashSet,HashMap};
+    let mut todo=vec![(target.to_owned(),false)];
+    let mut active=HashSet::new();
+    let mut done=HashSet::new();
+    let mut pending=HashMap::new();
+    let mut history=Vec::new();
+    while let Some((h,expanded))=todo.pop(){
+        if done.contains(&h){continue;}
+        if expanded {
+            active.remove(&h);
+            done.insert(h.clone());
+            let version=pending.remove(&h).ok_or_else(||io::Error::other("missing staged manifest"))?;
+            history.push((h,version));
+        }else{
+            if !valid_address(&h)||!active.insert(h.clone()){return Err(io::Error::other("invalid/cyclic target lineage"));}
+            let version=match local.and_then(|l|l.get_version(&h)){
+                Some(v)=>v.clone(),
+                None=>remote_version(pool,&h)?.ok_or_else(||io::Error::other(format!("missing remote manifest {h}")))?,
+            };
+            if version.content_hash()!=h{return Err(io::Error::other(format!("invalid local manifest {h}")));}
+            todo.push((h.clone(),true));
+            for p in version.parents.iter().rev(){todo.push((p.clone(),false));}
+            pending.insert(h,version);
+        }
+    }
+    Ok(history)
+}
+
 pub fn replicate(
     client: &Client,
     ref_name: &str,
     local: &mut Lorelake,
     out_stats: &mut Stats,
 ) -> io::Result<ReplicateReport> {
+    use std::collections::{HashMap, HashSet};
     let t0 = Instant::now();
-    let pool = ConnPool::new(
-        client.s3.clone_handle(),
-        client.bucket.clone(),
-        client.cfg.concurrency,
-    );
+    let parallel=client.cfg.concurrency.clamp(1,64);
+    let pool=ConnPool::new(client.s3.clone_handle(),client.bucket.clone(),parallel);
+    let target=target_ref(&pool,ref_name)?;
+    let history=target_history(&pool,Some(local),&target)?;
 
-    // 1) LIST manifests/ and refs/<name>. Both list calls go on a fresh slot.
-    let (manifests, _manifests_bytes) = list_prefix(&pool, "manifests/")?;
-    let ref_list = list_prefix(&pool, "refs/")?;
-    let ref_key = format!("refs/{ref_name}");
-    let ref_present = ref_list.0.iter().any(|(k, _)| k == &ref_key);
-
-    // 2) Read the ref to learn the target version.
-    let target_version: String = if ref_present {
-        let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) = signed_request_with_headers(
-                &client.s3,
-                &client.bucket,
-                "GET",
-                &ref_key,
-                "",
-                &[],
-                &[],
-            );
-            write_request_on(
-                conn,
-                &client.s3.host,
-                client.s3.port,
-                "GET",
-                &path,
-                &headers,
-                &[],
-            )?;
-            let r = read_response_on(conn)?;
-            let code = r.status;
-            let resp_len = r.body.len() as u64;
-            Ok((code, r.body, 0u64, resp_len))
-        })?;
-        String::from_utf8_lossy(&body).trim().to_string()
-    } else {
-        return Err(io::Error::other(format!("ref {ref_name} not in store")));
-    };
-
-    // 3) Fetch every manifest we don't already have; verify its content hash.
-    let mut new_manifests: Vec<Version> = Vec::new();
-    let mut new_hashes: Vec<String> = Vec::new();
-    for (k, _size) in &manifests {
-        let Some(hash) = k.strip_prefix("manifests/") else {
-            continue;
-        };
-        if local.get_version(hash).is_some() {
-            continue;
-        }
-        let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) =
-                signed_request_with_headers(&client.s3, &client.bucket, "GET", k, "", &[], &[]);
-            write_request_on(
-                conn,
-                &client.s3.host,
-                client.s3.port,
-                "GET",
-                &path,
-                &headers,
-                &[],
-            )?;
-            let r = read_response_on(conn)?;
-            let code = r.status;
-            let resp_len = r.body.len() as u64;
-            Ok((code, r.body, 0u64, resp_len))
-        })?;
-        let text = String::from_utf8_lossy(&body);
-        for line in text.lines() {
-            if let Some((parsed_hash, version)) = manifest_from_tsv(line) {
-                if parsed_hash == hash {
-                    // Verify the content hash is what we think it is.
-                    if version.content_hash() == parsed_hash {
-                        new_manifests.push(version);
-                        new_hashes.push(parsed_hash);
-                    } else {
-                        return Err(io::Error::other(format!(
-                            "manifest {parsed_hash} content hash mismatch — refusing to register"
-                        )));
-                    }
-                }
-            }
+    // Read exactly the chunks in those manifests, including their indexes.
+    // Verify even previously backed local chunks, rather than treating a path as proof.
+    let (mut sizes,mut needed,mut seen)=(HashMap::new(),Vec::new(),HashSet::new());
+    let mut scratch=Vec::new();
+    let mut skipped=0u64;
+    for (_,v) in &history{
+        for hash in v.chunk_hashes.iter().chain(v.toc.iter().map(|s|&s.hash)){
+            if !valid_address(hash){return Err(io::Error::other("invalid chunk address in target"));}
+            if !seen.insert(hash.clone()){continue;}
+            if local.read_chunk_into(hash,&mut scratch){
+                // Existing RAM is content-addressed, backed reads verify BLAKE3.
+                sizes.insert(hash.clone(),scratch.len());
+                skipped+=scratch.len() as u64;
+            }else{needed.push(hash.clone());}
         }
     }
-    let manifests_added = new_hashes.len() as u64;
-
-    // 4) Walk the target version's history (parents), registering every ancestor
-    //    manifest the peer can supply. We do this BEFORE downloading any chunk, so
-    //    we know the full set of hashes we'll need.
-    let mut manifests_to_register: Vec<(String, Version)> = Vec::new();
-    for (hash, version) in new_hashes.iter().zip(new_manifests.iter()) {
-        manifests_to_register.push((hash.clone(), version.clone()));
-    }
-    // Also pick up any manifests referenced as parents that the peer also has.
-    let have_hashes: std::collections::HashSet<String> = new_hashes.iter().cloned().collect();
-    let manifest_keys: std::collections::HashSet<String> =
-        manifests.iter().map(|(k, _)| k.clone()).collect();
-    let mut frontier: Vec<String> = new_hashes.clone();
-    while let Some(h) = frontier.pop() {
-        let Some(idx) = new_hashes.iter().position(|x| x == &h) else {
-            continue;
-        };
-        let v = new_manifests[idx].clone();
-        for p in &v.parents {
-            if have_hashes.contains(p) {
-                continue;
-            }
-            let pkey = format!("manifests/{p}");
-            if manifest_keys.contains(&pkey) {
-                // fetch it
-                let (_status, body) = pool.with_conn(0, |conn| {
-                    let (path, headers, _, _) = signed_request_with_headers(
-                        &client.s3,
-                        &client.bucket,
-                        "GET",
-                        &pkey,
-                        "",
-                        &[],
-                        &[],
-                    );
-                    write_request_on(
-                        conn,
-                        &client.s3.host,
-                        client.s3.port,
-                        "GET",
-                        &path,
-                        &headers,
-                        &[],
-                    )?;
-                    let r = read_response_on(conn)?;
-                    let code = r.status;
-                    let resp_len = r.body.len() as u64;
-                    Ok((code, r.body, 0u64, resp_len))
-                })?;
-                for line in String::from_utf8_lossy(&body).lines() {
-                    if let Some((ph, pv)) = manifest_from_tsv(line) {
-                        if ph == *p && pv.content_hash() == *p {
-                            new_hashes.push(ph.clone());
-                            new_manifests.push(pv.clone());
-                            manifests_to_register.push((ph.clone(), pv.clone()));
-                            frontier.push(ph);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // Compute the union of chunk hashes across all manifests we just learned about.
-    let mut all_hashes: Vec<String> = Vec::new();
-    for v in &new_manifests {
-        for h in &v.chunk_hashes {
-            if !all_hashes.contains(h) {
-                all_hashes.push(h.clone());
-            }
-        }
-    }
-    let missing = local.missing_chunks(&all_hashes);
-    let needed_chunks = missing.needed;
-    let already_have = missing.already_have;
-    let bytes_skipped = (already_have as u64) * 4096; // average chunk estimate for the report
-
-    // 5) Fetch the missing chunks in parallel, re-hashing on the way in.
-    // `local: &mut Lorelake` is not `Send`, so the workers can't write into it
-    // directly. We collect the fetched (hash, bytes) pairs in a shared vector
-    // and `put_chunk` them into `local` after all the workers have finished.
-    let fetched: std::sync::Mutex<Vec<(String, Vec<u8>)>> =
-        std::sync::Mutex::new(Vec::with_capacity(needed_chunks.len()));
-    let corrupted_c: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let n = needed_chunks.len();
-    let p = client.cfg.concurrency.max(1);
-    let downloaded = AtomicU64::new(0);
-    let bytes_p = AtomicU64::new(0);
-    if n > 0 {
-        let per = n.div_ceil(p);
-        std::thread::scope(|s| {
-            for t in 0..p {
-                let lo = t * per;
-                let hi = ((t + 1) * per).min(n);
-                if lo >= hi {
-                    continue;
-                }
-                let slice = &needed_chunks[lo..hi];
-                let pool_ref = &pool;
-                let s3_ref = &client.s3;
-                let bucket = &client.bucket;
-                let (dl, bp, cor, ftch) = (&downloaded, &bytes_p, &corrupted_c, &fetched);
-                s.spawn(move || {
-                    for hash in slice {
-                        match fetch_and_verify(pool_ref, s3_ref, bucket, hash) {
-                            Ok(bytes) => {
-                                let len = bytes.len() as u64;
-                                ftch.lock().unwrap().push((hash.clone(), bytes));
-                                dl.fetch_add(1, Ordering::Relaxed);
-                                bp.fetch_add(len, Ordering::Relaxed);
-                            }
-                            Err(e) => {
-                                cor.lock().unwrap().push(format!("{hash}: {e}"));
-                            }
-                        }
-                    }
-                });
-            }
+    let (mut downloaded,mut payload)=(0u64,0u64);
+    let mut corrupted=Vec::new();
+    // Only keep a bounded batch in flight. The exclusively owned local store
+    // receives each verified batch before the next starts; no ref moves yet.
+    for batch in needed.chunks(parallel){
+        let results=std::thread::scope(|scope|{
+            let tasks:Vec<_>=batch.iter().enumerate().map(|(slot,hash)|{
+                let pool_ref=&pool;
+                scope.spawn(move|| fetch_and_verify_on(pool_ref,slot,&client.s3,&client.bucket,hash))
+            }).collect();
+            tasks.into_iter().map(|j|j.join()).collect::<Vec<_>>()
         });
-    }
-    // Now that all worker threads have joined, `local` is exclusively ours
-    // again. Put the fetched chunks into the lake.
-    let fetched_chunks = fetched.into_inner().unwrap();
-    let chunks_downloaded = downloaded.load(Ordering::Relaxed);
-    let bytes_payload = bytes_p.load(Ordering::Relaxed);
-    for (hash, bytes) in &fetched_chunks {
-        // Trust the bytes the worker handed us: each one was re-hashed on the
-        // way in (`fetch_and_verify` returns only on a BLAKE3 match).
-        let _ = hash;
-        local.put_chunk(bytes);
-    }
-    let corrupted = corrupted_c.into_inner().unwrap();
-
-    // 6) Register the manifests. The `register_version` / `receive` path is the
-    //    git-push rule: a manifest is always stored, the ref only moves forward.
-    let mut ref_outcome = Received::FastForwarded;
-    let mut ref_diverged = false;
-    let mut new_ref: Option<String> = None;
-    for (hash, version) in &manifests_to_register {
-        if local.has_all_chunks(&version.chunk_hashes) {
-            // Put the chunks the manifest references into the local chunk store.
-            // They're already there (we fetched them above) — `register_version`
-            // is the step that records the manifest, not the chunks.
-            let outcome = local.receive(ref_name, hash, version.clone());
-            if hash == &target_version {
-                ref_outcome = outcome.clone();
-                if matches!(outcome, Received::Diverged { .. }) {
-                    ref_diverged = true;
+        for (hash,result) in batch.iter().zip(results){
+            match result{
+                Ok(Ok(bytes))=>{
+                    sizes.insert(hash.clone(),bytes.len());
+                    downloaded+=1;
+                    payload+=bytes.len() as u64;
+                    local.put_chunk(&bytes);
                 }
-                if matches!(outcome, Received::FastForwarded | Received::AlreadyHave) {
-                    new_ref = Some(target_version.clone());
-                }
+                Ok(Err(e))=>corrupted.push(format!("{hash}: {e}")),
+                Err(_)=>corrupted.push(format!("{hash}: fetch worker panicked")),
             }
         }
+        if !corrupted.is_empty(){break;}
     }
-    if ref_diverged {
-        // Do NOT touch the local ref; per the brief, divergence is REPORTED,
-        // not silently overwritten. A future `merge` call can reconcile.
-    }
-
-    let wall_ms = t0.elapsed().as_millis() as u64;
-    let mut stats = pool.stats();
-    stats.wall_ms = wall_ms;
-    out_stats.merge(&stats);
-
-    Ok(ReplicateReport {
-        stats,
-        manifests_seen: manifests.len() as u64,
-        manifests_added,
-        chunks_downloaded,
-        bytes_downloaded_payload: bytes_payload,
-        corrupted_chunks: corrupted,
-        ref_outcome,
-        ref_diverged,
-        new_ref,
-        bytes_skipped_already_have: bytes_skipped,
-    })
+    let mut added=0u64;
+    let (outcome,new_ref)=if corrupted.is_empty(){
+        // The legacy version digest omits total_bytes: check its actual byte sum
+        // and indexed segment layout before admitting any remote manifest.
+        for (hash,v) in &history {
+            let total=v.chunk_hashes.iter().try_fold(0usize,|n,h|{
+                sizes.get(h).and_then(|size|n.checked_add(*size))
+            }).ok_or_else(||io::Error::other("manifest size overflow or missing chunk"))?;
+            if total!=v.total_bytes{return Err(io::Error::other(format!("manifest {hash} total byte mismatch")));}
+            let mut offset=total;
+            for t in &v.toc{
+                if t.offset!=offset||sizes.get(&t.hash)!=Some(&t.len){return Err(io::Error::other(format!("manifest {hash} index layout mismatch")));}
+                offset=offset.checked_add(t.len).ok_or_else(||io::Error::other("index length overflow"))?;
+            }
+        }
+        // Register only immutable manifests first. The one receive operation on
+        // the target is the only ref transition (including when local diverges).
+        for (hash,v) in &history{
+            if local.get_version(hash).is_none(){local.manifests.put(hash.clone(),v.clone());added+=1;}
+        }
+        let version=local.get_version(&target).ok_or_else(||io::Error::other("missing verified target"))?.clone();
+        let result=local.receive(ref_name,&target,version);
+        let actual=if matches!(result,Received::FastForwarded|Received::AlreadyHave){local.resolve_ref(ref_name)}else{None};
+        (result,actual)
+    }else{(Received::Rejected,None)};
+    let ref_diverged=matches!(outcome,Received::Diverged{..});
+    let mut stats=pool.stats();stats.wall_ms=t0.elapsed().as_millis() as u64;out_stats.merge(&stats);
+    Ok(ReplicateReport{stats,manifests_seen:history.len() as u64,manifests_added:added,
+        chunks_downloaded:downloaded,bytes_downloaded_payload:payload,corrupted_chunks:corrupted,
+        ref_outcome:outcome,ref_diverged,new_ref,bytes_skipped_already_have:skipped})
 }
+
 
 fn fetch_and_verify(
     pool: &ConnPool,
@@ -1983,8 +2118,12 @@ fn fetch_and_verify(
     bucket: &str,
     hash: &str,
 ) -> io::Result<Vec<u8>> {
+    fetch_and_verify_on(pool,0,s3,bucket,hash)
+}
+
+fn fetch_and_verify_on(pool:&ConnPool,slot:usize,s3:&Endpoint,bucket:&str,hash:&str)->io::Result<Vec<u8>>{
     let key = format!("chunks/{hash}");
-    let (_status, body) = pool.with_conn(0, |conn| {
+    let (_status, body) = pool.with_conn(slot, |conn| {
         let (path, headers, _, _) =
             signed_request_with_headers(s3, bucket, "GET", &key, "", &[], &[]);
         write_request_on(conn, &s3.host, s3.port, "GET", &path, &headers, &[])?;
@@ -2020,93 +2159,6 @@ pub fn verify_chunk(body: &[u8], claimed_hash: &str) -> io::Result<Vec<u8>> {
     Ok(body.to_vec())
 }
 
-fn list_prefix(pool: &ConnPool, prefix: &str) -> io::Result<(Vec<(String, u64)>, u64)> {
-    let mut all: Vec<(String, u64)> = Vec::new();
-    let mut bytes: u64 = 0;
-    let mut token: Option<String> = None;
-    loop {
-        let mut params: Vec<(String, String)> = vec![("list-type".into(), "2".into())];
-        if !prefix.is_empty() {
-            params.push((
-                "prefix".into(),
-                transport::sync::sigv4::uri_encode(prefix, true),
-            ));
-        }
-        if let Some(t) = &token {
-            params.push((
-                "continuation-token".into(),
-                transport::sync::sigv4::uri_encode(t, true),
-            ));
-        }
-        params.sort_by(|a, b| a.0.cmp(&b.0));
-        let query = params
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("&");
-        let key = ""; // LIST goes to the bucket, not an object
-        let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) =
-                signed_request_with_headers(&pool.s3, &pool.bucket, "GET", key, &query, &[], &[]);
-            write_request_on(
-                conn,
-                &pool.s3.host,
-                pool.s3.port,
-                "GET",
-                &path,
-                &headers,
-                &[],
-            )?;
-            let r = read_response_on(conn)?;
-            let code = r.status;
-            let resp_len = r.body.len() as u64;
-            Ok((code, r.body, 0u64, resp_len))
-        })?;
-        if _status != 200 {
-            return Err(io::Error::other(format!("S3 listing failed: status {_status}")));
-        }
-        bytes += body.len() as u64;
-        let xml = String::from_utf8_lossy(&body);
-        for contents in xml.split("<Contents>").skip(1) {
-            let key = between(contents, "<Key>", "</Key>");
-            let size = between(contents, "<Size>", "</Size>")
-                .parse::<u64>()
-                .unwrap_or(0);
-            if !key.is_empty() {
-                all.push((unescape(&key), size));
-            }
-        }
-        if between(&xml, "<IsTruncated>", "</IsTruncated>") == "true" {
-            let t = between(&xml, "<NextContinuationToken>", "</NextContinuationToken>");
-            let next = unescape(&t);
-            if next.is_empty() || token.as_ref() == Some(&next) {
-                return Err(io::Error::other("S3 listing cursor absent or repeated"));
-            }
-            token = Some(next);
-        } else {
-            break;
-        }
-    }
-    Ok((all, bytes))
-}
-
-fn between(s: &str, a: &str, b: &str) -> String {
-    if let Some(i) = s.find(a) {
-        let rest = &s[i + a.len()..];
-        if let Some(j) = rest.find(b) {
-            return rest[..j].to_string();
-        }
-    }
-    String::new()
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-}
-
 // ─── cold start: manifest + refs only, then lazy chunks ────────────────────────
 
 #[derive(Debug)]
@@ -2128,99 +2180,16 @@ pub fn cold_start(
     ref_name: &str,
     out_stats: &mut Stats,
 ) -> io::Result<ColdStartReport> {
-    let t0 = Instant::now();
-    let pool = ConnPool::new(client.s3.clone_handle(), client.bucket.clone(), 1);
-    let (manifests, _) = list_prefix(&pool, "manifests/")?;
-    let (refs_list, _) = list_prefix(&pool, "refs/")?;
-    let ref_key = format!("refs/{ref_name}");
-    if !refs_list.iter().any(|(k, _)| k == &ref_key) {
-        return Err(io::Error::other(format!("ref {ref_name} not in store")));
-    }
-    let (_status, body) = pool.with_conn(0, |conn| {
-        let (path, headers, _, _) =
-            signed_request_with_headers(&client.s3, &client.bucket, "GET", &ref_key, "", &[], &[]);
-        write_request_on(
-            conn,
-            &client.s3.host,
-            client.s3.port,
-            "GET",
-            &path,
-            &headers,
-            &[],
-        )?;
-        let r = read_response_on(conn)?;
-        let code = r.status;
-        let resp_len = r.body.len() as u64;
-        Ok((code, r.body, 0u64, resp_len))
-    })?;
-    let target_version = String::from_utf8_lossy(&body).trim().to_string();
-
-    // Build a lake with no chunks (no bytes pulled) and the manifest registered.
-    // Lorelake is a content-defined chunker; the lake holds the manifests and
-    // refs only — chunks are pulled on demand. The chunk-size triple
-    // (min/avg/max) is fixed for the cold-start path so the lake and the
-    // on-disk form (when `seal_to_dir_local` later runs) have matching
-    // boundaries; it does NOT affect what gets pulled at this step.
-    let mut lake = Lorelake::new(64, 256, 1024);
-    lake.refs.put(ref_name.to_string(), target_version.clone());
-
-    // Walk the history, fetching each manifest (small: one TSV line).
-    let mut fetched = 0u64;
-    let manifest_keys: std::collections::HashSet<String> =
-        manifests.iter().map(|(k, _)| k.clone()).collect();
-    let mut frontier = vec![target_version.clone()];
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    while let Some(h) = frontier.pop() {
-        if !seen.insert(h.clone()) {
-            continue;
-        }
-        let mkey = format!("manifests/{h}");
-        if !manifest_keys.contains(&mkey) {
-            // The target's history may extend beyond what we listed; in a real
-            // deployment we'd recurse. For the cold-start measurement we only care
-            // about the bytes fetched at this step.
-            continue;
-        }
-        let (_status, body) = pool.with_conn(0, |conn| {
-            let (path, headers, _, _) =
-                signed_request_with_headers(&client.s3, &client.bucket, "GET", &mkey, "", &[], &[]);
-            write_request_on(
-                conn,
-                &client.s3.host,
-                client.s3.port,
-                "GET",
-                &path,
-                &headers,
-                &[],
-            )?;
-            let r = read_response_on(conn)?;
-            let code = r.status;
-            let resp_len = r.body.len() as u64;
-            Ok((code, r.body, 0u64, resp_len))
-        })?;
-        for line in String::from_utf8_lossy(&body).lines() {
-            if let Some((parsed_hash, version)) = manifest_from_tsv(line) {
-                if parsed_hash == h && version.content_hash() == parsed_hash {
-                    frontier.extend(version.parents.iter().cloned());
-                    lake.manifests.put(parsed_hash.clone(), version);
-                    fetched += 1;
-                }
-            }
-        }
-    }
-
-    let wall_ms = t0.elapsed().as_millis() as u64;
-    let mut stats = pool.stats();
-    stats.wall_ms = wall_ms;
-    out_stats.merge(&stats);
-
-    Ok(ColdStartReport {
-        stats,
-        manifests_fetched: fetched,
-        ref_fetched: true,
-        chunks_pulled_at_start: 0,
-        lake,
-    })
+    let t0=Instant::now();
+    let pool=ConnPool::new(client.s3.clone_handle(),client.bucket.clone(),1);
+    let target=target_ref(&pool,ref_name)?;
+    let history=target_history(&pool,None,&target)?;
+    let fetched=history.len() as u64;
+    let mut lake=Lorelake::new(64,256,1024);
+    for (hash,version) in history{lake.manifests.put(hash,version);}
+    lake.refs.put(ref_name.to_owned(),target);
+    let mut stats=pool.stats();stats.wall_ms=t0.elapsed().as_millis() as u64;out_stats.merge(&stats);
+    Ok(ColdStartReport{stats,manifests_fetched:fetched,ref_fetched:true,chunks_pulled_at_start:0,lake})
 }
 
 /// Pull exactly the chunks a query needs, using the manifest's TOC zone maps to

@@ -154,6 +154,26 @@ export class LoreCoordinator extends DurableObject {
     if(recorded.parents!==info.parents.join(",")||recorded.etag!==o.httpEtag)return {status:422};
     return {status,etag:o.httpEtag};
   }
+  isAncestor(old,value,parents){
+    // Registered manifests are immutable and admitted parent-first. Traverse only
+    // until the observed ref is found; batches are local indexed SQLite reads.
+    // No mutable secondary head, no network call or await between these reads.
+    const seen=new Set([value]), todo=parents?parents.split(","):[];
+    while(todo.length){
+      const batch=[];
+      while(todo.length&&batch.length<64){
+        const h=todo.pop();
+        if(h===old)return true;
+        if(!seen.has(h)){seen.add(h);batch.push(h);}
+      }
+      if(!batch.length)continue;
+      const query="SELECT hash,parents FROM manifests WHERE hash IN ("+batch.map(()=>"?").join(",")+")";
+      const rows=this.sql.exec(query,...batch).toArray();
+      if(rows.length!==batch.length)return false;
+      for(const row of rows)if(row.parents)todo.push(...row.parents.split(","));
+    }
+    return false;
+  }
   async putRef(name,value,none,match){
     if(!validRef(name)||!HASH.test(value))return {status:422};
     const manifestRow=this.sql.exec("SELECT parents FROM manifests WHERE hash=?",value).toArray()[0];
@@ -168,7 +188,7 @@ export class LoreCoordinator extends DurableObject {
       const old=readHash(new Uint8Array(await current.arrayBuffer()));
       if(!old)return {status:422};
       if(old===value)return {status:200,etag:current.httpEtag}; // exact retry
-      if(!manifestRow.parents.split(",").includes(old))return {status:422}; // no lost branch/ABA
+      if(!this.isAncestor(old,value,manifestRow.parents))return {status:422}; // no lost branch/ABA
     }
     const o=await bucket.put(key,value,{onlyIf:none==="*"?conditional("if-none-match","*"):conditional("if-match",match)});
     return o?{status:200,etag:o.httpEtag}:{status:412};

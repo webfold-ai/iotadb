@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { spawn } from "node:child_process";
+import http from "node:http";
 const here=path.dirname(fileURLToPath(import.meta.url)),root=path.dirname(here);
 const require=createRequire(path.resolve(process.env.MINIFLARE_ROOT||root,"package.json"));
 const {Miniflare}=require("miniflare");
@@ -41,7 +42,27 @@ async function native(binary,mode="publish"){
  if(!binary)return;
  const key=path.join(persist,"operator.key");fs.writeFileSync(key,tok,{mode:0o600});
  const url=await mf.ready;
- await new Promise((resolve,reject)=>{const p=spawn(binary,[url.href.replace(/\/$/,""),key,mode],{stdio:"inherit"});p.on("error",reject);p.on("exit",(code)=>code===0?resolve():reject(new Error("native failed "+code)));});
+ let target=url.href.replace(/\/$/,""), proxy, dropped=false;
+ if(mode==="publish"){
+   // Actual HTTP loss injection: upstream commits the conditional PUT, then the
+   // connection is cut before the client receives any response. The retry must
+   // retain the original condition, resolve 412 by exact readback and not rebase.
+   proxy=http.createServer((req,res)=>{
+      const upstream=http.request(new URL(req.url,url),{method:req.method,headers:req.headers},r=>{
+        if(!dropped&&req.method==="PUT"&&req.url==="/lorelake/refs/native/proof"&&req.headers["if-match"]&&r.statusCode===200){
+          dropped=true;r.resume();r.on("end",()=>req.socket.destroy());return;
+        }
+        res.writeHead(r.statusCode,r.headers);r.pipe(res);
+      });
+      upstream.on("error",()=>res.destroy());req.pipe(upstream);
+   });
+   await new Promise((resolve,reject)=>{proxy.on("error",reject);proxy.listen(0,"127.0.0.1",resolve);});
+   target="http://127.0.0.1:"+proxy.address().port;
+ }
+ try {
+  await new Promise((resolve,reject)=>{const p=spawn(binary,[target,key,mode],{stdio:"inherit"});p.on("error",reject);p.on("exit",(code)=>code===0?resolve():reject(new Error("native failed "+code)));});
+  if(proxy){assert.ok(dropped,"lost-response control did not fire");checks++;}
+ } finally {if(proxy){proxy.closeAllConnections();await new Promise(resolve=>proxy.close(resolve));}}
 }
 try{
  mf=run(false);await status(503,req("GET","refs/main"));await mf.dispose();
@@ -83,6 +104,12 @@ try{
  got=await status(200,req("GET","refs/main"));assert.equal(await got.text(),win);checks++;
  let d=prepare("third after eviction",[winner.hash]);await put(d);
  await status(200,req("PUT","refs/main",body(d.hash),{"if-match":e2}));
+ const dRef=await status(200,req("HEAD","refs/main")),e3=dRef.headers.get("etag");
+ const e=prepare("staged parent, not a ref",[d.hash]),f=prepare("staged grandson",[e.hash]);await put(e);await put(f);
+ await status(200,req("PUT","refs/main",body(f.hash),{"if-match":e3}));
+ const fRef=await status(200,req("GET","refs/main"));assert.equal(await fRef.text(),f.hash);checks++;
+ const sibling=prepare("stale branch from d",[d.hash]);await put(sibling);
+ await status(422,req("PUT","refs/main",body(sibling.hash),{"if-match":fRef.headers.get("etag")}));
  await status(200,req("GET","chunks/"+a.ch)); // immutable history survived
  // Existing R2 objects are registered in a new receipt catalogue without writes.
  const imported=prepare("pre-existing S3 bytes");
