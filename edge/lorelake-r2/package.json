@@ -1,0 +1,8 @@
+{
+  "name": "iotadb-lorelake-edge-tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {"build":"sh build.sh","test":"node tests/workerd.mjs","check:config":"wrangler deploy --dry-run --outdir build/dry-run"},
+  "devDependencies": {"miniflare":"5.20261217.1","wrangler":"4.177.0"}
+}

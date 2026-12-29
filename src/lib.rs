@@ -217,6 +217,7 @@ pub mod placement;
 /// `lib.rs`. See `crate::s3_loop` for the protocol, the wire format, the conditional-verb
 /// machinery, and the integration-test scaffolding the benchmarks exercise.
 pub mod s3_loop;
+mod lore_wire;
 /// Read-only SQLite file reader — the seam that makes an EXISTING garage store readable in place
 /// (its object→version→block mapping lives in `db.sqlite`), with no migration and no second copy.
 pub mod sqlite;
@@ -3041,35 +3042,14 @@ impl Version {
     /// claimed hash actually matches its content before trusting it.
     #[must_use]
     pub fn content_hash(&self) -> String {
-        let mut buf = Vec::new();
-        for h in &self.chunk_hashes {
-            buf.extend_from_slice(h.as_bytes());
-            buf.push(b'\n');
-        }
-        // No separator between parents: a one-element list must hash exactly as the old
-        // single-`Option` form did, or every stored version's hash changes.
-        for p in &self.parents {
-            buf.extend_from_slice(p.as_bytes());
-        }
-        // The TOC folds in AFTER the parents, and an EMPTY toc contributes nothing at all — so a
-        // version with no co-located indexes hashes byte-identically to the pre-TOC form. Same
-        // compatibility rule the `parents` migration above followed. With a TOC present the
-        // indexes are part of the artifact's identity, which is the point: the same rows indexed
-        // two different ways are two different artifacts, and re-committing the SAME rows with the
-        // SAME indexes resolves to the SAME version and stores nothing new.
-        for seg in &self.toc {
-            buf.push(b'\n');
-            buf.push(seg.kind.tag() as u8);
-            buf.extend_from_slice(seg.hash.as_bytes());
-            buf.extend_from_slice(
-                format!(
-                    ":{}:{}:{}:{}:{}",
-                    seg.offset, seg.len, seg.zone.min, seg.zone.max, seg.zone.rows
-                )
-                .as_bytes(),
-            );
-        }
-        to_hex(&blake3(&buf))
+        lore_wire::version_hash(
+            &self.chunk_hashes,
+            &self.parents,
+            self.toc.iter().map(|seg| (
+                seg.kind.tag(), seg.hash.as_str(), seg.offset as u64, seg.len as u64,
+                seg.zone.min, seg.zone.max, seg.zone.rows as u64,
+            )),
+        )
     }
 
     /// The TOC entries of one face, with their positions — what a lexical/vector/time query reads

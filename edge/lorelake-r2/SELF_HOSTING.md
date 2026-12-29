@@ -1,0 +1,46 @@
+# IotaDB Lorelake on Cloudflare R2 + Durable Objects
+
+This is a real, narrow storage service for the existing `iotadb::s3_loop` protocol, not an alternate database or preview. The native client uses the same BLAKE3 chunks, canonical TSV manifests, ordered parents, TOC and R2 ref objects. The shared Rust kernel is compiled against the root's Wirefold tag v0.2.1 and Apeiron v0.2.0. The Worker only supplies the R2/DO bindings and HTTP wire. Native `Version::content_hash` uses the same shared function without changing stored bytes.
+
+## Authority and portability
+
+- `chunks/<hash>`, `manifests/<hash>`, `refs/<name>` remain ordinary immutable content and conditional ref objects in R2. No new blob format, no duplicate content in the DO, no native service or S3 credentials required by Workers.
+- SQLite DO per logical bucket records verified chunk addresses and lengths and admitted manifest parents. Indexed batches of up to 64 names make manifest validation local, not one R2 request per chunk. Chunks can upload in parallel; metadata is the only coordinated unit.
+- R2's conditional PUT is the linearization point for mutable refs. A successful response requires the chunk receipt or valid manifest receipt first. Competing CAS writers have one winner. An exact retry is allowed; stale ETag and non-fast-forward sibling are refused. The DO does not keep a second authority for refs.
+- Existing R2 objects can be registered without rewriting them. The owner must disable other writers first, then register chunks and parent-first manifests using the side-effect-free-on-R2 registration route. Native read-only S3 export remains portable; do **not** allow a direct S3 writer to bypass the receipt and CAS policy.
+- The legacy version digest omitted the total-byte field. The admission layer measures the exact sum of acknowledged chunk sizes and index lengths; an existing manifest with same digest but different bytes is rejected (422), not an idempotent 412.
+- One physical bucket is dedicated to one independently authenticated operator/namespace; no multi-tenant SaaS OAuth claim. Use independent workers/buckets or an authenticated tenant router before making this a customer API. No public DNS or Worker URL in the default config.
+
+## Self-host
+
+Requirements: Rust toolchain for IotaDB (tested Rust 1.97), Node 24, npm, Cloudflare account with R2 and SQLite Durable Objects enabled. From this directory:
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm ci
+npm run build
+npm test
+npm run check:config
+```
+
+The locked standalone edge crate has no host sockets/filesystem dependency. The core is Rust/Wasm; the Worker binding layer is JavaScript. For the actual native-to-Worker integration, build `cargo build --locked --example lorelake_edge_roundtrip` from the IotaDB root on the approved builder, then run `NATIVE_ROUNDTRIP=/absolute/path/to/target/debug/examples/lorelake_edge_roundtrip npm test`. This runs real native publish and reopen after Workerd restarts. The test creates only local R2 and DO state and removes its private test directory.
+
+For your own Cloudflare sandbox, change `bucket_name` to your **existing dedicated** empty or migrated R2 bucket and the worker name to an owned unique name. If none exists, create a dedicated bucket in the account first; review its pricing before doing so. Use the Wrangler secret prompt (`npx wrangler secret put IOTADB_OPERATOR_TOKEN`) for an independent random >=32-character token; never put its value into code, command history or R2. Keep the mode disabled until the private service binding, scope and R2 import have been checked. Set `IOTADB_MODE=single-bucket-v1` in the sandbox config only after those checks and deploy with `npx wrangler deploy`. Keep workers.dev/preview URLs off. A native client requires an explicitly approved TLS endpoint/private ingress to the Worker; another Worker can use a private service binding with the independent operator credential. This repo does not create that ingress.
+
+### Existing native client
+
+Use the exact native `iotadb::s3_loop::Client::from_endpoint` with the fixed logical bucket, region `auto`, and a protected bearer credential file via `set_bearer_key_file`. Call `probe(&client)` and verify both `client.capabilities().create_if_absent` and `compare_and_swap` before publishing. Before this change, probe returned its result without setting the Client's capabilities; the next write used unconditional PUT. This change records measured capabilities atomically and the publish uses one snapshot. The adapter refuses unconditional mutations of chunks, manifests and refs. The older native fallback remains available for intentionally non-CAS stores, not this adapter.
+
+### Existing R2 imports
+
+Quiesce writers. From the approved authenticated endpoint, ListObjectsV2 with `prefix=chunks/` and `prefix=manifests/`, following the continuation token. For each known valid hash, send `POST /lorelake/chunks/<hash>?register=1` with an empty body. Then register `POST /lorelake/manifests/<hash>?register=1` in parent-first topological order. 200 means the exact existing blob was verified and the receipt registered; 422 indicates corruption, a missing dependency or noncanonical metadata. Do not hide errors. Ref bodies are unchanged and remain readable. Recovering from lost DO state uses this same import. Never delete immutable data while a version refers to it.
+
+## Supported scope
+
+Native S3-loop subset only: authenticated bucket check, list-type=2 on chunks/manifests/refs with cursor, HEAD, GET, single byte range for immutable chunks, create-only chunk/manifest PUT and conditional forward ref PUT. Probe keys alone can be deleted. Bounds: a single chunk up to 4 MiB, one manifest up to 256 KiB, ASCII ref names up to 256 chars, arbitrary count of commits across the bucket. A large object can be represented by many chunks; larger individual manifests, full AWS SigV4, multipart, object deletion/GC, generic S3 APIs, the database's RESP/Postgres/query server, hosted Webfold Ory/tenant integration, and production OpenCompute qualification are separate work. The S3-style endpoint uses bearer authentication rather than pretending to validate AWS signatures.
+
+## Executed on exact source
+
+Rust 1.97 portable locked unit test and release Wasm, SHA-256 `7480beb52b939714629d3f0819bc8784ec8ad9b31ef74488243daed3a563a529` (33,267 bytes). Real Workerd via Miniflare 5.20261217.1: 49 assertions on SQLite DO and R2, including disabled/auth/foreign path, bad digest, missing chunks/manifest, exact duplicate, forged byte count, range, concurrent CAS, sibling refusal, cursor, full restart and R2-only object import with unchanged version/ETag.
+
+The native Rust library was built from exact IotaDB base 2c32eadac8328649eea75d1c01241b8a93627512 plus the shared hash and S3-loop changes in this candidate, using the previously qualified **external consumer lock subset** (sha256 017e063d57a6a05fbcad03ad27d2b4ed282cc5544ca963aedc67c041aa2c09e3). The full workspace lock cannot resolve the unrelated offline Iceberg catalog dependency in this executor; no full workspace/release gate claim. Native executed through actual HTTP twice: first publish and a subsequent indexed publish, exact replica and lazy index read; restart Workerd and a separate native process repeated exact replica/cold/lazy reads. The two native version hashes were `ea771783341f9f158e976deee9f776b54005868762e79d9410456fb05a3c4d6b` and `0fbdbee873c3a8fe555e951a80d7a605b3f371e84c29b93c2d37c39d227ef15a`. Wrangler 4.177.0 dry-run validated the exact R2 and SQLite DO bindings: 48.08 KiB upload, 18.91 KiB gzip, mode disabled. No production data or operations. Hosted provider deployment and OAuth remain separate.

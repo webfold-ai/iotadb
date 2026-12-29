@@ -50,7 +50,7 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -212,7 +212,7 @@ pub struct Client {
     s3: Endpoint,
     bucket: String,
     cfg: Config,
-    caps: StoreCapabilities,
+    caps: AtomicU8,
 }
 
 impl Client {
@@ -251,7 +251,7 @@ impl Client {
             },
             bucket: bucket.into(),
             cfg,
-            caps: StoreCapabilities::UNKNOWN,
+            caps: AtomicU8::new(0),
         };
         Ok(client)
     }
@@ -308,7 +308,12 @@ impl Client {
     /// The detected capabilities. `probe` must have been called first; otherwise
     /// the conservative `UNKNOWN` is returned.
     pub fn capabilities(&self) -> StoreCapabilities {
-        self.caps
+        let bits = self.caps.load(Ordering::Acquire);
+        StoreCapabilities {
+            create_if_absent: bits & 1 != 0,
+            compare_and_swap: bits & 2 != 0,
+            delete_if_match: bits & 4 != 0,
+        }
     }
 
     /// The bucket name.
@@ -980,6 +985,9 @@ pub fn probe(client: &Client) -> io::Result<ProbeReport> {
     // Classify.
     let create_if_absent = put_inem.status == 412 || put_inem.status == 409;
     let compare_and_swap = put_im.status == 412 || put_im.status == 409;
+    // The measured capabilities must actually reach the next publish. Previously
+    // probe returned them only to its caller while Client stayed UNKNOWN forever.
+    client.caps.store((create_if_absent as u8) | ((compare_and_swap as u8) << 1), Ordering::Release);
 
     // We did 5 successful round-trips: create_bucket, PUT, PUT-INEM, PUT-IM, DELETE.
     let _ = cfg; // kept in the signature for future per-call stats; currently unused.
@@ -1200,6 +1208,7 @@ pub fn publish(
     out_stats: &mut Stats,
 ) -> io::Result<PublishReport> {
     let t0 = Instant::now();
+    let caps = client.capabilities();
     let head = lake
         .resolve_ref(ref_name)
         .ok_or_else(|| io::Error::other(format!("ref {ref_name} not found in local lake")))?;
@@ -1261,7 +1270,7 @@ pub fn publish(
                 }
                 let pool = pool.clone();
                 let slice = &chunk_bytes[lo..hi];
-                let client_caps = client.caps;
+                let client_caps = caps;
                 let (cp, pr, chunks_failed, first_failure) = (
                     &chunks_published,
                     &chunks_present,
@@ -1319,7 +1328,7 @@ pub fn publish(
     let manifest_bytes = manifest_to_tsv(&head, &version).into_bytes();
     let manifest_key = format!("manifests/{head}");
     let manifest_outcome =
-        put_create_if_absent(&pool, &manifest_key, &manifest_bytes, client.caps)?;
+        put_create_if_absent(&pool, &manifest_key, &manifest_bytes, caps)?;
     let manifest_already_present = matches!(manifest_outcome, PutOutcome::Exists);
     chunk_stats.bytes_uploaded += manifest_bytes.len() as u64;
     chunk_stats.requests += 1;
@@ -1328,7 +1337,7 @@ pub fn publish(
     // If-None-Match: *; if present, PUT with If-Match: <etag>.
     let ref_key = format!("refs/{ref_name}");
     let ref_value = head.as_bytes().to_vec();
-    let (ref_outcome, overwritten) = update_ref_cas(&pool, &ref_key, &ref_value, client.caps)?;
+    let (ref_outcome, overwritten) = update_ref_cas(&pool, &ref_key, &ref_value, caps)?;
     chunk_stats.bytes_uploaded += ref_value.len() as u64;
     chunk_stats.requests += 2; // HEAD + PUT (or 1 if created from nothing)
 
@@ -2053,8 +2062,10 @@ fn list_prefix(pool: &ConnPool, prefix: &str) -> io::Result<(Vec<(String, u64)>,
             let resp_len = r.body.len() as u64;
             Ok((code, r.body, 0u64, resp_len))
         })?;
-        bytes += _status as u64; // unused; kept for symmetry with hashtrinity
-        let _ = bytes;
+        if _status != 200 {
+            return Err(io::Error::other(format!("S3 listing failed: status {_status}")));
+        }
+        bytes += body.len() as u64;
         let xml = String::from_utf8_lossy(&body);
         for contents in xml.split("<Contents>").skip(1) {
             let key = between(contents, "<Key>", "</Key>");
@@ -2067,15 +2078,16 @@ fn list_prefix(pool: &ConnPool, prefix: &str) -> io::Result<(Vec<(String, u64)>,
         }
         if between(&xml, "<IsTruncated>", "</IsTruncated>") == "true" {
             let t = between(&xml, "<NextContinuationToken>", "</NextContinuationToken>");
-            if t.is_empty() {
-                break;
+            let next = unescape(&t);
+            if next.is_empty() || token.as_ref() == Some(&next) {
+                return Err(io::Error::other("S3 listing cursor absent or repeated"));
             }
-            token = Some(unescape(&t));
+            token = Some(next);
         } else {
             break;
         }
     }
-    Ok((all, 0))
+    Ok((all, bytes))
 }
 
 fn between(s: &str, a: &str, b: &str) -> String {
