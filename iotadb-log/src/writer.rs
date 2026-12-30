@@ -87,6 +87,25 @@ impl FileWriter {
         Ok(Self { file, path })
     }
 
+    /// Open one append authority and a readable clone of exactly the same
+    /// inode. The caller must serialize recovery/append using its owner lock;
+    /// the clone shares the file offset and must be dropped before appends.
+    pub fn open_append_with_reader(path: impl AsRef<Path>) -> io::Result<(Self, File)> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(dir) = path.parent() {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir)?;
+            }
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        let reader = file.try_clone()?;
+        Ok((Self { file, path }, reader))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
