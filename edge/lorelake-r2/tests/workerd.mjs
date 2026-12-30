@@ -16,7 +16,7 @@ const tok="synthetic-operator-test-only-1234567890abcdef",body=s=>enc.encode(s);
 const persist=fs.mkdtempSync(path.join(os.tmpdir(),"iotadb-lore-workerd-"));
 let mf, checks=0;
 function run(active=true){
- const config={name:"lorelake-edge",compatibilityDate:"2026-12-29",
+ const config={name:"lorelake-edge",compatibilityDate:"2026-12-15",
   manifest:{mainModule:"worker.mjs",modulesRoot:root,modules:{"worker.mjs":{type:"esm",contents:fs.readFileSync(path.join(root,"worker.mjs"),"utf8")},"build/iotadb_lorelake_edge.wasm":{type:"wasm",contents:new Uint8Array(wasm)}}},
   env:{IOTADB_MODE:{type:"text",value:active?"single-bucket-v1":"disabled"},IOTADB_BUCKET:{type:"text",value:"lorelake"},IOTADB_OPERATOR_TOKEN:{type:"text",value:tok},CONTENT:{type:"r2",name:"lorelake-fixture"},COORDINATOR:{type:"durable-object",worker:"lorelake-edge",exportName:"LoreCoordinator"}},
   exports:{LoreCoordinator:{type:"durable-object",storage:"sqlite"}}
@@ -130,3 +130,4 @@ try{
  await native(process.env.NATIVE_ROUNDTRIP,"reopen");
  console.log("Workerd + R2 + SQLite DO checks:",checks);
 }finally{if(mf)await mf.dispose();fs.rmSync(persist,{recursive:true,force:true});}
+

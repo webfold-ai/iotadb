@@ -52,3 +52,58 @@ The earlier sequential native proof did not cover offline commits. Reproduced ag
 Executed: 61 real Workerd/R2/SQLite DO checks, same locked native library subset described above, with a real HTTP proxy cutting the connection after the upstream conditional ref PUT succeeded. Retrying with the same condition then exact ref readback succeeded. Native published A and B, made C and D offline, sent only D once, verified all four versions and both indexed versions after runtime restart, refused an unpublished sibling without uploading its manifest or ref, preserved local divergence while importing the target, and skipped all immutable transfers and ref write for an exact re-publish. Native manifests_seen and cold_start manifests_fetched both equal exactly four even when unrelated manifests exist in the bucket. Native hashes C `860f2ef0ef79f4b042920a8c12bf43fac6597032fc584953e39f99c0c8a55ce2` and D `607bff2808e32a8255affd7acf345409f3b80965f73f93ede9f8b57a4e17feb3`; A/B unchanged. Actual native test fixture uses synthetic data only. Still not a full production release, customer OAuth or full workspace build.
 
 Updated Wrangler dry-run (4.177.0): 48.83 KiB upload, 19.12 KiB gzip, default-disabled configuration, no provider mutation.
+
+
+## OpenCompute runtime target (local qualification, not a public deployment)
+
+OpenCompute v0.5.0 pins workerd 2026-12-01 (fork revision
+`6c573ed5afeddc47c6f00960a22037a157288f3c`); its release runtime
+lock caps compatibility dates at 2026-12-15. The previous 2026-12-29
+configuration was beyond that bound. Both the default Wrangler file and
+the R2/SQLite DO tests now use 2026-12-15. The Worker source and shared
+Rust/Wasm bytes are unchanged.
+
+After the locked Wasm build, run the actual provider acceptance gate on
+a host supporting Unix sockets and with at least 10 GiB available capacity:
+
+```sh
+OCD=/absolute/path/to/checksum-verified/ocd node tests/opencompute.mjs
+```
+
+It creates its own loopback portable instance and synthetic data, allocates
+a dedicated logical R2 bucket, uploads the original module and Wasm via
+the v4 API with SQLite DO migration, tests exact binary GET/range,
+competing conditional writes, stale/sibling refusal, clean runtime reopen,
+DO receipt recovery and unchanged raw R2 import. It does not take an
+existing instance URL, reuse a credential, or touch hosted resources.
+For a disposable small-capacity filesystem only, set
+`OCD_TEST_SMALL_DISK=1` to lower the generated test instance's free-space
+thresholds. Do not use that override in production.
+
+Executed: the 60 non-native Workerd HTTP/DO/R2 checks passed twice at the
+new compatibility date: once using the locked stock Miniflare runtime,
+once using the exact checksum-verified workerd embedded in OpenCompute
+v0.5.0 (SHA-256
+`9d472de108b8dec35860e5cf939ff0895ced50c6ce2b2dba2829b5397b3915e3`)
+under Miniflare. The original Wasm hash remained
+`7480beb52b939714629d3f0819bc8784ec8ad9b31ef74488243daed3a563a529`;
+the locked native unit test and Wrangler dry-run also passed. Miniflare's
+R2 facade is **not** OpenCompute's R2 backend. The checksum-verified
+OpenCompute executable's actual portable startup failed before readiness
+with a private gateway unavailable; the test executor independently
+refuses AF_UNIX sockets. Thus the provider-level gate above is prepared
+and syntax-checked, not passed. This does not establish hosted OpenCompute
+or production deployment.
+
+OpenCompute's Local/S3 object authority holds R2 payloads, while its
+single-node workerd persists SQLite DO storage on the instance disk.
+Keep Lorelake's canonical objects and conditional ref as the data
+authority, not a second object format in DO storage. For a separate
+OpenCompute instance or Cloudflare migration, export the logical R2
+objects through the authenticated provider interface, disable all
+external writers, import the immutable objects first, then use the
+registration API above to rebuild receipts in parent-first order.
+Only after exact ref and object readback may the new client write.
+Do not copy OpenCompute's private physical storage prefixes or assume
+a portable local instance tests the S3-backed deployment. No customer
+authentication or distributed availability is implied by this adapter.

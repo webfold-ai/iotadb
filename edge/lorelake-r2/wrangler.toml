@@ -1,6 +1,6 @@
 name = "iotadb-lorelake-selfhost"
 main = "worker.mjs"
-compatibility_date = "2026-12-29"
+compatibility_date = "2026-12-15"
 workers_dev = false
 preview_urls = false
 
@@ -32,3 +32,4 @@ fallthrough = true
 enabled = true
 [observability.traces]
 enabled = true
+
