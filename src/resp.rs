@@ -263,6 +263,7 @@ enum Reply {
     Integer(i64),
     Bulk(Option<Vec<u8>>),
     Array(Vec<Reply>),
+    NullArray,
 }
 
 fn encode(reply: &Reply, out: &mut Vec<u8>) {
@@ -290,6 +291,7 @@ fn encode(reply: &Reply, out: &mut Vec<u8>) {
             out.extend_from_slice(bytes);
             out.extend_from_slice(b"\r\n");
         }
+        Reply::NullArray => out.extend_from_slice(b"*-1\r\n"),
         Reply::Array(items) => {
             out.push(b'*');
             out.extend_from_slice(items.len().to_string().as_bytes());
@@ -1299,6 +1301,133 @@ fn auth_secret(args: &[Vec<u8>]) -> Option<&str> {
     args.last().and_then(|b| std::str::from_utf8(b).ok())
 }
 
+/// One atomic pop attempt. Read, journal and replace under the existing row-face
+/// lock order. No stale read between a claim and its commit, or lock held while
+/// awaiting a producer. The journal records the resulting list before it is
+/// made visible or returned. Empty lists cease to exist, as on Valkey.
+async fn try_pop(state: &RespState, keys: &[String], is_right: bool) -> Option<Reply> {
+    let sl = state.strings.lock().await;
+    let mut ll = state.lists.lock().await;
+    let zl = state.zsets.lock().await;
+    let hl = state.hashes.lock().await;
+    let now = Instant::now();
+    let live = |exp: &Option<Instant>| exp.is_none_or(|e| e > now);
+    for key in keys {
+        let list = ll.get(key).filter(|(_, e)| live(e));
+        let nonlist_count = [
+            sl.get(key).is_some_and(|(_, e)| live(e)),
+            zl.get(key).is_some_and(|(_, e)| live(e)),
+            hl.get(key).is_some_and(|(_, e)| live(e)),
+        ]
+        .into_iter()
+        .filter(|present| *present)
+        .count();
+        if nonlist_count + usize::from(list.is_some()) > 1 {
+            return Some(Reply::Error(
+                "ERR key exists with multiple types (corrupt state)".into(),
+            ));
+        }
+        if nonlist_count > 0 {
+            return Some(Reply::Error(
+                "WRONGTYPE Operation against a key holding the wrong kind of value".into(),
+            ));
+        }
+        let Some((items, exp)) = list else {
+            continue;
+        };
+        if items.is_empty() {
+            continue;
+        }
+        let exp = *exp;
+        let mut items = items.clone();
+        let val = if is_right {
+            items.pop().expect("nonempty")
+        } else {
+            items.remove(0)
+        };
+        if let Some(journal) = &state.journal {
+            let mut journal = journal.lock().unwrap_or_else(|e| e.into_inner());
+            let result = if items.is_empty() {
+                journal.del(key)
+            } else {
+                journal.put_list(key, &items, exp.map(crate::resp_durable::abs_ms))
+            };
+            if let Err(e) = result {
+                return Some(Reply::Error(format!("ERR durable write failed: {e}")));
+            }
+        }
+        if items.is_empty() {
+            ll.remove(key);
+        } else {
+            ll.insert_with(key.clone(), (items, exp), |new, _old| new);
+        }
+        return Some(Reply::Array(vec![
+            Reply::Bulk(Some(key.as_bytes().to_vec())),
+            Reply::Bulk(Some(val)),
+        ]));
+    }
+    None
+}
+
+async fn blocking_pop(state: &RespState, args: &[Vec<u8>], is_right: bool) -> Reply {
+    if args.len() < 3 {
+        let cmd = if is_right { "brpop" } else { "blpop" };
+        return Reply::Error(format!("ERR wrong number of arguments for '{cmd}' command"));
+    }
+    let Some(keys): Option<Vec<String>> = args[1..args.len() - 1]
+        .iter()
+        .map(|b| std::str::from_utf8(b).ok().map(str::to_owned))
+        .collect()
+    else {
+        return Reply::Error("ERR key must be UTF-8".into());
+    };
+    let Some(seconds) = args
+        .last()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| s.is_finite())
+    else {
+        return Reply::Error("ERR timeout is not a float or out of range".into());
+    };
+    if seconds < 0.0 {
+        return Reply::Error("ERR timeout is negative".into());
+    }
+    let deadline = if seconds == 0.0 {
+        None
+    } else {
+        let Some(deadline) = Duration::try_from_secs_f64(seconds)
+            .ok()
+            .and_then(|d| tokio::time::Instant::now().checked_add(d))
+        else {
+            return Reply::Error("ERR timeout is out of range".into());
+        };
+        Some(deadline)
+    };
+    let mut first = true;
+    loop {
+        if !first && deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+            return Reply::NullArray;
+        }
+        first = false;
+        // Register before scanning to close the notify_waiters lost-wakeup
+        // window. Unrelated pushes never reset this command's deadline.
+        let notified = state.list_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Some(reply) = try_pop(state, &keys, is_right).await {
+            return reply;
+        }
+        match deadline {
+            Some(deadline) => {
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    return Reply::NullArray;
+                }
+            }
+            None => notified.await,
+        }
+    }
+}
+
 async fn handle_connection<S>(mut stream: S, state: Arc<RespState>, access: Access)
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -1343,111 +1472,13 @@ where
                 }
                 match cmd_lower.as_deref() {
                     Some("BRPOP") | Some("BLPOP") => {
-                        let is_right = cmd_lower.as_deref() == Some("BRPOP");
-                        let keys: Vec<String> = args[1..args.len().saturating_sub(1)]
-                            .iter()
-                            .filter_map(|b| std::str::from_utf8(b).ok().map(String::from))
-                            .collect();
-                        let timeout: u64 = args
-                            .last()
-                            .and_then(|b| std::str::from_utf8(b).ok())
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(0);
-                        loop {
-                            let found = {
-                                let stored = state.lists.lock().await;
-                                let mut result = None;
-                                for k in &keys {
-                                    if let Some((items, exp)) = stored.get(k) {
-                                        if exp.map(|e| e <= Instant::now()).unwrap_or(false) {
-                                            continue;
-                                        }
-                                        if items.is_empty() {
-                                            continue;
-                                        }
-                                        let val = if is_right {
-                                            items[items.len() - 1].clone()
-                                        } else {
-                                            items[0].clone()
-                                        };
-                                        result = Some((k.clone(), val));
-                                        break;
-                                    }
-                                }
-                                result
-                            };
-                            if let Some((key, val)) = found {
-                                // Remove the element from the list
-                                let entry = {
-                                    let stored = state.lists.lock().await;
-                                    stored.get(&key).cloned()
-                                };
-                                if let Some((mut items, exp)) = entry {
-                                    if is_right {
-                                        items.pop();
-                                    } else {
-                                        items.remove(0);
-                                    }
-                                    // This pop mutates a list outside `dispatch`, so it journals itself, under the
-                                    // list lock. A journal failure is the client's error, and the element is not
-                                    // handed out (it stays in the durable list), so a failed write never loses one.
-                                    let failure: Option<String> = {
-                                        let mut stored = state.lists.lock().await;
-                                        stored.insert_with(
-                                            key.clone(),
-                                            (items, exp),
-                                            |new, _old| new,
-                                        );
-                                        state.journal.as_ref().and_then(|j| {
-                                            let mut g = j.lock().unwrap_or_else(|e| e.into_inner());
-                                            match stored.get(&key) {
-                                                Some((v, e)) => g.put_list(
-                                                    &key,
-                                                    v,
-                                                    e.map(crate::resp_durable::abs_ms),
-                                                ),
-                                                None => g.del(&key),
-                                            }
-                                            .err()
-                                            .map(|e| format!("ERR durable write failed: {e}"))
-                                        })
-                                    };
-                                    if let Some(msg) = failure {
-                                        let mut buf = Vec::new();
-                                        encode(&Reply::Error(msg), &mut buf);
-                                        let _ = stream.write_all(&buf).await;
-                                        break;
-                                    }
-                                }
-                                let reply = Reply::Array(vec![
-                                    Reply::Bulk(Some(key.into_bytes())),
-                                    Reply::Bulk(Some(val)),
-                                ]);
-                                let mut buf = Vec::new();
-                                encode(&reply, &mut buf);
-                                let _ = stream.write_all(&buf).await;
-                                break;
-                            }
-                            if timeout == 0 {
-                                // Wait forever
-                                tokio::select! {
-                                    _ = state.list_notify.notified() => continue,
-                                    _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
-                                }
-                            } else if timeout > 0 {
-                                let wait = tokio::time::sleep(Duration::from_secs(timeout));
-                                tokio::select! {
-                                    _ = state.list_notify.notified() => continue,
-                                    _ = wait => {
-                                        let mut buf = Vec::new();
-                                        encode(&Reply::Bulk(None), &mut buf);
-                                        let _ = stream.write_all(&buf).await;
-                                        break;
-                                    }
-                                }
-                            } else {
-                                break;
-                            }
+                        let reply =
+                            blocking_pop(&state, &args, cmd_lower.as_deref() == Some("BRPOP"))
+                                .await;
+                        let mut buf = Vec::new();
+                        encode(&reply, &mut buf);
+                        if stream.write_all(&buf).await.is_err() {
+                            return;
                         }
                     }
                     _ => {
@@ -1463,6 +1494,127 @@ where
             Ok(None) => return,
             Err(_) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod blocking_pop_regression {
+    use super::*;
+    use tokio::net::TcpStream;
+
+    async fn command(stream: &mut TcpStream, args: &[&str]) -> Vec<u8> {
+        let mut req = format!("*{}\r\n", args.len()).into_bytes();
+        for arg in args {
+            req.extend_from_slice(format!("${}\r\n{}\r\n", arg.len(), arg).as_bytes());
+        }
+        stream.write_all(&req).await.unwrap();
+        let mut reply = vec![0; 4096];
+        let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut reply))
+            .await
+            .expect("reply within deadline")
+            .unwrap();
+        reply.truncate(n);
+        reply
+    }
+
+    async fn start(state: Arc<RespState>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(handle_connection(socket, state.clone(), Access::Open));
+            }
+        });
+        (addr, task)
+    }
+
+    #[tokio::test]
+    async fn reply_type_timeout_wrong_type_and_empty_queue() {
+        let (addr, server) = start(Arc::new(new_ephemeral_state())).await;
+        let mut c = TcpStream::connect(addr).await.unwrap();
+        assert_eq!(
+            command(&mut c, &["BLPOP", "missing", "0.02"]).await,
+            b"*-1\r\n"
+        );
+        assert!(command(&mut c, &["BRPOP", "missing", "-1"])
+            .await
+            .starts_with(b"-ERR"));
+        assert!(command(&mut c, &["BRPOP", "missing", "nan"])
+            .await
+            .starts_with(b"-ERR"));
+        assert_eq!(command(&mut c, &["SET", "not_list", "v"]).await, b"+OK\r\n");
+        assert!(command(&mut c, &["BLPOP", "not_list", "0.02"])
+            .await
+            .starts_with(b"-WRONGTYPE"));
+        command(&mut c, &["RPUSH", "q", "a"]).await;
+        assert_eq!(
+            command(&mut c, &["BRPOP", "q", "1"]).await,
+            b"*2\r\n$1\r\nq\r\n$1\r\na\r\n"
+        );
+        assert_eq!(command(&mut c, &["TYPE", "q"]).await, b"+none\r\n");
+        assert_eq!(command(&mut c, &["TTL", "q"]).await, b":-2\r\n");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn irrelevant_notifications_do_not_extend_timeout() {
+        let state = Arc::new(new_ephemeral_state());
+        let notify_state = state.clone();
+        let noise = tokio::spawn(async move {
+            for _ in 0..30 {
+                notify_state.list_notify.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let args = [b"BLPOP".to_vec(), b"missing".to_vec(), b"0.05".to_vec()];
+        let reply = tokio::time::timeout(
+            Duration::from_millis(250),
+            blocking_pop(&state, &args, false),
+        )
+        .await
+        .expect("unrelated wakeups must not restart timeout");
+        assert!(matches!(reply, Reply::NullArray));
+        noise.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn simultaneous_claims_are_unique_and_journaled() {
+        let dir = std::env::temp_dir().join(format!("iota-pop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = Arc::new(open_durable(&dir).unwrap());
+        let mut args = vec![b"RPUSH".to_vec(), b"q".to_vec()];
+        args.extend((0..64).map(|n| n.to_string().into_bytes()));
+        dispatch(&state, args).await;
+        let mut tasks = Vec::new();
+        for _ in 0..64 {
+            let state = state.clone();
+            tasks.push(tokio::spawn(async move {
+                try_pop(&state, &["q".to_string()], true).await
+            }));
+        }
+        let mut values = Vec::new();
+        for task in tasks {
+            let Some(Reply::Array(reply)) = task.await.unwrap() else {
+                panic!("missing claim")
+            };
+            let Reply::Bulk(Some(value)) = &reply[1] else {
+                panic!("missing value")
+            };
+            values.push(
+                String::from_utf8(value.clone())
+                    .unwrap()
+                    .parse::<u32>()
+                    .unwrap(),
+            );
+        }
+        values.sort_unstable();
+        assert_eq!(values, (0..64).collect::<Vec<_>>());
+        assert!(state.lists.lock().await.get(&"q".to_string()).is_none());
+        drop(state);
+        let reopened = open_durable(&dir).unwrap();
+        assert!(reopened.lists.lock().await.get(&"q".to_string()).is_none());
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
