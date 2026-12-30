@@ -26,6 +26,11 @@ const FLUSH: u8 = 3;
 const PUT_LIST: u8 = 4;
 const PUT_ZSET: u8 = 5;
 const PUT_HASH: u8 = 6;
+// 7 and 8 are reserved by the delta-journal candidate; 9 is an indivisible
+// transaction of existing resulting-state records. Old readers refuse it.
+const ATOMIC_BATCH: u8 = 9;
+pub(crate) const MAX_ATOMIC_BATCH_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ATOMIC_BATCH_RECORDS: usize = 5120;
 
 /// A row recovered at open: key, value, absolute expiry in unix milliseconds.
 pub type Row<V> = (String, V, Option<u64>);
@@ -75,6 +80,30 @@ impl Rows {
 
     fn clear(&mut self) {
         *self = Rows::default();
+    }
+
+    fn apply(&mut self, entry: Entry) {
+        match entry {
+            Entry::Str(k, v, e) => {
+                self.strings.insert(k, (v, e));
+            }
+            Entry::List(k, v, e) => {
+                self.lists.insert(k, (v, e));
+            }
+            Entry::Zset(k, v, e) => {
+                self.zsets.insert(k, (v, e));
+            }
+            Entry::Hash(k, v, e) => {
+                self.hashes.insert(k, (v, e));
+            }
+            Entry::Del(k) => self.remove(&k),
+            Entry::Flush => self.clear(),
+            Entry::Batch(entries) => {
+                for entry in entries {
+                    self.apply(entry);
+                }
+            }
+        }
     }
 
     fn live(self) -> Recovered {
@@ -252,7 +281,7 @@ fn push_exp(b: &mut Vec<u8>, exp: Option<u64>) {
     }
 }
 
-fn encode_put(key: &str, val: &[u8], exp: Option<u64>) -> Vec<u8> {
+pub(crate) fn encode_put(key: &str, val: &[u8], exp: Option<u64>) -> Vec<u8> {
     let mut b = Vec::with_capacity(1 + 4 + key.len() + 4 + val.len() + 9);
     b.push(PUT);
     push_bytes(&mut b, key.as_bytes());
@@ -274,12 +303,12 @@ fn encode_multi(tag: u8, key: &str, fields: &[&[u8]], exp: Option<u64>) -> Vec<u
     b
 }
 
-fn encode_list(key: &str, items: &[Vec<u8>], exp: Option<u64>) -> Vec<u8> {
+pub(crate) fn encode_list(key: &str, items: &[Vec<u8>], exp: Option<u64>) -> Vec<u8> {
     let fields: Vec<&[u8]> = items.iter().map(Vec::as_slice).collect();
     encode_multi(PUT_LIST, key, &fields, exp)
 }
 
-fn encode_zset(key: &str, members: &[(Vec<u8>, f64)], exp: Option<u64>) -> Vec<u8> {
+pub(crate) fn encode_zset(key: &str, members: &[(Vec<u8>, f64)], exp: Option<u64>) -> Vec<u8> {
     let scores: Vec<[u8; 8]> = members
         .iter()
         .map(|(_, s)| s.to_bits().to_le_bytes())
@@ -292,7 +321,7 @@ fn encode_zset(key: &str, members: &[(Vec<u8>, f64)], exp: Option<u64>) -> Vec<u
     encode_multi(PUT_ZSET, key, &fields, exp)
 }
 
-fn encode_hash(key: &str, pairs: &[(Vec<u8>, Vec<u8>)], exp: Option<u64>) -> Vec<u8> {
+pub(crate) fn encode_hash(key: &str, pairs: &[(Vec<u8>, Vec<u8>)], exp: Option<u64>) -> Vec<u8> {
     let mut fields: Vec<&[u8]> = Vec::with_capacity(pairs.len() * 2);
     for (f, v) in pairs {
         fields.push(f);
@@ -301,7 +330,7 @@ fn encode_hash(key: &str, pairs: &[(Vec<u8>, Vec<u8>)], exp: Option<u64>) -> Vec
     encode_multi(PUT_HASH, key, &fields, exp)
 }
 
-fn encode_del(key: &str) -> Vec<u8> {
+pub(crate) fn encode_del(key: &str) -> Vec<u8> {
     let mut b = vec![DEL];
     push_bytes(&mut b, key.as_bytes());
     b
@@ -342,6 +371,7 @@ enum Entry {
     Hash(String, Vec<(Vec<u8>, Vec<u8>)>, Option<u64>),
     Del(String),
     Flush,
+    Batch(Vec<Entry>),
 }
 
 fn decode(payload: &[u8]) -> io::Result<Entry> {
@@ -349,6 +379,27 @@ fn decode(payload: &[u8]) -> io::Result<Entry> {
     let tag = *take(&mut b, 1)?
         .first()
         .ok_or_else(|| corrupt("empty record"))?;
+    if tag == ATOMIC_BATCH {
+        if payload.len() > MAX_ATOMIC_BATCH_BYTES {
+            return Err(corrupt("atomic batch exceeds bound"));
+        }
+        let n = take_u32(&mut b)?;
+        if n == 0 || n > MAX_ATOMIC_BATCH_RECORDS || n > b.len() / 4 {
+            return Err(corrupt("invalid atomic batch count"));
+        }
+        let mut entries = Vec::with_capacity(n);
+        for _ in 0..n {
+            let raw = take_bytes(&mut b)?;
+            if raw.first() == Some(&ATOMIC_BATCH) || raw.first() == Some(&FLUSH) {
+                return Err(corrupt("nested batch or flush in atomic batch"));
+            }
+            entries.push(decode(&raw)?);
+        }
+        if !b.is_empty() {
+            return Err(corrupt("trailing bytes in atomic batch"));
+        }
+        return Ok(Entry::Batch(entries));
+    }
     if tag == FLUSH {
         return if b.is_empty() {
             Ok(Entry::Flush)
@@ -416,6 +467,7 @@ fn decode(payload: &[u8]) -> io::Result<Entry> {
 /// The open journal.
 pub struct RowJournal {
     log: Log<FileWriter>,
+    poisoned: bool,
 }
 
 impl RowJournal {
@@ -430,9 +482,21 @@ impl RowJournal {
             drop(log);
             Self::compact(&path, &rows)?;
             let (log, rows2, _) = Self::replay(&path)?;
-            return Ok((Self { log }, rows2.live()));
+            return Ok((
+                Self {
+                    log,
+                    poisoned: false,
+                },
+                rows2.live(),
+            ));
         }
-        Ok((Self { log }, rows.live()))
+        Ok((
+            Self {
+                log,
+                poisoned: false,
+            },
+            rows.live(),
+        ))
     }
 
     fn replay(path: &Path) -> io::Result<(Log<FileWriter>, Rows, usize)> {
@@ -444,22 +508,7 @@ impl RowJournal {
         for rec in log.read_from(0) {
             let rec = rec.map_err(err)?;
             seen += 1;
-            match decode(&rec.payload)? {
-                Entry::Str(k, v, e) => {
-                    rows.strings.insert(k, (v, e));
-                }
-                Entry::List(k, v, e) => {
-                    rows.lists.insert(k, (v, e));
-                }
-                Entry::Zset(k, v, e) => {
-                    rows.zsets.insert(k, (v, e));
-                }
-                Entry::Hash(k, v, e) => {
-                    rows.hashes.insert(k, (v, e));
-                }
-                Entry::Del(k) => rows.remove(&k),
-                Entry::Flush => rows.clear(),
-            }
+            rows.apply(decode(&rec.payload)?);
         }
         Ok((log, rows, seen))
     }
@@ -498,8 +547,45 @@ impl RowJournal {
         std::fs::rename(&tmp, path)
     }
 
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
     fn append(&mut self, rec: &[u8]) -> io::Result<()> {
-        self.log.append(rec).map(|_| ()).map_err(err)
+        if self.poisoned {
+            return Err(io::Error::other("journal requires reopen"));
+        }
+        match self.log.append(rec) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                // An I/O failure may follow a partial write or uncertain sync.
+                // Never continue appending or serving this state until replay.
+                self.poisoned = true;
+                Err(err(error))
+            }
+        }
+    }
+
+    /// One checksummed WAL frame, one fsync, no partial transaction replay.
+    pub(crate) fn append_atomic(&mut self, records: &[Vec<u8>]) -> io::Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        if records.len() > MAX_ATOMIC_BATCH_RECORDS {
+            return Err(io::Error::other("atomic batch record limit exceeded"));
+        }
+        let mut out = vec![ATOMIC_BATCH];
+        out.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        for record in records {
+            if out.len().saturating_add(4).saturating_add(record.len()) > MAX_ATOMIC_BATCH_BYTES {
+                return Err(io::Error::other("atomic batch byte limit exceeded"));
+            }
+            if record.first() == Some(&ATOMIC_BATCH) || record.first() == Some(&FLUSH) {
+                return Err(io::Error::other("nested batch or flush in atomic batch"));
+            }
+            push_bytes(&mut out, record);
+        }
+        self.append(&out)
     }
 
     /// Record that string `key` now holds `val` (with `exp` as absolute unix ms). Durable when this returns.
@@ -546,6 +632,64 @@ impl RowJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_frame_torn_tail_never_replays_partial_transaction() {
+        let dir = scratch("txn-torn");
+        let (mut wal, _) = RowJournal::open(&dir).unwrap();
+        wal.put("before", b"old", None).unwrap();
+        let path = dir.join("rows.log");
+        let prefix = std::fs::metadata(&path).unwrap().len();
+        wal.append_atomic(&[
+            encode_put("before", b"new", None),
+            encode_put("second", b"value", None),
+        ])
+        .unwrap();
+        drop(wal);
+        let complete = std::fs::read(&path).unwrap();
+        // Every byte boundary inside the second frame, including its CRC.
+        for len in prefix as usize + 1..complete.len() {
+            std::fs::write(&path, &complete[..len]).unwrap();
+            let (wal, recovered) = RowJournal::open(&dir).unwrap();
+            assert_eq!(
+                recovered.strings,
+                vec![("before".into(), b"old".to_vec(), None)]
+            );
+            drop(wal);
+        }
+        std::fs::write(&path, complete).unwrap();
+        let (wal, recovered) = RowJournal::open(&dir).unwrap();
+        assert_eq!(
+            recovered.strings,
+            vec![
+                ("before".into(), b"new".to_vec(), None),
+                ("second".into(), b"value".to_vec(), None),
+            ]
+        );
+        drop(wal);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_batch_is_rejected_before_replay_or_append() {
+        let dir = scratch("txn-bad");
+        let (mut wal, _) = RowJournal::open(&dir).unwrap();
+        assert!(wal.append_atomic(&[vec![ATOMIC_BATCH]]).is_err());
+        assert!(wal.append_atomic(&[vec![FLUSH]]).is_err());
+        assert!(wal
+            .append_atomic(&[vec![0; MAX_ATOMIC_BATCH_BYTES]])
+            .is_err());
+        assert!(!wal.is_poisoned());
+        wal.put("valid", b"ok", None).unwrap();
+        drop(wal);
+        let (wal, recovered) = RowJournal::open(&dir).unwrap();
+        assert_eq!(
+            recovered.strings,
+            vec![("valid".into(), b"ok".to_vec(), None)]
+        );
+        drop(wal);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let p = Path::new(env!("CARGO_MANIFEST_DIR"))

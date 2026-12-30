@@ -7,7 +7,9 @@
 //! **Scope:** wire-compatible GET/SET (incl. `NX`/`XX`)/GETDEL/DEL/EXISTS/EXPIRE/TTL/KEYS/FLUSHALL + list (RPUSH/LPUSH/
 //! BRPOP/BLPOP/LLEN/LRANGE/LREM/LTRIM) + sorted set (ZADD/ZREM/ZRANGE/ZRANGEBYSCORE/
 //! ZREMRANGEBYSCORE/ZCARD) + hash (HSET/HGET/HDEL/HGETALL/HLEN/HEXISTS/HKEYS/HINCRBY) +
-//! transactions (MULTI/EXEC/DISCARD) + INCR/INCRBY/DECR/DECRBY. Enough for BullMQ queues.
+//! bounded key-local transactions (MULTI/EXEC/DISCARD) + INCR/INCRBY/DECR/DECRBY.
+//! EXEC uses one atomic journal frame; WATCH, blocking operations, global commands,
+//! and SET options inside MULTI are explicitly unsupported. Not full Redis/BullMQ parity.
 
 use wirefold::Table;
 
@@ -139,9 +141,6 @@ const READ_ONLY: &[&str] = &[
     "CLIENT",
     "SELECT",
     "COMMAND",
-    "MULTI",
-    "EXEC",
-    "DISCARD",
     "GET",
     "EXISTS",
     "TYPE",
@@ -416,32 +415,56 @@ fn check_type(
 
 /// Dispatch one already-parsed command against the shared tables, returning its reply.
 async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
-    let Some(cmd) = args
-        .first()
-        .and_then(|b| std::str::from_utf8(b).ok())
-        .map(str::to_ascii_uppercase)
-    else {
-        return Reply::Error("ERR empty command".to_string());
+    let Some(cmd) = command_name(&args) else {
+        return Reply::Error("ERR empty command".into());
     };
     let mut sl = state.strings.lock().await;
     let mut ll = state.lists.lock().await;
     let mut zl = state.zsets.lock().await;
     let mut hl = state.hashes.lock().await;
-    let check = |key: &str| check_type(&sl, &ll, &zl, &hl, key);
+    if journal_needs_reopen(state) {
+        return Reply::Error("ERR durable journal requires reopen".into());
+    }
+    let reply = dispatch_tables(state, &cmd, &args, &mut sl, &mut ll, &mut zl, &mut hl, true);
+    if !matches!(reply, Reply::Error(_)) {
+        if let Some(failure) = journal_effect(state, &cmd, &args, &sl, &ll, &zl, &hl) {
+            return failure;
+        }
+    }
+    reply
+}
 
-    // Transactions are per-connection state, stored here when MULTI is called.
-    // For now, transactions are a no-op (commands execute immediately).
-    // BullMQ uses them sparingly — most commands are standalone.
+fn command_name(args: &[Vec<u8>]) -> Option<String> {
+    args.first()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .map(str::to_ascii_uppercase)
+}
 
-    let reply = match cmd.as_str() {
+fn journal_needs_reopen(state: &RespState) -> bool {
+    state
+        .journal
+        .as_ref()
+        .is_some_and(|j| j.lock().unwrap_or_else(|e| e.into_inner()).is_poisoned())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_tables(
+    state: &RespState,
+    cmd: &str,
+    args: &[Vec<u8>],
+    sl: &mut RowTable,
+    ll: &mut ListTable,
+    zl: &mut ZSetTable,
+    hl: &mut HashTable,
+    notify: bool,
+) -> Reply {
+    let check = |key: &str| check_type(sl, ll, zl, hl, key);
+    match cmd {
         "PING" => Reply::Simple("PONG"),
         "INFO" => Reply::Bulk(Some(b"# Server\r\nredis_version:6.2.0\r\n".to_vec())),
         "CLIENT" => Reply::Simple("OK"),
         "SELECT" => Reply::Simple("OK"),
         "COMMAND" => Reply::Array(Vec::new()),
-        "MULTI" => Reply::Simple("OK"),
-        "EXEC" => Reply::Array(Vec::new()),
-        "DISCARD" => Reply::Simple("OK"),
 
         // ── String commands ──────────────────────────────────────────────────────────
         "SET" => {
@@ -730,7 +753,9 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
                 existing = new;
             }
             ll.insert_with(key, (existing, expiry), |new, _old| new);
-            state.list_notify.notify_waiters();
+            if notify {
+                state.list_notify.notify_waiters();
+            }
             Reply::Integer(count)
         }
         "LLEN" => {
@@ -1227,14 +1252,7 @@ async fn dispatch(state: &RespState, args: Vec<Vec<u8>>) -> Reply {
         }
 
         _ => Reply::Error(format!("ERR unknown command '{cmd}'")),
-    };
-    // A command that failed (an early `return` above) changed nothing and is not journaled.
-    if !matches!(reply, Reply::Error(_)) {
-        if let Some(failure) = journal_effect(state, &cmd, &args, &sl, &ll, &zl, &hl) {
-            return failure;
-        }
     }
-    reply
 }
 
 /// Update the TTL counters — called when we detect expiry.
@@ -1310,6 +1328,9 @@ async fn try_pop(state: &RespState, keys: &[String], is_right: bool) -> Option<R
     let mut ll = state.lists.lock().await;
     let zl = state.zsets.lock().await;
     let hl = state.hashes.lock().await;
+    if journal_needs_reopen(state) {
+        return Some(Reply::Error("ERR durable journal requires reopen".into()));
+    }
     let now = Instant::now();
     let live = |exp: &Option<Instant>| exp.is_none_or(|e| e > now);
     for key in keys {
@@ -1428,10 +1449,243 @@ async fn blocking_pop(state: &RespState, args: &[Vec<u8>], is_right: bool) -> Re
     }
 }
 
+const MAX_TXN_COMMANDS: usize = 1024;
+const MAX_TXN_KEYS: usize = 1024;
+const MAX_TXN_BYTES: usize = crate::resp_durable::MAX_ATOMIC_BATCH_BYTES;
+
+#[derive(Default)]
+struct Transaction {
+    commands: Vec<Vec<Vec<u8>>>,
+    bytes: usize,
+    dirty: bool,
+}
+
+/// Restrict the first atomic EXEC implementation to the existing key-local
+/// commands. Commands requiring a global view or blocking/external behavior
+/// fail explicitly rather than running early or observing a partial overlay.
+fn queue_keys(args: &[Vec<u8>]) -> Result<Vec<String>, Reply> {
+    let Some(cmd) = command_name(args) else {
+        return Err(Reply::Error("ERR empty command".into()));
+    };
+    let n = args.len();
+    let valid = match cmd.as_str() {
+        "PING" => n == 1,
+        "GET" | "GETDEL" | "INCR" | "DECR" | "TYPE" | "TTL" | "PTTL" | "LLEN" | "ZCARD"
+        | "HGETALL" | "HLEN" | "HKEYS" => n == 2,
+        "INCRBY" | "DECRBY" | "EXPIRE" | "PEXPIRE" | "HGET" | "HEXISTS" => n == 3,
+        "LRANGE" | "LREM" | "LTRIM" | "ZRANGE" | "ZRANGEBYSCORE" | "ZREMRANGEBYSCORE"
+        | "HINCRBY" => n == 4,
+        "SET" => n == 3, // options deliberately refused in this first scope
+        "HSET" | "ZADD" => n >= 4 && n.is_multiple_of(2),
+        "RPUSH" | "LPUSH" | "ZREM" | "HDEL" => n >= 3,
+        "DEL" | "EXISTS" => n >= 2,
+        _ => {
+            return Err(Reply::Error(format!(
+                "ERR command '{cmd}' is not supported in MULTI"
+            )))
+        }
+    };
+    if !valid {
+        return Err(Reply::Error(format!(
+            "ERR wrong number of arguments for '{}' command",
+            cmd.to_ascii_lowercase()
+        )));
+    }
+    let end = if matches!(cmd.as_str(), "DEL" | "EXISTS") {
+        n
+    } else {
+        n.min(2)
+    };
+    args[1..end]
+        .iter()
+        .map(|b| {
+            std::str::from_utf8(b)
+                .map(str::to_owned)
+                .map_err(|_| Reply::Error("ERR key must be UTF-8".into()))
+        })
+        .collect()
+}
+
+impl Transaction {
+    fn queue(&mut self, args: Vec<Vec<u8>>) -> Reply {
+        if let Err(err) = queue_keys(&args) {
+            self.dirty = true;
+            return err;
+        }
+        let bytes = args
+            .iter()
+            .fold(0_usize, |n, a| n.saturating_add(a.len()).saturating_add(4));
+        if self.commands.len() >= MAX_TXN_COMMANDS
+            || self.bytes.saturating_add(bytes) > MAX_TXN_BYTES
+        {
+            self.dirty = true;
+            return Reply::Error("ERR transaction queue limit exceeded".into());
+        }
+        self.bytes += bytes;
+        self.commands.push(args);
+        Reply::Simple("QUEUED")
+    }
+}
+
+fn txn_bytes(
+    strs: &RowTable,
+    lists: &ListTable,
+    zsets: &ZSetTable,
+    hashes: &HashTable,
+    key: &String,
+) -> usize {
+    let add = |a: usize, b: usize| a.saturating_add(b);
+    let str_size = strs.get(key).map_or(0, |(v, _)| v.len());
+    let list_size = lists
+        .get(key)
+        .map_or(0, |(v, _)| v.iter().fold(0, |n, x| add(n, add(4, x.len()))));
+    let zset_size = zsets.get(key).map_or(0, |(v, _)| {
+        v.iter().fold(0, |n, (x, _)| add(n, add(12, x.len())))
+    });
+    let hash_size = hashes.get(key).map_or(0, |(v, _)| {
+        v.iter()
+            .fold(0, |n, (k, x)| add(n, add(8, add(k.len(), x.len()))))
+    });
+    [key.len(), 64, str_size, list_size, zset_size, hash_size]
+        .into_iter()
+        .fold(0, add)
+}
+
+fn reply_bytes(reply: &Reply) -> usize {
+    match reply {
+        Reply::Simple(v) => v.len() + 3,
+        Reply::Error(v) => v.len().saturating_add(3),
+        Reply::Bulk(Some(v)) => v.len().saturating_add(32),
+        Reply::Array(items) => items
+            .iter()
+            .fold(32_usize, |n, r| n.saturating_add(reply_bytes(r))),
+        _ => 32,
+    }
+}
+
+/// Execute against a bounded touched-key overlay, never clone the database.
+/// The existing Wirefold Tables remain the authority. All four face guards
+/// are held from snapshot through publish, so no other wire command sees a
+/// half-transaction. Durable EXEC appends one checksummed resulting-state batch
+/// before publishing any key. Disconnect before EXEC drops only the queue.
+async fn execute_transaction(state: &RespState, txn: Transaction) -> Reply {
+    use crate::resp_durable as wal;
+    use std::collections::BTreeSet;
+    if txn.dirty {
+        return Reply::Error("EXECABORT Transaction discarded because of previous errors.".into());
+    }
+    let mut keys = BTreeSet::new();
+    let mut writes = BTreeSet::new();
+    for args in &txn.commands {
+        let cmd = command_name(args).expect("validated queue");
+        let touched = match queue_keys(args) {
+            Ok(keys) => keys,
+            Err(err) => return err,
+        };
+        if MUTATES_KEY_1.contains(&cmd.as_str()) || cmd == "DEL" {
+            writes.extend(touched.iter().cloned());
+        }
+        keys.extend(touched);
+    }
+    if keys.len() > MAX_TXN_KEYS {
+        return Reply::Error("ERR transaction key limit exceeded".into());
+    }
+    let mut sl = state.strings.lock().await;
+    let mut ll = state.lists.lock().await;
+    let mut zl = state.zsets.lock().await;
+    let mut hl = state.hashes.lock().await;
+    if journal_needs_reopen(state) {
+        return Reply::Error("ERR durable journal requires reopen".into());
+    }
+    let mut total = txn.bytes;
+    for k in &keys {
+        total = total.saturating_add(txn_bytes(&sl, &ll, &zl, &hl, k));
+        if total > MAX_TXN_BYTES {
+            return Reply::Error("ERR transaction snapshot byte limit exceeded".into());
+        }
+    }
+    let mut ss = RowTable::new();
+    let mut ls = ListTable::new();
+    let mut zs = ZSetTable::new();
+    let mut hs = HashTable::new();
+    macro_rules! copy_face {
+        ($from:expr, $to:expr, $key:expr) => {
+            if let Some(value) = $from.get($key) {
+                $to.insert_with($key.clone(), value.clone(), |new, _old| new);
+            }
+        };
+    }
+    for k in &keys {
+        copy_face!(sl, ss, k);
+        copy_face!(ll, ls, k);
+        copy_face!(zl, zs, k);
+        copy_face!(hl, hs, k);
+    }
+    let mut replies = Vec::with_capacity(txn.commands.len());
+    let mut reply_size = 0_usize;
+    for args in &txn.commands {
+        let cmd = command_name(args).expect("validated queue");
+        let reply = dispatch_tables(state, &cmd, args, &mut ss, &mut ls, &mut zs, &mut hs, false);
+        reply_size = reply_size.saturating_add(reply_bytes(&reply));
+        if reply_size > MAX_TXN_BYTES {
+            return Reply::Error("ERR transaction reply byte limit exceeded".into());
+        }
+        replies.push(reply);
+    }
+    if let Some(journal) = &state.journal {
+        let ms = |e: &Option<Instant>| e.map(wal::abs_ms);
+        let mut records = Vec::new();
+        for k in &writes {
+            // A key's complete resulting state, including tombstones, inside
+            // the same atomic frame. No replay of individual operations.
+            records.push(wal::encode_del(k));
+            if let Some((v, e)) = ss.get(k) {
+                records.push(wal::encode_put(k, v, ms(e)));
+            }
+            if let Some((v, e)) = ls.get(k) {
+                records.push(wal::encode_list(k, v, ms(e)));
+            }
+            if let Some((v, e)) = zs.get(k) {
+                records.push(wal::encode_zset(k, v, ms(e)));
+            }
+            if let Some((v, e)) = hs.get(k) {
+                records.push(wal::encode_hash(k, v, ms(e)));
+            }
+        }
+        if let Err(e) = journal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .append_atomic(&records)
+        {
+            return Reply::Error(format!("ERR durable transaction failed: {e}"));
+        }
+    }
+    macro_rules! publish_face {
+        ($stage:expr, $authority:expr, $key:expr) => {
+            if let Some(value) = $stage.remove($key) {
+                $authority.insert_with($key.clone(), value, |new, _old| new);
+            } else {
+                $authority.remove($key);
+            }
+        };
+    }
+    for k in &writes {
+        publish_face!(ss, sl, k);
+        publish_face!(ls, ll, k);
+        publish_face!(zs, zl, k);
+        publish_face!(hs, hl, k);
+    }
+    if !writes.is_empty() {
+        state.list_notify.notify_waiters();
+    }
+    Reply::Array(replies)
+}
+
 async fn handle_connection<S>(mut stream: S, state: Arc<RespState>, access: Access)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    let mut transaction: Option<Transaction> = None;
     let mut authed = matches!(access, Access::Open);
     loop {
         // Peek: check if this is a BRPOP/BLPOP (blocking) command
@@ -1467,6 +1721,41 @@ where
                                 .await;
                             return;
                         }
+                    }
+                    continue;
+                }
+                let control = match cmd_lower.as_deref() {
+                    Some("MULTI") if args.len() == 1 => Some(if transaction.is_some() {
+                        Reply::Error("ERR MULTI calls can not be nested".into())
+                    } else {
+                        transaction = Some(Transaction::default());
+                        Reply::Simple("OK")
+                    }),
+                    Some("EXEC") if args.len() == 1 => Some(match transaction.take() {
+                        Some(txn) => execute_transaction(&state, txn).await,
+                        None => Reply::Error("ERR EXEC without MULTI".into()),
+                    }),
+                    Some("DISCARD") if args.len() == 1 => Some(if transaction.take().is_some() {
+                        Reply::Simple("OK")
+                    } else {
+                        Reply::Error("ERR DISCARD without MULTI".into())
+                    }),
+                    _ => None,
+                };
+                if let Some(reply) = control {
+                    let mut buf = Vec::new();
+                    encode(&reply, &mut buf);
+                    if stream.write_all(&buf).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                if let Some(txn) = &mut transaction {
+                    let reply = txn.queue(args);
+                    let mut buf = Vec::new();
+                    encode(&reply, &mut buf);
+                    if stream.write_all(&buf).await.is_err() {
+                        return;
                     }
                     continue;
                 }
@@ -1615,6 +1904,97 @@ mod blocking_pop_regression {
         assert!(reopened.lists.lock().await.get(&"q".to_string()).is_none());
         drop(reopened);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod transaction_regressions {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<Vec<u8>> {
+        words.iter().map(|w| w.as_bytes().to_vec()).collect()
+    }
+
+    #[tokio::test]
+    async fn dirty_queue_does_not_publish_a_prefix() {
+        let state = new_ephemeral_state();
+        let mut txn = Transaction::default();
+        assert!(matches!(
+            txn.queue(args(&["SET", "a", "first"])),
+            Reply::Simple("QUEUED")
+        ));
+        assert!(matches!(
+            txn.queue(args(&["SET", "malformed"])),
+            Reply::Error(_)
+        ));
+        assert!(matches!(
+            execute_transaction(&state, txn).await,
+            Reply::Error(_)
+        ));
+        assert!(matches!(
+            dispatch(&state, args(&["GET", "a"])).await,
+            Reply::Bulk(None)
+        ));
+    }
+
+    #[tokio::test]
+    async fn runtime_error_keeps_successful_peer_commands_and_multi_face_state() {
+        let dir = std::env::temp_dir().join(format!("iota-txn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = open_durable(&dir).unwrap();
+        let mut txn = Transaction::default();
+        for words in [
+            &["SET", "a", "one"][..],
+            &["ZADD", "z", "not-a-float", "member"],
+            &["HSET", "h", "field", "value"],
+            &["RPUSH", "q", "item"],
+            &["GET", "a"],
+        ] {
+            assert!(matches!(txn.queue(args(words)), Reply::Simple("QUEUED")));
+        }
+        let Reply::Array(items) = execute_transaction(&state, txn).await else {
+            panic!("expected EXEC array")
+        };
+        assert_eq!(items.len(), 5);
+        assert!(matches!(&items[1], Reply::Error(_)));
+        assert!(matches!(&items[4],Reply::Bulk(Some(v)) if v==b"one"));
+        drop(state);
+        let reopened = open_durable(&dir).unwrap();
+        assert!(
+            matches!(dispatch(&reopened,args(&["GET","a"])).await, Reply::Bulk(Some(v)) if v==b"one")
+        );
+        assert!(
+            matches!(dispatch(&reopened,args(&["HGET","h","field"])).await, Reply::Bulk(Some(v)) if v==b"value")
+        );
+        assert!(matches!(
+            dispatch(&reopened, args(&["LLEN", "q"])).await,
+            Reply::Integer(1)
+        ));
+        assert!(matches!(
+            dispatch(&reopened, args(&["ZCARD", "z"])).await,
+            Reply::Integer(0)
+        ));
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unsupported_global_command_aborts_queue() {
+        let state = new_ephemeral_state();
+        let mut txn = Transaction::default();
+        assert!(matches!(
+            txn.queue(args(&["SET", "a", "one"])),
+            Reply::Simple("QUEUED")
+        ));
+        assert!(matches!(txn.queue(args(&["FLUSHALL"])), Reply::Error(_)));
+        assert!(matches!(
+            execute_transaction(&state, txn).await,
+            Reply::Error(_)
+        ));
+        assert!(matches!(
+            dispatch(&state, args(&["GET", "a"])).await,
+            Reply::Bulk(None)
+        ));
     }
 }
 
@@ -2476,9 +2856,8 @@ mod tests {
     #[test]
     fn every_dispatched_command_is_journaled_or_declared_read_only() {
         let src = include_str!("resp.rs");
-        let from = src
-            .find("let reply = match cmd.as_str() {")
-            .expect("dispatch match");
+        let start = src.find("fn dispatch_tables(").expect("dispatch function");
+        let from = start + src[start..].find("match cmd {").expect("dispatch match");
         let to = src[from..]
             .find("_ => Reply::Error(format!(\"ERR unknown command")
             .expect("dispatch end")
