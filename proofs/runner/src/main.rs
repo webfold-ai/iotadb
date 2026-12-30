@@ -156,9 +156,9 @@ fn generated(root: &Path) -> PathBuf {
 }
 
 /// Charon then Aeneas; with `check`, the generated Lean must match the committed one.
-fn regen(root: &Path, check: bool) -> R<()> {
+fn regen(root: &Path, check: bool, compact: bool) -> R<()> {
     let home = home(root);
-    let out = root.join(".box");
+    let out = if compact { root.join(".box/compact") } else { root.join(".box") };
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let llbc = out.join("Extracted.llbc");
     let _ = fs::remove_file(&llbc);
@@ -172,6 +172,13 @@ fn regen(root: &Path, check: bool) -> R<()> {
     for r in roots(root)? {
         args.push("--start-from".into());
         args.push(format!("crate::{r}"));
+    }
+    if compact {
+        // These standalone extraction crates have no dependencies or build script.
+        let sysroot = std::env::var("JOIN_SYSROOT").map_err(|_| "missing compact sysroot")?;
+        args.splice(0..1, ["rustc".into(), "--sysroot".into(), sysroot]);
+        args.extend(["--", "--crate-name", "iotadb_extract", "--crate-type", "lib",
+                     "--edition=2021", "lib.rs"].map(String::from));
     }
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     // Charon records `Source:` paths relative to its working directory; pin it.
@@ -281,39 +288,58 @@ fn lean(root: &Path) -> R<BTreeMap<String, Vec<String>>> {
     if !ok {
         return Err("the axiom audit failed (see the output above)".into());
     }
-    let mut theorems: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for line in audit.lines() {
-        let line = line.trim();
-        if !line.contains("depends on axioms") && !line.contains("does not depend on any axioms") {
+    audit_output(root, &audit)
+}
+
+// Lean quotes the theorem name on both sides, including for axiom-free results.
+fn audit_output(root: &Path, audit: &str) -> R<BTreeMap<String, Vec<String>>> {
+    let file = fs::read_to_string(root.join("proofs/lean/Iotadb/Audit.lean"))
+        .map_err(|e| e.to_string())?;
+    let expected: std::collections::BTreeSet<_> = file.lines()
+        .filter_map(|line| line.trim().strip_prefix("#print axioms ")).collect();
+    if expected.len() != 9 {
+        return Err("expected nine journal audit entries".into());
+    }
+    let mut theorems = BTreeMap::new();
+    for line in audit.lines().map(str::trim) {
+        let Some((name, rest)) = line.strip_prefix('\'').and_then(|s| s.split_once("' ")) else {
             continue;
-        }
-        let Some((name, rest)) = line.split_once('\'') else {
-            return Err(format!("unreadable audit line: {line}"));
         };
-        let axioms: Vec<String> = if rest.contains("does not depend on any axioms") {
+        let axioms = if rest == "does not depend on any axioms" {
             Vec::new()
         } else {
-            let Some((_, list)) = rest.split_once('[') else {
-                return Err(format!("unreadable audit line: {line}"));
-            };
-            list.trim_end_matches(']')
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
+            let list = rest.strip_prefix("depends on axioms: [").and_then(|s| s.strip_suffix(']'))
+                .ok_or_else(|| format!("unreadable audit line: {line}"))?;
+            list.split(',').map(str::trim).map(str::to_string).collect()
         };
-        for axiom in &axioms {
-            if !ALLOWED_AXIOMS.contains(&axiom.as_str()) {
-                return Err(format!("{name} depends on {axiom}, which is not allowed"));
-            }
+        if !expected.contains(name) || axioms.iter().any(|a| !ALLOWED_AXIOMS.contains(&a.as_str())) {
+            return Err(format!("unexpected theorem or dependency: {line}"));
         }
-        theorems.insert(name.to_string(), axioms);
+        if theorems.insert(name.to_string(), axioms).is_some() {
+            return Err(format!("duplicate theorem: {name}"));
+        }
     }
-    if theorems.is_empty() {
-        return Err("the axiom audit printed nothing".into());
+    if theorems.len() != expected.len() {
+        return Err("incomplete journal audit".into());
     }
     Ok(theorems)
+}
+
+fn journal(root: &Path) -> R<()> {
+    let dir = root.join("proofs/lean");
+    let build = root.join(".box/journal");
+    fs::create_dir_all(build.join("Iotadb")).map_err(|e| e.to_string())?;
+    let env = [("LEAN_PATH", build.to_string_lossy().into_owned())];
+    let module = build.join("Iotadb/Journal.olean");
+    let (ok, _) = run(Path::new("lean"), &["-j1", "-DwarningAsError=true", "-o",
+        &module.to_string_lossy(), "Iotadb/Journal.lean"], &dir, &env)?;
+    if !ok { return Err("journal model failed".into()); }
+    let (ok, output) = run(Path::new("lean"), &["-j1", "-DwarningAsError=true",
+        "Iotadb/Audit.lean"], &dir, &env)?;
+    if !ok { return Err("journal audit failed".into()); }
+    let results = audit_output(root, &output)?;
+    println!("journal model: {} theorem dependencies checked", results.len());
+    Ok(())
 }
 
 /// The cache directory the Lake commands use, inside this lane.
@@ -329,7 +355,7 @@ fn home_cache(root: &Path) -> String {
 /// The whole gate.
 fn check(root: &Path, write_receipt: bool) -> R<()> {
     setup(root)?;
-    regen(root, true)?;
+    regen(root, true, false)?;
     let theorems = lean(root)?;
     if write_receipt {
         let mut r = Receipt::default();
@@ -357,14 +383,30 @@ fn flag(name: &str) -> bool {
 fn main() {
     let root = root();
     let result = match std::env::args().nth(1).as_deref() {
+        Some("journal") => journal(&root),
+        Some("compact") => setup(&root).and_then(|_| regen(&root, true, true)),
         Some("setup") => setup(&root),
-        Some("regen") => setup(&root).and_then(|_| regen(&root, flag("--check"))),
+        Some("regen") => setup(&root).and_then(|_| regen(&root, flag("--check"), false)),
         Some("lean") => lean(&root).map(|_| ()),
         Some("check") => check(&root, flag("--write-receipt")),
-        _ => Err("usage: iotadb-proofs <setup | regen [--check] | lean | check [--write-receipt]>".into()),
+        _ => Err("usage: iotadb-proofs <journal | compact | setup | regen [--check] | lean | check [--write-receipt]>".into()),
     };
     if let Err(e) = result {
         eprintln!("iotadb-proofs: {e}");
         std::process::exit(1);
     }
+}
+
+#[test]
+fn journal_audit_requires_every_distinct_name() {
+    let root = root();
+    let input = fs::read_to_string(root.join("proofs/lean/Iotadb/Audit.lean")).unwrap();
+    let lines: Vec<_> = input.lines().filter_map(|l| l.strip_prefix("#print axioms "))
+        .map(|n| format!("'{n}' does not depend on any axioms")).collect();
+    let valid = lines.join("\n");
+    assert_eq!(audit_output(&root, &valid).unwrap().len(), 9);
+    assert!(audit_output(&root, &lines[1..].join("\n")).is_err());
+    assert!(audit_output(&root, &format!("{valid}\n{}", lines[0])).is_err());
+    assert!(audit_output(&root, &valid.replacen("does not depend on any axioms",
+        "depends on axioms: [sorryAx]", 1)).is_err());
 }
