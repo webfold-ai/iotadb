@@ -128,9 +128,7 @@ pub(crate) fn refuse_midfile_damage(path: &Path) -> io::Result<()> {
 /// DAMAGE, never a torn tail (a torn write cuts a real record short, it does not invent a longer one). Returns where the
 /// valid prefix ends so the caller can decide what to do with the tail (keep a copy, refuse).
 pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan> {
-    use std::io::{Read, Seek, SeekFrom};
-    let max_len = max_len.min(iotadb_log::MAX_LEN);
-    let mut f = match std::fs::File::open(path) {
+    let f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(JournalScan {
@@ -141,7 +139,25 @@ pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan>
         }
         Err(e) => return Err(e),
     };
-    let total = f.metadata()?.len();
+    scan_journal_file(path, f, max_len, |_| Ok(()))
+}
+
+/// Walk a single opened file sequentially. Only fully checksummed frames reach
+/// the visitor; strict interior-corruption and torn-tail distinctions are
+/// shared with the validation-only callers. The visitor must not publish state
+/// before the whole scan succeeds.
+fn scan_journal_file(
+    path: &Path,
+    mut file: std::fs::File,
+    max_len: u32,
+    mut visit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<JournalScan> {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+    let max_len = max_len.min(iotadb_log::MAX_LEN);
+    let total = file.metadata()?.len();
+    file.seek(SeekFrom::Start(0))?;
+    let mut f = BufReader::with_capacity(64 * 1024, file);
+    let mut payload = Vec::new();
     let mut pos = 0u64;
     let mut header = [0u8; iotadb_log::HEADER_LEN];
     let torn = |pos: u64| {
@@ -156,7 +172,6 @@ pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan>
         if remaining < iotadb_log::HEADER_LEN as u64 {
             return torn(pos); // a header cut short
         }
-        f.seek(SeekFrom::Start(pos))?;
         f.read_exact(&mut header)?;
         let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
         let crc = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
@@ -192,7 +207,7 @@ pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan>
         if need > remaining {
             return torn(pos); // the final frame is cut short
         }
-        let mut payload = vec![0u8; len as usize];
+        payload.resize(len as usize, 0);
         f.read_exact(&mut payload)?;
         if iotadb_log::crc32::crc32(&payload) != crc {
             return if need == remaining {
@@ -201,6 +216,7 @@ pub(crate) fn scan_journal(path: &Path, max_len: u32) -> io::Result<JournalScan>
                 Err(bad("crc mismatch"))
             };
         }
+        visit(&payload)?;
         pos += need;
     }
     Ok(JournalScan {
@@ -416,13 +432,29 @@ fn decode(payload: &[u8]) -> io::Result<Entry> {
 /// The open journal.
 pub struct RowJournal {
     log: Log<FileWriter>,
+    // Hold the lease after the log field is dropped. A separate stable lock
+    // inode survives rows.log replacement and fences cooperating writers.
+    _writer_lease: std::fs::File,
 }
 
 impl RowJournal {
     /// Open (or create) the journal in `dir`, replay it, and return the live rows. A damaged record is an
     /// error: a store that silently starts empty is the failure this exists to prevent.
+    /// A cooperating writer must exclusively own the local directory until drop;
+    /// platforms/filesystems refusing that advisory lock fail closed. No distributed fencing claim.
     pub fn open(dir: &Path) -> io::Result<(Self, Recovered)> {
         std::fs::create_dir_all(dir)?;
+        // Do not delete or replace this file while a journal is active. The
+        // OS releases the exclusive advisory lock on close/process exit.
+        // A second open would otherwise be able to replace rows.log while
+        // the original handle still acknowledges writes to the old inode.
+        let writer_lease = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("rows.lock"))?;
+        writer_lease.try_lock()?;
         let path = dir.join("rows.log");
         let (log, rows, seen) = Self::replay(&path)?;
         // Rewrite it smaller when it holds mostly superseded records.
@@ -430,21 +462,34 @@ impl RowJournal {
             drop(log);
             Self::compact(&path, &rows)?;
             let (log, rows2, _) = Self::replay(&path)?;
-            return Ok((Self { log }, rows2.live()));
+            return Ok((
+                Self {
+                    log,
+                    _writer_lease: writer_lease,
+                },
+                rows2.live(),
+            ));
         }
-        Ok((Self { log }, rows.live()))
+        Ok((
+            Self {
+                log,
+                _writer_lease: writer_lease,
+            },
+            rows.live(),
+        ))
     }
 
     fn replay(path: &Path) -> io::Result<(Log<FileWriter>, Rows, usize)> {
-        refuse_midfile_damage(path)?;
-        let writer = FileWriter::open_append(path)?;
-        let (log, _report) = Log::open(writer, path.to_path_buf(), FsyncPolicy::EveryRecord)?;
+        // Caller holds rows.lock across replay/compaction. Decode from the
+        // exact same opened inode that will own the append handle. Unlike the
+        // general Log recovery, the strict scanner refuses interior corruption.
+        // Rows are private until the entire scan and recovery succeed.
+        let (writer, reader) = FileWriter::open_append_with_reader(path)?;
         let mut rows = Rows::default();
         let mut seen = 0usize;
-        for rec in log.read_from(0) {
-            let rec = rec.map_err(err)?;
+        let scan = scan_journal_file(path, reader, iotadb_log::MAX_LEN, |payload| {
             seen += 1;
-            match decode(&rec.payload)? {
+            match decode(payload)? {
                 Entry::Str(k, v, e) => {
                     rows.strings.insert(k, (v, e));
                 }
@@ -460,6 +505,21 @@ impl RowJournal {
                 Entry::Del(k) => rows.remove(&k),
                 Entry::Flush => rows.clear(),
             }
+            Ok(())
+        })?;
+        // The verified prefix is already decoded and CRC-checked. Reuse the
+        // existing trusted-offset constructor only for the tail and assert
+        // that recovery and the strict scanner agree.
+        let (log, report) = Log::open_at(
+            writer,
+            path.to_path_buf(),
+            FsyncPolicy::EveryRecord,
+            scan.valid_end,
+        )?;
+        if report.valid_bytes != scan.valid_end
+            || report.bytes_dropped != scan.total - scan.valid_end
+        {
+            return Err(corrupt("journal changed during exclusive recovery"));
         }
         Ok((log, rows, seen))
     }
@@ -471,7 +531,11 @@ impl RowJournal {
         let _ = std::fs::remove_file(&tmp);
         {
             let writer = FileWriter::open_append(&tmp)?;
-            let (mut log, _r) = Log::open(writer, tmp.clone(), FsyncPolicy::EveryRecord)?;
+            // This file is private until the atomic replacement below. No append
+            // in this phase is acknowledged; syncing every copied row only
+            // multiplies the restart cost. A failed final sync leaves the
+            // original journal as the sole authority.
+            let (mut log, _r) = Log::open(writer, tmp.clone(), FsyncPolicy::Manual)?;
             let now = now_ms();
             for (k, (v, e)) in &rows.strings {
                 if alive(*e, now) {
@@ -495,7 +559,14 @@ impl RowJournal {
             }
             log.sync().map_err(err)?;
         }
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        // The new file was fully synced before publication. Persist the
+        // directory entry as well on Unix before returning the open handle.
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(())
     }
 
     fn append(&mut self, rec: &[u8]) -> io::Result<()> {
@@ -746,8 +817,136 @@ mod tests {
             (1, 1, 1)
         );
         // And it survives a second open (the compacted file replays to the same thing).
+        drop(_j);
         let (_j2, again) = RowJournal::open(&dir).unwrap();
         assert_eq!(again, rows);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn abandoned_compaction_temp_never_replaces_acknowledged_rows() {
+        let dir = scratch("abandoned-compact");
+        {
+            let (mut j, _) = RowJournal::open(&dir).unwrap();
+            for i in 0..1300 {
+                j.put("hot", format!("v{i}").as_bytes(), None).unwrap();
+            }
+            j.put("protected", b"exact-value", None).unwrap();
+            j.put_list("list", &[b"one".to_vec(), b"two".to_vec()], None)
+                .unwrap();
+        }
+        // Crash-like residue in the unpublished temporary file must be
+        // ignored. The old journal remains authoritative until rename.
+        std::fs::write(dir.join("rows.log.compact"), b"incomplete temp").unwrap();
+        let (_j, got) = RowJournal::open(&dir).unwrap();
+        assert_eq!(
+            got.strings
+                .iter()
+                .map(|r| (r.0.as_str(), r.1.as_slice()))
+                .collect::<Vec<_>>(),
+            [("hot", &b"v1299"[..]), ("protected", &b"exact-value"[..])]
+        );
+        assert_eq!(got.lists[0].1, [b"one".to_vec(), b"two".to_vec()]);
+        assert!(!dir.join("rows.log.compact").exists());
+        drop(_j);
+        let (_again, second) = RowJournal::open(&dir).unwrap();
+        assert_eq!(got, second);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn active_writer_fences_second_open_until_the_first_stops() {
+        let dir = scratch("writer-fence");
+        let (mut first, _) = RowJournal::open(&dir).unwrap();
+        for i in 0..1300 {
+            first.put("hot", format!("v{i}").as_bytes(), None).unwrap();
+        }
+        // A second writer could compact/rename while first still owns the
+        // old inode. The second handle must be refused, not ack lost rows.
+        assert!(
+            RowJournal::open(&dir).is_err(),
+            "second active writer admitted"
+        );
+        first.put("after-refusal", b"durable", None).unwrap();
+        drop(first);
+        let (second, recovered) = RowJournal::open(&dir).unwrap();
+        assert_eq!(
+            recovered
+                .strings
+                .iter()
+                .map(|r| (r.0.as_str(), r.1.as_slice()))
+                .collect::<Vec<_>>(),
+            [("after-refusal", &b"durable"[..]), ("hot", &b"v1299"[..])]
+        );
+        drop(second);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn strict_single_pass_preserves_all_tail_and_corruption_outcomes() {
+        use std::io::Write;
+        let dir = scratch("single-pass-strict");
+        let path = dir.join("rows.log");
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = iotadb_log::build_record(0, &encode_put("one", b"first", None)).encode();
+        let second =
+            iotadb_log::build_record(first.len() as u64, &encode_put("two", b"second", None))
+                .encode();
+        for cut in 0..second.len() {
+            let mut file = std::fs::File::create(&path).unwrap();
+            file.write_all(&first).unwrap();
+            file.write_all(&second[..cut]).unwrap();
+            drop(file);
+            let (j, recovered) = RowJournal::open(&dir).unwrap();
+            assert_eq!(
+                recovered.strings,
+                vec![("one".into(), b"first".to_vec(), None)]
+            );
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), first.len() as u64);
+            drop(j);
+        }
+        // A checksum-failing final frame has the longstanding torn-tail
+        // semantics. A checksum-failing frame with later data is damage.
+        let mut bad_second = second.clone();
+        *bad_second.last_mut().unwrap() ^= 1;
+        for tail in [vec![], vec![0x02, 0x00, 0x00, 0x01]] {
+            let bytes = [first.as_slice(), bad_second.as_slice(), tail.as_slice()].concat();
+            std::fs::write(&path, &bytes).unwrap();
+            if tail.is_empty() {
+                let (j, r) = RowJournal::open(&dir).unwrap();
+                assert_eq!(r.strings.len(), 1);
+                drop(j);
+                assert_eq!(std::fs::read(&path).unwrap(), first);
+            } else {
+                assert!(RowJournal::open(&dir).is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            }
+        }
+        let mut zero_tail = vec![0; 131072];
+        for corrupt in [false, true] {
+            if corrupt {
+                *zero_tail.last_mut().unwrap() = 1;
+            }
+            let bytes = [first.as_slice(), zero_tail.as_slice()].concat();
+            std::fs::write(&path, &bytes).unwrap();
+            if corrupt {
+                assert!(RowJournal::open(&dir).is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            } else {
+                let (j, r) = RowJournal::open(&dir).unwrap();
+                assert_eq!(r.strings.len(), 1);
+                drop(j);
+                assert_eq!(std::fs::read(&path).unwrap(), first);
+            }
+        }
+        let unknown = iotadb_log::build_record(first.len() as u64, &[255]).encode();
+        let bogus_len = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
+        for invalid in [&unknown[..], &bogus_len[..], &[0, 0, 0, 0, 0, 0, 0, 1][..]] {
+            let bytes = [first.as_slice(), invalid, &[0xff, 0x23][..]].concat();
+            std::fs::write(&path, &bytes).unwrap();
+            assert!(RowJournal::open(&dir).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }
