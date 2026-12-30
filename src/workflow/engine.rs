@@ -174,6 +174,20 @@ impl WorkflowExecution {
         self.record(EventType::ActivityTaskStarted, scheduled_id, "", "");
     }
 
+    /// Record an expiring claim. The start event ID is the replay-stable fencing token.
+    pub(super) fn start_fenced_activity(&mut self, scheduled_id: i64, expires_at: i64) -> i64 {
+        self.record(EventType::ActivityTaskStarted, scheduled_id, "lease-v1", &expires_at.to_string())
+    }
+
+    /// A single frame contains both the receipt and the implicit workflow wake.
+    pub(super) fn complete_fenced_activity(&mut self, scheduled_id: i64, receipt: &str) {
+        self.record(EventType::ActivityTaskCompleted, scheduled_id, "lease-result-v1", receipt);
+    }
+
+    pub(super) fn expire_fenced_activity(&mut self, scheduled_id: i64) {
+        self.record(EventType::ActivityTaskDeadLettered, scheduled_id, "lease-expired-v1", "activity lease expired");
+    }
+
     /// An activity worker reported success: `ActivityTaskCompleted`, then wake the workflow.
     pub fn complete_activity(&mut self, scheduled_id: i64) {
         self.record(EventType::ActivityTaskCompleted, scheduled_id, "", "");

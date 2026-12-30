@@ -425,6 +425,10 @@ pub fn apply_event(state: &mut MutableState, event: &Event) {
         }
         ActivityTaskStarted => {
             if let Some(a) = state.pending_activities.get_mut(&event.ref_id) {
+                // A new lease after expiry counts as a failed prior attempt.
+                if event.timer_id == "lease-v1" && a.started {
+                    a.attempts = a.attempts.saturating_add(1);
+                }
                 a.started = true;
             }
         }
@@ -433,6 +437,12 @@ pub fn apply_event(state: &mut MutableState, event: &Event) {
         | ActivityTaskTimedOut
         | ActivityTaskCanceled => {
             state.pending_activities.remove(&event.ref_id);
+            // Fenced evidence and the next decision are one durable frame.
+            // A scheduled (not yet started) decision will read the receipt.
+            if event.kind == ActivityTaskCompleted && event.timer_id == "lease-result-v1" &&
+                !state.status.is_terminal() && state.workflow_task.is_none() {
+                state.workflow_task = Some(WfTask::Scheduled { event_id: event.event_id });
+            }
         }
         ActivityTaskCancelRequested => { /* recorded; cancel-requested doesn't close the activity */
         }
@@ -469,6 +479,10 @@ pub fn apply_event(state: &mut MutableState, event: &Event) {
                     policy,
                 },
             );
+            if event.timer_id == "lease-expired-v1" && !state.status.is_terminal()
+                && state.workflow_task.is_none() {
+                state.workflow_task = Some(WfTask::Scheduled { event_id: event.event_id });
+            }
         }
         DeadLetterRetried => {
             if let Some(dl) = state.dead_letters.remove(&event.ref_id) {
