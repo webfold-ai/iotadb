@@ -21,13 +21,13 @@
 
 #![forbid(unsafe_code)]
 
-#[path = "../../../bm25/src/lib.rs"]
+#[path = "../../bm25/src/lib.rs"]
 pub mod bm25;
 
-#[path = "../../../iotadb-log/src/crc32.rs"]
+#[path = "../../iotadb-log/src/crc32.rs"]
 pub mod crc32;
 
-#[path = "../../../iotadb-log/src/frame.rs"]
+#[path = "../../iotadb-log/src/frame.rs"]
 pub mod frame;
 
 /// The BM25 inverse document frequency, in `f64`.

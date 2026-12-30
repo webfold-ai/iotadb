@@ -59,3 +59,10 @@ That statement needs the extraction (Charon) and the translation (Aeneas), and i
 against the names the extraction generates — see `proofs/lean/Iotadb/Refinement.lean`, which
 cannot be written until the extraction has been run. Until then the model is a specification,
 and this file says so.
+
+Extraction of exact constants
+    The release translator rejects raw float literals. The production formula
+    constructs half and one with f64::from_bits (0x3fe0000000000000 and
+    0x3ff0000000000000). In generated Lean, core.f64.F64.from_bits is opaque.
+    Interpreting these two words as 0.5 and 1.0 is part of the float boundary.
+    No IEEE arithmetic or logarithm refinement is claimed by regeneration.

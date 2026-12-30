@@ -76,8 +76,9 @@ impl Real for f64 {
 #[inline]
 #[must_use]
 pub fn idf<T: Real>(df: T, n_docs: T) -> T {
-    let half = T::from_f64(0.5);
-    ((n_docs - df + half) / (df + half) + T::from_f64(1.0)).ln()
+    // Exact half and one. Integer bits keep the pinned translator off raw float literals.
+    let half = T::from_f64(f64::from_bits(0x3fe0_0000_0000_0000));
+    ((n_docs - df + half) / (df + half) + T::from_f64(f64::from_bits(0x3ff0_0000_0000_0000))).ln()
 }
 
 /// Saturating, length-normalised term frequency: `tf (k1 + 1) / (tf + k1 (1 - b + b (dl / avgdl)))`.
@@ -86,7 +87,7 @@ pub fn idf<T: Real>(df: T, n_docs: T) -> T {
 #[inline]
 #[must_use]
 pub fn tf_norm<T: Real>(tf: T, doc_len: T, avgdl: T, params: Params) -> T {
-    let one = T::from_f64(1.0);
+    let one = T::from_f64(f64::from_bits(0x3ff0_0000_0000_0000));
     let k1 = T::from_f64(params.k1);
     let b = T::from_f64(params.b);
     let length_norm = one - b + b * (doc_len / avgdl);
