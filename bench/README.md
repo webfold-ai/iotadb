@@ -6,18 +6,7 @@ merge commit whose second parent is the bench repo's last `main`), so every old
 commit is still reachable from this repo's history. The standalone repo is
 archived; this directory is its home.
 
-`bench/` is its own cargo workspace with its own lockfile, and it pins the engine
-revision it measures (`github.com/webfold-ai/iotadb` at a fixed rev) instead of
-tracking a branch — so a result names the exact engine commit it was measured
-against.
-
----
-
-Empirical evaluation, micro-benchmarks, integration tests, and reproducible
-results for the **iotadb + hashtrinity + ontology / cell-CRDT** stack
-(iotadb::ontology::conflicts::resolve_by_max is the cell-level CRDT
-primitive — `merge_max_converges` in `sanguine/proof/Closures/Applied/OntologyClosure.lean`
-proves `max` over any `LinearOrder` is CRDT).
+`bench/` is its own Cargo workspace with its own lockfile. It resolves the parent iotaDB crate by path, not an old Git pin. The row/table primitives come from Apeiron via Wirefold; the retired external Hashtrinity crate is not an active dependency. The current product pin and checked-out fork head are different experiments. Historical measurement receipts below are retained, not revalidated on current code.
 
 ## Subdirs
 
@@ -26,7 +15,7 @@ proves `max` over any `LinearOrder` is CRDT).
 | `crates/iotadb-bench-analytical/examples/` | **analytical DB incumbent-comparison examples** — the four worked examples cited in `by-project/iotadb.md`: `cold_scan_clickhouse` (clickbench SUM(val) GROUP BY region), `groupby_clickhouse` (clickbench GROUP BY vs hashbrown + ClickHouse binary), `join_hash` (hash JOIN vs hashbrown), `graph_face_classifier` (Tabular.lean Web.sweep graph face) |
 | `crates/iotadb-bench-bin/benches/` | iotadb-specific Criterion benches: crdt_correctness, store_throughput, ontology_merge, replication_latency |
 | `crates/iotadb-bench-crdt/` | direct resolve_by_max micro-bench + property test helpers |
-| `crates/iotadb-bench-store/` | hashtrinity Table insert/fold/read micro-benches |
+| `crates/iotadb-bench-store/` | Apeiron Table insert/fold/read micro-benches |
 | `crates/iotadb-bench-replication/` | raw_sync chunk-copy wire latency |
 | `crates/iotadb-bench-eval/` | EvalSpec runner |
 | `eval/`    | End-to-end eval YAML specs (cell_crdt, load_sustained) |
@@ -37,13 +26,7 @@ proves `max` over any `LinearOrder` is CRDT).
 
 ## Sibling repos
 
-- **the hashtrinity bench** (a separate, private repository) — the hashtrinity-substrate side. Owns the
-  Rust incumbent-comparison benches (vs BTreeMap, phf, IndexMap,
-  micromap, DashMap, Flurry, Papaya, Flashmap, entropy-map, hashbrown)
-  + hashtrinity face probes. The analytical examples in THIS repo
-  delegate to it for the underlying hashtrinity faces — the split is
-  by WHERE the number lives (substrate vs iotadb-product), not by
-  which library the code calls.
+- The archival Hashtrinity suite (BTreeMap, phf, IndexMap, micromap, DashMap, Flurry, Papaya, Flashmap, entropy-map, hashbrown) is a historical workload inventory only. Port and re-execute these operations using the current Apeiron fork; do not quote the old ratios as fresh results.
 
 ## The four analytical examples
 
@@ -105,8 +88,8 @@ separate GNN.
 
 | crate | version | role |
 |---|---|---|
-| `iotadb` | 0.1.0 | ontology, conflicts, store, raw_sync, server |
-| `hashtrinity` | latest | `Table`-backed store (the `K::Coord` generic + per-face fold) |
+| `iotadb` | parent checkout | ontology, conflicts, store, raw_sync, server |
+| `apeiron` | resolved Cargo.lock revision | `Table`-backed store (the `K::Coord` generic + per-face fold) |
 | `modelfold` | 0.1.0 | regression / ridge / SSE-Fold (used in some regression evals) |
 
 ## Running
@@ -129,6 +112,8 @@ docker run --rm -v $(pwd)/results:/bench/results iotadb-bench:alpine
 `docker/run-matrix.sh` builds debian-slim, alpine, ubuntu and benchmarks each.
 
 ## Reproducibility
+
+Run `bash scripts/verify-active-substrate.sh <new receipt directory>` before measuring. It refuses stale lockfiles and an external Hashtrinity package, records the actual resolved graph and source revision, and never replaces the lock. Regeneration must be performed on the authorized build host and included with the manifest change. An internal Apeiron feature named hashtrinity is not a separate crate.
 
 - Each result JSON embeds the `git describe` of every dep at bench time
 - `scripts/lock-deps.sh` writes a Cargo.lock snapshot + env hash
