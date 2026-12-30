@@ -218,7 +218,7 @@ fn regen(root: &Path, check: bool, compact: bool) -> R<()> {
     files.sort();
     for f in files {
         text.push_str(&fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?);
-        text.push('\n');
+        if !text.ends_with('\n') { text.push('\n'); }
     }
     if text.trim().is_empty() {
         return Err("aeneas produced no Lean".into());

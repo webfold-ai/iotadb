@@ -73,7 +73,7 @@ The model uses Lean's core only — no Mathlib — and it was checked with the p
    the executed Rust — "the extracted `decode_at` returns what this model says" — needs the
    extraction, and it is written against the names Aeneas generates
    (`lean/Iotadb/Refinement.lean`). This file is still missing. Charon ran on all six roots,
-   but the pinned Aeneas release rejected float constants in the BM25 functions.
+   and the pinned release regenerated the six wrappers. Execution refinement is still open.
 2. **The BM25 properties (S1).** The float decision and the axioms are recorded in
    `boundary-axioms.txt`, and the extraction root for the real `bm25/src/lib.rs` is in place, but
    the four properties (`idf_nonneg`, `term_mono_tf`, `score_is_fold`, `score_perm_invariant`)
@@ -109,6 +109,6 @@ output. This command never writes a proof receipt or replaces the Lake audit.
 
 For the core-only journal check use `proofs/compact.sh --install --journal`,
 then `proofs/compact.sh --journal`. It checks nine distinct theorem names
-(including the well-formedness helper) and their axiom dependencies. This can
-run independently while the full translation fails on the BM25 literals
-in `idf` and `tf_norm`. Partial translator output is never accepted.
+(including the well-formedness helper) and their axiom dependencies. The extraction uses exact IEEE words for half and one. See
+`boundary-axioms.txt` for the opaque float operations. Partial translator
+output is never accepted.
