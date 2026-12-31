@@ -72,3 +72,34 @@ npm run check:config
 ```
 
 Set MINIFLARE_WORKERD_PATH to the verified OpenCompute workerd executable to repeat on that runtime. The provider daemon and managed Cloudflare billing are outside this local test. See [measurements](HUB-RESULTS.md).
+
+## Private product gateways
+
+The optional gateway module adds search and refs for a curated set of at most 12 releases per deployment. Each search checks product authorization once per matching candidate. Each file, tree or metadata request checks it again. No grants are cached. A failed check hides the entry. A binding failure stops the request. There is no external fallback.
+
+```mermaid
+flowchart TD
+    Client["HF_ENDPOINT and product token"] --> Gate{"Product gateway"}
+    Gate -->|Model| Grant["Release allowlist"]
+    Grant --> Pull["Freighter OCI manifest HEAD"]
+    Gate -->|Dataset| Viewer["Nexus Viewer and dataset ACL"]
+    Pull --> Match{"Matches publication?"}
+    Viewer --> Match
+    Match -->|No| Hide["Hide release"]
+    Match -->|Yes| Fetch["Lorelake read token and immutable revision"]
+    Fetch --> DO["SQLite Durable Object"]
+    DO --> R2["R2 or S3 mirror"]
+```
+
+The operator maps an existing source release to a separately published Lorelake snapshot. Verify that mapping before promotion. The gateway checks both identities but cannot prove that the export came from the source. Never expose the backing reader to clients. A client that already downloaded a file may reuse it offline after revocation. Isolate HF_HOME per principal and endpoint.
+
+### Integration test
+
+After building this Worker, run from this directory with the product checkouts available. Set TEST_TRANSFORMERS=1 when testing with Transformers installed.
+
+```sh
+CARETAKER_HUB=/path/to/caretaker/deploy/hub/worker.mjs \
+NEXUS_HUB=/path/to/nexus/deploy/hub/worker.mjs node tests/hub.mjs
+```
+
+Local workerd tests with synthetic releases passed with huggingface_hub 0.36.2 and 1.33.0. Both clients used HF_ENDPOINT and HF_TOKEN for search, info, refs, recursive file lists, single downloads and independent pinned snapshots. Transformers 4.57.3 with 0.36.2 loaded a BERT AutoConfig. The fixture moves model main away from the selected release and verifies a range across two chunks. Denials, stale grants, unknown revisions, wrong repositories and writes made zero storage reads. Product authority responses are simulated. The storage Worker, SQLite coordinator, local R2 and SDK calls run in the test. The test transport buffers the synthetic response. These results measure compatibility only.

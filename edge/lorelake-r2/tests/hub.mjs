@@ -211,6 +211,17 @@ try{
   await put(ref,next,tag);
   await get(file,404);
   assert.deepEqual(Buffer.from(await (await get(file.replace("main",rootHash))).arrayBuffer()),expected);
+  if(process.env.CARETAKER_HUB || process.env.NEXUS_HUB){
+    const {product}=await import("./product.mjs");
+    if(process.env.CARETAKER_HUB){
+      const config=await version([Buffer.from('{"model_type":"bert","hidden_size":128}')]);
+      const release=await version([Buffer.from(JSON.stringify({kind:"models",id:"team/tiny",files:[
+        {path:"config.json",version:config},{path:"weights/data.bin",version:ver}]}))]);
+      await publishPin(release);
+      await product(root,origin,token,persist,"model",release,process.env.CARETAKER_HUB);
+    }
+    if(process.env.NEXUS_HUB)await product(root,origin,token,persist,"dataset",pin,process.env.NEXUS_HUB);
+  }
   console.log("Hub checks passed");
 }finally{
   await mf?.dispose();fs.rmSync(persist,{recursive:true,force:true});
