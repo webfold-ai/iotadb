@@ -1,16 +1,18 @@
-//! Read-only dataset snapshot resolution over the existing Lorelake object refs.
+//! Dataset snapshot resolution and bounded atomic publication over the existing Lorelake object refs.
 //! Not a general Hugging Face Hub implementation; no separate store or auth plane.
 use iotadb::http_stack::{header_value, Method, PathParams, Request, Response, Router, StatusCode};
 use iotadb::{sha256_bytes as digest, Lorelake, Versioned};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct File {
     path: String,
     sha256: String,
     size: usize,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Manifest {
     version: u32,
     files: Vec<File>,
@@ -140,7 +142,7 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
         .with_header("x-repo-commit", header_value(commit))
 }
 
-pub fn router(lake: Versioned<Lorelake>) -> Router {
+pub fn router(lake: Versioned<Lorelake>, dir: PathBuf) -> Router {
     let mut router = Router::new();
     for (method, path, view) in [
         (Method::GET, "/api/datasets/:org/:repo", View::Info),
@@ -152,5 +154,195 @@ pub fn router(lake: Versioned<Lorelake>) -> Router {
         let lake = lake.clone();
         router = router.route(method, path, move |req| resolve(lake.clone(), req, view));
     }
+    let dir = Arc::new(dir);
+    for (path, action) in [
+        ("/api/repos/create", Action::Create),
+        ("/api/datasets/:org/:repo/preupload/:revision", Action::Preupload),
+        ("/api/datasets/:org/:repo/commit/:revision", Action::Commit),
+    ] {
+        let lake = lake.clone();
+        let dir = dir.clone();
+        router = router.route(Method::POST, path, move |req| {
+            write(lake.clone(), dir.clone(), req, action)
+        });
+    }
     router
+}
+
+#[derive(Clone, Copy)]
+enum Action { Create, Preupload, Commit }
+const LIMIT: usize = 4_000_000;
+
+fn json(status: u16, body: serde_json::Value) -> Response {
+    Response::new(StatusCode::from_u16(status).unwrap(), serde_json::to_vec(&body).unwrap())
+        .with_header("content-type", header_value("application/json"))
+}
+fn failure(status: u16, message: &str) -> Response {
+    json(status, serde_json::json!({"error": message}))
+}
+fn valid_path(path: &str) -> bool {
+    path.len() <= 1024 && path.split('/').all(component)
+}
+fn current(lake: &Lorelake, root: &str) -> Result<(String, Manifest), &'static str> {
+    let head = object(lake, &format!("{root}/main"), 64).ok_or("missing dataset")?;
+    let head = String::from_utf8(head).map_err(|_| "invalid head")?;
+    if !hex(&head) { return Err("invalid head"); }
+    let bytes = object(lake, &format!("{root}/revisions/{head}"), LIMIT).ok_or("missing manifest")?;
+    if digest(&bytes) != head { return Err("invalid manifest"); }
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| "invalid manifest")?;
+    let mut seen = std::collections::HashSet::new();
+    if manifest.version != 1 || manifest.files.len() > 10_000 || manifest.files.iter()
+        .any(|f| !valid_path(&f.path) || !hex(&f.sha256) || f.size > LIMIT || !seen.insert(&f.path)) {
+        return Err("invalid manifest");
+    }
+    Ok((head, manifest))
+}
+fn save(lake: &mut Lorelake, root: &str, manifest: &Manifest) -> Result<(String, bool), &'static str> {
+    let bytes = serde_json::to_vec(manifest).map_err(|_| "invalid manifest")?;
+    if bytes.len() > LIMIT || manifest.files.len() > 10_000 { return Err("manifest limit"); }
+    let head = digest(&bytes);
+    let name = format!("{root}/revisions/{head}");
+    let mut changed = false;
+    if lake.resolve_ref(&name).is_none() {
+        lake.commit(&name, &bytes);
+        changed = true;
+    } else if object(lake, &name, LIMIT).as_deref() != Some(bytes.as_slice()) {
+        return Err("immutable revision conflict");
+    }
+    let alias = format!("{root}/main");
+    if object(lake, &alias, 64).as_deref() != Some(head.as_bytes()) {
+        lake.commit(&alias, head.as_bytes());
+        changed = true;
+    }
+    Ok((head, changed))
+}
+fn repo_url(req: &Request, org: &str, repo: &str) -> Option<String> {
+    // Deployment may specify its canonical external origin. Otherwise only
+    // allow a loopback Host for the disposable native test server.
+    let origin = std::env::var("IOTADB_HUB_ORIGIN").ok().or_else(|| {
+        let host = req.headers().get("host")?.to_str().ok()?;
+        let port = host.strip_prefix("127.0.0.1:")?;
+        port.parse::<u16>().ok()?;
+        Some(format!("http://{host}"))
+    })?;
+    if !(origin.starts_with("https://") || origin.starts_with("http://127.0.0.1:"))
+        || origin.trim_end_matches('/').contains(['?', '#', '@', '\r', '\n']) {
+        return None;
+    }
+    Some(format!("{}/datasets/{org}/{repo}", origin.trim_end_matches('/')))
+}
+fn tx_error(e: iotadb::s3::WriteError) -> Response {
+    match e {
+        iotadb::s3::WriteError::Precondition("missing dataset") => failure(404, "dataset not found"),
+        iotadb::s3::WriteError::Precondition("already exists") => failure(409, "dataset already exists"),
+        iotadb::s3::WriteError::Precondition("stale parent") => failure(409, "parent commit changed"),
+        iotadb::s3::WriteError::Precondition(_) => failure(400, "invalid commit"),
+        iotadb::s3::WriteError::Durability(_) => failure(500, "durable publication failed"),
+    }
+}
+enum Edit { Add(String, Vec<u8>), Remove(String), RemoveFolder(String) }
+
+async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, action: Action) -> Response {
+    if req.body().len() > 8_000_000 { return failure(413, "request too large"); }
+    if matches!(action, Action::Create) {
+        let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) else { return failure(400, "invalid create"); };
+        let (Some(org), Some(repo)) = (input["organization"].as_str(), input["name"].as_str()) else { return failure(400, "namespace/name required"); };
+        if input["type"] != "dataset" || !component(org) || !component(repo)
+            || input["visibility"].as_str().is_some_and(|v| v != "private")
+            || input["private"] == false {
+            return failure(400, "private dataset only");
+        }
+        let Some(url) = repo_url(&req, org, repo) else { return failure(400, "configure IOTADB_HUB_ORIGIN"); };
+        let root = format!("hf/{org}/{repo}");
+        return match iotadb::s3::durable_transaction(&state, &dir, |lake| {
+            if lake.resolve_ref(&format!("{root}/main")).is_some() { return Err("already exists"); }
+            save(lake, &root, &Manifest {version: 1, files: vec![]})
+        }).await {
+            Ok(_) => json(200, serde_json::json!({"url": url})),
+            Err(iotadb::s3::WriteError::Precondition("already exists")) => json(409, serde_json::json!({"url": url, "error": "dataset already exists"})),
+            Err(e) => tx_error(e),
+        };
+    }
+    let Some(params) = req.extensions().get::<PathParams>() else { return failure(400, "invalid path"); };
+    let (Some(org), Some(repo)) = (params.get("org"), params.get("repo")) else { return failure(400, "invalid dataset"); };
+    if !component(org) || !component(repo) || params.get("revision") != Some("main") {
+        return failure(400, "only main is writable");
+    }
+    if req.uri().path_and_query().split_once('?').is_some_and(|(_, q)| !q.is_empty()) {
+        return failure(400, "unsupported write query");
+    }
+    let root = format!("hf/{org}/{repo}");
+    if matches!(action, Action::Preupload) {
+        let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) else { return failure(400, "invalid preupload"); };
+        let Some(files) = input["files"].as_array() else { return failure(400, "files required"); };
+        if files.len() > 256 || files.iter().any(|f| !f["path"].as_str().is_some_and(valid_path)
+            || !f["size"].as_u64().is_some_and(|s| s <= LIMIT as u64)) {
+            return failure(400, "unsupported file");
+        }
+        let lake = state.pin().await;
+        if current(&lake, &root).is_err() { return failure(404, "dataset not found"); }
+        // No LFS/Xet or Git ignore semantics. Require inline regular files.
+        if input.get("gitIgnore").is_some_and(|v| !v.is_null()) { return failure(400, "git ignore unsupported"); }
+        let files: Vec<_> = files.iter().map(|f| serde_json::json!({
+            "path": f["path"], "uploadMode": "regular", "shouldIgnore": false
+        })).collect();
+        return json(200, serde_json::json!({"files": files}));
+    }
+    let Some(url) = repo_url(&req, org, repo) else { return failure(400, "configure IOTADB_HUB_ORIGIN"); };
+    let mut lines = req.body().split(|b| *b == b'\n').filter(|l| !l.is_empty());
+    let Some(header) = lines.next().and_then(|l| serde_json::from_slice::<serde_json::Value>(l).ok()) else { return failure(400, "header required"); };
+    if header["key"] != "header" || !header["value"]["summary"].is_string() { return failure(400, "invalid header"); }
+    let parent = header["value"]["parentCommit"].as_str().map(str::to_owned);
+    if header["value"].get("parentCommit").is_some() && !parent.as_ref().is_some_and(|p| {
+        (p.len() == 40 || p.len() == 64) && p.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }) { return failure(400, "invalid parent commit"); }
+    let mut edits = Vec::new();
+    for line in lines {
+        if edits.len() >= 256 { return failure(400, "too many operations"); }
+        let Ok(item) = serde_json::from_slice::<serde_json::Value>(line) else { return failure(400, "invalid operation"); };
+        let Some(path) = item["value"]["path"].as_str().filter(|p| valid_path(p)) else { return failure(400, "invalid file path"); };
+        let edit = match item["key"].as_str() {
+            Some("file") if item["value"]["encoding"] == "base64" => {
+                let Some(content) = item["value"]["content"].as_str() else { return failure(400, "missing content"); };
+                let Ok(data) = STANDARD.decode(content) else { return failure(400, "invalid base64"); };
+                if data.len() > LIMIT { return failure(413, "file limit"); }
+                Edit::Add(path.to_owned(), data)
+            }
+            Some("deletedFile") => Edit::Remove(path.to_owned()),
+            Some("deletedFolder") => Edit::RemoveFolder(path.to_owned()),
+            _ => return failure(400, "unsupported operation"),
+        };
+        edits.push(edit);
+    }
+    match iotadb::s3::durable_transaction(&state, &dir, |lake| {
+        let (head, manifest) = current(lake, &root)?;
+        if parent.as_ref().is_some_and(|p| !head.starts_with(p)) { return Err("stale parent"); }
+        let mut files: BTreeMap<_, _> = manifest.files.into_iter().map(|f| (f.path.clone(), f)).collect();
+        let mut changed = false;
+        for edit in edits {
+            match edit {
+                Edit::Add(path, data) => {
+                    let sha256 = digest(&data);
+                    let name = format!("{root}/objects/{sha256}");
+                    if lake.resolve_ref(&name).is_none() {
+                        lake.commit(&name, &data);
+                        changed = true;
+                    } else if object(lake, &name, LIMIT).as_deref() != Some(data.as_slice()) { return Err("immutable object conflict"); }
+                    files.insert(path.clone(), File { path, sha256, size: data.len() });
+                }
+                Edit::Remove(path) => { if files.remove(&path).is_none() { return Err("missing file"); } }
+                Edit::RemoveFolder(path) => {
+                    let prefix = format!("{path}/");
+                    let count = files.len();
+                    files.retain(|p, _| !p.starts_with(&prefix));
+                    if files.len() == count { return Err("missing folder"); }
+                }
+            }
+        }
+        let (head, updated) = save(lake, &root, &Manifest {version: 1, files: files.into_values().collect()})?;
+        Ok((head, changed || updated))
+    }).await {
+        Ok(head) => json(200, serde_json::json!({"commitOid": head, "commitUrl": format!("{url}/commit/{head}")})),
+        Err(e) => tx_error(e),
+    }
 }
