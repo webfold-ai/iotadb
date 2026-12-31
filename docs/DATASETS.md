@@ -355,3 +355,48 @@ publication (35 PUT/2 GET), unchanged warm poll (0 PUT/1 GET), two upserts and
 one delete (6 PUT/8 GET, two touched buckets, 9246 upload bytes), failed/skip
 rejection, SIGKILL/reopen and pinned history. The CLI process was a fixture
 matching Funes' current export summary, not an executed upstream Funes binary.
+
+## Native streaming Hub LFS
+
+Enable the existing native streaming BLOB listener alongside the durable lake:
+
+```sh
+export IOTADB_BLOB_PORT=8082
+export IOTADB_HUB_BLOB_ORIGIN=https://lake-blobs.example
+# Configure TLS or trusted reverse proxy on that explicit external origin.
+# In a disposable loopback test: http://127.0.0.1:8082
+export HF_ENDPOINT=https://lake.example
+export HF_HUB_DISABLE_XET=1
+```
+
+Stock Hub clients select LFS for additions over 4 MB, obtain a basic LFS
+batch action, stream bytes to the existing chunked blob engine, and publish a
+small `lfsFile` NDJSON commit entry only after the object is durably present
+with the expected size and SHA-256. The manifest carries an optional
+`lfs: true` file flag; regular-file v1 manifests remain byte-compatible.
+Reads resolve against the pinned manifest and return a short-lived download
+URL with linked size, ETag and revision headers. The BLOB listener serves
+byte ranges directly. New LFS refs are repository-namespaced; physical
+chunks reuse the existing BLOB content store. No duplicate lake payload.
+
+Basic transfer capabilities are HMAC-authenticated and bound to method,
+repository, expected digest, size and 15-minute expiry. The HMAC key is
+process-local; restart invalidates old links. Scope is checked before action
+issuance. Capability URLs are bearer secrets: do not log them or cache
+redirect responses. Revoking a key blocks new actions but already-issued
+URLs are valid until expiry or restart. The reserved BLOB namespace cannot
+be written, deleted or mounted through generic BLOB HTTP routes. Dataset
+commits cannot reference unuploaded/wrong-repository content.
+Failed commits can leave staged LFS objects rooted in the BLOB store; no
+automatic LFS orphan reclamation is implemented. The ordinary BLOB size,
+concurrency and idle limits apply. Native LFS uses one streamed PUT per
+object, not the multipart-resume protocol.
+
+This is native Hugging Face Hub dataset LFS compatibility, not a Git server,
+nor a native Xet CAS implementation. The upstream Xet client uses different
+MerkleHash, shard, xorb, reconstruction and authorization protocols. Use
+the documented `HF_HUB_DISABLE_XET=1` fallback for newer Python clients;
+no Xet endpoint is advertised and no data is sent to a third-party CAS.
+The read-only Workers Hub mirror needs an explicit LFS storage/transfer
+adapter before it can serve these new manifest entries. No Cloudflare
+production deployment or native Xet/FIPS qualification is claimed.

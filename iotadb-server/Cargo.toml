@@ -49,6 +49,7 @@ serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "signal", "macros", "sync", "process"] }
 serde_json = "1"
 base64 = "0.22"
+ring = "0.17"
 regex = "1"
 # The credential plane: API keys with scopes, revoke and expiry. Gates the /plan/v1/* routes.
 kleis = { path = "../auth/kleis", default-features = false }

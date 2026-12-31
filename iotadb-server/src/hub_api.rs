@@ -11,7 +11,10 @@ struct File {
     path: String,
     sha256: String,
     size: usize,
+    #[serde(default, skip_serializing_if = "is_false")]
+    lfs: bool,
 }
+fn is_false(v: &bool) -> bool { !*v }
 #[derive(Clone, Deserialize, Serialize)]
 struct Manifest {
     version: u32,
@@ -82,7 +85,7 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
     };
     let mut names = std::collections::HashSet::new();
     if manifest.version != 1 || manifest.files.len() > 10_000
-        || manifest.files.iter().any(|f| !hex(&f.sha256) || f.size > 4_000_000
+        || manifest.files.iter().any(|f| !hex(&f.sha256) || (!f.lfs && f.size > LIMIT)
             || !f.path.split('/').all(component) || !names.insert(&f.path)) {
         return error(StatusCode::INTERNAL_SERVER_ERROR);
     }
@@ -95,7 +98,7 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
             return error(StatusCode::BAD_REQUEST);
         }
         let files: Vec<_> = manifest.files.iter().map(|f| serde_json::json!({
-            "type": "file", "path": f.path, "size": f.size, "oid": f.sha256
+            "type": "file", "path": f.path, "size": f.size, "oid": f.sha256, "lfs": if f.lfs { serde_json::json!({"oid": f.sha256, "size": f.size, "pointerSize": 0}) } else { serde_json::Value::Null }
         })).collect();
         return Response::new(StatusCode::OK, serde_json::to_vec(&files).unwrap())
             .with_header("content-type", header_value("application/json"));
@@ -116,6 +119,21 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
     let Some(file) = manifest.files.iter().find(|f| f.path == path) else {
         return error(StatusCode::NOT_FOUND);
     };
+    if file.lfs {
+        let Some(lfs) = crate::hub_lfs::active() else { return error(StatusCode::INTERNAL_SERVER_ERROR); };
+        let repo_id = crate::hub_lfs::repo_id(org, repo);
+        if !crate::hub_lfs::exists(lfs, &repo_id, &file.sha256, file.size as u64) {
+            return error(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        let uri = crate::hub_lfs::url(lfs, "GET", &repo_id, &file.sha256, file.size as u64);
+        return Response::new(StatusCode::from_u16(302).unwrap(), Vec::new())
+            .with_header("location", header_value(uri))
+            .with_header("content-length", header_value("0"))
+            .with_header("x-linked-size", header_value(file.size.to_string()))
+            .with_header("x-linked-etag", header_value(format!("\"{}\"", file.sha256)))
+            .with_header("x-repo-commit", header_value(commit))
+            .with_header("cache-control", header_value("private, no-store"));
+    }
     let name = format!("{root}/objects/{}", file.sha256);
     // HEAD uses the stored version metadata, without materializing the file.
     let Some(hash) = lake.resolve_ref(&name) else {
@@ -154,6 +172,9 @@ pub fn router(lake: Versioned<Lorelake>, dir: PathBuf) -> Router {
         let lake = lake.clone();
         router = router.route(method, path, move |req| resolve(lake.clone(), req, view));
     }
+    let batch_lake = lake.clone();
+    router = router.route(Method::POST, "/datasets/:org/:repo/info/lfs/objects/batch",
+        move |req| lfs_batch(batch_lake.clone(), req));
     let dir = Arc::new(dir);
     for (path, action) in [
         ("/api/repos/create", Action::Create),
@@ -192,7 +213,7 @@ fn current(lake: &Lorelake, root: &str) -> Result<(String, Manifest), &'static s
     let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| "invalid manifest")?;
     let mut seen = std::collections::HashSet::new();
     if manifest.version != 1 || manifest.files.len() > 10_000 || manifest.files.iter()
-        .any(|f| !valid_path(&f.path) || !hex(&f.sha256) || f.size > LIMIT || !seen.insert(&f.path)) {
+        .any(|f| !valid_path(&f.path) || !hex(&f.sha256) || (!f.lfs && f.size > LIMIT) || !seen.insert(&f.path)) {
         return Err("invalid manifest");
     }
     Ok((head, manifest))
@@ -240,7 +261,46 @@ fn tx_error(e: iotadb::s3::WriteError) -> Response {
         iotadb::s3::WriteError::Durability(_) => failure(500, "durable publication failed"),
     }
 }
-enum Edit { Add(String, Vec<u8>), Remove(String), RemoveFolder(String) }
+enum Edit { Add(String, Vec<u8>), AddLfs(String, String, usize), Remove(String), RemoveFolder(String) }
+
+async fn lfs_batch(state: Versioned<Lorelake>, req: Request) -> Response {
+    let Some(lfs) = crate::hub_lfs::active() else { return failure(501, "Hub LFS disabled"); };
+    let Some(p) = req.extensions().get::<PathParams>() else { return failure(400, "invalid path"); };
+    let (Some(org), Some(repo)) = (p.get("org"), p.get("repo").and_then(|v| v.strip_suffix(".git"))) else {
+        return failure(400, "invalid repository");
+    };
+    if !component(org) || !component(repo) { return failure(400, "invalid repository"); }
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) else { return failure(400, "invalid batch"); };
+    let download = input["operation"] == "download";
+    if (!download && input["operation"] != "upload") || input.get("hash_algo").is_some_and(|v| v != "sha256")
+        || input.get("ref").is_some_and(|v| v["name"] != "main")
+        || input["transfers"].as_array().is_some_and(|a| !a.iter().any(|v| v == "basic")) {
+        return failure(400, "only basic SHA-256 transfers on main are supported");
+    }
+    let Some(objects) = input["objects"].as_array().filter(|v| v.len() <= 256) else { return failure(400, "invalid objects"); };
+    let lake = state.pin().await;
+    let Ok((_, manifest)) = current(&lake, &format!("hf/{org}/{repo}")) else { return failure(404, "dataset not found"); };
+    let repo_id = crate::hub_lfs::repo_id(org, repo);
+    let mut out = Vec::new();
+    for obj in objects {
+        let (Some(oid), Some(size)) = (obj["oid"].as_str().filter(|v| hex(v)), obj["size"].as_u64().filter(|v| *v <= lfs.max_bytes)) else {
+            return failure(400, "invalid LFS oid or size");
+        };
+        let mut item = serde_json::json!({"oid": oid, "size": size, "authenticated": true});
+        if download {
+            if manifest.files.iter().any(|f| f.lfs && f.sha256 == oid && f.size as u64 == size)
+                && crate::hub_lfs::exists(lfs, &repo_id, oid, size) {
+                item["actions"] = serde_json::json!({"download": {"href": crate::hub_lfs::url(lfs, "GET", &repo_id, oid, size), "expires_in": 900}});
+            } else {
+                item["error"] = serde_json::json!({"code": 404, "message": "published object not found"});
+            }
+        } else if !crate::hub_lfs::exists(lfs, &repo_id, oid, size) {
+            item["actions"] = serde_json::json!({"upload": {"href": crate::hub_lfs::url(lfs, "PUT", &repo_id, oid, size), "expires_in": 900}});
+        }
+        out.push(item);
+    }
+    json(200, serde_json::json!({"transfer": "basic", "objects": out, "hash_algo": "sha256"}))
+}
 
 async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, action: Action) -> Response {
     if req.body().len() > 8_000_000 { return failure(413, "request too large"); }
@@ -276,15 +336,15 @@ async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, acti
         let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) else { return failure(400, "invalid preupload"); };
         let Some(files) = input["files"].as_array() else { return failure(400, "files required"); };
         if files.len() > 256 || files.iter().any(|f| !f["path"].as_str().is_some_and(valid_path)
-            || !f["size"].as_u64().is_some_and(|s| s <= LIMIT as u64)) {
+            || !f["size"].as_u64().is_some_and(|s| s <= crate::hub_lfs::active().map_or(LIMIT as u64, |l| l.max_bytes.max(LIMIT as u64)))) {
             return failure(400, "unsupported file");
         }
         let lake = state.pin().await;
         if current(&lake, &root).is_err() { return failure(404, "dataset not found"); }
-        // No LFS/Xet or Git ignore semantics. Require inline regular files.
+        // Larger additions use the streaming LFS listener when configured.
         if input.get("gitIgnore").is_some_and(|v| !v.is_null()) { return failure(400, "git ignore unsupported"); }
         let files: Vec<_> = files.iter().map(|f| serde_json::json!({
-            "path": f["path"], "uploadMode": "regular", "shouldIgnore": false
+            "path": f["path"], "uploadMode": if f["size"].as_u64().unwrap() > LIMIT as u64 { "lfs" } else { "regular" }, "shouldIgnore": false
         })).collect();
         return json(200, serde_json::json!({"files": files}));
     }
@@ -308,6 +368,11 @@ async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, acti
                 if data.len() > LIMIT { return failure(413, "file limit"); }
                 Edit::Add(path.to_owned(), data)
             }
+            Some("lfsFile") if item["value"]["algo"] == "sha256" => {
+                let Some(oid) = item["value"]["oid"].as_str().filter(|v| hex(v)) else { return failure(400, "invalid LFS digest"); };
+                let Some(size) = item["value"]["size"].as_u64().and_then(|v| usize::try_from(v).ok()) else { return failure(400, "invalid LFS size"); };
+                Edit::AddLfs(path.to_owned(), oid.to_owned(), size)
+            }
             Some("deletedFile") => Edit::Remove(path.to_owned()),
             Some("deletedFolder") => Edit::RemoveFolder(path.to_owned()),
             _ => return failure(400, "unsupported operation"),
@@ -328,7 +393,14 @@ async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, acti
                         lake.commit(&name, &data);
                         changed = true;
                     } else if object(lake, &name, LIMIT).as_deref() != Some(data.as_slice()) { return Err("immutable object conflict"); }
-                    files.insert(path.clone(), File { path, sha256, size: data.len() });
+                    files.insert(path.clone(), File { path, sha256, size: data.len(), lfs: false });
+                }
+                Edit::AddLfs(path, sha256, size) => {
+                    let lfs = crate::hub_lfs::active().ok_or("LFS disabled")?;
+                    if !crate::hub_lfs::exists(lfs, &crate::hub_lfs::repo_id(org, repo), &sha256, size as u64) {
+                        return Err("LFS object missing or incorrect");
+                    }
+                    files.insert(path.clone(), File { path, sha256, size, lfs: true });
                 }
                 Edit::Remove(path) => { if files.remove(&path).is_none() { return Err("missing file"); } }
                 Edit::RemoveFolder(path) => {

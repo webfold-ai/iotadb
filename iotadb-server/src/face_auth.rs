@@ -302,12 +302,18 @@ fn dataset_permission(req: &Request) -> Option<(String, bool)> {
     if !parts.iter().all(|p| crate::hub_api::component(p)) { return None; }
     let reading = req.method() == Method::GET || req.method() == Method::HEAD;
     let (org, repo, write) = match parts.as_slice() {
-        ["api", "datasets", org, repo] if req.method() == Method::GET => (org, repo, false),
-        ["api", "datasets", org, repo, "revision" | "tree", _] if req.method() == Method::GET => (org, repo, false),
-        ["api", "datasets", org, repo, "preupload" | "commit", "main"] if req.method() == Method::POST => (org, repo, true),
-        ["datasets", org, repo, "resolve", _, rest @ ..] if reading && !rest.is_empty() => (org, repo, false),
-        ["s3", "hf", org, repo, "main"] if reading => (org, repo, false),
-        ["s3", "hf", org, repo, "objects" | "revisions", digest] if reading && crate::hub_api::hex(digest) => (org, repo, false),
+        ["api", "datasets", org, repo] if req.method() == Method::GET => (*org, *repo, false),
+        ["api", "datasets", org, repo, "revision" | "tree", _] if req.method() == Method::GET => (*org, *repo, false),
+        ["api", "datasets", org, repo, "preupload" | "commit", "main"] if req.method() == Method::POST => (*org, *repo, true),
+        ["datasets", org, repo, "info", "lfs", "objects", "batch"] if req.method() == Method::POST =>
+            {
+                let body: serde_json::Value = serde_json::from_slice(req.body()).ok()?;
+                let write = match body["operation"].as_str()? { "upload" => true, "download" => false, _ => return None };
+                (*org, repo.strip_suffix(".git")?, write)
+            },
+        ["datasets", org, repo, "resolve", _, rest @ ..] if reading && !rest.is_empty() => (*org, *repo, false),
+        ["s3", "hf", org, repo, "main"] if reading => (*org, *repo, false),
+        ["s3", "hf", org, repo, "objects" | "revisions", digest] if reading && crate::hub_api::hex(digest) => (*org, *repo, false),
         _ => return None,
     };
     let repo = format!("{org}/{repo}");

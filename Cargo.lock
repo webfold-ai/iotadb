@@ -2037,6 +2037,7 @@ dependencies = [
  "kleis",
  "rcgen",
  "regex",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "serde",
