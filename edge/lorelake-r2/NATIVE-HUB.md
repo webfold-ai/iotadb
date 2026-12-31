@@ -21,7 +21,7 @@ flowchart TD
 
 ## Configuration
 
-Use separate native lakes per product and tenant. The native dataset namespace backs both product types. The Worker translates model paths and returned commit URLs. In PUBLICATIONS replace sha with `"native":true` for each writable repository, retaining the product ACL fields. The native main ref moves, while previous hashes remain readable. A backing repository must have exactly one access policy. Configure the following in the product Worker.
+Use separate native lakes per product and tenant. Existing native publications use the dataset namespace for both product types. The Worker translates model paths and returned commit URLs. A **new** native model publication may opt in with `"nativeKind":"model"` alongside `"native":true`, using the model-only Kleis scopes and separate model refs in iotaDB PR 71. Do not change an existing entry to this mode without an explicit verified data migration. Native model mode is basic LFS only: legacy Xet and upstream mirror adapters still target the dataset namespace and are intentionally unavailable in this mode. In PUBLICATIONS replace sha with `"native":true` for each writable repository, retaining the product ACL fields. The native main ref moves, while previous hashes remain readable. A backing repository must have exactly one access policy. Configure the following in the product Worker.
 
 - NATIVE_HUB is the private service binding to the native HTTP face. Forward the method, body and Authorization unchanged and preserve manual redirects.
 - BLOB_ORIGIN is the exact client-reachable HTTPS origin configured as IOTADB_HUB_BLOB_ORIGIN. Expose only signed /hub-lfs/ actions. Keep the general blob and operator faces private.
@@ -63,3 +63,6 @@ python tests/native-product.py "$BIN" 33 model "$CARETAKER_HUB" --mirror
 ```
 
 The local tests use real workerd gateways, iotaDB server, minted temporary keys, SDK and git-lfs 3.6.1. Freighter and Nexus authority responses are fixtures. The mirror test substitutes a local official Xet CAS for the upstream network. It rejects wrong SHA-256 and Xet identities, observes one import and reopens the receipt without another fetch. The catalog test checks 1,000 grants across 84 pages with 500 visible results. Timings in native-results.jsonl are single synthetic loopback observations, including client overhead. They do not measure production throughput.
+
+
+Run `node test-native-model-kind.mjs` from this directory to exercise opt-in model routing, scoped authorization, legacy mapping and Xet refusal using a simulated service binding. This is not a deployed Worker or billable activity benchmark.

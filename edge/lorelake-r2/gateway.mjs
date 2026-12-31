@@ -100,6 +100,11 @@ async function publish(request,env,kind,entries,check,auth,url) {
   }
   const entry=entries.find(e=>e.id===id);
   if (entry?.native!==true || entry.upstream) return fail(404);
+  // A new model namespace is explicit; existing dataset-backed models remain unchanged.
+  if (entry.nativeKind==="model") {
+    if (path==="/api/repos/create") body=JSON.stringify({...JSON.parse(body),type:"model"});
+    else path=api?"/api/models/"+id+"/"+api[3]+"/main":"/"+id+".git/info/lfs/objects/batch";
+  }
   let download=false;
   if (batch) {
     const size=Number(request.headers.get("content-length"));
@@ -128,7 +133,8 @@ export function gateway(kind, authorize) {
       const entries = JSON.parse(env.PUBLICATIONS);
       if (!Array.isArray(entries) || entries.length>10000 ||
           new Set(entries.map(e=>e.id)).size!==entries.length ||
-          entries.some(e=>!name.test(e.id)||(e.native===true ? e.sha!==undefined : !digest.test(e.sha)))) return fail(503);
+          entries.some(e=>!name.test(e.id)||(e.native===true ? e.sha!==undefined : !digest.test(e.sha)) ||
+            (e.nativeKind!==undefined && (e.nativeKind!=="model" || kind!=="models" || e.native!==true || e.upstream)))) return fail(503);
       const url = new URL(request.url);
       const api = "/api/"+kind;
       const prefix = kind==="datasets"?"/datasets/":"/";
@@ -155,7 +161,7 @@ export function gateway(kind, authorize) {
       const issue=/^\/api\/(models|datasets)\/([^/]+\/[^/]+)\/xet-write-token\/main$/.exec(url.pathname);
       if (issue && issue[1]===kind && method==="GET" && !url.search && env.XET_ISSUER) {
         const entry=entries.find(e=>e.id===issue[2]);
-        if (entry?.native!==true || entry.upstream || !env.XET_KEY || env.XET_KEY.length<32 ||
+        if (entry?.native!==true || entry.nativeKind==="model" || entry.upstream || !env.XET_KEY || env.XET_KEY.length<32 ||
             !JSON.parse(env.NATIVE_GRANTS)[entry.id]?.writers?.[await tokenHash(auth)] ||
             !await authorize(env,entry,auth,AbortSignal.timeout(5000),true)) return fail(404);
         const ticket=await env.XET_ISSUER.fetch("https://issuer.internal/token/"+kind+"/"+entry.id,
@@ -191,13 +197,14 @@ export function gateway(kind, authorize) {
           if(version!=="main" && version!==pinned) return fail(404);
           version=pinned;
         }
-        const route=file?"/datasets/"+id+"/resolve/"+version+"/"+file[4]:
-          "/api/datasets/"+id+(action==="tree"?"/tree/"+version+"?recursive=true":"/revision/"+version);
+        const nativeModel=entry.nativeKind==="model";
+        const route=file?(nativeModel?"/":"/datasets/")+id+"/resolve/"+version+"/"+file[4]:
+          "/api/"+(nativeModel?"models":"datasets")+"/"+id+(action==="tree"?"/tree/"+version+"?recursive=true":"/revision/"+version);
         const refresh=file && method==="GET" && url.search==="?xet=read";
         const probe=refresh?new Request(request.url,{method:"HEAD"}):request;
         const response=await native(probe,env,entry,auth,route);
         if (file && (method==="HEAD" || refresh) && response.status===302 && env.XET_ISSUER &&
-            env.XET_KEY?.length>=32 && env.XET_ORIGIN && !entry.upstream) {
+            env.XET_KEY?.length>=32 && env.XET_ORIGIN && !entry.upstream && !nativeModel) {
           const oid=response.headers.get("x-linked-etag")?.replaceAll('"',"");
           const pin=response.headers.get("x-repo-commit");
           if (!digest.test(oid) || !digest.test(pin)) return fail(502);
