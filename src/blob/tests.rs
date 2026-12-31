@@ -194,6 +194,39 @@ fn identical_content_dedups_and_a_changed_byte_shares_most_chunks() {
 }
 
 #[test]
+fn verified_replays_do_not_append_refs_and_still_repair_and_survive_restart() {
+    let dir = scratch("ref-replay");
+    let body = data(47, 64_000);
+    let journal = dir.join("blob").join("refs.log");
+    let len = || std::fs::metadata(&journal).unwrap().len();
+    {
+        let s = open(&dir, Mutant::None);
+        let info = put(&s, "a", &body, 4096).unwrap();
+        let first = len();
+        for _ in 0..32 {
+            put(&s, "a", &body, 1000).unwrap();
+            s.mount("a", "a").unwrap();
+        }
+        assert_eq!(len(), first, "verified unchanged ref must not append");
+        let m = s.load_manifest(&info.manifest).unwrap();
+        let path = chunk_file(&s.inner.root, &m.chunks[0].0);
+        std::fs::write(&path, vec![0; m.chunks[0].1 as usize]).unwrap();
+        put(&s, "a", &body, 4096).unwrap();
+        assert_eq!(len(), first, "repair did not change ref");
+        assert_eq!(read_all(&s, "a", 0, body.len() as u64 - 1).unwrap(), body);
+        let other = data(48, 64_000);
+        put(&s, "a", &other, 4096).unwrap();
+        assert!(len() > first, "changed ref must append");
+        put(&s, "a", &body, 4096).unwrap();
+    }
+    let s = open(&dir, Mutant::None);
+    assert_eq!(read_all(&s, "a", 0, body.len() as u64 - 1).unwrap(), body);
+    let before = len();
+    put(&s, "a", &body, 4096).unwrap();
+    assert_eq!(len(), before, "replay after reopening is also a no-op");
+}
+
+#[test]
 fn restart_keeps_the_blob_and_a_wiped_directory_does_not() {
     let dir = scratch("restart");
     let body = data(4, 200_000);
