@@ -31,6 +31,7 @@ def sha(path):
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp); bin_dir = Path(sys.argv[1]).resolve()
     edge = sys.argv[1]=="edge"
+    worker_xet=edge and "--xet" in sys.argv and "--sidecar" not in sys.argv
     lfs_key = secrets.token_hex(32)
     def mint(label, mode, repo):
         if edge: return secrets.token_hex(32)
@@ -38,14 +39,15 @@ with tempfile.TemporaryDirectory() as temp:
         subprocess.run([str(bin_dir/"iotadb-mint-key"),str(root/"keys"),"tenant",label,str(dst),mode,repo],
                        check=True,stdout=subprocess.DEVNULL)
         return dst.read_text().strip()
-    writer=mint("writer","--dataset-write","demo/large")
-    reader=mint("reader","--dataset-read","demo/large")
+    kind=sys.argv[3]
+    writer=mint("writer","--"+kind+"-write","demo/large")
+    reader=mint("reader","--"+kind+"-read","demo/large")
     def start():
         ports=[port() for _ in range(4)]
         origin=f"http://127.0.0.1:{ports[0]}"; blob=f"http://127.0.0.1:{ports[3]}"
         if edge:
             child=subprocess.Popen(["node","tests/artifact-server.mjs"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
-                env=dict(os.environ,PORT=str(ports[0]),STATE=str(root/"storage"),READER=reader,WRITER=writer,LFS_KEY=lfs_key))
+                env=dict(os.environ,REGISTRY="datasets" if "--mirror" in sys.argv else kind+"s",WORKER_XET=sys.argv[3]+"s" if worker_xet else "",PORT=str(ports[0]),STATE=str(root/"storage"),READER=reader,WRITER=writer,LFS_KEY=lfs_key))
             actual=child.stdout.readline().strip()
             assert actual==origin,(actual,origin)
             return child,origin,origin
@@ -65,12 +67,15 @@ with tempfile.TemporaryDirectory() as temp:
     mib = int(sys.argv[2]) if len(sys.argv) > 2 else 33
     assert 8 <= mib <= 1024
     with source.open("wb") as f:
-        for i in range(mib): f.write(hashlib.shake_256(str(i).encode()).digest(1024*1024))
+        for i in range(mib):
+            if "--pattern" in sys.argv:
+                f.write((bytes([i%2,0,0,1])*262144))
+            else:
+                f.write(hashlib.shake_256(str(i).encode()).digest(1024*1024))
         f.write(b"tail")
     size=source.stat().st_size;oid=sha(source)
     child,origin,blob=start()
     client=secrets.token_hex(32)
-    kind=sys.argv[3]
     mirror = "--mirror" in sys.argv
     if mirror:
         # Exercise official Xet shard/xorb encoding and reconstruction on local CAS.
@@ -96,9 +101,11 @@ with tempfile.TemporaryDirectory() as temp:
         httpd=server(("127.0.0.1",0),[Mirror(spec,fetch)],"m"*32)
         threading.Thread(target=httpd.serve_forever,daemon=True).start()
         os.environ["MIRROR"]="http://127.0.0.1:"+str(httpd.server_port)
-    if "--xet" in sys.argv:
+    if worker_xet:
+        os.environ["XET"]=origin
+    elif "--xet" in sys.argv:
         import hub_xet
-        config=dict(kind=kind+"s",id="demo/large",issuer="x"*32,writer=writer,destination=origin,blob=blob)
+        config=dict(kind=kind+"s",id="demo/large",issuer="x"*32,nativeKind=kind,writer=writer,destination=origin,blob=blob)
         ingest=hub_xet.serve(config,("127.0.0.1",0))
         seen=[]
         class Observed(ingest.RequestHandlerClass):
@@ -136,13 +143,19 @@ with tempfile.TemporaryDirectory() as temp:
                CommitOperationAdd(path_in_repo="model.bin",path_or_fileobj=source),
                CommitOperationAdd(path_in_repo="config.json",path_or_fileobj=b"{}")])
             uploaded=time.monotonic()
-            if edge:
+            if edge and "--pattern" not in sys.argv:
                 mode="xet" if "--xet" in sys.argv else "lfs"
                 records=map(json.loads,Path("native-results.jsonl").read_text().splitlines())
                 reference=next(r for r in records if (r["kind"],r["bytes"],r["mode"])==(kind,size,mode))
                 assert commit.oid==reference["commit"]
                 print("native revision parity",mode)
             assert api.repo_info(**opts).sha==commit.oid
+            for key in ("deletedFile","deletedFolder"):
+                body=[{"key":"header","value":{"summary":"invalid delete"}},
+                      {"key":key,"value":{"path":"missing"}}]
+                bad=http.post(endpoint+"/api/"+kind+"s/demo/large/commit/main",
+                    headers={"Authorization":"Bearer "+client},content="\n".join(map(json.dumps,body)))
+                assert bad.status_code==400 and api.repo_info(**opts).sha==commit.oid
             assert api.list_repo_refs(**opts).branches[0].target_commit==commit.oid
             assert sorted(api.list_repo_files(**opts))==["config.json","model.bin"]
             assert api.repo_info(**opts,revision=parent).siblings==[]
@@ -151,7 +164,16 @@ with tempfile.TemporaryDirectory() as temp:
             assert sha(dest)==oid
             print(json.dumps(dict(kind=kind,bytes=size,upload_ms=round((uploaded-t)*1000,1),
                  read_and_verify_ms=round((time.monotonic()-uploaded)*1000,1),commit=commit.oid)))
-            if "--xet" in sys.argv:
+            if worker_xet:
+                assert http.post(origin+"/v1/shards",content=b"bad").status_code==403
+                assert http.get(endpoint+"/api/"+kind+"s/demo/large/xet-write-token/main",
+                                headers={"Authorization":"Bearer invalid"}).status_code==404
+                path=("/datasets" if kind=="dataset" else "")+"/demo/large/resolve/main/model.bin"
+                head=http.head(endpoint+path,headers={"authorization":"Bearer "+client})
+                xhash=hf_xet.hash_files([str(source)])[0].hash
+                assert head.headers["x-xet-hash"]==xhash
+                print("Worker Xet encoding verified",xhash)
+            elif "--xet" in sys.argv:
                 assert http.get(config["origin"]+"/v2/reconstructions/"+"a"*64).status_code==404
                 assert http.post(config["origin"]+"/v1/shards",content=b"bad").status_code==403
                 assert http.get(endpoint+"/api/"+kind+"s/demo/large/xet-write-token/main",
@@ -186,7 +208,7 @@ with tempfile.TemporaryDirectory() as temp:
                 child,origin,blob=start()
                 # Bypass Xet staging and all client caches after a full runtime restart.
                 auth={"Authorization":"Bearer "+reader}
-                url=origin+"/datasets/demo/large/resolve/"+commit.oid+"/model.bin"
+                url=origin+("/datasets" if kind=="dataset" else "")+"/demo/large/resolve/"+commit.oid+"/model.bin"
                 ticket=http.head(url,headers=auth)
                 assert ticket.status_code==302 and ticket.headers["x-repo-commit"]==commit.oid
                 with http.stream("GET",ticket.headers["location"]) as response:
@@ -195,6 +217,15 @@ with tempfile.TemporaryDirectory() as temp:
                     for b in response.iter_bytes(): h.update(b)
                     assert h.hexdigest()==oid
                 print("cold restart R2 reconstruction verified")
+                if worker_xet:
+                    grant=http.post(origin+"/read/"+kind+"s/demo/large/"+oid,
+                        headers={"authorization":"Bearer "+"x"*32}).raise_for_status().json()
+                    assert grant["hash"]==xhash
+                    out=root/"cold-xet"
+                    hf_xet.download_files([hf_xet.PyXetDownloadInfo(str(out),xhash,size)],origin,
+                        (grant["accessToken"],grant["exp"]),None,None)
+                    assert sha(out)==oid
+                    print("cold restart Xet v2 verified")
     finally:
         if mirror: httpd.shutdown()
         gateway.stdin.close()

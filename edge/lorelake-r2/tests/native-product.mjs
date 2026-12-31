@@ -9,13 +9,14 @@ const {SOURCE,ORIGIN,BLOB,READER,WRITER,CLIENT,KIND}=process.env;
 const root=path.resolve(import.meta.dirname,"..");
 const hash=createHash("sha256").update(CLIENT).digest("hex");
 const entry={id:"demo/large",native:true,dataset:"large",workspace:"one",head:"v1",manifest:"sha256:"+"a".repeat(64)};
+if(KIND==="model" && !process.env.MIRROR) entry.nativeKind="model";
 if(process.env.MIRROR) entry.upstream="1".repeat(40);
 const text=data=>({type:"text",value:JSON.stringify(data)});
 const config={name:"gateway",compatibilityDate:"2026-12-15",
   manifest:{mainModule:"worker.mjs",modulesRoot:root,modules:{
     "worker.mjs":{type:"esm",contents:fs.readFileSync(SOURCE,"utf8")},
     "gateway.mjs":{type:"esm",contents:fs.readFileSync(path.join(root,"gateway.mjs"),"utf8")}}},
-  env:{XET_KEY:{type:"text",value:"x".repeat(32)},XET_ORIGIN:{type:"text",value:process.env.XET||""},
+  env:{XET_NATIVE_KIND:{type:"text",value:KIND},XET_KEY:{type:"text",value:"x".repeat(32)},XET_ORIGIN:{type:"text",value:process.env.XET||""},
     XET_ISSUER:{type:"fetcher",handler:async req=>{
       const r=await fetch(process.env.XET+new URL(req.url).pathname,
         {method:"POST",headers:{authorization:req.headers.get("authorization")}});

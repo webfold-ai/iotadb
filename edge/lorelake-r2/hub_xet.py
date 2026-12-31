@@ -140,7 +140,7 @@ def reconstruct(directory, file_hash, size, terms, output):
 
 def store(config, output, oid, size):
     with httpx.Client(trust_env=False,timeout=120) as client:
-        response=client.post(config["destination"]+"/datasets/"+config["id"]+".git/info/lfs/objects/batch",
+        response=client.post(config["destination"]+("/" if config.get("nativeKind")=="model" else "/datasets/")+config["id"]+".git/info/lfs/objects/batch",
             headers={"Authorization":"Bearer "+config["writer"]},
             json={"operation":"upload","transfers":["basic"],"objects":[{"oid":oid,"size":size}]})
         item=response.raise_for_status().json()["objects"][0]

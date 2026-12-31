@@ -1,4 +1,4 @@
-# One private origin per repository. Expose only /hub-lfs/ through the blob ingress.
+# Private repository. See ARTIFACTS.md for LFS and Xet ingress allowlists.
 name = "iotadb-hub-artifacts"
 main = "worker.mjs"
 compatibility_date = "2026-12-01"
@@ -12,6 +12,9 @@ command = "sh build.sh"
 IOTADB_MODE = "disabled"
 IOTADB_HUB = "artifact-v1"
 IOTADB_BUCKET = "artifacts"
+IOTADB_HUB_KIND = "datasets"
+# Set IOTADB_XET_KIND to external "models" or "datasets" and provision
+# IOTADB_XET_KEY as a secret only after configuring staging expiry.
 IOTADB_HUB_REPO = "team/tiny"
 IOTADB_HUB_ORIGIN = "https://artifacts.invalid"
 

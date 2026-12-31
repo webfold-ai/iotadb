@@ -161,7 +161,7 @@ export function gateway(kind, authorize) {
       const issue=/^\/api\/(models|datasets)\/([^/]+\/[^/]+)\/xet-write-token\/main$/.exec(url.pathname);
       if (issue && issue[1]===kind && method==="GET" && !url.search && env.XET_ISSUER) {
         const entry=entries.find(e=>e.id===issue[2]);
-        if (entry?.native!==true || entry.nativeKind==="model" || entry.upstream || !env.XET_KEY || env.XET_KEY.length<32 ||
+        if (entry?.native!==true || (entry.nativeKind??"dataset")!==(env.XET_NATIVE_KIND??"dataset") || entry.upstream || !env.XET_KEY || env.XET_KEY.length<32 ||
             !JSON.parse(env.NATIVE_GRANTS)[entry.id]?.writers?.[await tokenHash(auth)] ||
             !await authorize(env,entry,auth,AbortSignal.timeout(5000),true)) return fail(404);
         const ticket=await env.XET_ISSUER.fetch("https://issuer.internal/token/"+kind+"/"+entry.id,
@@ -204,7 +204,7 @@ export function gateway(kind, authorize) {
         const probe=refresh?new Request(request.url,{method:"HEAD"}):request;
         const response=await native(probe,env,entry,auth,route);
         if (file && (method==="HEAD" || refresh) && response.status===302 && env.XET_ISSUER &&
-            env.XET_KEY?.length>=32 && env.XET_ORIGIN && !entry.upstream && !nativeModel) {
+            env.XET_KEY?.length>=32 && env.XET_ORIGIN && !entry.upstream && (entry.nativeKind??"dataset")===(env.XET_NATIVE_KIND??"dataset")) {
           const oid=response.headers.get("x-linked-etag")?.replaceAll('"',"");
           const pin=response.headers.get("x-repo-commit");
           if (!digest.test(oid) || !digest.test(pin)) return fail(502);

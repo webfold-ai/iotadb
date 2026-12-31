@@ -1,6 +1,7 @@
 //! Narrow portable verification kernel. No host filesystem, sockets, or unsafe memory slices.
 #[path = "../../../src/lore_wire.rs"]
 mod lore_wire;
+mod xet;
 use wirefold::crypto::{blake3, to_hex};
 use std::cell::RefCell;
 

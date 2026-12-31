@@ -7,8 +7,8 @@ flowchart TD
     SDK["HF client"] --> Gate["Caretaker or Nexus gateway"]
     Gate -->|Authorized commit| W["iotaDB artifact Worker"]
     SDK -->|Signed LFS PUT| W
-    SDK -->|Optional Xet upload| X["Private Xet adapter"]
-    X -->|Verified LFS transfer| W
+    SDK -->|Xet frames| X["Worker Xet codec"]
+    X -->|Verified bytes| W
     W --> V["Wirefold Wasm"]
     V --> R["R2 chunks and manifests"]
     R -->|Verified sizes and identities| D["SQLite Durable Object"]
@@ -16,21 +16,29 @@ flowchart TD
     H -->|Cold read| W
 ```
 
-The product gateways translate both models and datasets to the existing internal dataset contract. Configure a separate deployment and bucket for each product, tenant and backing repository. The Worker supports private creation, preupload, basic LFS, conditional NDJSON commits, revisions, recursive root trees, HEAD, file downloads and single ranges. No native iotaDB process is needed for this storage path. Xet transfers still need the optional Python and hf_xet adapter. Standalone LFS works without that adapter. Full Git transport, global Xet deduplication and managed Cloudflare deployment are outside this qualification.
+The product gateways default to the existing dataset contract. For a new model repository set nativeKind to model in the publication and IOTADB_HUB_KIND to models on the Worker. This selects separate Durable Object state and scoped transfer signatures. Changing the kind does not migrate data. Configure a separate deployment and bucket for each product, tenant and backing repository. The Worker supports private creation, preupload, basic LFS, conditional NDJSON commits, revisions, recursive root trees, HEAD, file downloads and single ranges. No native iotaDB process is needed for this storage path. The Worker implements Xet directly in Rust/Wasm and JavaScript. Basic LFS remains available with Xet disabled. Full Git transport, global Xet deduplication and managed Cloudflare deployment are outside this qualification.
 
 ## Deploy privately
 
 1. Build with `npm ci` and `sh build.sh`. Start from [wrangler.artifacts.toml](wrangler.artifacts.toml), select a fresh R2 bucket, set the exact two-component repository ID and configure an HTTPS blob origin. Keep workers.dev and preview URLs off.
 2. Bind CONTENT and the SQLite LoreCoordinator as shown. Set three distinct secrets of 32–256 characters, IOTADB_HUB_TOKEN for reads, IOTADB_HUB_WRITER for writes and IOTADB_LFS_KEY for signed transfers. Keep the operator credential separate. Activate with IOTADB_MODE set to `single-bucket-v1` only after configuring the private ingress.
-3. In [gateway setup](NATIVE-HUB.md), bind NATIVE_HUB to this Worker, set BLOB_ORIGIN equal to IOTADB_HUB_ORIGIN and use the repository reader and writer secrets in NATIVE_GRANTS. Keep `native:true` in the publication map. This selects the mutable API contract. Product and writer checks stay in the gateway. Expose only /hub-lfs/ to external transfer clients. Suppress URL logging and shared caches. The general operator API is unavailable in this mode.
-4. For Xet or mirror ingestion set the adapter destination to the private Worker origin, writer to IOTADB_HUB_WRITER and blob to IOTADB_HUB_ORIGIN. Forward the signed transfer path without rewriting. A ticket lasts 900 seconds. Revoking a user does not recall a ticket or cached bytes. Use HTTPS, quota-limited staging and ingress limits.
+3. In [gateway setup](NATIVE-HUB.md), bind NATIVE_HUB to this Worker, set BLOB_ORIGIN equal to IOTADB_HUB_ORIGIN and use the repository reader and writer secrets in NATIVE_GRANTS. Keep `native:true` in the publication map. This selects the mutable API contract. Product and writer checks stay in the gateway. For basic LFS expose only /hub-lfs/ to external transfer clients. Suppress URL logging and shared caches. The general operator API is unavailable in this mode.
+4. For optional external adapter or mirror ingestion set the adapter destination to the private Worker origin, writer to IOTADB_HUB_WRITER and blob to IOTADB_HUB_ORIGIN. Forward the signed transfer path without rewriting. A ticket lasts 900 seconds. Revoking a user does not recall a ticket or cached bytes. Use HTTPS, quota-limited staging and ingress limits.
 5. On OpenCompute use the same module, secrets, R2-compatible binding and persistent SQLite Durable Object binding. Verify the actual deployment's storage, CPU, ingress size and subrequest limits before enabling writes. The test matrix uses the packaged workerd engine with local Miniflare bindings, not a live control plane.
+
+## Enable the Worker Xet transport
+
+Bind XET_ISSUER to the same Worker as NATIVE_HUB. Set XET_ORIGIN to BLOB_ORIGIN. Use one independent random secret of 32–256 characters for gateway XET_KEY and Worker IOTADB_XET_KEY. Set IOTADB_XET_KIND to the external product kind (models or datasets). For a native model namespace also set gateway XET_NATIVE_KIND to model. The gateway defaults to dataset and withholds Xet for a mismatched namespace.
+
+Keep /token/ and /read/ private. Allow POST /v1/xorbs/default/{hash} and /v1/shards, GET /v2/reconstructions/{hash} and /xet-parts/ with signed paths. Preserve Authorization and Range. Return 404 for unsupported grant, chunk lookup and v2 shard requests so the tested client can fall back to v1 uploads. Configure an R2 lifecycle rule to expire only xet-staging/ after one day. Tickets last 15 minutes. Limit staging traffic and concurrent uploads at ingress. An abandoned upload can otherwise consume storage indefinitely.
+
+The [codec](src/xet.rs) decodes raw, LZ4 and byte-grouped LZ4 frames and computes Xet identities using Gearhash boundaries and the Xet BLAKE3 tree. The Worker bounds decoded xorbs at 72 MiB and shard requests at 8 MiB. It validates the ordered file recipe and both file hashes before registering the artifact. It does not certify every auxiliary shard index. The coordinator stores reconstruction metadata for files ingested with Xet enabled, including LFS uploads. Downloads encode uncompressed frames from verified R2 blocks on demand. Older files without metadata continue over LFS.
 
 ## What stays invariant
 
 | Boundary | Check |
 |---|---|
-| Xet to LFS | The adapter reconstructs ordered segments, verifies the Xet file hash, byte length and SHA-256, then obtains a scoped LFS action. |
+| Xet to Wirefold | Reconstruct ordered segments, verify Xet identity, size and SHA-256, then share the LFS artifact layout. |
 | Transport to R2 | Stream into 4 MiB blocks independent of transport splits. Recheck existing chunks on deduplication. Require the declared byte count and SHA-256 before recording the artifact. |
 | R2 to Lorelake | Wirefold BLAKE3 addresses chunks. The Wasm verifier checks the shared Lorelake version preimage. The coordinator checks all registered sizes. |
 | Files to revision | Sort ASCII paths, serialize the native v1 file fields in order and omit false LFS flags. The revision is SHA-256 of the exact JSON. A version ID, Xet identity and Hub revision serve different purposes. |
@@ -49,10 +57,17 @@ sh build.sh
 cargo test --locked --lib
 npm test
 python proofs/check.py
+node test-native-model-kind.mjs
+# Use a second checkout of PR 71 built with the server and key tools.
+export HUB_CONTRACT="$PR71/scripts/hub_contract.py" NATIVE_BIN="$PR71/target/debug"
 sh tests/artifact-matrix.sh > rerun.jsonl
+python tests/check-parity.py rerun.jsonl
+python tests/native-product.py edge 8 model "$CARETAKER_HUB" --xet --pattern
 npx wrangler deploy --config wrangler.artifacts.toml --dry-run
 ```
 
-[SMT obligations](proofs/artifact.smt2) model arbitrary integer interval splits, output positions, publication guards and head generations. Six negated properties are unsatisfiable. Two defective alternatives admit witnesses. This proves the arithmetic and transaction model under ordered gap-free layouts, correct byte identities and atomic storage. It does not verify the JavaScript, Rust compiler, hash functions, Xet decoder or platform implementation.
+[SMT obligations](proofs/artifact.smt2) model arbitrary integer interval splits, output positions, publication guards and head generations. Nine negated properties, including frame length and offset checks, are unsatisfiable. Three defective alternatives admit witnesses. This proves the arithmetic and transaction model under ordered gap-free layouts, correct byte identities and atomic storage. It does not verify the JavaScript, Rust compiler, hash functions, Xet decoder or platform implementation.
 
 [Contract tests](tests/artifact-contract.py) exercise competing writes, wrong credentials, truncated and reordered transfers, idempotent receipts, missing blobs, malformed edits, cold restart, an empty-storage control and ranges crossing a block boundary. The [matrix](artifact-results.jsonl) compares actual stock client outputs to the committed [native fixtures](native-results.jsonl). It records the Worker, Wasm and executable digests. Times are single loopback observations. Upload timing covers create_commit, read timing includes metadata and local verification. Restart verification and git-lfs smudge are separate. The product checks and public upstream are fixtures. Storage and HTTP transfers run locally through workerd. No production billing or latency is inferred.
+
+The 12 recorded cases include two native transfers with the Python adapter, four Worker Xet transfers, four basic LFS transfers and two pinned imports. The native build combines the server sources from iotaDB #71 at 3cb2ddb with #72's existing branch. The [shared test](https://github.com/webfold-ai/iotadb/blob/2e3cebc36aa6afd8d6593453b67bc63a3c73ac37/scripts/hub_contract.py) checks the v1 snapshot bytes independently. Worker and Wasm digests on native rows identify the accompanying comparison build. Only the edge rows execute that Wasm. The [parity check](tests/check-parity.py) requires all 12 records, equal Xet upload commit IDs across all three backends and equal Worker Xet hashes on both engines. The [negative tests](tests/xet-contract.py) replay real hf-xet requests with truncation, altered identities and a different upload session.

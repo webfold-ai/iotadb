@@ -51,6 +51,9 @@ with tempfile.TemporaryDirectory() as tmp:
         create = {"type":"dataset","organization":"demo","name":"large","private":True}
         assert http.post("/api/repos/create",json=create).status_code == 403
         assert http.post("/api/repos/create",json=create,headers=auth).status_code == 200
+        if os.environ.get("HUB_CONTRACT"):
+            import runpy
+            runpy.run_path(os.environ["HUB_CONTRACT"])["exercise"](str(http.base_url), "demo/large", writer)
         assert http.get("/api/datasets/other/large").status_code == 404
         assert http.get(repo,headers={"authorization":"Bearer invalid"}).status_code == 401
         initial = http.get(repo).json()["sha"]
