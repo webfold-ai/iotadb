@@ -73,3 +73,30 @@ npx wrangler deploy --config wrangler.artifacts.toml --dry-run
 [Contract tests](tests/artifact-contract.py) exercise competing writes, wrong credentials, truncated and reordered transfers, idempotent receipts, missing blobs, malformed edits, cold restart, an empty-storage control and ranges crossing a block boundary. The [matrix](artifact-results.jsonl) compares actual stock client outputs to the committed [native fixtures](native-results.jsonl). It records the Worker, Wasm and executable digests. Times are single loopback observations. Upload timing covers create_commit, read timing includes metadata and local verification. Restart verification and git-lfs smudge are separate. The product checks and public upstream are fixtures. Storage and HTTP transfers run locally through workerd. No production billing or latency is inferred.
 
 The 12 recorded cases include two native transfers with the Python adapter, four Worker Xet transfers, four basic LFS transfers and two pinned imports. The native build combines the server sources from iotaDB #71 at 3ec1c66 with #72's existing branch. The [shared test](https://github.com/webfold-ai/iotadb/blob/2e3cebc36aa6afd8d6593453b67bc63a3c73ac37/scripts/hub_contract.py) checks the v1 snapshot bytes independently. Worker and Wasm digests on native rows identify the accompanying comparison build. Only the edge rows execute that Wasm. The [parity check](tests/check-parity.py) requires all 12 records, equal Xet upload commit IDs across all three backends and equal Worker Xet hashes on both engines. The [negative tests](tests/xet-contract.py) replay real hf-xet requests with truncation, altered identities and a different upload session.
+
+
+## Managed Cloudflare QA (2027-01-01)
+
+The existing artifact Worker and gateway at `1e9a6fbf` were deployed using a
+separate QA R2 bucket and SQLite Durable Object. The [QA wrapper](qa-managed.mjs)
+is intentionally test-only: bind its isolated bucket and coordinator as in the
+artifact configuration, set independent QA_KEY and existing Xet secrets, and
+never route production traffic through it. Set QA_TOKEN in the test client.
+Run `python tests/managed-qa.py --endpoint "$QA_ENDPOINT" --mode plain`, then
+`lfs` and `xet`. The endpoint must be the dedicated QA Worker.
+
+| 5 MiB synthetic cold upload | Upload ms | Download ms |
+|---|---:|---:|
+| Direct R2 binding | 6838.28 | 1122.90 |
+| Hub LFS | 6804.61 | 2760.74 |
+| Hub Xet | 27517.03 | 9836.33 |
+
+All downloaded digests matched; actual stock hf-xet uploaded three staging
+objects and used v1 fallback for v2 shard upload. This is one trial per mode,
+not a percentile workload benchmark. Account analytics observed 15 successful
+PutObject and 30 GetObject, 30 Worker requests, 71 subrequests and 674.649 ms
+aggregate CPU. The direct control object had two observed GETs (including
+verification). DO analytics returned no rows; no inference of zero billing.
+The [machine-readable receipt](managed-qa-results.json) records resource
+scope and limits. The temporary authenticated QA route was disabled. No
+production authority, customer data, production cutover or invoice reconciliation.
