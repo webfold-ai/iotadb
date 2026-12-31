@@ -38,15 +38,15 @@ separate database. Choose the face that matches the access pattern:
 | Search text and documents | HTTP posting/BM25 | Durable posting log |
 | Corpus datasets, files, snapshots | `/s3/*` and Lorelake Rust API | Durable with `IOTADB_LAKE_DIR` |
 | Search sharded corpora | `/lake/:collection/search` (LXS3) | Loaded lake snapshot; bounded peer search available |
-| Agent trajectory datasets | Funes ATIF importer; read-only HF-style dataset info and file resolution | Same durable Lorelake refs |
+| Agent trajectory datasets | Funes ATIF importer; HF-style private dataset create, commit, info and resolution; Parquet import | Same durable Lorelake refs |
 | Large streaming blobs and OCI layers | Optional native [blob face](docs/BLOB.md) | Content-addressed chunks and durable refs |
 | Authorization relationships | `/rel/*` | Durable rel store |
 | Analytics, vectors, SQL and stream faces | HTTP / Postgres wire | RAM-only in the server build |
 
 Start with [the dataset and Funes guide](docs/DATASETS.md) for private
-Hugging Face dataset reads and immutable snapshot publication. The Hub-shaped
+Hugging Face dataset reads/writes, incremental Funes export and Parquet publication. The Hub-shaped
 face is deliberately limited: it is not a replacement for the complete Hub
-service, model registry, Git/LFS/Xet, or write API.
+service, model registry, Git/LFS/Xet, or per-dataset tenant ACLs.
 
 ## Quick start
 
