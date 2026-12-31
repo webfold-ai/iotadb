@@ -16,7 +16,7 @@ memory requires review. Never send these files to an untrusted endpoint.
 
 ```sh
 funes export ./trajectories --memory your-org/your-reviewed-memory
-# Set IOTADB_TOKEN to the scoped Kleis key using your secret manager.
+# Set IOTADB_TOKEN to a trusted operator Kleis key using your secret manager.
 python scripts/funes-export.py ./trajectories \
   --endpoint https://your-iotadb-host --dataset your-org/agent-memory \
   --approved-export --publish-main --incremental-buckets 16
@@ -37,8 +37,7 @@ and byte size. A revision becomes visible only after all referenced shards
 are written. A failed export can leave unreachable immutable objects; it
 does not change the main alias. With stable incremental buckets, the main alias uses an ETag compare-and-swap. Unchanged shards are reused from the verified previous manifest; their immutable keys must remain protected, and reads verify the actual bytes. Without incremental mode the legacy main update remains last-writer-wins. Omit main for independent immutable snapshots.
 Only the caller's dataset publication process should write these reserved
-refs. The existing Kleis gate applies; namespaces are paths, NOT tenant ACLs.
-Use separate authenticated deployments for mutual tenant isolation.
+refs. The existing Kleis gate applies; namespace paths are not ACLs; dataset-only Kleis keys are described below. Use separate deployments for mutually untrusted tenants.
 
 ## Private Hub-shaped dataset API
 
@@ -139,9 +138,7 @@ python scripts/test-hub-write.py target/release/iotadb-server
 
 Local Parquet import preserves original bytes below 4 MB; oversized files are
 re-encoded in bounded row batches, with consistent Arrow schemas and Zstd.
-This does not expose arbitrary remote URL import or LFS/Xet. The current
-authentication boundary is the deployment, not per-dataset ACLs. Use separate
-deployments for mutually untrusted tenants.
+This does not expose arbitrary remote URL import or LFS/Xet. Dataset-only Kleis scopes limit HTTP consumers to one authorized repository. The operator and deployment remain tenant-wide; use separate deployments for mutually untrusted tenants.
 
 Executed on the native release server: real stock client private create,
 exist_ok, regular add/delete, four concurrent CAS writers (one winner),
@@ -187,3 +184,130 @@ Choose packed snapshots for scan-heavy datasets, not random session lookup.
 Use native indexes or immutable indexed ranges and independently verified
 BDASL proofs for large sparse reads. Do not add CAR/BDASL merely to reduce
 object counts: measure the retrieval path.
+
+## Indexed Funes deltas and exact verification
+
+Opt-in layout; existing compact exports and the stock Hub file API are unchanged.
+Use a reviewed explicit change feed (Funes supports repeatable `--session`
+selectors) rather than recursively scanning unrelated sessions for a delta.
+
+```sh
+python scripts/funes-indexed.py --endpoint "$ORIGIN" --dataset org/memory   publish ./initial --buckets 16 --approved-export
+python scripts/funes-indexed.py --endpoint "$ORIGIN" --dataset org/memory   publish ./changed-sessions --parent "$PINNED_REVISION" --delete-session "$DELETED" --approved-export
+python scripts/funes-indexed.py --endpoint "$ORIGIN" --dataset org/memory   point "$PINNED_REVISION" "$SESSION"
+```
+
+A delta is explicit upsert/delete input, not an automatic upstream CDC cursor.
+It reads only affected bucket data and indexes; unrelated manifest entries
+are retained under the previously verified revision. Main is ETag-fenced.
+An empty delta performs no writes. On publication conflict, unreachable
+immutable objects may remain, but the old snapshot stays readable.
+Input spools to temporary disk by bucket; each bucket is capped at 64 MiB
+and each shard/index at 4 MB. Index files live under `_iotadb/`; HF clients
+should select `data/*.jsonl` when loading trajectories.
+
+A pinned manifest authenticates the bucket index; the index authenticates
+the exact record span. The native S3 read with `Range` plus
+`x-iotadb-range-sha256` checks the supplied independently trusted digest,
+uses existing chunk range reads, and does not reconstruct the full shard.
+Ordinary S3 ranges retain their existing full-object verification behavior.
+This is a checksum-protected native span, not a general Bao proof: the
+client independently verifies the returned row and its session ID. Cold
+reads include manifest, layout, index, and data; a reused Snapshot caches
+only immutable metadata. Disk-backed span lookup currently walks chunk
+metadata before the selected span, not a constant-time offset directory.
+
+## Dataset-scoped Kleis keys
+
+The default broad `iotadb:access` key is an operator credential. For consumers
+mint a key scoped to one exact repository with no broad access:
+
+```sh
+iotadb-mint-key "$KLEIS_DIR" "$TENANT" reader "$KEY_FILE" --dataset-read org/memory
+iotadb-mint-key "$KLEIS_DIR" "$TENANT" writer "$KEY_FILE" --dataset-write org/memory
+```
+
+Read grants allow Hub metadata/files and exact S3 dataset object/revision reads.
+Write grants additionally allow Hub create, preupload and commit for that
+repository, but not raw S3 mutations, unrelated routes, or RESP/Postgres.
+Raw S3 mutation and current Funes/Parquet publishing scripts still require
+a trusted operator credential. Scope checks sit in the final HTTP gate,
+not merely the Hub route. No wildcard grants; no cross-tenant lookup.
+Revocation uses the existing Kleis key administrative tool with the server
+stopped. This is repository capability isolation inside a tenant, not a
+multi-tenant database instance or a complete HF identity service.
+
+## Pinned Parquet range and OCI metadata interchange
+
+Wirefold's bounded `prove-span` / `verify-span` example can authenticate exact
+Parquet byte ranges against a pinned BDASL CID and total length. The integration
+test uses real PyArrow footer and row-group reads through that verifier;
+the producer currently builds an in-memory outboard. It is not a deployed
+remote range service, and proof generation is not yet amortized.
+
+```sh
+python scripts/test-parquet-bdasl.py ../wirefold/target/release/examples/bao_pages
+python scripts/oci-dataset-import.py --registry "$REGISTRY" --repository org/image   --digest "sha256:$DIGEST" --endpoint "$ORIGIN" --dataset org/image --approved-import
+```
+
+OCI import verifies original manifest bytes at the pinned registry digest
+and publishes the original plus descriptor metadata; it does not copy image
+layers, claim graph closure or trust unsigned location hints. Caretaker's
+registry remains authoritative for layer bytes. Registry and lake credentials
+are separate; redirects are refused.
+
+## Executed verification (2026-12-31, indexed continuation)
+
+Built fresh release server (SHA-256
+`595e4d6213aa3d7aafc8c0a3bab23ed2df8f0b131dd067fabb6435b2d1c3ab8c`)
+on isolated executor from the existing review branch source and the changes
+here (designated box-run unavailable). The stock HF create/commit/delete,
+competing CAS, malformed commit, pinned revision, 10k-row Parquet roundtrip,
+SIGKILL recovery regression passed. Scoped stock-client create and write,
+cross-repository and tenant denial, raw S3 mutation and RESP bypass denial,
+revocation/restart passed. Nexus and Telos client fixtures passed against
+the live native server, not the consumer service binaries. OCI metadata fixture
+passed against native server, including zero-write replay and corrupted
+registry response; registry edge was mocked.
+
+| Indexed Funes, 512 sessions | PUTs | GETs | Upload bytes |
+|---|---:|---:|---:|
+| Initial (16 buckets, includes indexes/layout) | 35 | 1 | 225561 |
+| One update + one deletion (same bucket) | 4 | 5 | 16418 |
+| Empty delta | 0 | 3 | 0 |
+
+Single record 264 bytes versus 7918-byte shard; cold point four GETs,
+eight warm point reads eight GETs (17.59 ms total). Pinned old revision,
+wrong range checksum, stale parent, SIGKILL/reopen and RAM-only failure controls passed.
+A separate exact-payload microbenchmark with a **single point index** (not a
+full dataset index) compares 8 reads of a 135058-byte shard:
+
+| Native mode | GETs | Bytes | ms |
+|---|---:|---:|---:|
+| Full each time | 8 | 1080464 | 37.26 |
+| Indexed cold | 24 | 4952 | 46.22 |
+| Indexed warm | 10 | 2467 | 17.66 |
+| Verified full reused | 1 | 135058 | 1.24 |
+
+This is one sequential synthetic loopback run, not a bill, percentile, or
+production throughput result. Full reuse wins on GET count and this native
+latency; indexed reads win transfer bytes for sparse access. The native
+and managed scripts use the same synthetic bytes and pinned point entry.
+
+Parquet real fixture: 2349275-byte uncompressed file, 16 row groups; verified
+trailer, 7855-byte footer and row group 10 (1024 rows, exact Arrow equality).
+Four proofs carried 236657 bytes for 219737 requested bytes; corrupt proof
+rejected before output. The producer regenerated its outboard for each
+fixture request, so this is proof-byte evidence, not a remote latency benchmark.
+
+Pinned OpenCompute workerd (version 2026-12-01, SHA-256
+`9d472de108b8dec35860e5cf939ff0895ced50c6ce2b2dba2829b5397b3915e3`)
+passed the existing native hibernation/eviction fixture, OpenCompute checkout
+`f8dab90fbfc45107059ae7c9db146ecc9ac545e2`. Elapsed 10665 ms, peak child RSS
+64772 KiB, exit 0. This is a direct runtime probe, not full OpenCompute
+supervisor or Cloudflare production memory. Full OpenCompute startup was
+not qualified here.
+
+Reproduction: `scripts/test-funes-indexed.py`, `scripts/test-hub-scopes.py`,
+`scripts/bench-native-indexed.py`, `scripts/test-oci-dataset.py`, and
+`scripts/test-parquet-bdasl.py`. See each script's arguments.
