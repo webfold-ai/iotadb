@@ -16,7 +16,7 @@ flowchart TD
     H -->|Cold read| W
 ```
 
-The product gateways default to the existing dataset contract. For a new model repository set nativeKind to model in the publication and IOTADB_HUB_KIND to models on the Worker. This selects separate Durable Object state and scoped transfer signatures. Changing the kind does not migrate data. Configure a separate deployment and bucket for each product, tenant and backing repository. The Worker supports private creation, preupload, basic LFS, conditional NDJSON commits, revisions, recursive root trees, HEAD, file downloads and single ranges. No native iotaDB process is needed for this storage path. The Worker implements Xet directly in Rust/Wasm and JavaScript. Basic LFS remains available with Xet disabled. Full Git transport, global Xet deduplication and managed Cloudflare deployment are outside this qualification.
+The product gateways default to the existing dataset contract. For a new model repository set nativeKind to model in the publication and IOTADB_HUB_KIND to models on the Worker. This selects separate Durable Object state and scoped transfer signatures. Changing the kind does not migrate data. Configure a separate deployment and bucket for each product, tenant and backing repository. The Worker supports private creation, preupload, basic LFS, conditional NDJSON commits, revisions, recursive root trees, HEAD, file downloads and single ranges. No native iotaDB process is needed for this storage path. The Worker implements Xet directly in Rust/Wasm and JavaScript. Basic LFS remains available with Xet disabled. Git smart HTTP uses a separate private forge binding. The managed Cloudflare results below cover a previous build.
 
 ## Deploy privately
 
@@ -30,9 +30,34 @@ The product gateways default to the existing dataset contract. For a new model r
 
 Bind XET_ISSUER to the same Worker as NATIVE_HUB. Set XET_ORIGIN to BLOB_ORIGIN. Use one independent random secret of 32–256 characters for gateway XET_KEY and Worker IOTADB_XET_KEY. Set IOTADB_XET_KIND to the external product kind (models or datasets). For a native model namespace also set gateway XET_NATIVE_KIND to model. The gateway defaults to dataset and withholds Xet for a mismatched namespace.
 
-Keep /token/ and /read/ private. Allow POST /v1/xorbs/default/{hash} and /v1/shards, GET /v2/reconstructions/{hash} and /xet-parts/ with signed paths. Preserve Authorization and Range. Return 404 for unsupported grant, chunk lookup and v2 shard requests so the tested client can fall back to v1 uploads. Configure an R2 lifecycle rule to expire only xet-staging/ after one day. Tickets last 15 minutes. Limit staging traffic and concurrent uploads at ingress. An abandoned upload can otherwise consume storage indefinitely.
+Keep /token/ and /read/ private. Allow POST /v1/xorbs/default/{hash} and /v1/shards, GET /v2/reconstructions/{hash} and /xet-parts/ with signed paths. Preserve Authorization and Range. Return 404 for unsupported grant and v2 shard requests so the tested client can fall back to v1 uploads. Configure an R2 lifecycle rule to expire only xet-staging/ after one day. Tickets last 15 minutes. Limit staging traffic and concurrent uploads at ingress. An abandoned upload can otherwise consume storage indefinitely.
 
-The [codec](src/xet.rs) decodes raw, LZ4 and byte-grouped LZ4 frames and computes Xet identities using Gearhash boundaries and the Xet BLAKE3 tree. The Worker bounds decoded xorbs at 72 MiB and shard requests at 8 MiB. It validates the ordered file recipe and both file hashes before registering the artifact. It does not certify every auxiliary shard index. The coordinator stores reconstruction metadata for files ingested with Xet enabled, including LFS uploads. Downloads encode uncompressed frames from verified R2 blocks on demand. Older files without metadata continue over LFS.
+The [codec](src/xet.rs) decodes raw, LZ4 and byte-grouped LZ4 frames and computes Xet identities using Gearhash boundaries and the Xet BLAKE3 tree. The Worker bounds decoded xorbs at 72 MiB and shard requests at 8 MiB. It validates the ordered file recipe and both file hashes before registering the artifact. The supported minimal v1 shard format requires both file and xorb bookends, all segment range stamps, reserved fields, canonical xorb headers and exact chunk hashes, lengths and offsets. Reject trailing sections and unsupported indexed or footer-bearing uploads. The coordinator stores reconstruction metadata for files ingested with Xet enabled, including LFS uploads. Downloads encode uncompressed frames from verified R2 blocks on demand. Older files without metadata continue over LFS.
+
+## Cross-session Xet reuse
+
+Set IOTADB_XET_DEDUP to repository and allow GET /v1/chunks/default/{hash}
+on the Xet origin. Leave the setting absent for session-only uploads.
+Use a dedicated bucket per authorization domain. The discovery index admits
+file starts and eligible chunk hashes only after the shard has passed file
+verification. A write grant can retrieve an xorb-only shard and reuse the
+referenced pages for this session. Readers cannot query discovery. Writers
+must be trusted to see the repository's entire content. Do not share this
+index across tenants or private repositories.
+
+Enabling this stores additional permanent Wirefold pages and indexes under
+xet-dedup/. The staging expiry does not delete them. Aborted sessions can
+leave unreferenced pages. Apply quotas before enabling and account for the
+extra storage. There is no automatic garbage collector. Existing artifacts
+require a new verified upload to populate this index.
+
+A 513 MiB plus four byte repeated-pattern model exposed a client failure
+when later reconstruction ranges received the entire file plan. The Worker
+now selects overlapping chunks and supplies the initial byte offset. Reproduce
+with `sh tests/large-xet.sh` using the variables below. These are synthetic
+local transfers. They are separate from the 12 standard matrix cases and the
+older managed QA measurements. See [large-file receipts](large-results.jsonl)
+and [deduplication tests](proofs/README.md).
 
 ## What stays invariant
 
@@ -45,7 +70,7 @@ The [codec](src/xet.rs) decodes raw, LZ4 and byte-grouped LZ4 frames and compute
 | Staging to visibility | A synchronous SQLite transaction checks the generation, inserts the revision and moves main. A losing writer receives 409. The generation prevents an in-flight writer from winning after a pointer cycles back. |
 | Replay | Cold downloads use the stored layout and reverify each touched chunk. The checksum of a full reconstruction must match the source. |
 
-The critical durable state is **both** R2 and the coordinator database. Back them up together. There is no automatic catalog rebuild or cross-mode import. Failed transfers and losing publishers can leave unreachable chunks or receipts. Garbage collection is not included. The transfer bound is 512 MiB, with 4,000,000 bytes per inline file and a 6,000,000-byte commit body. The largest tested file was 128 MiB plus four bytes. Platform limits may be lower.
+The critical durable state is **both** R2 and the coordinator database. Back them up together. There is no automatic catalog rebuild or cross-mode import. Failed transfers and losing publishers can leave unreachable chunks or receipts. Garbage collection is not included. The Worker transfer bound is 768 MiB per file and per shard, with 4,000,000 bytes per inline file and a 6,000,000-byte commit body. The largest tested file was 513 MiB plus four bytes. Platform limits may be lower.
 
 ## Evidence and reproduction
 

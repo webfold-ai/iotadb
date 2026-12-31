@@ -64,4 +64,71 @@ def chunk_len
          then ok limit
          else ok 0#usize
 
+/-- [xet_bounds::complete]:
+    Source: '../../src/xet_bounds.rs', lines 26:0-28:1
+    Visibility: public -/
+def complete
+  (produced : Std.Usize) (expected : Std.Usize) (trailing : Std.Usize) :
+  Result Bool
+  := do
+  if produced = expected
+  then ok (trailing = 0#usize)
+  else ok false
+
+/-- [xet_bounds::lane_source]:
+    Source: '../../src/xet_bounds.rs', lines 35:0-47:1
+    Visibility: public -/
+def lane_source (i : Std.Usize) (len : Std.Usize) : Result Std.Usize := do
+  let lane ← i % 4#usize
+  let row ← i / 4#usize
+  if lane = 0#usize
+  then ok row
+  else
+    if lane = 1#usize
+    then let i1 ← len + 3#usize
+         let i2 ← i1 / 4#usize
+         row + i2
+    else
+      if lane = 2#usize
+      then
+        let i1 ← len + 3#usize
+        let i2 ← i1 / 4#usize
+        let i3 ← row + i2
+        let i4 ← len + 2#usize
+        let i5 ← i4 / 4#usize
+        i3 + i5
+      else
+        let i1 ← len + 3#usize
+        let i2 ← i1 / 4#usize
+        let i3 ← row + i2
+        let i4 ← len + 2#usize
+        let i5 ← i4 / 4#usize
+        let i6 ← i3 + i5
+        let i7 ← len + 1#usize
+        let i8 ← i7 / 4#usize
+        i6 + i8
+
+/-- [xet_bounds::block_fits]:
+    Source: '../../src/xet_bounds.rs', lines 51:0-53:1
+    Visibility: public -/
+def block_fits
+  (left : Std.Usize) (payload : Std.Usize) (check : Std.Usize) :
+  Result Bool
+  := do
+  if payload > 0#usize
+  then
+    if payload <= left
+    then let i ← left - payload
+         ok (check <= i)
+    else ok false
+  else ok false
+
+/-- [xet_bounds::terminal]:
+    Source: '../../src/xet_bounds.rs', lines 55:0-61:1
+    Visibility: public -/
+def terminal (left : Std.Usize) (checksum : Bool) : Result Bool := do
+  if checksum
+  then ok (left = 4#usize)
+  else ok (left = 0#usize)
+
 end xet_bounds

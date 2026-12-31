@@ -9,11 +9,25 @@
     "format": [],
     "clippy": [],
     "extraction": [
-      "'xet_bounds.fullChunk' depends on axioms: [propext, Quot.sound]",
-      "'xet_bounds.arithmeticFits' does not depend on any axioms",
+      "/tmp/tmp8fb8g9gw/Check.lean:178:25: warning: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice",
+      "",
+      "Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`",
       "'xet_bounds.frameExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
-      "'xet_bounds.chunkBound' depends on axioms: [propext, Quot.sound]",
+      "/tmp/tmp8fb8g9gw/Check.lean:212:22: warning: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice",
+      "",
+      "Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`",
+      "/tmp/tmp8fb8g9gw/Check.lean:212:35: warning: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice",
+      "",
+      "Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`",
+      "'xet_bounds.blockFits' depends on axioms: [propext, Classical.choice, Quot.sound]",
+      "'xet_bounds.terminalExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
+      "'xet_bounds.chunkBound' depends on axioms: [propext, Classical.choice, Quot.sound]",
+      "'xet_bounds.fullChunk' depends on axioms: [propext, Classical.choice, Quot.sound]",
       "'xet_bounds.deferExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
+      "'xet_bounds.completeExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
+      "'xet_bounds.laneExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
+      "'xet_bounds.laneInverse' depends on axioms: [propext, Quot.sound]",
+      "'xet_bounds.laneInjective' depends on axioms: [propext, Quot.sound]",
       "Lean rejected raw length mismatch",
       "Lean rejected short nonfinal chunk"
     ],
@@ -39,7 +53,41 @@
       "test xet::tests::bounded_decoding_and_lane_order ... ok",
       "test xet::tests::cdc_is_independent_of_transport_boundaries ... ok",
       "",
-      "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.53s"
+      "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.03s"
+    ],
+    "hegel-sdk": [
+      {
+        "hit": false,
+        "must_hit": true,
+        "assert_type": "always",
+        "display_type": "Always",
+        "condition": false,
+        "id": "iotadb_lorelake_edge::xet::properties::arbitrary_splits passes properties",
+        "message": "iotadb_lorelake_edge::xet::properties::arbitrary_splits passes properties",
+        "location": {
+          "class": "iotadb_lorelake_edge::xet::properties",
+          "function": "arbitrary_splits",
+          "file": "src/xet.rs",
+          "begin_line": 268,
+          "begin_column": 0
+        }
+      },
+      {
+        "hit": true,
+        "must_hit": true,
+        "assert_type": "always",
+        "display_type": "Always",
+        "condition": true,
+        "id": "iotadb_lorelake_edge::xet::properties::arbitrary_splits passes properties",
+        "message": "iotadb_lorelake_edge::xet::properties::arbitrary_splits passes properties",
+        "location": {
+          "class": "iotadb_lorelake_edge::xet::properties",
+          "function": "arbitrary_splits",
+          "file": "src/xet.rs",
+          "begin_line": 268,
+          "begin_column": 0
+        }
+      }
     ],
     "build": [],
     "stock": [
@@ -49,7 +97,13 @@
     "stock-aba": [
       "PASS SQLite DO rejects a generation-1 writer after A \u2192 B \u2192 A"
     ],
+    "stock-git": [
+      "PASS model Git clone, push, branch, tag, fetch, integrity and invalid credential denial",
+      "PASS dataset Git clone, push, branch, tag, fetch, integrity and invalid credential denial"
+    ],
     "stock-frames": [
+      "PASS auxiliary sections and cross-session Xet reuse without xorb reupload",
+      "dedup traffic [('GET', 'chunks', 0, 200), ('POST', 'shards', 336, 404), ('POST', 'shards', 336, 200), ('POST', 'telemetry', 1255, 404)]",
       "PASS Xet frame truncation, xorb identity, isolated staging, Xet and SHA-256 mismatch, grant scope, ranges"
     ],
     "opencompute": [
@@ -58,7 +112,13 @@
     "opencompute-aba": [
       "PASS SQLite DO rejects a generation-1 writer after A \u2192 B \u2192 A"
     ],
+    "opencompute-git": [
+      "PASS model Git clone, push, branch, tag, fetch, integrity and invalid credential denial",
+      "PASS dataset Git clone, push, branch, tag, fetch, integrity and invalid credential denial"
+    ],
     "opencompute-frames": [
+      "PASS auxiliary sections and cross-session Xet reuse without xorb reupload",
+      "dedup traffic [('GET', 'chunks', 0, 200), ('POST', 'shards', 336, 404), ('POST', 'shards', 336, 200), ('POST', 'telemetry', 1254, 404)]",
       "PASS Xet frame truncation, xorb identity, isolated staging, Xet and SHA-256 mismatch, grant scope, ranges"
     ]
   },
@@ -68,27 +128,29 @@
     "Cargo.lock": "987eeda9f7374b2f74457ad98d45c2f9af04578b07d8f5331ac4344b2da3e229",
     "Cargo.toml": "3b946f1a69efef5c1972a02f8ad6214d965a1a1d5da6bad720fcede6513f425e",
     "build.sh": "6b5024b66e810eda3215428e147b4470b88116d9ed4ec495cd4068811d794799",
-    "build/iotadb_lorelake_edge.wasm": "b0ee12ca6ac52a4e6660bbbb6960d19f15a4d34769188e64ebcef2b63daca82b",
+    "build/iotadb_lorelake_edge.wasm": "878e2f16b511279ac665a7d0fef36fd0f2644d19147cfa917bc56e95ae5dd43e",
+    "gateway.mjs": "26421a00b3b67ba26d7c2009ae0c67d2aeba3057ab79ebc2e0343d2f43577ada",
     "package-lock.json": "29d15a12799cbf65d02efd0a29aef3d0484909437062b8b180defb9a0c7b6c3b",
-    "proofs/Laws.lean": "af68a4e1fde146aaddec6b6bb149eefc5c1028d959b3e76ada62c89da18c5dc0",
-    "proofs/Prelude.lean": "35940efd6b06fd08d01ee5f933104b6346dfd491c06a6e9cb260cd447e5698f1",
-    "proofs/XetBounds.lean": "64d6eca86d42c1a13cc4d7d462421e9070faeea4e7e31b3e5dd2334144c3568b",
+    "proofs/Laws.lean": "f900f586243d5dd7bc94b24c714c9db6c894b3a68e3314ee2a01b61c8f8ee69c",
+    "proofs/XetBounds.lean": "5c7ce3f502c66f5d3a1225a90c35e171aa0b45dcce90afbfc925cdd41078b19a",
     "proofs/XetHub.cfg": "94163087f92dcabddcfbcd36ac6aef1d4931089549172a92978f8e2609de05e6",
     "proofs/XetHub.tla": "ed3545d2f2bafb8fbbc53517626068f26cd4befd9b733febbbd778a547c44644",
     "proofs/artifact.smt2": "d1bbe7b91ca54196d80ebd08154e703377f45d4637cd452eedca079e8b4d5bd4",
     "proofs/check.py": "6b402c9af4185913c5b7782be96191cc33d420d7a67e9e9c6630e3d982b6fea8",
-    "proofs/extract.py": "7e94e1f1e80a4fe391e9818f8e05fc79564e885d2618ce5846ad4e0e2512fe28",
+    "proofs/extract.py": "6b2d24a44bf8b2e02d9c5c0cacfb79c1e61380dcadc453498da539df04ffe114",
     "proofs/extract/Cargo.lock": "47fe599a8159c959c5c4364314c459fc855339f9d4cdffc610438d63a1ab8594",
     "proofs/extract/Cargo.toml": "f02f5a1db90eb355b4076961593cf9411ad69f17e44e9f4a5eb19c677e7202f3",
     "proofs/model.py": "01d8d9c892d688fec9f383ad83e88159d9e4627bd8b9820fcbec60e80782346c",
-    "proofs/verify.py": "a10c7e5f3586b2e8a78f512697983a7c0c444049ba6d2067b7d33f14381eeffa",
+    "proofs/verify.py": "dc25ebfc42d1410e9fdb25bf9b578b2bbd8e39a991378028c4eadb0345bf568f",
     "src/lib.rs": "2849e0954411890664a1ad553bb2f5caf23901eeb1f449628ad151969c470a2b",
-    "src/xet.rs": "7e8d0903d7061c8fe7453f1a89754b2a44b889fde800a85864437bd393423339",
-    "src/xet_bounds.rs": "51b52cf7c5196220b298f4033da1cea71343ab93d8d01842215ad6ef58ec4a55",
+    "src/xet.rs": "6e5f53af4ca3c6ce686322c7beeae28dbdd2fada843ff7acc4b9b186b0855a99",
+    "src/xet_bounds.rs": "792a5af70e624782ef264e9b8a90aa89ddd31b14e93fe52d0a5fd6878208f83e",
     "tests/aba.mjs": "725e1da9d943ace4631fa8caa69fa567e82ea45774e664a72d68a31cc904437c",
-    "tests/artifact-server.mjs": "c91fc8474bd57a719b49da4ea953e0cd6f8e2f3e31fedf95afa02a091c333bd6",
-    "tests/xet-contract.py": "033ef081324335e723b073e461cf9455519eac2615689560952ac58967ed722a",
-    "worker.mjs": "3bbd2a413062bed538da225f83db04badc93e40428fc3a3d47fb65126b961141"
+    "tests/artifact-server.mjs": "9cc286b269f71edd4205a39e32223ae573b4cacdd2c5ece62a63fc97f05ab27c",
+    "tests/git-smart.py": "d200ad00c4b26eb990bfa5660584aa44b5fb230ea4a09e81f8854ff17db80a06",
+    "tests/native-product.mjs": "cbc6f412390cab64eea9ef3d84a844f2ccbb7f43956257eae806d07200708ccf",
+    "tests/xet-contract.py": "921dbab80a811133687efc6effc4d4575643c9173341800b6baa6c290604287e",
+    "worker.mjs": "d57ce442fec218960ff77bcacbacffac3ec8d31773469a7a9f3fe7a0fe495913"
   },
   "tlc_jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 }

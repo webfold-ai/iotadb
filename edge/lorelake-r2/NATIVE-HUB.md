@@ -66,3 +66,15 @@ The local tests use real workerd gateways, iotaDB server, minted temporary keys,
 
 
 Run `node test-native-model-kind.mjs` from this directory to exercise opt-in model routing, scoped authorization, legacy mapping and Xet refusal using a simulated service binding. This is not a deployed Worker or billable activity benchmark.
+
+### Git smart HTTP
+
+Bind GIT_TRANSPORT to a private forge that enforces repository and ref policy.
+Store GIT_GRANTS as a secret keyed by the catalog ID. Each entry has a reader
+service key and a writers map from caller token SHA-256 to a scoped forge key.
+Receive-pack also requires the corresponding NATIVE_GRANTS writer and product
+authorization. Supply the product bearer via a URL-scoped Git HTTP extraHeader.
+Models use /owner/name.git and datasets use /datasets/owner/name.git.
+The gateway streams packs and replaces caller credentials. The forge owns
+Git refs. Pushing does not automatically publish a Hub snapshot.
+See [the local Git integration test](tests/git-smart.py).

@@ -87,6 +87,32 @@ fn scan(mut bytes: &[u8], end: bool) -> Vec<u8> {
     out
 }
 
+// FrameDecoder treats EOF while reading a block header as an end of stream.
+// Require one complete modern LZ4 frame, including the explicit end marker.
+fn envelope(bytes: &[u8]) -> Option<()> {
+    if !bytes.starts_with(&[4, 34, 77, 24]) {
+        return None;
+    }
+    let flags = *bytes.get(4)?;
+    if flags & 0xc3 != 0x40 {
+        return None;
+    }
+    let mut rest = bytes.get(if flags & 8 != 0 { 15 } else { 7 }..)?;
+    let check = if flags & 16 != 0 { 4 } else { 0 };
+    loop {
+        let (header, tail) = rest.split_first_chunk::<4>()?;
+        let word = u32::from_le_bytes(*header);
+        if word == 0 {
+            return bounds::terminal(tail.len(), flags & 4 != 0).then_some(());
+        }
+        let payload = (word & 0x7fff_ffff) as usize;
+        if !bounds::block_fits(tail.len(), payload, check) {
+            return None;
+        }
+        rest = tail.get(payload + check..)?;
+    }
+}
+
 fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
     if !bounds::frame_allowed(scheme, bytes.len(), len) {
         return None;
@@ -94,6 +120,7 @@ fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
     if scheme == 0 {
         return Some(bytes.to_vec());
     }
+    envelope(bytes)?;
     let mut plain = Vec::with_capacity(len);
     let mut frame = lz4_flex::frame::FrameDecoder::new(bytes);
     frame
@@ -101,16 +128,13 @@ fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
         .take(len as u64 + 1)
         .read_to_end(&mut plain)
         .ok()?;
-    if plain.len() != len || !frame.into_inner().is_empty() {
+    if !bounds::complete(plain.len(), len, frame.into_inner().len()) {
         return None;
     }
     if scheme == 2 {
-        let mut regrouped = vec![0; len];
-        let mut input = plain.into_iter();
-        for lane in 0..4 {
-            for b in regrouped.iter_mut().skip(lane).step_by(4) {
-                *b = input.next()?;
-            }
+        let mut regrouped = Vec::with_capacity(len);
+        for i in 0..len {
+            regrouped.push(*plain.get(bounds::lane_source(i, len))?);
         }
         return Some(regrouped);
     }
@@ -146,6 +170,16 @@ pub extern "C" fn xet_op(op: u32, arg: u32) -> usize {
                     leaf(&bytes, &mut v);
                     v
                 }
+                // xet-core metadata_shard/chunk_verification.rs
+                6 if bytes.len().is_multiple_of(32) => blake3::keyed_hash(
+                    &[
+                        127, 24, 87, 214, 206, 86, 237, 102, 18, 127, 249, 19, 231, 165, 195, 243,
+                        164, 205, 38, 213, 181, 219, 73, 230, 65, 36, 152, 127, 40, 251, 148, 195,
+                    ],
+                    &bytes,
+                )
+                .as_bytes()
+                .to_vec(),
                 _ => Vec::new(),
             };
             out.len()
@@ -213,6 +247,9 @@ mod tests {
             let bytes = frame.finish().unwrap();
             assert_eq!(decode(&bytes, scheme, data.len()).unwrap(), data);
             assert!(decode(&bytes, scheme, data.len() - 1).is_none());
+            for cut in 1..=4 {
+                assert!(decode(&bytes[..bytes.len() - cut], scheme, data.len()).is_none());
+            }
             assert!(decode(&bytes[..bytes.len() / 2], scheme, data.len()).is_none());
         }
         assert!(decode(&data, 3, data.len()).is_none());

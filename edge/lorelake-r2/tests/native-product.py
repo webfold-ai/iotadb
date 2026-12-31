@@ -2,6 +2,7 @@
 """Stock Hub uploads, Xet transfers, git-lfs smudge and pinned upstream import."""
 import secrets
 import hashlib
+import shutil
 import json
 import os
 from pathlib import Path
@@ -180,6 +181,8 @@ with tempfile.TemporaryDirectory() as temp:
                                 headers={"Authorization":"Bearer invalid"}).status_code==404
                 assert "v2" in seen and len(seen)>=2, seen
                 print("Xet v2 reconstruction and transfer observed")
+            shutil.rmtree(root/"cache")
+            source.unlink()
             repo=root/"git"
             subprocess.run(["git","init","-q","-b","main",repo],check=True)
             subprocess.run(["git","-c","user.name=fixture","-c","user.email=fixture@example.invalid",
@@ -191,6 +194,8 @@ with tempfile.TemporaryDirectory() as temp:
                     input=pointer,stdout=out,check=True,timeout=30,env=dict(os.environ,GIT_CONFIG_COUNT="1",
                         GIT_CONFIG_KEY_0="http."+endpoint+"/.extraheader",GIT_CONFIG_VALUE_0="Authorization: Bearer "+client))
             assert sha(root/"smudged")==oid
+            (root/"smudged").unlink()
+            shutil.rmtree(repo)
             print("git-lfs smudge verified")
             payload='{"key":"header","value":{"summary":"stale","parentCommit":"'+parent+'"}}\n{"key":"deletedFile","value":{"path":"config.json"}}\n'
             assert http.post(endpoint+"/api/"+kind+"s/demo/large/commit/main",content=payload,

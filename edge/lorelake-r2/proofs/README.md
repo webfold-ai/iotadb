@@ -7,7 +7,7 @@ Run from edge/lorelake-r2. The independent native comparison uses iotaDB PR 71.
 flowchart TD
   R["Production Rust guards"] --> C["Charon LLBC"]
   C --> A["Aeneas Lean output"]
-  A --> P["Standalone arithmetic interpretation"]
+  A --> P["Pinned Aeneas backend and Mathlib"]
   P --> L["Lean 4 and axiom audit"]
   R --> T["Hegel and proptest"]
   T --> B["Codec tests"]
@@ -21,7 +21,7 @@ flowchart TD
 ## Reproduce the checks
 
 Install the [client and Worker dependencies](../ARTIFACTS.md) and the pinned
-tools below. Set EVERYSTATE, TLA2TOOLS and OPENCOMPUTE_WORKERD to absolute paths.
+tools below. Set CARETAKER_HUB, NEXUS_HUB, EVERYSTATE, TLA2TOOLS and OPENCOMPUTE_WORKERD to absolute paths.
 The [local runner](verify.py) exits on any failure. It emits a JSON report with
 source digests, tool versions, audited axioms, property results and both runtime
 checks. The [committed report](verification.json) is a local run, not a signed
@@ -45,6 +45,7 @@ archive next to the extracted tools. Python 3.12 is sufficient for these scripts
 
 ```sh
 (cd ../.. && cargo run --locked --manifest-path proofs/runner/Cargo.toml -- setup)
+(cd ../../.box/aeneas/backends/lean && lake exe cache get && lake build Aeneas)
 python proofs/extract.py
 python proofs/check.py
 cargo test --locked --lib
@@ -56,17 +57,29 @@ The extraction check verifies the release archive and all three binaries, the
 Charon commit and toolchain, then compares regenerated [Lean output](XetBounds.lean)
 byte for byte. Changes require reviewing the new extraction before replacing that file.
 
-[Prelude](Prelude.lean) interprets the emitted definitions using naturals and the
-identity monad. The checker retains the definition bodies and drops Aeneas imports,
-options and the global simplification attribute. This interpretation is a trusted
-boundary. The two negative controls remove the raw length check and lower the minimum nonfinal chunk size. Each must cause a proof failure. The only numeric operations besides comparisons are constant multiplication
-and addition. Review this assumption again if the guards change. The
-[laws](Laws.lean) establish that the constants fit wasm32, characterize accepted
-frame headers exactly, bound the chosen chunk by the available limit given a valid
-cursor, characterize when a positive input is deferred and exclude short nonfinal
-chunks. Only propext, Classical.choice and Quot.sound are permitted in the audit.
-This does not build the full Aeneas Mathlib backend or verify the Rust compiler,
-the scanner loop, the decoder or the cryptographic primitives.
+The proof runner imports Aeneas directly. It appends [the laws](Laws.lean)
+to the byte-identical generated file and invokes Lean with the backend's Lake
+environment. No textual substitution of machine integers, result types or
+operations is used. The local run used the release backend, Lean 4.31.0 and
+Mathlib fabf563, with dependencies materialized from the pinned archive
+revisions as local package paths. The ordinary Lake workflow above may require
+more disk than fetching only the imported Mathlib modules.
+
+| Extracted code or mathematical law | Audited obligation |
+|---|---|
+| frame_allowed | Exact codec, payload and output length decisions including raw equality |
+| chunk_len | Upper bound, exact deferral and minimum nonfinal chunk |
+| complete | Exact output length with no unread input |
+| block_fits and terminal | Safe length subtraction, nonempty payload and exact terminal checksum space |
+| lane_source | In-bounds checked arithmetic and exact source mapping for every output byte |
+| laneInverse and laneInjective | Inverse mapping and absence of duplicate source positions, including uneven lanes |
+
+Only propext, Classical.choice and Quot.sound are accepted. Both deliberately
+broken guards must fail. These ten theorems concern the production functions
+in xet_bounds.rs and the lane arithmetic. The surrounding Rust loops, LZ4
+implementation, JavaScript shard parser, I/O and cryptography remain outside
+the mechanized proof. The frame reader additionally rejects a missing LZ4 end
+marker even when the library returns all expected bytes.
 
 Hegel runs 128 generated transport partitions against the production scanner.
 Each emitted leaf must cover the next contiguous source interval and the final
@@ -107,3 +120,24 @@ with B still readable. This applies to in-flight generation checks. An HTTP clie
 that later supplies only the same content hash cannot distinguish two occurrences
 of that hash. See the [recorded client runs](../artifact-results.jsonl) for the
 separate real-transfer tests.
+
+## Multivariate hypothesis test
+
+Set XET_MVHT to an output JSON path and run `python tests/xet-contract.py`.
+The [recorded run](mvht.json) compares full retransmission with repository
+deduplication using 12 randomized pairs of the same warm 524,297-byte fixture.
+Each arm uses a new write grant. Measurements cover request body bytes and
+elapsed time for xorb upload or lookup plus the successful shard POST. These
+counts exclude response bytes, HTTP headers, retries and SDK telemetry. The
+fixture replays SDK wire data. A separate fresh SDK process must discover a
+chunk over HTTP and complete with no xorb POST.
+
+For each outcome, square the sum of paired differences and divide by the
+sum of squared differences. Sum the two standardized statistics. Enumerate
+all 4,096 joint pair swaps, flipping both outcomes together. Two were at
+least as extreme as observed (joint p = 0.00048828125). Median request body
+sizes were 525,241 and 336 bytes. Median elapsed times were 60.4 and 39.1 ms.
+The test targets the joint sharp null under exchangeable order with no
+carryover. It does not establish an independent latency effect or population
+performance. The Antithesis evidence in verification.json is a separate local
+Hegel SDK assertion catalog and hit, without a hosted Antithesis campaign.

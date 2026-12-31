@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
@@ -35,17 +36,26 @@ tests = check("properties","cargo","test","--locked","--lib","--","--test-thread
 for name in ("arbitrary_splits","lane_roundtrip","malformed_frames_do_not_escape_bounds"):
     if f"test xet::properties::{name} ... ok" not in tests:
         raise SystemExit(f"property did not run: {name}")
+with tempfile.TemporaryDirectory() as out:
+    check("hegel-sdk","cargo","test","--locked","--lib","arbitrary_splits",ANTITHESIS_OUTPUT_DIR=out)
+    events=[json.loads(line)["antithesis_assert"] for line in (Path(out)/"sdk.jsonl").read_text().splitlines()]
+    if not any(e["hit"] and e["condition"] and e["location"]["function"]=="arbitrary_splits"
+               for e in events) or any(e["hit"] and not e["condition"] for e in events):
+        raise SystemExit("expected an Antithesis SDK property hit")
+    checks["hegel-sdk"]=events
 check("build","sh","build.sh")
 os.environ.pop("MINIFLARE_WORKERD_PATH",None)
 for runtime, binary in [("stock","node_modules/@cloudflare/workerd-linux-64/bin/workerd"),
                         ("opencompute",os.environ["OPENCOMPUTE_WORKERD"])]:
     check(runtime, binary, "--version")
     check(runtime+"-aba","node","tests/aba.mjs",MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
+    check(runtime+"-git",sys.executable,"tests/git-smart.py",
+          MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
     check(runtime+"-frames",sys.executable,"tests/xet-contract.py",
           MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
 paths = ["Cargo.toml","Cargo.lock","package-lock.json","build.sh","worker.mjs",
          "build/iotadb_lorelake_edge.wasm","../../src/lore_wire.rs","../../proofs/PINS",
-         "tests/aba.mjs","tests/xet-contract.py","tests/artifact-server.mjs",
+         "tests/aba.mjs","tests/git-smart.py","gateway.mjs","tests/native-product.mjs","tests/xet-contract.py","tests/artifact-server.mjs",
          "proofs/extract/Cargo.toml","proofs/extract/Cargo.lock"]
 for pattern in ("src/*.rs","proofs/*.py","proofs/*.lean","proofs/*.smt2","proofs/XetHub.*"):
     paths.extend(str(p.relative_to(root)) for p in root.glob(pattern))

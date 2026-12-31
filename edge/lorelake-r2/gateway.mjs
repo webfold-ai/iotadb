@@ -120,6 +120,37 @@ async function publish(request,env,kind,entries,check,auth,url) {
   return native(request,env,entry,auth,path,body,download,kind);
 }
 
+// The configured Git service owns Git refs and pack negotiation. It must
+// enforce repository/ref policy itself. Never forward product credentials.
+async function smartGit(request,env,url,kind,entries,auth,check,match){
+  const [,dataset,id,action]=match;
+  if(!env.GIT_TRANSPORT || !env.GIT_GRANTS || (dataset?"datasets":"models")!==kind)return fail(404);
+  const discover=action==="info/refs",service=discover?url.searchParams.get("service"):action;
+  if(!["git-upload-pack","git-receive-pack"].includes(service) ||
+     (discover ? request.method!=="GET"||url.search!=="?service="+service :
+       request.method!=="POST"||url.search||request.headers.get("content-type")!=="application/x-"+service+"-request"))
+    return fail(400);
+  const entry=entries.find(e=>e.id===id),write=service==="git-receive-pack";
+  if(!entry?.native||entry.upstream)return fail(404);
+  const hash=await tokenHash(auth);
+  const grant=JSON.parse(env.GIT_GRANTS)[id];
+  const key=write?grant?.writers?.[hash]:grant?.reader;
+  if(!key || typeof key!=="string" ||
+     (write && !JSON.parse(env.NATIVE_GRANTS)[id]?.writers?.[hash]) || !await check(entry,write))
+    return fail(404);
+  const headers=new Headers({authorization:"Bearer "+key});
+  if(!discover)headers.set("content-type","application/x-"+service+"-request");
+  const protocol=request.headers.get("git-protocol");
+  if(protocol && /^version=[012]$/.test(protocol))headers.set("git-protocol",protocol);
+  const path=(dataset?"/datasets/":"/")+id+".git/"+action+url.search;
+  const reply=await env.GIT_TRANSPORT.fetch("https://git.internal"+path,{
+    method:request.method,body:discover?null:request.body,headers,redirect:"manual"
+  });
+  const mime="application/x-"+service+(discover?"-advertisement":"-result");
+  if(reply.status!==200 || reply.headers.get("content-type")!==mime)return fail(502);
+  return new Response(reply.body,{headers:{...policy,"content-type":mime}});
+}
+
 export function gateway(kind, authorize) {
   if (!["models","datasets"].includes(kind)) throw Error("unknown Hub kind");
   return {async fetch(request,env) {
@@ -139,6 +170,8 @@ export function gateway(kind, authorize) {
       const api = "/api/"+kind;
       const prefix = kind==="datasets"?"/datasets/":"/";
       const check = (entry,write=false)=>authorize(env,entry,auth,AbortSignal.timeout(5000),write);
+      const git=/^\/(?:(datasets)\/)?([^/]+\/[^/]+?)(?:\.git)?\/(info\/refs|git-upload-pack|git-receive-pack)$/.exec(url.pathname);
+      if(git)return await smartGit(request,env,url,kind,entries,auth,check,git);
       if (method==="POST") return publish(request,env,kind,entries,check,auth,url).catch(()=>fail(503));
       if (url.pathname===api) {
         const query = (url.searchParams.get("search")||"").toLowerCase();

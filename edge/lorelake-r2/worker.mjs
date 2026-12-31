@@ -473,7 +473,7 @@ async function hubRead(request,env,url) {
 
 // Optional single-repository backend for gateway.mjs. Immutable bytes stay
 // in Lorelake. The coordinator owns the only mutable publication pointer.
-const MAX_ARTIFACT=512*1024*1024;
+const MAX_ARTIFACT=768*1024*1024;
 const hexBytes=buf=>Array.from(new Uint8Array(buf),b=>b.toString(16).padStart(2,"0")).join("");
 const sha=async bytes=>hexBytes(await crypto.subtle.digest("SHA-256",bytes));
 const hubJSON=(body,status=200)=>Response.json(body,{status,headers:noStore});
@@ -550,7 +550,7 @@ async function stageXorb(req,env,session,hash){
   let pending=new Uint8Array(),block=new Uint8Array(MAX_CHUNK),used=0,total=0;
   async function flush(){
     const bytes=block.subarray(0,used),address=run(bytes,"chunk_digest");
-    await env.CONTENT.put("xet-staging/"+session+"/pages/"+address,bytes,{onlyIf:conditional("if-none-match","*")});
+    await env.CONTENT.put(pagesPrefix(env,session)+address,bytes,{onlyIf:conditional("if-none-match","*")});
     pages.push({hash:address,size:used,end:total});
     used=0;
   }
@@ -573,6 +573,7 @@ async function stageXorb(req,env,session,hash){
   }
   if(pending.length||!used||dec.decode(xop(joinBytes(leaves),1))!==hash)return bad(422);
   await flush();
+  await env.CONTENT.put("xet-staging/"+session+"/"+hash+".index",xorbIndex(hash,leaves,total));
   await env.CONTENT.put("xet-staging/"+session+"/"+hash,JSON.stringify({offsets,pages}));
   return hubJSON({result:1,was_inserted:true});
 }
@@ -587,42 +588,157 @@ async function* unpack(env,session,terms){
     for(const page of pages){
       const base=page.end-page.size;
       if(base>=hi || page.end<=lo)continue;
-      const bytes=await readVerified(env,page,false,"xet-staging/"+session+"/pages/");
+      const bytes=await readVerified(env,page,false,pagesPrefix(env,session));
       yield bytes.subarray(Math.max(0,lo-base),Math.min(page.size,hi-base));
     }
   }
 }
+// Xet v1 uploads use the minimal shard format. Reject indexed/footer-bearing
+// uploads instead of treating their trailing sections as opaque bytes.
+const endMarker=new Uint8Array(48).fill(255,0,32);
+const zero=(data,pos,n)=>data.subarray(pos,pos+n).every(x=>x===0);
+const domain=env=>"xet-dedup/"+env.IOTADB_HUB_KIND+"/"+env.IOTADB_HUB_REPO+"/";
+const pagesPrefix=(env,session)=>env.IOTADB_XET_DEDUP==="repository"
+  ? domain(env)+"pages/" : "xet-staging/"+session+"/pages/";
+function xorbIndex(hash,leaves,total){
+  const bytes=new Uint8Array(48*(1+leaves.length)),v=new DataView(bytes.buffer);
+  for(let i=0;i<4;i++)v.setBigUint64(i*8,BigInt("0x"+hash.slice(16*i,16*i+16)),true);
+  v.setUint32(36,leaves.length,true);
+  v.setUint32(40,total,true);
+  let offset=0;
+  for(let i=0;i<leaves.length;i++){
+    const pos=48*(1+i),leaf=leaves[i],n=new DataView(leaf.buffer,leaf.byteOffset).getUint32(32,true);
+    bytes.set(leaf.subarray(0,32),pos);
+    v.setUint32(pos+32,offset,true);v.setUint32(pos+36,n,true);offset+=n;
+  }
+  return bytes;
+}
+async function admitShard(env,session,data,pos,files){
+  const base="xet-staging/"+session+"/",declared=new Set(),records=new Map();
+  const view=new DataView(data.buffer,data.byteOffset,data.length);
+  const keyAt=i=>xhash(data.subarray(i,i+32));
+  for(;;){
+    if(pos+48>data.length)return null;
+    if(exactBytes(data.subarray(pos,pos+48),endMarker)){pos+=48;break;}
+    const key=keyAt(pos),count=view.getUint32(pos+36,true);
+    const next=pos+48*(count+1);
+    if(!count||count>65536||next>data.length||declared.has(key)||declared.size>=256)return null;
+    declared.add(key);
+    const obj=await env.CONTENT.get(base+key+".index");
+    if(!obj||obj.size!==next-pos)return null;
+    const index=new Uint8Array(await obj.arrayBuffer());
+    if(!exactBytes(index,data.subarray(pos,next)))return null;
+    records.set(key,index);pos=next;
+  }
+  if(pos!==data.length)return null;
+  const starts=new Map();
+  let work=0;
+  for(const f of files){
+    for(const t of f.terms){
+      if(!records.has(t.key)){
+        // An omitted index requires a successful scoped global lookup.
+        if(env.IOTADB_XET_DEDUP!=="repository"||records.size>=256)return null;
+        const obj=await env.CONTENT.get(base+t.key+".reuse");
+        if(!obj||obj.size>48*65537)return null;
+        records.set(t.key,new Uint8Array(await obj.arrayBuffer()));
+      }
+      const index=records.get(t.key);
+      if(t.end*48+48>index.length || (work+=t.end-t.start)>262144)return null;
+      const hashes=new Uint8Array((t.end-t.start)*32);
+      let len=0;
+      const v=new DataView(index.buffer,index.byteOffset,index.length);
+      for(let k=t.start;k<t.end;k++){
+        const at=(k+1)*48;
+        hashes.set(index.subarray(at,at+32),(k-t.start)*32);
+        len+=v.getUint32(at+36,true);
+      }
+      if(len!==t.len||!exactBytes(xop(hashes,6),t.verification))return null;
+      if(!starts.has(t.key))starts.set(t.key,new Set());
+      if(t===f.terms[0])starts.get(t.key).add(t.start);
+    }
+  }
+  if([...declared].some(key=>!starts.has(key)))return null;
+  return {declared,records,starts};
+}
+
+// Discovery is global across sessions of a dedicated repository, never across
+// authorization domains. A chunk lookup reveals only the containing xorb.
+async function promote(env,session,validated,header){
+  if(env.IOTADB_XET_DEDUP!=="repository")return;
+  const base=domain(env);
+  for(const key of validated.declared){
+    const index=validated.records.get(key);
+    const obj=await env.CONTENT.get("xet-staging/"+session+"/"+key);
+    if(!obj)throw Error("expired xorb");
+    await env.CONTENT.put(base+key,await obj.arrayBuffer());
+    const footerAt=144+index.length,bytes=new Uint8Array(footerAt+200);
+    bytes.set(header);bytes.set(endMarker,48);bytes.set(index,96);bytes.set(endMarker,footerAt-48);
+    const v=new DataView(bytes.buffer);
+    v.setBigUint64(40,200n,true);
+    const fields=[1,48,96,footerAt,0,footerAt,0,footerAt,0,0,0,0,0,0,0xffffffffffffffffn,0,0,0,0,0,0,0,0,v.getUint32(136,true),footerAt];
+    fields.forEach((n,i)=>v.setBigUint64(footerAt+i*8,BigInt(n),true));
+    await env.CONTENT.put(base+key+".shard",bytes);
+    const selected=validated.starts.get(key);
+    for(let pos=48;pos<index.length;pos+=48){
+      if(selected.has(pos/48-1)||(index[pos+24]===0&&(index[pos+25]&3)===0)){
+        const h=xhash(index.subarray(pos,pos+32));
+        await env.CONTENT.put(base+"lookup/"+h,key,{onlyIf:conditional("if-none-match","*")});
+      }
+    }
+  }
+}
+async function lookupChunk(env,session,hash){
+  if(env.IOTADB_XET_DEDUP!=="repository")return bad(404);
+  const base=domain(env),lookup=await env.CONTENT.get(base+"lookup/"+hash);
+  if(!lookup)return bad(404);
+  const key=await lookup.text();
+  if(!HASH.test(key))return bad(503);
+  const meta=await env.CONTENT.get(base+key),obj=await env.CONTENT.get(base+key+".shard");
+  if(!meta||!obj||obj.size>4*1024*1024)return bad(404);
+  const bytes=new Uint8Array(await obj.arrayBuffer());
+  const target="xet-staging/"+session+"/"+key;
+  await env.CONTENT.put(target,await meta.arrayBuffer());
+  await env.CONTENT.put(target+".reuse",bytes.subarray(96,bytes.length-248));
+  return res(200,bytes,{"content-type":"application/octet-stream"});
+}
+
 async function stageShard(req,env,stub,session){
   const data=await limited(req,8*1024*1024);
   if(!data || data.length%48 || data.length<144 ||
     hexBytes(data.subarray(0,32))!=="48465265706f4d6574614461746100556967456a7b815783a5bdd95ccdd14aa9")return bad(400);
-  const view=new DataView(data.buffer);
-  if(view.getBigUint64(32,true)!==2n)return bad(400);
+  const view=new DataView(data.buffer,data.byteOffset,data.length);
+  if(view.getBigUint64(32,true)!==2n||!zero(data,40,8))return bad(400);
   const word=at=>view.getUint32(at,true);
   let pos=48,total=0;
   const files=[];
   for(;;){
     if(pos+48>data.length)return bad(400);
     const hash=xhash(data.subarray(pos,pos+32));
-    if(hash==="f".repeat(64))break;
+    if(hash==="f".repeat(64)){if(!zero(data,pos+32,16))return bad(422);pos+=48;break;}
     const count=word(pos+36);
-    if(files.length>=256 || !count || count>4096 || word(pos+32)!==0xc0000000 ||
+    if(files.length>=256 || !count || count>4096 || word(pos+32)!==0xc0000000 ||!zero(data,pos+40,8)||
        pos+96+96*count>data.length)return bad(400);
     pos+=48;
     const terms=[];
     let size=0;
     for(let j=0;j<count;j++,pos+=48){
       const key=xhash(data.subarray(pos,pos+32)),len=word(pos+36),start=word(pos+40),end=word(pos+44);
-      if(!len || start>=end || end>65536)return bad(400);
+      if(word(pos+32)!==0||!len || start>=end || end>65536)return bad(400);
       terms.push({key,len,start,end});size+=len;
     }
     total+=size;
     if(total>MAX_ARTIFACT)return bad(413);
-    pos+=48*count;
+    for(const term of terms){
+      if(!zero(data,pos+32,16))return bad(422);
+      term.verification=data.subarray(pos,pos+32);pos+=48;
+    }
+    if(!zero(data,pos+32,16))return bad(422);
     files.push({hash,size,terms,oid:xhash(data.subarray(pos,pos+32))});
     pos+=48;
   }
   if(!files.length)return bad(400);
+  const validated=await admitShard(env,session,data,pos,files);
+  if(!validated)return bad(422);
   for(const f of files){
     const parts=unpack(env,session,f.terms);
     const stream=new ReadableStream({async pull(c){
@@ -631,20 +747,35 @@ async function stageShard(req,env,stub,session){
     }});
     if(!await ingest(env,stub,stream,f.size,f.oid,f.hash))return bad(422);
   }
+  await promote(env,session,validated,data.subarray(0,48));
   return hubJSON({result:1,was_inserted:true});
 }
 
-async function reconstruct(env,oid,layout,exp){
+async function reconstruct(env,oid,layout,exp,requested){
+  const last=layout.groups.at(-1);
+  if(!last)return bad(404);
+  const selection=hubRange(requested,last.offset+last.size);
+  if(!selection)return bad(416);
+  const [from,to]=selection;
+  let offset=0;
   const terms=[],xorbs={};
   for(const [i,g] of layout.groups.entries()){
     const range={start:0,end:g.sizes.length};
-    terms.push({hash:g.hash,unpacked_length:g.size,range});
+    if(g.offset>=to || g.offset+g.size<=from)continue;
+    // Client ranges are file bytes, terms are half-open chunk intervals.
+    // The signed URL still fetches the whole verified physical xorb.
+    let start=0,lo=g.offset;
+    while(lo+g.sizes[start]<=from)lo+=g.sizes[start++];
+    let end=start,hi=lo;
+    while(hi<to && end<g.sizes.length)hi+=g.sizes[end++];
+    if(!terms.length)offset=from-lo;
+    terms.push({hash:g.hash,unpacked_length:hi-lo,range:{start,end}});
     if(xorbs[g.hash])continue;
     const path="/xet-parts/"+oid+"/"+i+"/"+exp;
     xorbs[g.hash]=[{url:env.IOTADB_HUB_ORIGIN+path+"/"+await xsign(env,path),
       ranges:[{chunks:range,bytes:{start:0,end:g.size+8*g.sizes.length-1}}]}];
   }
-  return hubJSON({offset_into_first_range:0,terms,xorbs});
+  return hubJSON({offset_into_first_range:offset,terms,xorbs});
 }
 async function encodedPart(env,stub,req,match){
   const [,oid,index,expiry,mac]=match,path=match[0].slice(0,-65);
@@ -687,9 +818,11 @@ async function xetRoute(req,env,stub,url){
   }
   const part=/^\/xet-parts\/([a-f0-9]{64})\/(\d+)\/(\d+)\/([a-f0-9]{64})$/.exec(path);
   if(part && req.method==="GET")return encodedPart(env,stub,req,part);
-  if(path.startsWith("/v1/chunks/")||path.startsWith("/v1/xorb-grants/")||path==="/v2/shards")return bad(404);
+  if(path.startsWith("/v1/xorb-grants/")||path==="/v2/shards")return bad(404);
   const grant=await xscope(env,req);
   if(!grant)return bad(403);
+  const lookup=/^\/v1\/chunks\/default\/([a-f0-9]{64})$/.exec(path);
+  if(lookup&&grant.scope==="write"&&req.method==="GET")return lookupChunk(env,grant.session,lookup[1]);
   if(grant.scope==="write"&&req.method==="POST"){
     const x=/^\/v1\/xorbs\/default\/([a-f0-9]{64})$/.exec(path);
     if(x)return stageXorb(req,env,grant.session,x[1]);
@@ -697,7 +830,7 @@ async function xetRoute(req,env,stub,url){
   }
   if(req.method==="GET" && grant.scope!=="write"){
     const plan=await stub.xetPlan(grant.scope);
-    if(plan && path==="/v2/reconstructions/"+plan.hash)return reconstruct(env,grant.scope,plan,grant.exp);
+    if(plan && path==="/v2/reconstructions/"+plan.hash)return reconstruct(env,grant.scope,plan,grant.exp,req.headers.get("range"));
   }
   return bad(404);
 }

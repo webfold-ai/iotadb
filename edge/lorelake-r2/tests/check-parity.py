@@ -24,9 +24,23 @@ for mode, kind, mib in cases:
     print(kind, group[0]["commit"])
 
 # Bind recorded client runs to a separately produced proof/test receipt.
-if len(sys.argv) == 3:
+if len(sys.argv) >= 3:
     inputs = json.loads(Path(sys.argv[2]).read_text())["sha256"]
     for field, path in [("worker", "worker.mjs"), ("wasm", "build/iotadb_lorelake_edge.wasm")]:
         if any(row[field] != inputs[path] for row in rows):
             raise SystemExit(f"{field} differs from verification receipt")
     print("Worker and Wasm digests match verification receipt")
+
+if len(sys.argv) == 4:
+    large = [json.loads(line) for line in Path(sys.argv[3]).read_text().splitlines()]
+    if len(large) != 2 or {r["engine"] for r in large} != edges:
+        raise SystemExit("missing or duplicate large transfer")
+    for field in ["commit", "xet", "pattern"]:
+        if len({r[field] for r in large}) != 1 or not large[0][field]:
+            raise SystemExit(f"large transfer {field} mismatch")
+    for r in large:
+        if (r["bytes"] != 513 * 1048576 + 4 or r["kind"] != "model"
+                or r["worker"] != inputs["worker.mjs"]
+                or r["wasm"] != inputs["build/iotadb_lorelake_edge.wasm"]):
+            raise SystemExit("large transfer input or build mismatch")
+    print("513 MiB + 4 bytes matched both engines and verification receipt")

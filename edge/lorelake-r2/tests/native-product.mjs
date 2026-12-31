@@ -43,6 +43,18 @@ const config={name:"gateway",compatibilityDate:"2026-12-15",
         body});
       return new Response(r.body?await r.arrayBuffer():null,{status:r.status,headers:Object.fromEntries(r.headers)});
     }}}};
+if(process.env.GIT_FIXTURE){
+  const gitReader="reader-fixture",gitWriter="writer-fixture";
+  config.env.GIT_GRANTS=text({"demo/large":{reader:gitReader,writers:{[hash]:gitWriter}}});
+  config.env.GIT_TRANSPORT={type:"fetcher",handler:async req=>{
+    const u=new URL(req.url);
+    const write=u.href.includes("git-receive-pack");
+    assert.equal(req.headers.get("authorization"),"Bearer "+(write?gitWriter:gitReader));
+    const r=await fetch(process.env.GIT_FIXTURE+u.pathname+u.search,{method:req.method,
+      headers:req.headers,body:req.body?await req.arrayBuffer():null,redirect:"manual"});
+    return new Response(await r.arrayBuffer(),{status:r.status,headers:Object.fromEntries(r.headers)});
+  }};
+}
 const mf=new Miniflare({workers:[{config}],enableDevRegistry:false,telemetry:{enabled:false}});
 console.log((await mf.ready).origin);
 process.stdin.resume();

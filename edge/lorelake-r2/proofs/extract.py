@@ -43,19 +43,19 @@ with tempfile.TemporaryDirectory() as tmp:
     source = (Path(tmp)/"XetBounds.lean").read_bytes()
     if source != (here/"XetBounds.lean").read_bytes():
         raise SystemExit("Xet guard extraction drift")
-    # Keep the definitions verbatim. Replace imports/options and remove only
-    # the Aeneas global_simps registration. The interpretation is in Prelude.
-    text = source.decode()
-    defs = text[text.index("namespace xet_bounds"):].replace("@[global_simps, irreducible]\n","")
-    script = "\n".join([(here/"Prelude.lean").read_text(),defs,(here/"Laws.lean").read_text()])
+    # Check the exact generated file, including the pinned Aeneas import.
+    defs = source.decode()
+    backend = tools/"backends/lean"
+    env = dict(os.environ, LEAN_PATH=run("lake","env","printenv","LEAN_PATH",cwd=backend).strip())
+    script = defs + "\n" + (here/"Laws.lean").read_text()
     if re.search(r"\b(sorry|admit|axiom|native_decide|bv_decide|implemented_by|ofReduceBool)\b",script):
         raise SystemExit("forbidden proof shortcut")
     target = Path(tmp)/"Check.lean"
     target.write_text(script)
-    result = subprocess.run(["lean",target],text=True,stdout=subprocess.PIPE)
+    result = subprocess.run(["lean",target],text=True,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     print(result.stdout,end="")
     result.check_returncode()
-    names = {"arithmeticFits","frameExact","chunkBound","deferExact","fullChunk"}
+    names = {"frameExact","chunkBound","deferExact","fullChunk","completeExact","laneExact","laneInverse","laneInjective","blockFits","terminalExact"}
     for name in names:
         prefix = f"'xet_bounds.{name}' "
         line, = [s[len(prefix):] for s in result.stdout.splitlines() if s.startswith(prefix)]
@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if defs.count(original) != 1:
             raise SystemExit(f"mutation target changed: {label}")
         target.write_text(script.replace(defs,defs.replace(original,mutant)))
-        failed = subprocess.run(["lean",target],text=True,stdout=subprocess.PIPE)
-        if not failed.returncode or "omega could not prove" not in failed.stdout:
+        failed = subprocess.run(["lean",target],text=True,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        if not failed.returncode or not any(x in failed.stdout for x in ("omega could not prove","scalar_tac failed","unsolved goals")):
             raise SystemExit(f"missing expected proof failure: {label}\n{failed.stdout}")
         print("Lean rejected",label)

@@ -16,6 +16,7 @@ const config={name:"lake",compatibilityDate:"2026-12-15",
   exports:{LoreCoordinator:{type:"durable-object",storage:"sqlite"}}};
 if(process.env.WORKER_XET){
   config.env.IOTADB_XET_KIND=text(process.env.WORKER_XET);
+  config.env.IOTADB_XET_DEDUP=text(process.env.DEDUP||"off");
   config.env.IOTADB_XET_KEY=text("x".repeat(32));
 }
 const mf=new Miniflare({port:Number(PORT),workers:[{config}],resourcePersistencePath:STATE,enableDevRegistry:false,telemetry:{enabled:false}});
