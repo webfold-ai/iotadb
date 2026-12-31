@@ -1,9 +1,8 @@
 //! Read-only dataset snapshot resolution over the existing Lorelake object refs.
 //! Not a general Hugging Face Hub implementation; no separate store or auth plane.
 use iotadb::http_stack::{header_value, Method, PathParams, Request, Response, Router, StatusCode};
-use iotadb::{Lorelake, Versioned};
+use iotadb::{sha256_bytes as digest, Lorelake, Versioned};
 use serde::Deserialize;
-use iotadb::sha256_bytes as digest;
 
 #[derive(Deserialize)]
 struct File {
@@ -35,7 +34,14 @@ fn object(lake: &Lorelake, name: &str, limit: usize) -> Option<Vec<u8>> {
     lake.checkout(&hash)
 }
 
-async fn resolve(state: Versioned<Lorelake>, req: Request, info: bool) -> Response {
+#[derive(Clone, Copy)]
+enum View {
+    Info,
+    Tree,
+    File,
+}
+
+async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Response {
     let Some(p) = req.extensions().get::<PathParams>() else {
         return error(StatusCode::BAD_REQUEST);
     };
@@ -78,7 +84,21 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, info: bool) -> Respon
             || !f.path.split('/').all(component) || !names.insert(&f.path)) {
         return error(StatusCode::INTERNAL_SERVER_ERROR);
     }
-    if info {
+    if matches!(view, View::Tree) {
+        // The snapshot client asks for a recursive root listing. No Git tree
+        // objects or expanded security/commit metadata are synthesized.
+        let query = req.uri().path_and_query().split_once('?').map(|(_, q)| q).unwrap_or("");
+        if !query.split('&').any(|q| q == "recursive=true")
+            || query.split('&').any(|q| q == "expand=true") {
+            return error(StatusCode::BAD_REQUEST);
+        }
+        let files: Vec<_> = manifest.files.iter().map(|f| serde_json::json!({
+            "type": "file", "path": f.path, "size": f.size, "oid": f.sha256
+        })).collect();
+        return Response::new(StatusCode::OK, serde_json::to_vec(&files).unwrap())
+            .with_header("content-type", header_value("application/json"));
+    }
+    if matches!(view, View::Info) {
         let siblings: Vec<_> = manifest.files.iter().map(|f| serde_json::json!({
             "rfilename": f.path, "size": f.size
         })).collect();
@@ -122,14 +142,15 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, info: bool) -> Respon
 
 pub fn router(lake: Versioned<Lorelake>) -> Router {
     let mut router = Router::new();
-    for (method, path, info) in [
-        (Method::GET, "/api/datasets/:org/:repo", true),
-        (Method::GET, "/api/datasets/:org/:repo/revision/:revision", true),
-        (Method::GET, "/datasets/:org/:repo/resolve/:revision/*path", false),
-        (Method::HEAD, "/datasets/:org/:repo/resolve/:revision/*path", false),
+    for (method, path, view) in [
+        (Method::GET, "/api/datasets/:org/:repo", View::Info),
+        (Method::GET, "/api/datasets/:org/:repo/revision/:revision", View::Info),
+        (Method::GET, "/api/datasets/:org/:repo/tree/:revision", View::Tree),
+        (Method::GET, "/datasets/:org/:repo/resolve/:revision/*path", View::File),
+        (Method::HEAD, "/datasets/:org/:repo/resolve/:revision/*path", View::File),
     ] {
         let lake = lake.clone();
-        router = router.route(method, path, move |req| resolve(lake.clone(), req, info));
+        router = router.route(method, path, move |req| resolve(lake.clone(), req, view));
     }
     router
 }
