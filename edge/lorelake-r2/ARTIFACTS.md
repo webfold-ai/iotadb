@@ -30,11 +30,14 @@ The product gateways default to the existing dataset contract. For a new model r
 
 Bind XET_ISSUER to the same Worker as NATIVE_HUB. Set XET_ORIGIN to BLOB_ORIGIN. Use one independent random secret of 32–256 characters for gateway XET_KEY and Worker IOTADB_XET_KEY. Set IOTADB_XET_KIND to the external product kind (models or datasets). For a native model namespace also set gateway XET_NATIVE_KIND to model. The gateway defaults to dataset and withholds Xet for a mismatched namespace.
 
-Keep /token/ and /read/ private. Allow POST /v1/xorbs/default/{hash} and /v1/shards, GET /v2/reconstructions/{hash} and /xet-parts/ with signed paths. Preserve Authorization and Range. Return 404 for unsupported grant and v2 shard requests so the tested client can fall back to v1 uploads. Configure an R2 lifecycle rule to expire only xet-staging/ after one day. Tickets last 15 minutes. Limit staging traffic and concurrent uploads at ingress. An abandoned upload can otherwise consume storage indefinitely.
+Keep /token/ and /read/ private. Allow POST /v1/xorbs/default/{hash}, /v1/shards and /v2/shards, GET /v2/reconstructions/{hash} and /xet-parts/ with signed paths. Preserve Authorization and Range. The v2 shard endpoint returns a terminal NDJSON result after verification. Unsupported xorb grants return 404 for direct v1 xorb upload. Configure an R2 lifecycle rule to expire only xet-staging/ after one day. Tickets last 15 minutes. Limit staging traffic and concurrent uploads at ingress. An abandoned upload can otherwise consume storage indefinitely.
 
-The [codec](src/xet.rs) decodes raw, LZ4 and byte-grouped LZ4 frames and computes Xet identities using Gearhash boundaries and the Xet BLAKE3 tree. The Worker bounds decoded xorbs at 72 MiB and shard requests at 8 MiB. It validates the ordered file recipe and both file hashes before registering the artifact. The supported minimal v1 shard format requires both file and xorb bookends, all segment range stamps, reserved fields, canonical xorb headers and exact chunk hashes, lengths and offsets. Reject trailing sections and unsupported indexed or footer-bearing uploads. The coordinator stores reconstruction metadata for files ingested with Xet enabled, including LFS uploads. Downloads encode uncompressed frames from verified R2 blocks on demand. Older files without metadata continue over LFS.
+The [codec](src/xet.rs) decodes raw, LZ4 and byte-grouped LZ4 frames and computes Xet identities using Gearhash boundaries and the Xet BLAKE3 tree. The Worker bounds decoded xorbs at 72 MiB and shard requests at 8 MiB. It validates the ordered file recipe and both file hashes before registering the artifact. Every accepted shard requires both file and xorb bookends, all segment range stamps, reserved fields, canonical xorb headers and exact chunk hashes, lengths and offsets. The parser accepts minimal shards, streaming footers and full indexed MDB shards following [the upstream serialization](https://github.com/huggingface/xet-core/blob/2e226f85f16214b4eccc7ebb02a0e88cd9fcc908/xet_core_structures/src/metadata_shard/shard_format.rs). It checks the 200-byte footer, section locations, counters, byte totals and exact EOF. File, xorb and chunk tables must be sorted by unsigned little-endian truncated hash. Each target must be present exactly once, including when truncated keys collide. Only unkeyed upload metadata with zero creation time and zero or maximum expiry is accepted. Local cache timestamps, keyed lookup tables, partial indexes and unknown extensions are rejected. The streaming eligibility bit is allowed on verified file starts. The coordinator stores reconstruction metadata for files ingested with Xet enabled, including LFS uploads. Downloads encode uncompressed frames from verified R2 blocks on demand. Older files without metadata continue over LFS.
 
 ## Cross-session Xet reuse
+
+These settings apply to the artifact Worker. The optional native Python
+adapter retains its separate v1 upload protocol and limits.
 
 Set IOTADB_XET_DEDUP to repository and allow GET /v1/chunks/default/{hash}
 on the Xet origin. Leave the setting absent for session-only uploads.
@@ -42,11 +45,31 @@ Use a dedicated bucket per authorization domain. The discovery index admits
 file starts and eligible chunk hashes only after the shard has passed file
 verification. A write grant can retrieve an xorb-only shard and reuse the
 referenced pages for this session. Readers cannot query discovery. Writers
-must be trusted to see the repository's entire content. Do not share this
-index across tenants or private repositories.
+must be trusted to see the repository's entire content. Keep this mode for repositories with separate access policies.
+
+For cross-repository reuse, bind a dedicated R2 bucket as XET_POOL on each
+participating Worker and set IOTADB_XET_DEDUP to shared. Keep CONTENT,
+COORDINATOR and issuer secrets separate for every repository. **Every writer
+in this pool must be permitted to read every member repository.** A writer
+who knows a chunk hash can learn its containing xorb and reuse its content.
+Never mix tenants or unequal read grants. Membership is configured by bucket
+binding, never by client input. Use a fresh pool when the trust boundary
+changes. Removing a binding cannot recall data already copied to a member.
+A missing pool binding disables shared discovery.
+
+```mermaid
+flowchart TD
+  A["Repository A writer"] --> W["A verifies shard"]
+  W --> P["Shared R2 pages and lookup index"]
+  W --> RA["A content and coordinator"]
+  B["Repository B writer"] --> X["B checks its own grant"]
+  X --> P
+  P --> R["B verifies ranges and both identities"]
+  R --> RB["B content and coordinator"]
+```
 
 Enabling this stores additional permanent Wirefold pages and indexes under
-xet-dedup/. The staging expiry does not delete them. Aborted sessions can
+xet-dedup/ in repository mode or xet-pool/v1/ in shared mode. The staging expiry does not delete them. Aborted sessions can
 leave unreferenced pages. Apply quotas before enabling and account for the
 extra storage. There is no automatic garbage collector. Existing artifacts
 require a new verified upload to populate this index.
@@ -58,6 +81,9 @@ with `sh tests/large-xet.sh` using the variables below. These are synthetic
 local transfers. They are separate from the 12 standard matrix cases and the
 older managed QA measurements. See [large-file receipts](large-results.jsonl)
 and [deduplication tests](proofs/README.md).
+The current single-run uploads took 48.09 s on stock and 154.41 s on the
+OpenCompute binary. Host memory pressure coincided with the second run.
+Use these observations for correctness, not an engine speed ranking.
 
 ## What stays invariant
 

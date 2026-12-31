@@ -14,6 +14,8 @@ IOTADB_HUB = "artifact-v1"
 IOTADB_BUCKET = "artifacts"
 IOTADB_HUB_KIND = "datasets"
 # IOTADB_XET_DEDUP = "repository"
+# For trusted cross-repository writers use "shared" instead and bind XET_POOL
+# to a separate R2 bucket. Read ARTIFACTS.md before enabling.
 # Set IOTADB_XET_KIND to external "models" or "datasets" and provision
 # IOTADB_XET_KEY as a secret only after configuring staging expiry.
 IOTADB_HUB_REPO = "team/tiny"

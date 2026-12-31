@@ -131,4 +131,202 @@ def terminal (left : Std.Usize) (checksum : Bool) : Result Bool := do
   then ok (left = 4#usize)
   else ok (left = 0#usize)
 
+/-- [xet_bounds::copy_match]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 65:4-68:5
+    Visibility: public -/
+@[rust_loop_body]
+def copy_match_loop.body
+  («end» : Std.Usize) (distance : Std.Usize) (out : Slice Std.U8)
+  (pos : Std.Usize) :
+  Result (ControlFlow ((Slice Std.U8) × Std.Usize) (Slice Std.U8))
+  := do
+  if pos < «end»
+  then
+    let i ← pos - distance
+    let i1 ← Slice.index_usize out i
+    let s ← Slice.update out pos i1
+    let pos1 ← pos + 1#usize
+    ok (cont (s, pos1))
+  else ok (done out)
+
+/-- [xet_bounds::copy_match]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 65:4-68:5
+    Visibility: public -/
+@[rust_loop]
+def copy_match_loop
+  (out : Slice Std.U8) (pos : Std.Usize) («end» : Std.Usize)
+  (distance : Std.Usize) :
+  Result (Slice Std.U8)
+  := do
+  loop
+    (fun (out1, pos1) => copy_match_loop.body «end» distance out1 pos1)
+    (out, pos)
+
+/-- [xet_bounds::copy_match]:
+    Source: '../../src/xet_bounds.rs', lines 64:0-69:1
+    Visibility: public -/
+@[reducible]
+def copy_match
+  (out : Slice Std.U8) (pos : Std.Usize) («end» : Std.Usize)
+  (distance : Std.Usize) :
+  Result (Slice Std.U8)
+  := do
+  copy_match_loop out pos «end» distance
+
+/-- [xet_bounds::regroup]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 72:4-75:5
+    Visibility: public -/
+@[rust_loop_body]
+def regroup_loop.body
+  (input : Slice Std.U8) (out : Slice Std.U8) (pos : Std.Usize) :
+  Result (ControlFlow ((Slice Std.U8) × Std.Usize) (Slice Std.U8))
+  := do
+  let i := Slice.len input
+  if pos < i
+  then
+    let i1 := Slice.len input
+    let i2 ← lane_source pos i1
+    let i3 ← Slice.index_usize input i2
+    let s ← Slice.update out pos i3
+    let pos1 ← pos + 1#usize
+    ok (cont (s, pos1))
+  else ok (done out)
+
+/-- [xet_bounds::regroup]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 72:4-75:5
+    Visibility: public -/
+@[rust_loop]
+def regroup_loop
+  (input : Slice Std.U8) (out : Slice Std.U8) (pos : Std.Usize) :
+  Result (Slice Std.U8)
+  := do
+  loop
+    (fun (out1, pos1) => regroup_loop.body input out1 pos1)
+    (out, pos)
+
+/-- [xet_bounds::regroup]:
+    Source: '../../src/xet_bounds.rs', lines 71:0-76:1
+    Visibility: public -/
+@[reducible]
+def regroup
+  (input : Slice Std.U8) (out : Slice Std.U8) (pos : Std.Usize) :
+  Result (Slice Std.U8)
+  := do
+  regroup_loop input out pos
+
+/-- [xet_bounds::copy_literal]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 79:4-83:5 -/
+@[rust_loop_body]
+def copy_literal_loop.body
+  (input : Slice Std.U8) («end» : Std.Usize) (out : Slice Std.U8)
+  (pos : Std.Usize) («at» : Std.Usize) :
+  Result (ControlFlow ((Slice Std.U8) × Std.Usize × Std.Usize) (Slice
+    Std.U8))
+  := do
+  if pos < «end»
+  then
+    let i ← Slice.index_usize input «at»
+    let s ← Slice.update out pos i
+    let pos1 ← pos + 1#usize
+    let at1 ← «at» + 1#usize
+    ok (cont (s, pos1, at1))
+  else ok (done out)
+
+/-- [xet_bounds::copy_literal]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 79:4-83:5 -/
+@[rust_loop]
+def copy_literal_loop
+  (input : Slice Std.U8) (out : Slice Std.U8) (pos : Std.Usize)
+  («end» : Std.Usize) («at» : Std.Usize) :
+  Result (Slice Std.U8)
+  := do
+  loop
+    (fun (out1, pos1, at1) => copy_literal_loop.body input «end» out1 pos1
+      at1)
+    (out, pos, «at»)
+
+/-- [xet_bounds::copy_literal]:
+    Source: '../../src/xet_bounds.rs', lines 78:0-84:1 -/
+@[reducible]
+def copy_literal
+  (input : Slice Std.U8) (out : Slice Std.U8) (pos : Std.Usize)
+  («end» : Std.Usize) («at» : Std.Usize) :
+  Result (Slice Std.U8)
+  := do
+  copy_literal_loop input out pos «end» «at»
+
+/-- [xet_bounds::replay]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 1:0-111:1
+    Visibility: public -/
+@[rust_loop_body]
+def replay_loop.body
+  (input : Slice Std.U8) (runs : Slice (Std.Usize × Std.Usize × Std.Usize))
+  (out : Slice Std.U8) (i : Std.Usize) (pos : Std.Usize) :
+  Result (ControlFlow ((Slice Std.U8) × Std.Usize × Std.Usize) (Bool ×
+    (Slice Std.U8)))
+  := do
+  let i1 := Slice.len runs
+  if i < i1
+  then
+    let t ← Slice.index_usize runs i
+    let («at», _, _) := t
+    let (_, distance, _) := t
+    let (_, _, «end») := t
+    if «end» <= pos
+    then ok (done (false, out))
+    else
+      let i2 := Slice.len out
+      if «end» > i2
+      then ok (done (false, out))
+      else
+        if distance = 0#usize
+        then
+          let i3 := Slice.len input
+          if «at» > i3
+          then ok (done (false, out))
+          else
+            let i4 ← «end» - pos
+            let i5 := Slice.len input
+            let i6 ← i5 - «at»
+            if i4 > i6
+            then ok (done (false, out))
+            else
+              let out1 ← copy_literal input out pos «end» «at»
+              let i7 ← i + 1#usize
+              ok (cont (out1, i7, «end»))
+        else
+          if distance > pos
+          then ok (done (false, out))
+          else
+            let out1 ← copy_match out pos «end» distance
+            let i3 ← i + 1#usize
+            ok (cont (out1, i3, «end»))
+  else let i2 := Slice.len out
+       ok (done (pos = i2, out))
+
+/-- [xet_bounds::replay]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 1:0-111:1
+    Visibility: public -/
+@[rust_loop]
+def replay_loop
+  (input : Slice Std.U8) (out : Slice Std.U8)
+  (runs : Slice (Std.Usize × Std.Usize × Std.Usize)) (i : Std.Usize)
+  (pos : Std.Usize) :
+  Result (Bool × (Slice Std.U8))
+  := do
+  loop
+    (fun (out1, i1, pos1) => replay_loop.body input runs out1 i1 pos1)
+    (out, i, pos)
+
+/-- [xet_bounds::replay]:
+    Source: '../../src/xet_bounds.rs', lines 88:0-111:1
+    Visibility: public -/
+@[reducible]
+def replay
+  (input : Slice Std.U8) (out : Slice Std.U8)
+  (runs : Slice (Std.Usize × Std.Usize × Std.Usize)) :
+  Result (Bool × (Slice Std.U8))
+  := do
+  replay_loop input out runs 0#usize 0#usize
+
 end xet_bounds

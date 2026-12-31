@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
     result = subprocess.run(["lean",target],text=True,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     print(result.stdout,end="")
     result.check_returncode()
-    names = {"frameExact","chunkBound","deferExact","fullChunk","completeExact","laneExact","laneInverse","laneInjective","blockFits","terminalExact"}
+    names = {"frameExact","chunkBound","deferExact","fullChunk","completeExact","laneExact","laneInverse","laneInjective","blockFits","terminalExact","matchExact","regroupExact","literalExact","replayExact"}
     for name in names:
         prefix = f"'xet_bounds.{name}' "
         line, = [s[len(prefix):] for s in result.stdout.splitlines() if s.startswith(prefix)]
@@ -67,6 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Negative controls must fail a proof, not parsing or tool startup.
     for original, mutant, label in [
+        ("let i ← pos - distance", "let i ← pos - pos", "wrong match source"),
         ("ok (encoded = decoded)", "ok true", "raw length mismatch"),
         ("if pos >= 8192#usize", "if pos >= 8191#usize", "short nonfinal chunk"),
     ]:

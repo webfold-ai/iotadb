@@ -51,6 +51,8 @@ for runtime, binary in [("stock","node_modules/@cloudflare/workerd-linux-64/bin/
     check(runtime+"-aba","node","tests/aba.mjs",MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
     check(runtime+"-git",sys.executable,"tests/git-smart.py",
           MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
+    check(runtime+"-pool",sys.executable,"tests/xet-contract.py",TEST_DEDUP="shared",
+          HF_HOME=tempfile.mkdtemp(),MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
     check(runtime+"-frames",sys.executable,"tests/xet-contract.py",
           MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
 paths = ["Cargo.toml","Cargo.lock","package-lock.json","build.sh","worker.mjs",

@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
         port = sock.getsockname()[1]
-    env = dict(os.environ,PORT=str(port),STATE=tmp,WORKER_XET="datasets",DEDUP="repository",
+    env = dict(os.environ,PORT=str(port),STATE=tmp,WORKER_XET="datasets",DEDUP=os.environ.get("TEST_DEDUP","repository"),
                READER=secrets.token_hex(32),WRITER=secrets.token_hex(32),LFS_KEY=secrets.token_hex(32))
     worker = subprocess.Popen(["node","tests/artifact-server.mjs"],env=env,text=True,
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE)
@@ -83,6 +83,36 @@ with tempfile.TemporaryDirectory() as tmp:
                 altered[offset]^=1
                 assert http.post("/v1/shards",content=bytes(altered),headers=auth).status_code in (400,422),offset
                 assert http.post(lookup,headers=issuer).status_code==404
+            # Rebuild the upstream MDB serialization around genuine SDK records.
+            import struct
+            def with_footer(indexed):
+                chunk_count=struct.unpack_from("<I",shard,xorb+36)[0]
+                out=bytearray(shard)
+                struct.pack_into("<Q",out,40,200)
+                start=len(out)
+                if indexed:
+                    for at in (48,xorb):
+                        out.extend(shard[at:at+8]+bytes(4))
+                    rows=sorted((struct.unpack_from("<Q",shard,xorb+48*(j+1))[0],0,j)
+                                for j in range(chunk_count))
+                    for row in rows:
+                        out.extend(struct.pack("<QII",*row))
+                else:
+                    out[xorb+48+43]=128
+                n=int(indexed)
+                out.extend(struct.pack("<25Q",1,48,xorb,start,n,start+12*n,n,start+24*n,
+                                       n*chunk_count,*([0]*5),2**64-1,*([0]*6),0,len(data),len(data),len(out)))
+                return bytes(out)
+            indexed=with_footer(True)
+            for offset in [*range(len(shard),len(indexed)-200,4),*range(len(indexed)-200,len(indexed),8)]:
+                corrupt=bytearray(indexed)
+                corrupt[offset]^=1
+                assert http.post("/v2/shards",content=bytes(corrupt),headers=auth).status_code in (400,422),offset
+            assert http.post(lookup,headers=issuer).status_code==404
+            for wire in (indexed,with_footer(False)):
+                reply=http.post("/v2/shards",content=wire,headers=auth).raise_for_status()
+                assert reply.json()=={"type":"result"} and reply.content.endswith(b"\n")
+            print("PASS indexed and streaming MDB, v2 result, footer and index mutations")
             http.post("/v1/shards",content=shard,headers=auth).raise_for_status()
             # A fresh writer discovers a prior xorb and publishes using only a
             # file section. No xorb transfer occurs in the second session.
@@ -186,3 +216,29 @@ print(s.sha256)"""
     finally:
         worker.stdin.close()
         assert worker.wait(timeout=10)==0
+    if env["DEDUP"]=="shared":
+        # Separate Hub buckets and coordinators. Restart with a different
+        # repository in the same pool, then with an isolated pool.
+        for pool in ("isolated","trusted"):
+            fresh=dict(env,TEST_REPO="demo/second",TEST_POOL=pool)
+            other=subprocess.Popen(["node","tests/artifact-server.mjs"],env=fresh,text=True,
+                                   stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+            try:
+                with httpx.Client(base_url=other.stdout.readline().strip(),trust_env=False) as client:
+                    token=client.post("/token/datasets/demo/second",headers=issuer).raise_for_status().json()
+                    who={"authorization":"Bearer "+token["accessToken"]}
+                    probe="/read/datasets/demo/second/"+oid
+                    assert client.post(probe,headers=issuer).status_code==404
+                    assert client.get(query,headers=auth).status_code==403
+                    assert client.post("/v2/shards",content=reduced,headers=who).status_code==422
+                    hit=client.get(query,headers=who)
+                    if pool=="isolated":
+                        assert hit.status_code==404
+                    else:
+                        hit.raise_for_status()
+                        client.post("/v2/shards",content=reduced,headers=who).raise_for_status()
+                        assert client.post(probe,headers=issuer).json()["hash"]==receipt.hash
+            finally:
+                other.stdin.close()
+                assert other.wait(timeout=10)==0
+        print("PASS shared cross-repo reuse after restart, isolated pool and grant replay controls")

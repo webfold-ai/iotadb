@@ -59,3 +59,53 @@ pub fn terminal(left: usize, checksum: bool) -> bool {
         left == 0
     }
 }
+
+// Forward copying is essential when a match overlaps its own destination.
+pub fn copy_match(out: &mut [u8], mut pos: usize, end: usize, distance: usize) {
+    while pos < end {
+        out[pos] = out[pos - distance];
+        pos += 1;
+    }
+}
+
+pub fn regroup(input: &[u8], out: &mut [u8], mut pos: usize) {
+    while pos < input.len() {
+        out[pos] = input[lane_source(pos, input.len())];
+        pos += 1;
+    }
+}
+
+fn copy_literal(input: &[u8], out: &mut [u8], mut pos: usize, end: usize, mut at: usize) {
+    while pos < end {
+        out[pos] = input[at];
+        pos += 1;
+        at += 1;
+    }
+}
+
+// LZ4 instructions carry the literal offset, backward distance (zero for
+// literals), and exclusive output end. Recheck even the parser's bounds.
+pub fn replay(input: &[u8], out: &mut [u8], runs: &[(usize, usize, usize)]) -> bool {
+    let mut i = 0;
+    let mut pos = 0;
+    while i < runs.len() {
+        let (at, distance, end) = runs[i];
+        if end <= pos || end > out.len() {
+            return false;
+        }
+        if distance == 0 {
+            if at > input.len() || end - pos > input.len() - at {
+                return false;
+            }
+            copy_literal(input, out, pos, end, at);
+        } else {
+            if distance > pos {
+                return false;
+            }
+            copy_match(out, pos, end, distance);
+        }
+        pos = end;
+        i += 1;
+    }
+    pos == out.len()
+}

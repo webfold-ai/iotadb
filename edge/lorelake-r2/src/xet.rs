@@ -87,9 +87,75 @@ fn scan(mut bytes: &[u8], end: bool) -> Vec<u8> {
     out
 }
 
+// Decode token runs independently. FrameDecoder remains a second oracle for
+// header, dictionary, checksum and byte-for-byte interoperability checks.
+fn run_len(src: &mut &[u8], mut n: usize) -> Option<usize> {
+    if n == 15 {
+        loop {
+            let (&b, rest) = src.split_first()?;
+            *src = rest;
+            n += b as usize;
+            if n > MAX {
+                return None;
+            }
+            if b != 255 {
+                break;
+            }
+        }
+    }
+    Some(n)
+}
+
+#[derive(Default)]
+struct Program {
+    encoded: usize,
+    decoded: usize,
+    runs: Vec<(usize, usize, usize)>,
+}
+fn literals(src: &mut &[u8], plan: &mut Program, pos: usize, n: usize) -> Option<usize> {
+    let (_, rest) = src.split_at_checked(n)?;
+    let end = pos.checked_add(n)?;
+    if end > plan.decoded {
+        return None;
+    }
+    if n != 0 {
+        plan.runs.push((plan.encoded - src.len(), 0, end));
+    }
+    *src = rest;
+    Some(end)
+}
+
+fn expand(mut src: &[u8], plan: &mut Program, mut pos: usize, independent: bool) -> Option<usize> {
+    let base = if independent { pos } else { 0 };
+    loop {
+        let (&token, rest) = src.split_first()?;
+        src = rest;
+        let n = run_len(&mut src, (token >> 4) as usize)?;
+        pos = literals(&mut src, plan, pos, n)?;
+        if src.is_empty() {
+            return Some(pos);
+        }
+        let (offset, rest) = src.split_first_chunk::<2>()?;
+        src = rest;
+        let distance = u16::from_le_bytes(*offset) as usize;
+        let end = pos.checked_add(4 + run_len(&mut src, (token & 15) as usize)?)?;
+        if distance == 0 || distance > pos - base || end > plan.decoded {
+            return None;
+        }
+        plan.runs.push((0, distance, end));
+        pos = end;
+    }
+}
+
 // FrameDecoder treats EOF while reading a block header as an end of stream.
 // Require one complete modern LZ4 frame, including the explicit end marker.
-fn envelope(bytes: &[u8]) -> Option<()> {
+fn envelope(bytes: &[u8], out: &mut [u8]) -> Option<()> {
+    let mut plan = Program {
+        encoded: bytes.len(),
+        decoded: out.len(),
+        ..Default::default()
+    };
+    let mut pos = 0;
     if !bytes.starts_with(&[4, 34, 77, 24]) {
         return None;
     }
@@ -103,12 +169,22 @@ fn envelope(bytes: &[u8]) -> Option<()> {
         let (header, tail) = rest.split_first_chunk::<4>()?;
         let word = u32::from_le_bytes(*header);
         if word == 0 {
-            return bounds::terminal(tail.len(), flags & 4 != 0).then_some(());
+            return (pos == out.len()
+                && bounds::terminal(tail.len(), flags & 4 != 0)
+                && bounds::replay(bytes, out, &plan.runs))
+            .then_some(());
         }
         let payload = (word & 0x7fff_ffff) as usize;
         if !bounds::block_fits(tail.len(), payload, check) {
             return None;
         }
+        let mut block = &tail[..payload];
+        plan.encoded = bytes.len() - (tail.len() - payload);
+        pos = if word >> 31 != 0 {
+            literals(&mut block, &mut plan, pos, payload)?
+        } else {
+            expand(block, &mut plan, pos, flags & 32 != 0)?
+        };
         rest = tail.get(payload + check..)?;
     }
 }
@@ -120,7 +196,8 @@ fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
     if scheme == 0 {
         return Some(bytes.to_vec());
     }
-    envelope(bytes)?;
+    let mut decoded = vec![0; len];
+    envelope(bytes, &mut decoded)?;
     let mut plain = Vec::with_capacity(len);
     let mut frame = lz4_flex::frame::FrameDecoder::new(bytes);
     frame
@@ -131,14 +208,14 @@ fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
     if !bounds::complete(plain.len(), len, frame.into_inner().len()) {
         return None;
     }
-    if scheme == 2 {
-        let mut regrouped = Vec::with_capacity(len);
-        for i in 0..len {
-            regrouped.push(*plain.get(bounds::lane_source(i, len))?);
-        }
-        return Some(regrouped);
+    if decoded != plain {
+        return None;
     }
-    Some(plain)
+    if scheme == 2 {
+        bounds::regroup(&decoded, &mut plain, 0);
+        return Some(plain);
+    }
+    Some(decoded)
 }
 
 // Output is copied before the next call. No request state is kept across awaits.
@@ -321,6 +398,64 @@ mod properties {
                 prop_assert!(scheme<=2);
                 if scheme == 0 { prop_assert_eq!(result,bytes); }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod decoder_checks {
+    use super::*;
+    use lz4_flex::frame::{BlockMode, BlockSize, FrameEncoder, FrameInfo};
+    use std::io::Write;
+
+    #[test]
+    fn multi_block_and_checksums() {
+        let data: Vec<_> = (0..MAX).map(|i| ((i % 65521) % 251) as u8).collect();
+        for mode in [BlockMode::Linked, BlockMode::Independent] {
+            for check in [false, true] {
+                let info = FrameInfo::new()
+                    .block_mode(mode)
+                    .block_size(BlockSize::Max64KB)
+                    .content_size(Some(MAX as u64))
+                    .block_checksums(check)
+                    .content_checksum(check);
+                let mut encoder = FrameEncoder::with_frame_info(info, Vec::new());
+                encoder.write_all(&data).unwrap();
+                let mut bytes = encoder.finish().unwrap();
+                assert_eq!(decode(&bytes, 1, MAX).unwrap(), data);
+                *bytes.last_mut().unwrap() ^= 1;
+                assert!(decode(&bytes, 1, MAX).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn replay_rejects_bad_programs() {
+        let mut out = [0; 12];
+        assert!(bounds::replay(b"abc", &mut out, &[(0, 0, 3), (0, 3, 12)]));
+        assert_eq!(&out, b"abcabcabcabc");
+        for op in [
+            (0, 4, 12),
+            (0, 1, 13),
+            (0, 1, 3),
+            (usize::MAX, 0, 12),
+            (0, 0, 12),
+            (0, 1, 11),
+        ] {
+            assert!(!bounds::replay(b"abc", &mut out, &[(0, 0, 3), op]));
+        }
+        for bad in [
+            &[240, 255][..],
+            &[0, 0, 0],
+            &[0, 1, 0],
+            &[0x1f, 1, 1, 0, 255],
+        ] {
+            let mut plan = Program {
+                encoded: bad.len(),
+                decoded: MAX,
+                ..Default::default()
+            };
+            assert!(expand(bad, &mut plan, 0, true).is_none());
         }
     }
 }
