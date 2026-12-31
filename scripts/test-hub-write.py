@@ -33,6 +33,8 @@ with tempfile.TemporaryDirectory() as tmp:
         api.create_repo(repo, repo_type="dataset", private=True)
         api.create_repo(repo, repo_type="dataset", private=True, exist_ok=True)
         empty = api.dataset_info(repo).sha
+        from hub_contract import exercise
+        exercise(origin, repo)
         first = api.create_commit(repo, repo_type="dataset", commit_message="first",
             parent_commit=empty[:40], operations=[
                 CommitOperationAdd(path_in_repo="data/a.jsonl", path_or_fileobj=b'{"id":1}\n'),

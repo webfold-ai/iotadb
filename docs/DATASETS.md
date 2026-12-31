@@ -731,3 +731,9 @@ Reproduce:
 IOTADB_BENCH_METRICS=1 python scripts/test-hub-lfs.py target/release 33
 IOTADB_BENCH_METRICS=1 python scripts/test-hub-lfs.py target/release 128
 ```
+
+### Interoperability with the Wirefold Worker
+
+The native server owns the dataset and [model](MODEL-REGISTRY.md) APIs here. [The Worker implementation in #72](https://github.com/webfold-ai/iotadb/pull/72) can instead use a dedicated R2 bucket and SQLite Durable Object for a repository. New Caretaker model publications can select nativeKind=model and model-only keys. Existing dataset-backed publications and Nexus datasets retain their current routes. The Worker has its own opt-in Xet codec. Native clients can continue using LFS or the separate Xet adapter. The native server does not advertise a built-in Xet CAS.
+
+Run `python scripts/test-hub-write.py target/debug/iotadb-server` with the stock SDK and PyArrow. It exercises [the shared v1 contract](../scripts/hub_contract.py) against a new disposable repository. The same helper runs in the Worker contract suite when HUB_CONTRACT points to its absolute filename. Both sides must sort paths identically, omit false LFS flags, reject missing deletes and stale parents without publishing partial writes, and resolve a pinned snapshot after its folder is deleted. Matching content IDs allow a comparison across deployments. They do not transfer bytes, ACLs or branch state between deployments.
