@@ -49,6 +49,8 @@ The critical durable state is **both** R2 and the coordinator database. Back the
 
 ## Evidence and reproduction
 
+See [Xet verification](proofs/README.md) for Charon, Aeneas, Lean, Hegel, proptest and the Everystate and TLC publication checks.
+
 Run from this directory on Linux with libz3, Python 3.12, httpx, huggingface_hub 1.26.0, hf-xet 1.8.2, Git LFS and Node 24. Point CARETAKER_HUB and NEXUS_HUB to the absolute deploy/hub/worker.mjs files from Caretaker #158 and Nexus #186. OPENCOMPUTE_WORKERD selects the packaged binary.
 
 ```sh

@@ -11,7 +11,9 @@ const PARENT: [u8; 32] = [
     1, 126, 197, 199, 165, 71, 41, 150, 253, 148, 102, 102, 180, 138, 2, 230, 93, 221, 83, 111, 55,
     199, 109, 210, 248, 99, 82, 230, 74, 83, 113, 63,
 ];
-const MAX: usize = 128 * 1024;
+#[path = "xet_bounds.rs"]
+mod bounds;
+use bounds::MAX;
 type Node = ([u8; 32], u64);
 thread_local! { static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
 
@@ -80,13 +82,10 @@ fn scan(mut bytes: &[u8], end: bool) -> Vec<u8> {
                 break;
             }
         }
-        let len = if pos >= 8192 {
-            pos
-        } else if limit == MAX || end {
-            limit
-        } else {
+        let len = bounds::chunk_len(pos, limit, end);
+        if len == 0 {
             break;
-        };
+        }
         leaf(&bytes[..len], &mut out);
         bytes = &bytes[len..];
     }
@@ -94,14 +93,11 @@ fn scan(mut bytes: &[u8], end: bool) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
-    if len == 0 || len > MAX || bytes.len() > MAX + 1024 {
+    if !bounds::frame_allowed(scheme, bytes.len(), len) {
         return None;
     }
     if scheme == 0 {
-        return (bytes.len() == len).then(|| bytes.to_vec());
-    }
-    if !matches!(scheme, 1 | 2) {
-        return None;
+        return Some(bytes.to_vec());
     }
     let mut plain = Vec::with_capacity(len);
     let mut frame = lz4_flex::frame::FrameDecoder::new(bytes);
@@ -222,5 +218,73 @@ mod tests {
         }
         assert!(decode(&data, 3, data.len()).is_none());
         assert!(decode(&data, 0, MAX + 1).is_none());
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use hegel::{generators as gs, TestCase};
+    use proptest::prelude::*;
+
+    // Feed the production CDC scanner irregular transport splits, then check
+    // coverage, ordered content identity, and carry bounds separately.
+    #[hegel::test(test_cases = 128)]
+    fn arbitrary_splits(tc: TestCase) {
+        let n: usize = tc.draw(gs::integers().min_value(1).max_value(3 * MAX));
+        let mut seed: u64 = tc.draw(gs::integers());
+        let data: Vec<_> = (0..n)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (seed >> 32) as u8
+            })
+            .collect();
+        let mut cursor = 0;
+        let mut actual = Vec::new();
+        let mut stop = 0;
+        while stop < n {
+            let width: usize = tc.draw(gs::integers().min_value(4096).max_value(MAX + 1));
+            stop = n.min(stop + width);
+            let batch = scan(&data[cursor..stop], stop == n);
+            for record in batch.chunks_exact(36) {
+                let len = u32::from_le_bytes(record[32..].try_into().unwrap()) as usize;
+                assert!((1..=MAX).contains(&len) && cursor + len <= stop);
+                assert!(len >= 8192 || cursor + len == n);
+                assert_eq!(
+                    &record[..32],
+                    blake3::keyed_hash(&LEAF, &data[cursor..cursor + len]).as_bytes()
+                );
+                cursor += len;
+            }
+            assert!(stop - cursor < MAX);
+            actual.extend(batch);
+        }
+        assert_eq!(cursor, n);
+        assert_eq!(actual, scan(&data, true));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn lane_roundtrip(data in prop::collection::vec(any::<u8>(), 1..8193)) {
+            use std::io::Write;
+            let grouped: Vec<_> = (0..4).flat_map(|i| data.iter().skip(i).step_by(4).copied()).collect();
+            let mut encoder = lz4_flex::frame::FrameEncoder::new(Vec::new());
+            encoder.write_all(&grouped).unwrap();
+            let frame = encoder.finish().unwrap();
+            prop_assert_eq!(decode(&frame,2,data.len()),Some(data.clone()));
+            prop_assert!(decode(&frame,2,data.len()+1).is_none());
+            prop_assert!(decode(&frame,2,data.len()-1).is_none());
+        }
+        #[test]
+        fn malformed_frames_do_not_escape_bounds(bytes in prop::collection::vec(any::<u8>(),0..512),
+            declared in 0usize..=MAX+1, scheme in 0u32..5) {
+            if let Some(result) = decode(&bytes,scheme,declared) {
+                prop_assert!((1..=MAX).contains(&declared));
+                prop_assert_eq!(result.len(), declared);
+                prop_assert!(scheme<=2);
+                if scheme == 0 { prop_assert_eq!(result,bytes); }
+            }
+        }
     }
 }

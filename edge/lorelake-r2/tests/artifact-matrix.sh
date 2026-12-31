@@ -42,6 +42,7 @@ for engine in stock opencompute; do
   if [ "$engine" = opencompute ]; then binary="$OPENCOMPUTE_WORKERD"; fi
   export MINIFLARE_WORKERD_PATH="$binary"
   "$binary" --version >&2
+  node tests/aba.mjs >&2
   python tests/artifact-contract.py >&2
   HF_HOME="$tmp/$engine-contract" python tests/xet-contract.py >&2
   measure 33 model "$CARETAKER_HUB" --xet

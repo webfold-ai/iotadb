@@ -20,3 +20,7 @@ wirefold = { version = "0.2.1", git = "https://github.com/webfold-ai/wirefold", 
 opt-level = 3
 lto = true
 strip = true
+
+[dev-dependencies]
+hegeltest = { git = "https://github.com/webfold-ai/hegel", rev = "75da423f6892bd3b23a0e208c807f49deb1ac6e6" }
+proptest = "=1.12.0"

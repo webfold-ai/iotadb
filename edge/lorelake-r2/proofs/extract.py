@@ -1,0 +1,66 @@
+"""Re-extract the production Rust guards, compare bytes, check Lean and audit axioms."""
+from pathlib import Path
+import hashlib
+import os
+import tarfile
+import re
+import subprocess
+import tempfile
+
+here = Path(__file__).resolve().parent
+repo = here.parents[2]
+tools = Path(os.environ.get("IOTADB_AENEAS_HOME",repo/".box/aeneas")).resolve()
+pins = dict(line.split("=",1) for line in (repo/"proofs/PINS").read_text().splitlines()
+            if line and not line.startswith("#") and "=" in line)
+def run(*args, cwd=here):
+    return subprocess.check_output(args,cwd=cwd,text=True)
+
+archive = tools.with_suffix(".tar.gz")
+with archive.open("rb") as f:
+    if hashlib.file_digest(f,"sha256").hexdigest() != pins["AENEAS_ARCHIVE_SHA256"]:
+        raise SystemExit("unrecognized Aeneas archive")
+with tarfile.open(archive,"r|gz") as tar:
+    remaining = {"charon","charon-driver","aeneas"}
+    for member in tar:
+        if member.name in remaining:
+            expected = hashlib.sha256(tar.extractfile(member).read()).digest()
+            with (tools/member.name).open("rb") as f:
+                if hashlib.file_digest(f,"sha256").digest() != expected:
+                    raise SystemExit(f"executable differs from release: {member.name}")
+            remaining.remove(member.name)
+    if remaining:
+        raise SystemExit(f"missing release executables: {remaining}")
+if pins["CHARON_COMMIT"] not in run(tools/"charon","version"):
+    raise SystemExit("wrong Charon revision")
+if run(tools/"charon","toolchain-version").strip() != pins["RUST_TOOLCHAIN"]:
+    raise SystemExit("wrong extraction toolchain")
+if "version "+pins["LEAN_TOOLCHAIN"].split(":v")[1]+"," not in run("lean","--version"):
+    raise SystemExit("wrong Lean version")
+with tempfile.TemporaryDirectory() as tmp:
+    llbc = Path(tmp)/"XetBounds.llbc"
+    run(tools/"charon","cargo","--preset","aeneas","--dest-file",llbc,cwd=here/"extract")
+    run(tools/"aeneas","-backend","lean","-dest",tmp,"-no-progress-bar",llbc)
+    source = (Path(tmp)/"XetBounds.lean").read_bytes()
+    if source != (here/"XetBounds.lean").read_bytes():
+        raise SystemExit("Xet guard extraction drift")
+    # Keep the definitions verbatim. Replace imports/options and remove only
+    # the Aeneas global_simps registration. The interpretation is in Prelude.
+    text = source.decode()
+    defs = text[text.index("namespace xet_bounds"):].replace("@[global_simps, irreducible]\n","")
+    script = "\n".join([(here/"Prelude.lean").read_text(),defs,(here/"Laws.lean").read_text()])
+    if re.search(r"\b(sorry|admit|axiom|native_decide|bv_decide|implemented_by|ofReduceBool)\b",script):
+        raise SystemExit("forbidden proof shortcut")
+    target = Path(tmp)/"Check.lean"
+    target.write_text(script)
+    result = subprocess.run(["lean",target],text=True,stdout=subprocess.PIPE)
+    print(result.stdout,end="")
+    result.check_returncode()
+    names = {"arithmeticFits","frameExact","chunkBound","deferExact","fullChunk"}
+    for name in names:
+        prefix = f"'xet_bounds.{name}' "
+        line, = [s[len(prefix):] for s in result.stdout.splitlines() if s.startswith(prefix)]
+        if line == "does not depend on any axioms":
+            continue
+        match = re.fullmatch(r"depends on axioms: \[(.+)\]",line)
+        if not match or set(match[1].split(", ")) - {"propext","Classical.choice","Quot.sound"}:
+            raise SystemExit(f"unexpected axioms for {name}: {line}")
