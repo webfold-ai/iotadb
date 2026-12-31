@@ -6,11 +6,11 @@ A data store written in Rust. One engine keeps rows, columns, documents with ful
 
 ## Status
 
-Research preview, version 0.1.0 (not published on crates.io; it is a git dependency). Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
+Research preview (see Cargo.toml for the current version; not published on crates.io). Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
 
 - In the server build, the Redis-protocol row store, the document/BM25 search store, the event log and the relationship (`/rel/*`) store are durable. The column/fold, vector, stream (queue), Meilisearch-style and SQL faces are held in memory there. `/s3` is durable when `IOTADB_LAKE_DIR` is set (every write is sealed before it is acknowledged; SIGKILL restart test green on the build box, 2026-11-30) and RAM-only otherwise. The code for them exists and is tested in-process. The plan to move every face onto the one chunk store is `docs/design/faces-on-chunks.md`.
 - Every face (HTTP, RESP2, Postgres wire) requires a kleis API key with the scope `iotadb:access`, and the listeners bind
-  `127.0.0.1` by default. There is no TLS, so a non-loopback bind needs a trusted network or a tunnel (`SECURITY.md`).
+  `127.0.0.1` by default. TLS is configurable with `IOTADB_TLS_CERT` and `IOTADB_TLS_KEY` (see `SECURITY.md`).
 - A gate run recorded in `docs/NIX.md` (2026-10-23) lists `fmt`, `clippy`, `doc`, `deny` and `audit` failing, and the default `cargo test` failing on one stale example import. Check that file before trusting a green build.
 
 ## What it does
@@ -26,6 +26,27 @@ iotadb stores data in several shapes in one process. The engine calls each shape
 Underneath, data is split into content-addressed chunks and organised into versions, so you can branch, merge and read an old version. An append-only event log with one global revision number is also included. Other workspace members are `iotadb-log` (a CRC-checked, fsync'd append-only log), `iotadb-server` (the daemon), `auth/kleis` (API keys and secrets), `bm25`, `crates/iotadb-catalog` and `codeindex`. Episodic memory for agents is a module inside the engine crate (`crate::memory`).
 
 The older, longer description of the engine, with its internal wording, is kept in [`docs/DESIGN-NOTES.md`](docs/DESIGN-NOTES.md). Some multiplier figures quoted there come from a crate header and were not re-measured. Treat them as indicative, not as measured results.
+
+## Storage, datasets and agent memory
+
+**Lorelake** is the versioned content-addressed lake inside iotaDB, not a
+separate database. Choose the face that matches the access pattern:
+
+| Need | Interface | Persistence |
+| --- | --- | --- |
+| Small mutable state, queues of keys | RESP2 row face | Durable row journal |
+| Search text and documents | HTTP posting/BM25 | Durable posting log |
+| Corpus datasets, files, snapshots | `/s3/*` and Lorelake Rust API | Durable with `IOTADB_LAKE_DIR` |
+| Search sharded corpora | `/lake/:collection/search` (LXS3) | Loaded lake snapshot; bounded peer search available |
+| Agent trajectory datasets | Funes ATIF importer; read-only HF-style dataset info and file resolution | Same durable Lorelake refs |
+| Large streaming blobs and OCI layers | Optional native [blob face](docs/BLOB.md) | Content-addressed chunks and durable refs |
+| Authorization relationships | `/rel/*` | Durable rel store |
+| Analytics, vectors, SQL and stream faces | HTTP / Postgres wire | RAM-only in the server build |
+
+Start with [the dataset and Funes guide](docs/DATASETS.md) for a private
+Hugging Face-style read endpoint and incremental publication. The Hub-shaped
+face is deliberately limited: it is not a replacement for the complete Hub
+service, model registry, Git/LFS/Xet, or write API.
 
 ## Quick start
 
@@ -85,8 +106,8 @@ iotadb = { git = "https://github.com/webfold-ai/iotadb" }
 ## Scope and non-goals
 
 - It is not a drop-in replacement for Postgres, Redis, Meilisearch or Qdrant. It speaks parts of their protocols.
-- It does not provide TLS on its network ports.
-- It does not provide clustering in the server.
+- TLS is optional; configure certificates and transport policy before a remote deployment.
+- Bounded peer lake search federation is available; this is not consensus replication or a general distributed SQL cluster.
 - It makes no performance claim in this README. Benchmarks live in `bench/`, a separate Cargo workspace; each result needs its own receipt.
   That workspace pins a private research dependency and is not needed for the default build.
 
