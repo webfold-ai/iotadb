@@ -311,3 +311,18 @@ not qualified here.
 Reproduction: `scripts/test-funes-indexed.py`, `scripts/test-hub-scopes.py`,
 `scripts/bench-native-indexed.py`, `scripts/test-oci-dataset.py`, and
 `scripts/test-parquet-bdasl.py`. See each script's arguments.
+
+### Managed Workers R2 binding counterpart (2026-12-31)
+
+Executed on an isolated real Cloudflare Worker with a fresh R2 Standard bucket, via one conditionally fenced scheduled invocation. Exact same 512-record bytes, one pinned point index and eight reads as the native microbenchmark. All verified, including incorrect-digest negative control. Counts are actual binding calls, not invoices.
+
+| Managed mode | GETs | Bytes | Worker ms |
+| --- | ---: | ---: | ---: |
+| Full each time | 8 | 1080464 | 1333 |
+| Indexed cold | 24 | 4952 | 3677 |
+| Indexed warm | 10 | 2467 | 1442 |
+| Verified full reused | 1 | 135058 | 160 |
+
+Setup three PUTs/135413 bytes; one extra negative-control GET; lock and receipt each add a PUT (any failed conditional schedule attempts are not in workload counters). These are measured Worker elapsed times, not CPU time, account invoice data or a full deployed dataset API. For repeated hot small shards, fetch and verify once; for sparse cold reads, weigh extra index GETs and latency against bytes saved. Both benchmark Workers and buckets from the two iterations were deleted, including all synthetic objects. The native and managed workload match byte-for-byte; no extrapolation to production traffic.
+
+The real Superdocuments source round trip was repeated using the fresh server with a repository-scoped reader and writer, using its previously built source branch server; wrong digest and mutable revision rejected.
