@@ -60,3 +60,10 @@ With retained index roots in the OpenCompute-workerd test, initial publication
 1,438 ms, delta 174 ms, and unchanged reuse 52/46/62 ms (single run).
 The test checks the old immutable Hub revision and actual delta; no-op publication
 and process restart both retain the same index root.
+
+Stock workerd (Miniflare default binary, same exact local Worker contract and fixture):
+initial 1,240 ms, changed 176 ms, unchanged reuse 102/57/62 ms; 4.208 s end-to-end,
+4.434 CPU seconds; 381,752 KiB peak sampled aggregate RSS and 367,256 KiB PSS.
+Both stock and OpenCompute-workerd runs used emulated storage bindings and the same
+reviewed roots. Single full test runs, not statistically qualified cross-runtime
+latency distributions.
