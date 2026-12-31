@@ -43,8 +43,8 @@ separate database. Choose the face that matches the access pattern:
 | Authorization relationships | `/rel/*` | Durable rel store |
 | Analytics, vectors, SQL and stream faces | HTTP / Postgres wire | RAM-only in the server build |
 
-Start with [the dataset and Funes guide](docs/DATASETS.md) for a private
-Hugging Face-style read endpoint and incremental publication. The Hub-shaped
+Start with [the dataset and Funes guide](docs/DATASETS.md) for private
+Hugging Face dataset reads and immutable snapshot publication. The Hub-shaped
 face is deliberately limited: it is not a replacement for the complete Hub
 service, model registry, Git/LFS/Xet, or write API.
 
