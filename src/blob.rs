@@ -779,9 +779,13 @@ impl<F: FsOps + Clone + Send + Sync + 'static, W: Writer + Send + 'static> BlobS
         Manifest::decode(&bytes)
     }
 
-    /// The ONE ref move: a durable journal record, then the in-memory index.
+    /// The ONE changed ref move: a durable journal record, then the in-memory index.
+    /// An identical already-published ref is a no-op, under the same lock.
     fn move_ref(&self, name: &str, manifest: &str) -> Result<(), BlobError> {
         let mut st = self.lock();
+        if st.refs.get(name).is_some_and(|current| current == manifest) {
+            return Ok(());
+        }
         st.log.append(format!("S\t{name}\t{manifest}").as_bytes())?;
         st.refs.insert(name.to_string(), manifest.to_string());
         Ok(())

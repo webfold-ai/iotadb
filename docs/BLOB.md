@@ -51,7 +51,7 @@ SHA-256 is the name; the server verifies it while streaming).
 | pull | `GET /blob/<name>` | `200`, same headers, body streamed | A chunk that fails its integrity re-check cuts the connection mid-body: a short body against `Content-Length` is an error, never wrong bytes. Verify against `X-Content-Sha256` if you want the whole-object check. |
 | range | `GET` + `Range: bytes=a-b` \| `a-` \| `-n` | `206`, `Content-Range: bytes a-b/size`, `Content-Length` of the part | `b` past the end is clamped. Start at or past the size, or `-0`, or any range on an empty blob: `416` with `Content-Range: bytes */size`. A syntactically unusable header (`bytes=5-2`, `items=`, multiple ranges `0-1,5-6`) is ignored and the whole object is served `200`. |
 | delete | `DELETE /blob/<name>` | `204`, no body | `404` if absent. Removes the NAME only: **no bytes are freed until `iotadb-blob-gc` runs**, see "Garbage". |
-| mount | `POST /blob/<dst>/mount?from=<src>` (no body) | `201`, body `{"size":N,"sha256":"<hex>","chunks":K,"copied_bytes":0}` | One journal record, no bytes copied. `404` if `<src>` is absent. An existing `<dst>` is replaced. `from` must be the only parameter and a valid name. |
+| mount | `POST /blob/<dst>/mount?from=<src>` (no body) | `201`, body `{"size":N,"sha256":"<hex>","chunks":K,"copied_bytes":0}` | One journal record for a changed mount, no bytes copied; an unchanged reference is a no-op. `404` if `<src>` is absent. An existing `<dst>` is replaced. `from` must be the only parameter and a valid name. |
 
 **Errors:** every error except HEAD's and the connection-cap `503` has `Content-Type: application/json` and the body
 `{"error":"<code>","message":"<text>"}`; the message never echoes the request's name. Codes: `invalid_name` 400, `bad_digest` 400,
@@ -75,7 +75,7 @@ the manifest text), `refs.log` (the `iotadb-log` CRC-framed journal, fsync per r
 
 `(BLAKE3, byte length)` per chunk, which is the offset table range reads use, plus the blob's SHA-256.
 A push makes each chunk durable as it completes (temp file, fsync, rename, directory fsync), then the manifest, and only then appends ONE
-record to `refs.log`. A crash before that record leaves the name as it was. Names exist only in the journal; they are never file system
+record to `refs.log` if the selected reference changes. A crash before that record leaves the name as it was. Names exist only in the journal; they are never file system
 paths. Chunk reads re-hash the bytes. RAM per upload is one chunk (at most `max`) plus a 256 KiB read buffer.
 
 **What a restart does with `refs.log`** (every `refs.log` record is at most 267 bytes of payload, so the scan knows what a real record can be):
