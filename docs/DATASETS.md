@@ -428,7 +428,10 @@ No production billable activity or concurrent throughput claimed.
 
 OpenXet (https://github.com/ggoggam/openxet) declares Apache-2.0 in its
 workspace, has a reusable `openxet-server` library, and exposes
-`StorageBackend`, `ChunkIndexBackend` and `FileIndexBackend` traits.
+`StorageBackend`, `ChunkIndex` and `FileIndex` traits. The current `AppState`
+uses concrete `ObjectStoreBackend`, `ChunkIndexBackend` and `FileIndexBackend`
+handles, so a generic injection seam is needed before a custom native adapter
+can be mounted without a fork.
 It pins Hugging Face's xet-core-structures and xet-data at 1.5.2 and claims
 v1/v2 reconstruction and shard compatibility. These claims are not yet
 independently qualified. Its existing object-store and SQLite/PostgreSQL
