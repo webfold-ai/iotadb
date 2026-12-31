@@ -399,6 +399,37 @@ fn list_entries(lake: &Lorelake, bucket: &str, prefix: &str, delimiter: &str) ->
     entries
 }
 
+/// Read only the requested bytes from a pinned native version. The caller must
+/// independently pin the SHA-256 of this exact span (e.g. a dataset index).
+/// Chunk lengths locate the span but are not trusted for integrity: the exact
+/// returned bytes must hash to the caller's digest, or no bytes are returned.
+fn verified_span(lake: &Lorelake, hash: &str, start: usize, end: usize, expected: &str) -> Option<Vec<u8>> {
+    let version = lake.get_version(hash)?;
+    let length = end.checked_sub(start)?.checked_add(1)?;
+    if end >= version.total_bytes || length > 4_000_000 { return None; }
+    let mut result = Vec::with_capacity(length);
+    let mut cursor = 0usize;
+    let mut buf = Vec::new();
+    for chunk in &version.chunk_hashes {
+        if cursor > end { break; }
+        let len = if let Some(bytes) = lake.chunks.get_chunk(chunk) {
+            bytes.len()
+        } else {
+            let dir = lake.chunks.backed.get(chunk)?;
+            usize::try_from(std::fs::metadata(crate::chunk_path(dir, chunk)).ok()?.len()).ok()?
+        };
+        let next = cursor.checked_add(len)?;
+        if next > start && cursor <= end {
+            let from = start.saturating_sub(cursor);
+            let to = (end + 1).min(next) - cursor;
+            if !lake.read_chunk_range(chunk, from as u64, to - from, &mut buf) { return None; }
+            result.extend_from_slice(&buf);
+        }
+        cursor = next;
+    }
+    (result.len() == length && crate::sha256_bytes(&result) == expected).then_some(result)
+}
+
 /// `GET /s3/:bucket/:key` — get an object's full body.
 async fn get_object(state: SharedLake, req: Request) -> Response {
     let Some(bucket) = bucket_param(&req) else {
@@ -419,6 +450,30 @@ async fn get_object(state: SharedLake, req: Request) -> Response {
     // the ref again the instant after we pin — lorelake never mutates or deletes an existing
     // chunk/manifest, it only adds new ones and swaps the pointer.
     let lake = state.pin().await;
+    // Explicit opt-in: ordinary S3 Range retains its existing full-object
+    // verification contract. A trusted range digest lets native callers avoid
+    // fetching unrelated chunks while still rejecting corruption.
+    if let Some(expected) = req.headers().get("x-iotadb-range-sha256") {
+        let Ok(expected) = expected.to_str() else { return Response::new(StatusCode::BAD_REQUEST, Vec::new()); };
+        if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Response::new(StatusCode::BAD_REQUEST, Vec::new());
+        }
+        let Some(hash) = lake.resolve_ref(&ref_name) else { return Response::new(StatusCode::NOT_FOUND, Vec::new()); };
+        let Some(version) = lake.get_version(&hash) else { return Response::new(StatusCode::INTERNAL_SERVER_ERROR, Vec::new()); };
+        let len = version.total_bytes;
+        let requested = req.headers().get("range").and_then(|h| h.to_str().ok());
+        let RangeSpec::Slice { start, end } = parse_byte_range(requested, len) else {
+            return Response::new(StatusCode::BAD_REQUEST, Vec::new());
+        };
+        let Some(bytes) = verified_span(&lake, &hash, start, end, expected) else {
+            return Response::new(precondition_failed(), Vec::new());
+        };
+        return Response::new(StatusCode::PARTIAL_CONTENT, bytes)
+            .with_header("content-type", crate::http_stack::header_value("application/octet-stream"))
+            .with_header("content-length", crate::http_stack::header_value((end - start + 1).to_string()))
+            .with_header("content-range", crate::http_stack::header_value(format!("bytes {start}-{end}/{len}")))
+            .with_header("etag", crate::http_stack::header_value(hash));
+    }
     match lake.resolve_ref(&ref_name) {
         Some(hash) => match lake.checkout(&hash) {
             Some(bytes) => {
