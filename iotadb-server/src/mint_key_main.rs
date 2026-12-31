@@ -12,17 +12,19 @@ use kleis::{CreateKeyMeta, CredentialStore};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [dir, tenant, name, out, options @ ..] = args.as_slice() else {
-        eprintln!("usage: iotadb-mint-key <kleis-dir> <tenant> <name> <out-file> [--dataset-read|--dataset-write org/repo]");
+        eprintln!("usage: iotadb-mint-key <kleis-dir> <tenant> <name> <out-file> [--dataset-read|--dataset-write|--model-read|--model-write org/repo]");
         return ExitCode::from(2);
     };
     let scope = match options {
         [] => Some("iotadb:access".to_owned()),
         [flag, repo] if flag == "--dataset-read" || flag == "--dataset-write" =>
             iotadb_server::face_auth::dataset_scope(repo, flag == "--dataset-write"),
+        [flag, repo] if flag == "--model-read" || flag == "--model-write" =>
+            iotadb_server::face_auth::model_scope(repo, flag == "--model-write"),
         _ => None,
     };
     let Some(scope) = scope else {
-        eprintln!("invalid dataset scope");
+        eprintln!("invalid repository scope");
         return ExitCode::from(2);
     };
     let mut store = match CredentialStore::open(dir) {

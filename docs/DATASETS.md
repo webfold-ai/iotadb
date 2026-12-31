@@ -61,7 +61,7 @@ manifest hash and the file's SHA-256 before returning bytes. HEAD uses the
 manifest and stored version length without reading the whole file. Clients
 should pin the returned revision rather than follow main on subsequent reads.
 
-This implements private dataset create, regular-file commit, info and whole-file resolution. Commit uses a single native durable transaction, and accepts a parent of 64 lowercase hexadecimal characters or an exact 40-character prefix for stock clients. Configure IOTADB_HUB_ORIGIN to the public HTTPS origin. It does not implement repository list/search, model APIs,
+This implements private dataset create, regular-file commit, info and whole-file resolution. Commit uses a single native durable transaction, and accepts a parent of 64 lowercase hexadecimal characters or an exact 40-character prefix for stock clients. Configure IOTADB_HUB_ORIGIN to the public HTTPS origin. For the separate private model registry and reviewed memory publication, see [Model registry](MODEL-REGISTRY.md). The dataset surface does not implement repository list/search,
 Git server, native Xet, regular-file range resume, HF account credentials, or the datasets server. Native basic Hub LFS is available as described [below](#native-streaming-hub-lfs).
 The stock `huggingface_hub==1.26.0` client passed `HfApi.dataset_info`
 and `hf_hub_download`, plus `snapshot_download` against the final native implementation. Full
@@ -623,7 +623,7 @@ For independent ordinary dataset commits, the stock client
 repo_type="dataset")` use the qualified create/preupload/commit interfaces,
 including basic LFS where appropriate. [Native streaming Hub LFS](#native-streaming-hub-lfs)
 documents the size limits, restart behavior and signed transfers.
-The supported surface is datasets, not model hosting or native Xet.
+The dataset surface is not model hosting or native Xet. See [the separate model registry](MODEL-REGISTRY.md).
 
 ### Bounded immutable segment layout (version 2)
 

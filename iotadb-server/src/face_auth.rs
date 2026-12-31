@@ -259,9 +259,9 @@ impl FaceAuth {
         }
         // Dataset-only credentials are deliberately incapable of using the
         // other HTTP and wire faces, including raw S3 mutation.
-        if bearer(req).is_some() && dataset_permission(req).is_some_and(|(repo, write)| {
-            let writer = format!("iotadb:dataset:{repo}:write");
-            let reader = format!("iotadb:dataset:{repo}:read");
+        if bearer(req).is_some() && hub_permission(req).is_some_and(|(kind, repo, write)| {
+            let writer = format!("iotadb:{}:{repo}:write", kind.scope());
+            let reader = format!("iotadb:{}:{repo}:read", kind.scope());
             meta.scopes.iter().any(|s| s == &writer || (!write && s == &reader))
         }) {
             Ok(())
@@ -281,44 +281,56 @@ impl FaceAuth {
 /// wildcard scopes, or arbitrary paths are accepted. Broad iotadb:access
 /// remains an operator credential; do not give it to dataset consumers.
 pub fn dataset_scope(repo: &str, write: bool) -> Option<String> {
-    let (org, name) = repo.split_once('/')?;
-    if !crate::hub_api::component(org) || !crate::hub_api::component(name) {
-        return None;
-    }
-    Some(format!("iotadb:dataset:{org}/{name}:{}", if write { "write" } else { "read" }))
+    repository_scope(crate::hub_api::Kind::Dataset, repo, write)
 }
 
-fn dataset_permission(req: &Request) -> Option<(String, bool)> {
+pub fn model_scope(repo: &str, write: bool) -> Option<String> {
+    repository_scope(crate::hub_api::Kind::Model, repo, write)
+}
+
+fn repository_scope(kind: crate::hub_api::Kind, repo: &str, write: bool) -> Option<String> {
+    let (org, name) = repo.split_once('/')?;
+    if !kind.valid_repo(org, name) { return None; }
+    Some(format!("iotadb:{}:{org}/{name}:{}", kind.scope(), if write { "write" } else { "read" }))
+}
+
+fn hub_permission(req: &Request) -> Option<(crate::hub_api::Kind, String, bool)> {
+    use crate::hub_api::Kind;
     use iotadb::http_stack::Method;
     let path = req.uri().path();
     if path == "/api/repos/create" && req.method() == Method::POST {
         let body: serde_json::Value = serde_json::from_slice(req.body()).ok()?;
-        if body["type"] != "dataset" { return None; }
+        let kind = Kind::parse(body.get("type").map_or(Some("model"), |v| v.as_str())?)?;
         let repo = format!("{}/{}", body["organization"].as_str()?, body["name"].as_str()?);
-        dataset_scope(&repo, true)?;
-        return Some((repo, true));
+        repository_scope(kind, &repo, true)?;
+        return Some((kind, repo, true));
     }
     let parts: Vec<_> = path.strip_prefix('/')?.split('/').collect();
     if !parts.iter().all(|p| crate::hub_api::component(p)) { return None; }
     let reading = req.method() == Method::GET || req.method() == Method::HEAD;
-    let (org, repo, write) = match parts.as_slice() {
-        ["api", "datasets", org, repo] if req.method() == Method::GET => (*org, *repo, false),
-        ["api", "datasets", org, repo, "revision" | "tree", _] if req.method() == Method::GET => (*org, *repo, false),
-        ["api", "datasets", org, repo, "preupload" | "commit", "main"] if req.method() == Method::POST => (*org, *repo, true),
+    let lfs_write = || {
+        let body: serde_json::Value = serde_json::from_slice(req.body()).ok()?;
+        match body["operation"].as_str()? { "upload" => Some(true), "download" => Some(false), _ => None }
+    };
+    let kind_for = |part: &str| match part { "datasets" => Some(Kind::Dataset), "models" => Some(Kind::Model), _ => None };
+    let (kind, org, repo, write) = match parts.as_slice() {
+        ["api", kind, org, repo] if req.method() == Method::GET => (kind_for(kind)?, *org, *repo, false),
+        ["api", kind, org, repo, "refs"] if req.method() == Method::GET => (kind_for(kind)?, *org, *repo, false),
+        ["api", kind, org, repo, "revision" | "tree", _] if req.method() == Method::GET => (kind_for(kind)?, *org, *repo, false),
+        ["api", kind, org, repo, "preupload" | "commit", "main"] if req.method() == Method::POST => (kind_for(kind)?, *org, *repo, true),
         ["datasets", org, repo, "info", "lfs", "objects", "batch"] if req.method() == Method::POST =>
-            {
-                let body: serde_json::Value = serde_json::from_slice(req.body()).ok()?;
-                let write = match body["operation"].as_str()? { "upload" => true, "download" => false, _ => return None };
-                (*org, repo.strip_suffix(".git")?, write)
-            },
-        ["datasets", org, repo, "resolve", _, rest @ ..] if reading && !rest.is_empty() => (*org, *repo, false),
-        ["s3", "hf", org, repo, "main"] if reading => (*org, *repo, false),
-        ["s3", "hf", org, repo, "objects" | "revisions", digest] if reading && crate::hub_api::hex(digest) => (*org, *repo, false),
+            (Kind::Dataset, *org, repo.strip_suffix(".git")?, lfs_write()?),
+        [org, repo, "info", "lfs", "objects", "batch"] if req.method() == Method::POST =>
+            (Kind::Model, *org, repo.strip_suffix(".git")?, lfs_write()?),
+        ["datasets", org, repo, "resolve", _, rest @ ..] if reading && !rest.is_empty() => (Kind::Dataset, *org, *repo, false),
+        [org, repo, "resolve", _, rest @ ..] if reading && !rest.is_empty() => (Kind::Model, *org, *repo, false),
+        ["s3", "hf", org, repo, "main"] if reading => (Kind::Dataset, *org, *repo, false),
+        ["s3", "hf", org, repo, "objects" | "revisions", digest] if reading && crate::hub_api::hex(digest) => (Kind::Dataset, *org, *repo, false),
         _ => return None,
     };
     let repo = format!("{org}/{repo}");
-    dataset_scope(&repo, write)?;
-    Some((repo, write))
+    repository_scope(kind, &repo, write)?;
+    Some((kind, repo, write))
 }
 
 impl iotadb::resp::Authenticator for FaceAuth {

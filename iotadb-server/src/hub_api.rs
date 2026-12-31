@@ -39,14 +39,43 @@ fn object(lake: &Lorelake, name: &str, limit: usize) -> Option<Vec<u8>> {
     lake.checkout(&hash)
 }
 
+/// Repository kind is part of the ref and LFS capability domain. Existing
+/// dataset refs and LFS ids remain byte-compatible.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind { Dataset, Model }
+impl Kind {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        match s { "dataset" => Some(Self::Dataset), "model" => Some(Self::Model), _ => None }
+    }
+    pub(crate) fn scope(self) -> &'static str {
+        match self { Self::Dataset => "dataset", Self::Model => "model" }
+    }
+    pub(crate) fn valid_repo(self, org: &str, repo: &str) -> bool {
+        component(org) && component(repo) && (self == Self::Dataset ||
+            !matches!(org, "api" | "s3" | "datasets" | "models" | "spaces" | "blob" |
+                "hub-lfs" | "lake" | "plan" | "memory" | "auth" | "rel" | "health" | "metrics"))
+    }
+    fn root(self, org: &str, repo: &str) -> String {
+        let prefix = match self { Self::Dataset => "hf", Self::Model => "hf-models" };
+        format!("{prefix}/{org}/{repo}")
+    }
+    fn lfs_id(self, org: &str, repo: &str) -> String {
+        match self {
+            Self::Dataset => crate::hub_lfs::repo_id(org, repo),
+            Self::Model => digest(format!("model:{org}/{repo}").as_bytes()),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum View {
     Info,
+    Refs,
     Tree,
     File,
 }
 
-async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Response {
+async fn resolve(state: Versioned<Lorelake>, req: Request, view: View, kind: Kind) -> Response {
     let Some(p) = req.extensions().get::<PathParams>() else {
         return error(StatusCode::BAD_REQUEST);
     };
@@ -54,12 +83,12 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
         return error(StatusCode::BAD_REQUEST);
     };
     let revision = p.get("revision").unwrap_or("main");
-    if !component(org) || !component(repo) || !(revision == "main" || hex(revision)) {
+    if !kind.valid_repo(org, repo) || !(revision == "main" || hex(revision)) {
         return error(StatusCode::BAD_REQUEST);
     }
     // Resolve the mutable alias and all immutable data from ONE pinned snapshot.
     let lake = state.pin().await;
-    let root = format!("hf/{org}/{repo}");
+    let root = kind.root(org, repo);
     let commit = if revision == "main" {
         let Some(alias) = object(&lake, &format!("{root}/main"), 64) else {
             return error(StatusCode::NOT_FOUND);
@@ -89,6 +118,9 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
             || !f.path.split('/').all(component) || !names.insert(&f.path)) {
         return error(StatusCode::INTERNAL_SERVER_ERROR);
     }
+    if matches!(view, View::Refs) {
+        return json(200, serde_json::json!({"branches":[{"name":"main","ref":"refs/heads/main","targetCommit":commit}],"tags":[],"converts":[]}));
+    }
     if matches!(view, View::Tree) {
         // The snapshot client asks for a recursive root listing. No Git tree
         // objects or expanded security/commit metadata are synthesized.
@@ -105,7 +137,8 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
     }
     if matches!(view, View::Info) {
         let siblings: Vec<_> = manifest.files.iter().map(|f| serde_json::json!({
-            "rfilename": f.path, "size": f.size
+            "rfilename": f.path, "size": f.size, "blobId": f.sha256,
+            "lfs": if f.lfs { serde_json::json!({"sha256": f.sha256, "size": f.size, "pointerSize": 0}) } else { serde_json::Value::Null }
         })).collect();
         let body = serde_json::json!({
             "id": format!("{org}/{repo}"), "sha": commit, "private": true, "siblings": siblings
@@ -121,7 +154,7 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
     };
     if file.lfs {
         let Some(lfs) = crate::hub_lfs::active() else { return error(StatusCode::INTERNAL_SERVER_ERROR); };
-        let repo_id = crate::hub_lfs::repo_id(org, repo);
+        let repo_id = kind.lfs_id(org, repo);
         if !crate::hub_lfs::exists(lfs, &repo_id, &file.sha256, file.size as u64) {
             return error(StatusCode::INTERNAL_SERVER_ERROR);
         }
@@ -162,32 +195,71 @@ async fn resolve(state: Versioned<Lorelake>, req: Request, view: View) -> Respon
 
 pub fn router(lake: Versioned<Lorelake>, dir: PathBuf) -> Router {
     let mut router = Router::new();
-    for (method, path, view) in [
-        (Method::GET, "/api/datasets/:org/:repo", View::Info),
-        (Method::GET, "/api/datasets/:org/:repo/revision/:revision", View::Info),
-        (Method::GET, "/api/datasets/:org/:repo/tree/:revision", View::Tree),
-        (Method::GET, "/datasets/:org/:repo/resolve/:revision/*path", View::File),
-        (Method::HEAD, "/datasets/:org/:repo/resolve/:revision/*path", View::File),
+    for (kind, api, files) in [
+        (Kind::Dataset, "/api/datasets", "/datasets"),
+        (Kind::Model, "/api/models", ""),
     ] {
-        let lake = lake.clone();
-        router = router.route(method, path, move |req| resolve(lake.clone(), req, view));
+        for (method, path, view) in [
+            (Method::GET, format!("{api}/:org/:repo"), View::Info),
+            (Method::GET, format!("{api}/:org/:repo/revision/:revision"), View::Info),
+            (Method::GET, format!("{api}/:org/:repo/tree/:revision"), View::Tree),
+            (Method::GET, format!("{api}/:org/:repo/refs"), View::Refs),
+            (Method::GET, format!("{files}/:org/:repo/resolve/:revision/*path"), View::File),
+            (Method::HEAD, format!("{files}/:org/:repo/resolve/:revision/*path"), View::File),
+        ] {
+            let lake = lake.clone();
+            router = router.route(method, &path, move |req| resolve(lake.clone(), req, view, kind));
+        }
+        let batch_lake = lake.clone();
+        router = router.route(Method::POST, &format!("{files}/:org/:repo/info/lfs/objects/batch"),
+            move |req| lfs_batch(batch_lake.clone(), req, kind));
+        for (path, action) in [
+            (format!("{api}/:org/:repo/preupload/:revision"), Action::Preupload),
+            (format!("{api}/:org/:repo/commit/:revision"), Action::Commit),
+        ] {
+            let lake = lake.clone();
+            let dir = Arc::new(dir.clone());
+            router = router.route(Method::POST, &path, move |req| write(lake.clone(), dir.clone(), req, action, kind));
+        }
     }
-    let batch_lake = lake.clone();
-    router = router.route(Method::POST, "/datasets/:org/:repo/info/lfs/objects/batch",
-        move |req| lfs_batch(batch_lake.clone(), req));
+    let list_lake = lake.clone();
+    router = router.route(Method::GET, "/api/models", move |req| list_models(list_lake.clone(), req));
     let dir = Arc::new(dir);
-    for (path, action) in [
-        ("/api/repos/create", Action::Create),
-        ("/api/datasets/:org/:repo/preupload/:revision", Action::Preupload),
-        ("/api/datasets/:org/:repo/commit/:revision", Action::Commit),
-    ] {
-        let lake = lake.clone();
-        let dir = dir.clone();
-        router = router.route(Method::POST, path, move |req| {
-            write(lake.clone(), dir.clone(), req, action)
-        });
-    }
+    router = router.route(Method::POST, "/api/repos/create", move |req| {
+        write(lake.clone(), dir.clone(), req, Action::Create, Kind::Dataset)
+    });
     router
+}
+
+async fn list_models(state: Versioned<Lorelake>, req: Request) -> Response {
+    let query = req.uri().path_and_query().split_once('?').map(|(_, q)| q).unwrap_or("");
+    let (mut author, mut search, mut limit) = (None, None, 100usize);
+    for item in query.split('&').filter(|s| !s.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else { return failure(400, "invalid query"); };
+        match key {
+            "author" if component(value) => author = Some(value),
+            "search" if component(value) => search = Some(value.to_ascii_lowercase()),
+            "limit" => match value.parse::<usize>() {
+                Ok(n) if (1..=1000).contains(&n) => limit = n,
+                _ => return failure(400, "invalid limit"),
+            },
+            _ => return failure(400, "unsupported model list filter"),
+        }
+    }
+    let lake = state.pin().await;
+    let mut models = Vec::new();
+    let mut refs = lake.list_refs();
+    refs.sort();
+    for name in refs {
+        let Some(id) = name.strip_prefix("hf-models/").and_then(|n| n.strip_suffix("/main")) else { continue };
+        let Some((org, repo)) = id.split_once('/') else { continue };
+        if !Kind::Model.valid_repo(org, repo) || author.is_some_and(|a| a != org)
+            || search.as_ref().is_some_and(|s| !id.to_ascii_lowercase().contains(s)) { continue; }
+        let Ok((head, _)) = current(&lake, &Kind::Model.root(org, repo)) else { continue };
+        models.push(serde_json::json!({"id": id, "sha": head, "private": true}));
+        if models.len() == limit { break; }
+    }
+    json(200, serde_json::Value::Array(models))
 }
 
 #[derive(Clone, Copy)]
@@ -237,7 +309,7 @@ fn save(lake: &mut Lorelake, root: &str, manifest: &Manifest) -> Result<(String,
     }
     Ok((head, changed))
 }
-fn repo_url(req: &Request, org: &str, repo: &str) -> Option<String> {
+fn repo_url(req: &Request, org: &str, repo: &str, kind: Kind) -> Option<String> {
     // Deployment may specify its canonical external origin. Otherwise only
     // allow a loopback Host for the disposable native test server.
     let origin = std::env::var("IOTADB_HUB_ORIGIN").ok().or_else(|| {
@@ -250,7 +322,8 @@ fn repo_url(req: &Request, org: &str, repo: &str) -> Option<String> {
         || origin.trim_end_matches('/').contains(['?', '#', '@', '\r', '\n']) {
         return None;
     }
-    Some(format!("{}/datasets/{org}/{repo}", origin.trim_end_matches('/')))
+    let prefix = if kind == Kind::Dataset { "/datasets" } else { "" };
+    Some(format!("{}{prefix}/{org}/{repo}", origin.trim_end_matches('/')))
 }
 fn tx_error(e: iotadb::s3::WriteError) -> Response {
     match e {
@@ -263,24 +336,24 @@ fn tx_error(e: iotadb::s3::WriteError) -> Response {
 }
 enum Edit { Add(String, Vec<u8>), AddLfs(String, String, usize), Remove(String), RemoveFolder(String) }
 
-async fn lfs_batch(state: Versioned<Lorelake>, req: Request) -> Response {
+async fn lfs_batch(state: Versioned<Lorelake>, req: Request, kind: Kind) -> Response {
     let Some(lfs) = crate::hub_lfs::active() else { return failure(501, "Hub LFS disabled"); };
     let Some(p) = req.extensions().get::<PathParams>() else { return failure(400, "invalid path"); };
     let (Some(org), Some(repo)) = (p.get("org"), p.get("repo").and_then(|v| v.strip_suffix(".git"))) else {
         return failure(400, "invalid repository");
     };
-    if !component(org) || !component(repo) { return failure(400, "invalid repository"); }
+    if !kind.valid_repo(org, repo) { return failure(400, "invalid repository"); }
     let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) else { return failure(400, "invalid batch"); };
     let download = input["operation"] == "download";
     if (!download && input["operation"] != "upload") || input.get("hash_algo").is_some_and(|v| v != "sha256")
-        || input.get("ref").is_some_and(|v| v["name"] != "main")
+        || input.get("ref").is_some_and(|v| v["name"] != "main" && v["name"] != "refs/heads/main")
         || input["transfers"].as_array().is_some_and(|a| !a.iter().any(|v| v == "basic")) {
         return failure(400, "only basic SHA-256 transfers on main are supported");
     }
     let Some(objects) = input["objects"].as_array().filter(|v| v.len() <= 256) else { return failure(400, "invalid objects"); };
     let lake = state.pin().await;
-    let Ok((_, manifest)) = current(&lake, &format!("hf/{org}/{repo}")) else { return failure(404, "dataset not found"); };
-    let repo_id = crate::hub_lfs::repo_id(org, repo);
+    let Ok((_, manifest)) = current(&lake, &kind.root(org, repo)) else { return failure(404, "dataset not found"); };
+    let repo_id = kind.lfs_id(org, repo);
     let mut out = Vec::new();
     for obj in objects {
         let (Some(oid), Some(size)) = (obj["oid"].as_str().filter(|v| hex(v)), obj["size"].as_u64().filter(|v| *v <= lfs.max_bytes)) else {
@@ -302,18 +375,19 @@ async fn lfs_batch(state: Versioned<Lorelake>, req: Request) -> Response {
     json(200, serde_json::json!({"transfer": "basic", "objects": out, "hash_algo": "sha256"}))
 }
 
-async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, action: Action) -> Response {
+async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, action: Action, kind: Kind) -> Response {
     if req.body().len() > 8_000_000 { return failure(413, "request too large"); }
     if matches!(action, Action::Create) {
         let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) else { return failure(400, "invalid create"); };
         let (Some(org), Some(repo)) = (input["organization"].as_str(), input["name"].as_str()) else { return failure(400, "namespace/name required"); };
-        if input["type"] != "dataset" || !component(org) || !component(repo)
+        let Some(kind) = input.get("type").map_or(Some("model"), |v| v.as_str()).and_then(Kind::parse) else { return failure(400, "unsupported repository type"); };
+        if !kind.valid_repo(org, repo)
             || input["visibility"].as_str().is_some_and(|v| v != "private")
             || input["private"] == false {
-            return failure(400, "private dataset only");
+            return failure(400, "private repository only");
         }
-        let Some(url) = repo_url(&req, org, repo) else { return failure(400, "configure IOTADB_HUB_ORIGIN"); };
-        let root = format!("hf/{org}/{repo}");
+        let Some(url) = repo_url(&req, org, repo, kind) else { return failure(400, "configure IOTADB_HUB_ORIGIN"); };
+        let root = kind.root(org, repo);
         return match iotadb::s3::durable_transaction(&state, &dir, |lake| {
             if lake.resolve_ref(&format!("{root}/main")).is_some() { return Err("already exists"); }
             save(lake, &root, &Manifest {version: 1, files: vec![]})
@@ -325,13 +399,13 @@ async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, acti
     }
     let Some(params) = req.extensions().get::<PathParams>() else { return failure(400, "invalid path"); };
     let (Some(org), Some(repo)) = (params.get("org"), params.get("repo")) else { return failure(400, "invalid dataset"); };
-    if !component(org) || !component(repo) || params.get("revision") != Some("main") {
+    if !kind.valid_repo(org, repo) || params.get("revision") != Some("main") {
         return failure(400, "only main is writable");
     }
     if req.uri().path_and_query().split_once('?').is_some_and(|(_, q)| !q.is_empty()) {
         return failure(400, "unsupported write query");
     }
-    let root = format!("hf/{org}/{repo}");
+    let root = kind.root(org, repo);
     if matches!(action, Action::Preupload) {
         let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) else { return failure(400, "invalid preupload"); };
         let Some(files) = input["files"].as_array() else { return failure(400, "files required"); };
@@ -348,7 +422,7 @@ async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, acti
         })).collect();
         return json(200, serde_json::json!({"files": files}));
     }
-    let Some(url) = repo_url(&req, org, repo) else { return failure(400, "configure IOTADB_HUB_ORIGIN"); };
+    let Some(url) = repo_url(&req, org, repo, kind) else { return failure(400, "configure IOTADB_HUB_ORIGIN"); };
     let mut lines = req.body().split(|b| *b == b'\n').filter(|l| !l.is_empty());
     let Some(header) = lines.next().and_then(|l| serde_json::from_slice::<serde_json::Value>(l).ok()) else { return failure(400, "header required"); };
     if header["key"] != "header" || !header["value"]["summary"].is_string() { return failure(400, "invalid header"); }
@@ -397,7 +471,7 @@ async fn write(state: Versioned<Lorelake>, dir: Arc<PathBuf>, req: Request, acti
                 }
                 Edit::AddLfs(path, sha256, size) => {
                     let lfs = crate::hub_lfs::active().ok_or("LFS disabled")?;
-                    if !crate::hub_lfs::exists(lfs, &crate::hub_lfs::repo_id(org, repo), &sha256, size as u64) {
+                    if !crate::hub_lfs::exists(lfs, &kind.lfs_id(org, repo), &sha256, size as u64) {
                         return Err("LFS object missing or incorrect");
                     }
                     files.insert(path.clone(), File { path, sha256, size, lfs: true });
