@@ -41,13 +41,13 @@ async function limited(request,max) {
   if(declared!==null&&Number(declared)!==n)return null;
   const out=new Uint8Array(n);let at=0;for(const part of parts){out.set(part,at);at+=part.length;}return out;
 }
-async function authorized(request,env) {
-  if(env.IOTADB_MODE!=="single-bucket-v1"||typeof env.IOTADB_OPERATOR_TOKEN!=="string"||env.IOTADB_OPERATOR_TOKEN.length<32||env.IOTADB_OPERATOR_TOKEN.length>256)return false;
+async function authorized(request,env,token=env.IOTADB_OPERATOR_TOKEN) {
+  if(env.IOTADB_MODE!=="single-bucket-v1"||typeof token!=="string"||token.length<32||token.length>256)return false;
   const supplied=request.headers.get("authorization");
   if(!supplied?.startsWith("Bearer ")||supplied.length>263)return false;
   // Fixed-length comparison via Web Crypto. No credential or private content is logged.
-  const key=await crypto.subtle.importKey("raw",enc.encode(env.IOTADB_OPERATOR_TOKEN),{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
-  const tag=await crypto.subtle.sign("HMAC",key,enc.encode(env.IOTADB_OPERATOR_TOKEN));
+  const key=await crypto.subtle.importKey("raw",enc.encode(token),{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+  const tag=await crypto.subtle.sign("HMAC",key,enc.encode(token));
   return crypto.subtle.verify("HMAC",key,tag,enc.encode(supplied.slice(7)));
 }
 function headHeaders(object){return {"etag":object.httpEtag,"content-length":String(object.size),"content-type":"application/octet-stream","accept-ranges":"bytes"};}
@@ -116,6 +116,65 @@ export class LoreCoordinator extends DurableObject {
     this.sql=ctx.storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS chunks(hash TEXT PRIMARY KEY,size INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS manifests(hash TEXT PRIMARY KEY,parents TEXT NOT NULL,etag TEXT NOT NULL)");
+  }
+  // Cache only derived immutable metadata. A branch pointer is always read from R2.
+  async hubLayout(hash) {
+    if (!HASH.test(hash)) throw Error("invalid version");
+    const cached = this.layouts?.get(hash);
+    if (cached) return cached;
+    const row = this.sql.exec("SELECT etag FROM manifests WHERE hash=?",hash).toArray()[0];
+    if (!row) throw Error("unregistered version");
+    const obj = await this.env.CONTENT.get("manifests/"+hash);
+    if (!obj || obj.httpEtag !== row.etag || obj.size > MAX_MANIFEST) throw Error("manifest drift");
+    const info = manifest(new Uint8Array(await obj.arrayBuffer()),hash);
+    if (!info) throw Error("invalid manifest");
+    const sizes = this.chunkSizes(info.chunks);
+    let end = 0;
+    const parts = info.chunks.map(h => {
+      const size = sizes.get(h);
+      if (size === undefined) throw Error("missing receipt");
+      return {hash:h, size, end:end+=size};
+    });
+    if (end !== info.total) throw Error("size mismatch");
+    const layout = {parts, total:end};
+    // Retain at most 16 small layouts. Large artifacts still use the indexed receipt path.
+    if (parts.length <= 128) {
+      this.layouts ??= new Map();
+      if (this.layouts.size >= 16) this.layouts.delete(this.layouts.keys().next().value);
+      this.layouts.set(hash,layout);
+    }
+    return layout;
+  }
+  async hubPlan(root,kind,id,path,tree) {
+    let index = this.catalogs?.get(root);
+    if (!index) {
+      const {parts,total} = await this.hubLayout(root);
+      if (total > 65536 || parts.length !== 1) throw Error("expected one small catalog chunk");
+      index = JSON.parse(dec.decode(await hubChunk(this.env,parts[0],false)));
+      if (!Array.isArray(index.files) || index.files.length > 512) throw Error("catalog size");
+      const seen = new Set();
+      for (const file of index.files) {
+        if (typeof file.path !== "string" || !validRef(file.path) || seen.has(file.path) ||
+            typeof file.version !== "string" || !HASH.test(file.version)) throw Error("catalog entry");
+        seen.add(file.path);
+      }
+      this.catalogs ??= new Map();
+      if (this.catalogs.size >= 4) this.catalogs.delete(this.catalogs.keys().next().value);
+      this.catalogs.set(root,index);
+    }
+    if (index.kind !== kind || index.id !== id) return null;
+    if (tree) {
+      const entries = [];
+      for (const f of index.files) {
+        const layout = await this.hubLayout(f.version);
+        entries.push({type:"file",path:f.path,oid:"lore-"+f.version,size:layout.total});
+      }
+      return {entries};
+    }
+    if (!path) return {siblings:index.files.map(f=>({rfilename:f.path}))};
+    const file = index.files.find(f=>f.path===path);
+    if (!file) return null;
+    return {version:file.version,...await this.hubLayout(file.version)};
   }
   noteChunk(hash,size){
     if(!HASH.test(hash)||!Number.isSafeInteger(size)||size<0||size>MAX_CHUNK)return false;
@@ -195,12 +254,197 @@ export class LoreCoordinator extends DurableObject {
   }
 }
 
+// Optional private service binding for an S3 mirror. Only a verified chunk address
+// crosses the boundary. No public URL, query parameter, bearer or Range is relayed.
+async function readVerified(env,part,mirror) {
+  let data;
+  if (mirror && env.S3_CHUNKS) {
+    const r = await env.S3_CHUNKS.fetch("https://chunks.invalid/chunks/"+part.hash,{redirect:"manual"});
+    if (r.status !== 200) throw Error("mirror unavailable");
+    data = await limited(r,part.size);
+  } else {
+    const obj = await env.CONTENT.get("chunks/"+part.hash);
+    if (!obj || obj.size !== part.size) throw Error("missing chunk");
+    data = new Uint8Array(await obj.arrayBuffer());
+  }
+  if (!data || data.length !== part.size || run(data,"chunk_digest") !== part.hash)
+    throw Error("unverified chunk");
+  return data;
+}
+
+// Opt-in per-isolate cache of verified immutable bytes. Never cache mutable refs,
+// credentials or responses. No sharing between different buckets.
+const hotChunks = new Map();
+let hotBytes = 0;
+async function hubChunk(env,part,mirror) {
+  if (env.IOTADB_HUB_CACHE !== "verified-v1" || part.size > 262144)
+    return readVerified(env,part,mirror);
+  const key = env.IOTADB_BUCKET + (mirror && env.S3_CHUNKS ? ":s3:" : ":r2:") + part.hash;
+  const cached = hotChunks.get(key);
+  if (cached) {
+    if (cached.length !== part.size) throw Error("receipt mismatch");
+    return cached;
+  }
+  const data = await readVerified(env,part,mirror);
+  if (!hotChunks.has(key)) {
+    while (hotBytes + data.length > 524288 || hotChunks.size >= 16) {
+      const oldest = hotChunks.keys().next().value;
+      hotBytes -= hotChunks.get(oldest).length;
+      hotChunks.delete(oldest);
+    }
+    hotChunks.set(key,data);
+    hotBytes += data.length;
+  }
+  return data;
+}
+
+function hubRange(value,size) {
+  if (value === null) return [0,size];
+  const m = /^bytes=(\d*)-(\d*)$/.exec(value);
+  if (!m || !(m[1] || m[2])) return null;
+  const a = Number(m[1]), b = Number(m[2]);
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return null;
+  const from = m[1] ? a : Math.max(0,size-b);
+  const to = m[1] && m[2] ? Math.min(b+1,size) : size;
+  return from < to ? [from,to] : null;
+}
+
+// Match the native dataset snapshot format in iotaDB #71. These refs contain
+// ordinary Lorelake versions. The alias content is a SHA-256, not a version ID.
+async function hfRef(env, key) {
+  const obj = await env.CONTENT.get("refs/"+key);
+  if (!obj) return null;
+  const hash = obj.size === 64 && readHash(new Uint8Array(await obj.arrayBuffer()));
+  if (!hash) throw Error("invalid ref");
+  return hash;
+}
+
+async function hfBytes(env,layout,limit,expected,mirror=false) {
+  if (layout.total > limit || layout.parts.length > 512) throw Error("snapshot limit");
+  const bytes = new Uint8Array(layout.total);
+  for (const part of layout.parts)
+    bytes.set(await hubChunk(env,part,mirror),part.end-part.size);
+  if (expected) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+    if (Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("") !== expected)
+      throw Error("snapshot SHA-256 mismatch");
+  }
+  return bytes;
+}
+
+async function datasetPlan(env,stub,id,revision,path,tree) {
+  if (id.split("/").some(p=>p.length>96)) return {error:400};
+  const prefix = "hf/"+id+"/";
+  let commit = revision;
+  if (revision==="main") {
+    const alias = await hfRef(env,prefix+"main");
+    if (!alias) return {error:404};
+    commit = readHash(await hfBytes(env,await stub.hubLayout(alias),64));
+    if (!commit) return {error:503};
+  }
+  if (!HASH.test(commit)) return {error:400};
+  const root = await hfRef(env,prefix+"revisions/"+commit);
+  if (!root) return {error:404};
+  const raw = await hfBytes(env,await stub.hubLayout(root),4000000,commit);
+  const index = JSON.parse(dec.decode(raw));
+  const seen = new Set();
+  if (index.version!==1 || !Array.isArray(index.files) || index.files.length>10000)
+    return {error:503};
+  for (const f of index.files) {
+    if (typeof f.path!=="string" || !f.path.split("/").every(p=>p.length<=96 && validRef(p)) ||
+        seen.has(f.path) || typeof f.sha256!=="string" || !HASH.test(f.sha256) ||
+        !Number.isSafeInteger(f.size) || f.size<0 || f.size>4000000) return {error:503};
+    seen.add(f.path);
+  }
+  if (tree) return {commit,entries:index.files.map(f=>({type:"file",path:f.path,oid:f.sha256,size:f.size}))};
+  if (!path) return {commit,siblings:index.files.map(f=>({rfilename:f.path,size:f.size}))};
+  const file = index.files.find(f=>f.path===path);
+  if (!file) return {error:404};
+  const object = await hfRef(env,prefix+"objects/"+file.sha256);
+  if (!object) return {error:503};
+  const layout = await stub.hubLayout(object);
+  if (layout.total!==file.size) return {error:503};
+  return {commit,version:file.sha256,...layout};
+}
+
+async function hubRead(request,env,url) {
+  const tree = /^\/api\/(models|datasets)\/([^/]+\/[^/]+)\/tree\/([^/]+)$/.exec(url.pathname);
+  if (tree && url.searchParams.get("recursive")!=="true") return bad(400);
+  const info = tree || /^\/api\/(models|datasets)\/([^/]+\/[^/]+)(?:\/revision\/([^/]+))?$/.exec(url.pathname);
+  const file = /^\/(?:(datasets)\/)?([^/]+\/[^/]+)\/resolve\/([^/]+)\/(.+)$/.exec(url.pathname);
+  if (!info && !file) return bad(404);
+  if (!["GET","HEAD"].includes(request.method)) return bad(405);
+  const [,type,id,revision="main",path] = info || file;
+  const kind = type || "models";
+  if (!validRef(id) || !validRef(revision) || (file && !validRef(path))) return bad(400);
+  const stub = env.COORDINATOR.getByName(env.IOTADB_BUCKET);
+  let root = revision, plan;
+  if (kind==="datasets") {
+    plan = await datasetPlan(env,stub,id,revision,path,!!tree);
+    if (plan.error) return bad(plan.error);
+    root = plan.commit;
+  } else {
+    // Pin by a published, repository-scoped ref, never by a guessed staged digest.
+    const pinned = HASH.test(revision);
+    const key = "hub/"+kind+"/"+id+"/"+(pinned?"revisions/":"")+revision;
+    if (!validRef(key)) return bad(400);
+    root = await hfRef(env,key);
+    if (!root) return bad(404);
+    if (pinned && root !== revision) return bad(503);
+    plan = await stub.hubPlan(root,kind,id,path || "",!!tree);
+    if (!plan) return bad(404);
+  }
+  const headers = {"x-repo-commit":root, "cache-control":"private, no-store"};
+  if (info) {
+    headers["content-type"]="application/json";
+    return res(200,request.method==="HEAD"?null:JSON.stringify(tree ? plan.entries : {id,sha:root,private:true,siblings:plan.siblings}),headers);
+  }
+  headers.etag = '"'+(kind==="models"?"lore-":"")+plan.version+'"';
+  headers["accept-ranges"]="bytes";
+  headers["content-type"]="application/octet-stream";
+  if (request.headers.get("if-none-match")===headers.etag) return res(304,null,headers);
+  const ifRange = request.headers.get("if-range");
+  const range = ifRange && ifRange !== headers.etag ? null : request.headers.get("range");
+  const span = hubRange(range,plan.total);
+  if (!span) return res(416,null,{"content-range":"bytes */"+plan.total});
+  const [from,to] = span;
+  headers["content-length"]=String(to-from);
+  if (range) headers["content-range"]="bytes "+from+"-"+(to-1)+"/"+plan.total;
+  const status = range ? 206 : 200;
+  if (request.method==="HEAD") return res(status,null,headers);
+  if (kind==="datasets") {
+    const bytes = await hfBytes(env,plan,4000000,plan.version,true);
+    return res(status,bytes.subarray(from,to),headers);
+  }
+  if (!plan.total) return res(status,null,headers);
+  const needed = plan.parts.filter(p=>p.end>from && p.end-p.size<to && p.size);
+  async function read(part) {
+    const bytes = await hubChunk(env,part,true);
+    const start = part.end-part.size;
+    return bytes.slice(Math.max(0,from-start),Math.min(part.size,to-start));
+  }
+  const first = await read(needed[0]);
+  if (needed.length===1) return res(status,first,headers);
+  let i=0;
+  return res(status,new ReadableStream({
+    async pull(controller) {
+      controller.enqueue(i===0?first:await read(needed[i]));
+      if (++i===needed.length) controller.close();
+    }
+  }),headers);
+}
+
 export default {async fetch(request,env){
   try{
     if(env.IOTADB_MODE!=="single-bucket-v1")return bad(503);
-    if(!await authorized(request,env))return bad(401);
     if(!/^[a-z0-9][a-z0-9-]{2,62}$/.test(env.IOTADB_BUCKET))return bad(503);
     const url=new URL(request.url),key=splitPath(url.pathname,env.IOTADB_BUCKET);
+    if(key===null && env.IOTADB_HUB==="read-v1"){
+      if(!env.IOTADB_HUB_TOKEN || env.IOTADB_HUB_TOKEN===env.IOTADB_OPERATOR_TOKEN)return bad(503);
+      if(!await authorized(request,env,env.IOTADB_HUB_TOKEN))return bad(401);
+      return await hubRead(request,env,url);
+    }
+    if(!await authorized(request,env))return bad(401);
     if(key===null)return bad(404);
     const bucket=env.CONTENT;
     if(key===""){
