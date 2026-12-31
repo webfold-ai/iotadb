@@ -15,7 +15,7 @@ MARKER="_iotadb/corpusforge-source.json"
 NAME=re.compile(r"shard-[0-9]+\.(bin|idx)")
 def sha(b):return hashlib.sha256(b).hexdigest()
 def allowed(name):return name in (MARKER,"manifest.json",".gitattributes") or bool(NAME.fullmatch(name))
-def publish(hub,token,repo,source_id,directory,verifier,reviewed):
+def publish(hub,token,repo,source_id,directory,verifier,reviewed,inventory_dir=None,wirefold_inventory=None):
     if not p.valid_id(source_id) or not all(p.valid_id(x) for x in repo.split("/")) or len(repo.split("/"))!=2 or not p.HEX.fullmatch(reviewed) or not token:raise ValueError("invalid binding")
     hub=p.origin(hub);root=directory.resolve(strict=True)
     manifest=root/"manifest.json"
@@ -56,7 +56,17 @@ def publish(hub,token,repo,source_id,directory,verifier,reviewed):
     if len(changed)+len(removed)>256:raise ValueError("atomic edit bound")
     inline=sum((entries[n][3]+2)//3*4+256 for n in changed if entries[n][3]<=INLINE_LIMIT)
     if inline>5_800_000:raise ValueError("atomic inline body bound")
-    if not changed and not removed:return dict(revision=info.sha,changed=False,payload_bytes=0,files_written=0,files_removed=0)
+    # The path/size mapping and parent-commit CAS remain authoritative. The
+    # content inventory is a separately pinned reconciliation hint for peers.
+    pin={}
+    if (inventory_dir is None)!=(wirefold_inventory is None):raise ValueError("both inventory arguments required")
+    if inventory_dir is not None:
+        if inventory_dir.resolve().is_relative_to(root):raise ValueError("inventory must be outside source")
+        result=subprocess.run([str(verifier.resolve()),"index",str(root),str(inventory_dir),str(wirefold_inventory.resolve())],check=True,capture_output=True,text=True)
+        digest=result.stdout.strip()
+        if not p.HEX.fullmatch(digest) or manifest.read_bytes()!=original:raise ValueError("inventory binding changed")
+        pin={"inventory_sha256":digest,"source_manifest_sha256":reviewed}
+    if not changed and not removed:return dict(revision=info.sha,changed=False,payload_bytes=0,files_written=0,files_removed=0,**pin)
     with tempfile.TemporaryDirectory() as tmp:
         ops=[];count=0
         for name in changed:
@@ -70,11 +80,12 @@ def publish(hub,token,repo,source_id,directory,verifier,reviewed):
             ops.append(CommitOperationAdd(name,stage))
         ops.extend(CommitOperationDelete(n) for n in removed)
         receipt=api.create_commit(repo,repo_type="dataset",parent_commit=info.sha[:40],operations=ops,commit_message="Publish verified Corpusforge shards")
-    return dict(revision=receipt.oid,changed=True,payload_bytes=sum(entries[n][3] for n in changed),files_written=len(changed),files_removed=len(removed))
+    return dict(revision=receipt.oid,changed=True,payload_bytes=sum(entries[n][3] for n in changed),files_written=len(changed),files_removed=len(removed),**pin)
 
 if __name__=="__main__":
     cli=argparse.ArgumentParser(description=__doc__)
     for arg in ("hub-origin","dataset","source-id","reviewed-manifest-sha256"):cli.add_argument("--"+arg,required=True)
     cli.add_argument("--directory",type=Path,required=True);cli.add_argument("--verifier",type=Path,required=True);cli.add_argument("--approved-export",action="store_true",required=True)
+    cli.add_argument("--inventory-dir",type=Path);cli.add_argument("--wirefold-inventory",type=Path)
     a=cli.parse_args()
-    print(json.dumps(publish(a.hub_origin,os.environ["HUB_TOKEN"],a.dataset,a.source_id,a.directory,a.verifier,a.reviewed_manifest_sha256)))
+    print(json.dumps(publish(a.hub_origin,os.environ["HUB_TOKEN"],a.dataset,a.source_id,a.directory,a.verifier,a.reviewed_manifest_sha256,a.inventory_dir,a.wirefold_inventory)))
