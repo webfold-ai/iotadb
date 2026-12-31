@@ -527,6 +527,9 @@ async fn main() {
                 Some(explorer.clone()),
             );
         }
+        if durable_dir.is_some() && !cluster.search_only {
+            http_router = http_router.merge(iotadb_server::hub_api::router(shared_lake.clone()));
+        }
         let lake_router = iotadb_server::lake_api::configured_router_catalog(
             shared_lake.clone(),
             s3_client,
