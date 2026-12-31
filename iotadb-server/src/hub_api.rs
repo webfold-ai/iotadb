@@ -18,11 +18,11 @@ struct Manifest {
     files: Vec<File>,
 }
 
-fn component(s: &str) -> bool {
+pub(crate) fn component(s: &str) -> bool {
     !s.is_empty() && s.len() <= 96 && s != "." && s != ".."
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-fn hex(s: &str) -> bool {
+pub(crate) fn hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn error(status: StatusCode) -> Response {
