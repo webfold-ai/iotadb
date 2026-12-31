@@ -1,6 +1,6 @@
 # Read models and datasets through iotaDB
 
-This optional Worker exposes two read-only Hugging Face Hub client workflows over Lorelake. It supports repository metadata, recursive root trees, individual file downloads and snapshots. It does not implement Git, LFS uploads, Xet, search or inference.
+This optional Worker exposes two read-only Hugging Face Hub client workflows over Lorelake. It supports repository metadata, recursive root trees, individual file downloads and snapshots. For native uploads, search, Git LFS, Xet and automatic imports see [NATIVE-HUB.md](NATIVE-HUB.md).
 
 ```mermaid
 flowchart TD
@@ -75,7 +75,7 @@ Set MINIFLARE_WORKERD_PATH to the verified OpenCompute workerd executable to rep
 
 ## Private product gateways
 
-The optional gateway module adds search and refs for a curated set of at most 12 releases per deployment. Each search checks product authorization once per matching candidate. Each file, tree or metadata request checks it again. No grants are cached. A failed check hides the entry. A binding failure stops the request. There is no external fallback.
+The optional gateway module adds search and refs for a curated set of up to 10,000 configured entries, checked in pages of 12. Each search checks product authorization once per matching candidate. Each file, tree or metadata request checks it again. No grants are cached. A failed check hides the entry. A binding failure stops the request. There is no external fallback.
 
 ```mermaid
 flowchart TD

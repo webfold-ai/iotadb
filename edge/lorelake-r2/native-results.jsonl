@@ -1,0 +1,5 @@
+{"mode": "lfs", "kind": "model", "bytes": 34603012, "upload_ms": 325.6, "read_and_verify_ms": 334.7, "commit": "646186a36ab46845c39faf7a4c7a8293e5e00589c075e6a18204001cc186e8c5"}
+{"mode": "lfs", "kind": "dataset", "bytes": 34603012, "upload_ms": 378.5, "read_and_verify_ms": 266.4, "commit": "646186a36ab46845c39faf7a4c7a8293e5e00589c075e6a18204001cc186e8c5"}
+{"mode": "xet", "kind": "model", "bytes": 34603012, "upload_ms": 1388.7, "read_and_verify_ms": 556.1, "commit": "646186a36ab46845c39faf7a4c7a8293e5e00589c075e6a18204001cc186e8c5"}
+{"mode": "xet", "kind": "dataset", "bytes": 134217732, "upload_ms": 2250.8, "read_and_verify_ms": 368.2, "commit": "9f2ca1b9d2524b10cb52a6c466ddc78c9ab30f1bd1269580507389a7dbb6b1bf"}
+{"mode": "mirror", "kind": "model", "xet": "c63af085c9be3c93c6ef7042b74000d791fe1d957e969b2e2e82ddc21a82ff59", "sha256": "061ff204dfb46f4016cd9b78e138b50dc9618c3e765f436e02534c37203d8122", "bytes": 34603012, "imports": 1, "pin": "84db70646f55e0a044fb446b11296e6d7574e82de8a11e3d464a7555a82a0635"}
