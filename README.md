@@ -9,7 +9,7 @@ A data store written in Rust. One engine keeps rows, columns, documents with ful
 Research preview (see Cargo.toml for the current version; not published on crates.io). Licence: Apache-2.0 (`LICENSE`, `NOTICE`).
 
 - In the server build, the Redis-protocol row store, the document/BM25 search store, the event log and the relationship (`/rel/*`) store are durable. The column/fold, vector, stream (queue), Meilisearch-style and SQL faces are held in memory there. `/s3` is durable when `IOTADB_LAKE_DIR` is set (every write is sealed before it is acknowledged; SIGKILL restart test green on the build box, 2026-11-30) and RAM-only otherwise. The code for them exists and is tested in-process. The plan to move every face onto the one chunk store is `docs/design/faces-on-chunks.md`.
-- Every face (HTTP, RESP2, Postgres wire) requires a kleis API key with the scope `iotadb:access`, and the listeners bind
+- General faces require a Kleis API key with scope `iotadb:access`; the dataset HTTP surface also accepts exact repository-scoped keys. The listeners bind
   `127.0.0.1` by default. TLS is configurable with `IOTADB_TLS_CERT` and `IOTADB_TLS_KEY` (see `SECURITY.md`).
 - A gate run recorded in `docs/NIX.md` (2026-10-23) lists `fmt`, `clippy`, `doc`, `deny` and `audit` failing, and the default `cargo test` failing on one stale example import. Check that file before trusting a green build.
 
@@ -38,7 +38,7 @@ separate database. Choose the face that matches the access pattern:
 | Search text and documents | HTTP posting/BM25 | Durable posting log |
 | Corpus datasets, files, snapshots | `/s3/*` and Lorelake Rust API | Durable with `IOTADB_LAKE_DIR` |
 | Search sharded corpora | `/lake/:collection/search` (LXS3) | Loaded lake snapshot; bounded peer search available |
-| Agent trajectory datasets | Funes ATIF importer; HF-style private dataset create, commit, info and resolution; Parquet import | Same durable Lorelake refs |
+| Agent trajectory datasets | Funes ATIF importer, indexed deltas; HF-style private dataset create, commit, info and resolution; Parquet import | Same durable Lorelake refs |
 | Large streaming blobs and OCI layers | Optional native [blob face](docs/BLOB.md) | Content-addressed chunks and durable refs |
 | Authorization relationships | `/rel/*` | Durable rel store |
 | Analytics, vectors, SQL and stream faces | HTTP / Postgres wire | RAM-only in the server build |
@@ -46,7 +46,7 @@ separate database. Choose the face that matches the access pattern:
 Start with [the dataset and Funes guide](docs/DATASETS.md) for private
 Hugging Face dataset reads/writes, incremental Funes export and Parquet publication. The Hub-shaped
 face is deliberately limited: it is not a replacement for the complete Hub
-service, model registry, Git/LFS/Xet, or per-dataset tenant ACLs.
+service, model registry, or Git/LFS/Xet. Dataset-scoped Kleis read/write credentials are supported for the bounded Hub surface; general operator credentials remain tenant-wide.
 
 ## Quick start
 
@@ -80,7 +80,7 @@ rel-graph, `iotadb::rel_store::DurableRel`).
 |---|---|
 | `IOTADB_DATA_DIR` | **required** unless `IOTADB_EPHEMERAL=1`; the durable root (row journal, posting log, event log, chunks) |
 | `IOTADB_EPHEMERAL=1` | RAM-only run; the demo corpus exists only here and is never mixed into a real data directory |
-| `IOTADB_KLEIS_DIR`, `IOTADB_AUTH_TENANT` | **required** unless `IOTADB_ALLOW_UNAUTHENTICATED` is given: the kleis store and tenant whose keys (scope `iotadb:access`) every face checks |
+| `IOTADB_KLEIS_DIR`, `IOTADB_AUTH_TENANT` | **required** unless `IOTADB_ALLOW_UNAUTHENTICATED` is given: the Kleis store and tenant whose broad or dataset-scoped keys guard the applicable faces |
 | `IOTADB_BIND` | bind address, an IP literal; defaults to `127.0.0.1`. A non-loopback address also needs `IOTADB_ALLOW_NON_LOOPBACK_BIND=<that address>` |
 | `IOTADB_ALLOW_UNAUTHENTICATED` | `i-understand-every-face-is-open` runs every face with no authentication (loopback only; logged and in the banner). See `SECURITY.md` |
 
