@@ -39,7 +39,7 @@ pub type SharedLake = Versioned<Lorelake>;
 type Dir = Option<std::sync::Arc<std::path::PathBuf>>;
 
 /// Why a write was refused: the caller's precondition, or the write could not be made durable (ours).
-enum WriteError {
+pub enum WriteError {
     Precondition(&'static str),
     Durability(std::io::Error),
 }
@@ -87,6 +87,17 @@ where
             Ok(out)
         })
         .await
+}
+
+/// Atomically publish a batch of lake refs using the same authoritative durable
+/// seal and writer lock as the S3 face. No partial mutation is observable.
+pub async fn durable_transaction<R>(
+    state: &SharedLake,
+    dir: &std::path::Path,
+    f: impl FnOnce(&mut Lorelake) -> Result<(R, bool), &'static str>,
+) -> Result<R, WriteError> {
+    mutate_durable(state, &Some(std::sync::Arc::new(dir.to_path_buf())),
+        &mut crate::durable_fs::RealFs, f).await
 }
 
 fn write_error(e: WriteError) -> Response {
