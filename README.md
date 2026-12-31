@@ -30,13 +30,14 @@ The older, longer description of the engine, with its internal wording, is kept 
 ## Storage, datasets and agent memory
 
 **Lorelake** is the versioned content-addressed lake inside iotaDB, not a
-separate database. It includes a self-hosted private dataset Hub-compatible
-API: create datasets, commit ordinary and large files, pin immutable revisions,
+separate database. It includes a self-hosted private Hub-compatible API for datasets and models: create repositories, commit ordinary and large files, pin immutable revisions,
 download with the stock Hugging Face Python client, and automatically sync Funes
 agent trajectories from Lance. Native LFS streaming, Parquet import, exact
 repository credentials and verified indexed session retrieval use the same
-durable storage.
+durable storage. Telos and Nexus can publish explicitly reviewed memory snapshots to private Hub datasets using the same client and immutable commit contracts.
 
+[Private model registry and memory publication](docs/MODEL-REGISTRY.md) ·
+[Technical article: private model checkpoints and memory](docs/articles/private-model-registry-and-memory.md) ·
 [Quickstart: private Hub and Funes](docs/DATASETS.md#quickstart-private-hub-and-funes) ·
 [Technical article: private, versioned agent memory](docs/articles/funes-private-dataset-hub.md) ·
 [Measured CPU, RSS, PSS and I/O](docs/benchmarks/funes-segments-native-20261231.json).
@@ -50,6 +51,8 @@ Choose the face that matches the access pattern:
 | Corpus datasets, files, snapshots | `/s3/*` and Lorelake Rust API | Durable with `IOTADB_LAKE_DIR` |
 | Search sharded corpora | `/lake/:collection/search` (LXS3) | Loaded lake snapshot; bounded peer search available |
 | Agent trajectory datasets | Funes ATIF and Lance manifest CDC, bounded immutable JSONL segments; Hub dataset create, commit, basic LFS, info and resolution; Parquet import | Same durable Lorelake refs |
+| Model and adapter checkpoints | Hub model registry, scoped keys, commits, basic LFS, exact revision downloads | Separate model refs, same durable storage |
+| Reviewed agent memory | Telos memory/ATIF or Nexus managed corpus snapshots via stock Hub client | Private dedicated dataset with source digest and parent CAS |
 | Large streaming blobs and OCI layers | Optional native [blob face](docs/BLOB.md) | Content-addressed chunks and durable refs |
 | Authorization relationships | `/rel/*` | Durable rel store |
 | Analytics, vectors, SQL and stream faces | HTTP / Postgres wire | RAM-only in the server build |
@@ -57,7 +60,7 @@ Choose the face that matches the access pattern:
 Start with [the dataset and Funes guide](docs/DATASETS.md) for private
 Hugging Face dataset reads/writes, native basic LFS streaming, automatic local Funes Lance CDC and Parquet publication. The Hub-shaped
 face is deliberately limited: it is not a replacement for the complete Hub
-service, model registry, Git server or native Xet CAS. Dataset-scoped Kleis read/write credentials are supported for the bounded Hub surface; general operator credentials remain tenant-wide.
+service, training runtime, Git server or native Xet CAS. Dataset- and model-scoped Kleis read/write credentials are supported for the bounded Hub surface; general operator credentials remain tenant-wide.
 
 ## Quick start
 
