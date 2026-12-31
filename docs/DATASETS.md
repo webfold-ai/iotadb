@@ -400,3 +400,41 @@ no Xet endpoint is advertised and no data is sent to a third-party CAS.
 The read-only Workers Hub mirror needs an explicit LFS storage/transfer
 adapter before it can serve these new manifest entries. No Cloudflare
 production deployment or native Xet/FIPS qualification is claimed.
+
+### Executed native LFS and automatic CDC qualification (2026-12-31)
+
+Fresh native release build of the implementation, offline, server SHA-256
+`a4b3ffd04554d7cd2bf44bbdb95af3892908b095368dbefc3b5b86f93385db51`.
+`cargo check --offline -p iotadb-server --bin iotadb-server` passed.
+The designated box-run was not available. Stock huggingface_hub 1.26.0,
+loopback, synthetic data, one sequential test per size:
+
+| File bytes | Upload + commit ms | Download + verify ms | Server baseline HWM KiB | Server peak HWM KiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 34603012 | 570.5 | 1020.4 | 10140 | 25840 |
+| 134217732 | 3037.6 | 2874.4 | 10388 | 29928 |
+
+Both passed native upload, LFS upload/download batch, scoped authorization,
+wrong digest, wrong length, tampered and wrong-method tickets, missing/cross-repo
+objects, no re-upload action for existing content, exact 3-byte range, pinned
+download SHA-256 equality, SIGKILL/reopen and stale-ticket denial.
+The existing stock-Hub regular file, competing CAS, typed 10k-row Parquet,
+repo-scoped/tenant and revocation regressions passed again. The Funes CDC
+fixture passed again against this exact binary. Reproduce the LFS cases with
+`python scripts/test-hub-lfs.py target/release 33` and `... 128`.
+No production billable activity or concurrent throughput claimed.
+
+### Xet upstream reuse candidate
+
+OpenXet (https://github.com/ggoggam/openxet) declares Apache-2.0 in its
+workspace, has a reusable `openxet-server` library, and exposes
+`StorageBackend`, `ChunkIndexBackend` and `FileIndexBackend` traits.
+It pins Hugging Face's xet-core-structures and xet-data at 1.5.2 and claims
+v1/v2 reconstruction and shard compatibility. These claims are not yet
+independently qualified. Its existing object-store and SQLite/PostgreSQL
+backends should not be introduced as another authoritative lake. Evaluate
+a narrow adapter onto the native iotaDB BLOB/object and durable index faces,
+with Kleis repository scopes, before exposing a CAS token endpoint. Xet
+xorbs/shards are distinct from BDASL proofs or regular LFS objects; do not
+pretend digest aliases provide Xet protocol conformance. Official:
+https://huggingface.co/docs/xet/index.

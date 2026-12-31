@@ -11,8 +11,11 @@ import tempfile
 import time
 import urllib.parse
 os.environ["HF_HUB_DISABLE_XET"] = "1"
-from huggingface_hub import HfApi, CommitOperationAdd, hf_hub_download
+from huggingface_hub import HfApi, CommitOperationAdd, hf_hub_download, set_client_factory
 import httpx
+set_client_factory(lambda: httpx.Client(trust_env=False, follow_redirects=True, timeout=60))
+
+http = httpx.Client(trust_env=False, timeout=60)
 
 def port():
     with socket.socket() as s:
@@ -46,15 +49,17 @@ with tempfile.TemporaryDirectory() as temp:
             except OSError: time.sleep(.05)
         child.kill();child.wait();raise RuntimeError("server not ready")
     source=root/"model.bin"
-    # Repeated chunks plus distinct boundaries, 33 MiB+; no big Python allocation.
+    # Distinct 1 MiB blocks, configurable total; no big Python allocation.
+    mib = int(sys.argv[2]) if len(sys.argv) > 2 else 33
+    assert 8 <= mib <= 1024
     with source.open("wb") as f:
-        for i in range(33): f.write(hashlib.shake_256(str(i).encode()).digest(1024*1024))
+        for i in range(mib): f.write(hashlib.shake_256(str(i).encode()).digest(1024*1024))
         f.write(b"tail")
     size=source.stat().st_size;oid=sha(source)
     child,origin,blob=start()
     def headers(token):return {"Authorization":"Bearer "+token}
     def batch(repo, token, digest=oid, length=size, operation="upload"):
-        return httpx.post(f"{origin}/datasets/{repo}.git/info/lfs/objects/batch",headers=headers(token),
+        return http.post(f"{origin}/datasets/{repo}.git/info/lfs/objects/batch",headers=headers(token),
                           json={"operation":operation,"transfers":["basic"],"objects":[{"oid":digest,"size":length}]})
     def rss():
         return int(next(v.split()[1] for v in Path(f"/proc/{child.pid}/status").read_text().splitlines() if v.startswith("VmHWM:")))
@@ -69,12 +74,12 @@ with tempfile.TemporaryDirectory() as temp:
         # Pre-commit must not publish a dangling LFS reference.
         payload='\n'.join(map(json.dumps,[{"key":"header","value":{"summary":"bad"}},
              {"key":"lfsFile","value":{"path":"dangling","algo":"sha256","oid":oid,"size":size}}]))+'\n'
-        assert httpx.post(origin+"/api/datasets/demo/large/commit/main",headers=headers(writer),content=payload).status_code==400
+        assert http.post(origin+"/api/datasets/demo/large/commit/main",headers=headers(writer),content=payload).status_code==400
         ticket=batch("demo/large",writer,"0"*64,4).json()["objects"][0]["actions"]["upload"]["href"]
-        assert httpx.put(ticket,content=b"bad!").status_code>=400
-        assert httpx.put(ticket,content=b"bad").status_code==403
-        assert httpx.get(ticket).status_code==403
-        assert httpx.put(ticket[:-1]+("0" if ticket[-1]!="0" else "1"),content=b"bad!").status_code==403
+        assert http.put(ticket,content=b"bad!").status_code>=400
+        assert http.put(ticket,content=b"bad").status_code==403
+        assert http.get(ticket).status_code==403
+        assert http.put(ticket[:-1]+("0" if ticket[-1]!="0" else "1"),content=b"bad!").status_code==403
         before=rss(); start_time=time.monotonic()
         first=api.create_commit("demo/large",repo_type="dataset",commit_message="large",
                     parent_commit=parent[:40],operations=[CommitOperationAdd(path_in_repo="model.bin",path_or_fileobj=source)]).oid
@@ -85,13 +90,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert batch("demo/other",other,operation="download").json()["objects"][0]["error"]["code"]==404
         assert "actions" in batch("demo/other",other).json()["objects"][0]
         # A different repository cannot commit the staged digest.
-        assert httpx.post(origin+"/api/datasets/demo/other/commit/main",headers=headers(other),content=payload).status_code==400
+        assert http.post(origin+"/api/datasets/demo/other/commit/main",headers=headers(other),content=payload).status_code==400
         path=f"/datasets/demo/large/resolve/{first}/model.bin"
-        head=httpx.head(origin+path,headers=headers(reader));assert head.status_code==302,head.text
+        head=http.head(origin+path,headers=headers(reader));assert head.status_code==302,head.text
         assert int(head.headers["x-linked-size"])==size
         url=head.headers["location"]
-        assert httpx.put(url,content=b"bad").status_code==403
-        ran=httpx.get(url,headers={"Range":"bytes=1048575-1048577"})
+        assert http.put(url,content=b"bad").status_code==403
+        ran=http.get(url,headers={"Range":"bytes=1048575-1048577"})
         with source.open("rb") as f:f.seek(1048575); assert ran.status_code==206 and ran.content==f.read(3)
         start_time=time.monotonic()
         dest=Path(hf_hub_download("demo/large","model.bin",repo_type="dataset",revision=first,
@@ -106,6 +111,6 @@ with tempfile.TemporaryDirectory() as temp:
         dest=Path(hf_hub_download("demo/large","model.bin",repo_type="dataset",revision=first,
                     endpoint=origin,token=reader,cache_dir=root/"restart-cache"))
         assert sha(dest)==oid
-        assert httpx.get(blob+urllib.parse.urlsplit(url).path).status_code==403
+        assert http.get(blob+urllib.parse.urlsplit(url).path).status_code==403
         print("PASS stock HF LFS streaming, exact range, scope isolation, invalid capability/digest, replay, SIGKILL recovery")
     finally:child.kill();child.wait()
