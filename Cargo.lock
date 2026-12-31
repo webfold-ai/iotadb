@@ -2032,6 +2032,7 @@ version = "0.1.0"
 name = "iotadb-server"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "iotadb",
  "kleis",
  "rcgen",
