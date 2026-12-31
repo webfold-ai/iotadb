@@ -39,9 +39,26 @@ class Store:
         self.opener = urllib.request.build_opener(NoRedirect())
         self.puts = self.gets = self.reused = self.uploaded_bytes = 0
 
-    def put(self, key, data, immutable=True):
+    def get(self, key, limit=LIMIT, missing=False):
+        self.gets += 1
+        req = urllib.request.Request(self.base + "/" + key, headers=self.headers)
+        try:
+            with self.opener.open(req, timeout=60) as response:
+                data = response.read(limit + 1)
+                if len(data) > limit:
+                    raise ValueError("object exceeds limit")
+                return data, response.headers.get("ETag")
+        except urllib.error.HTTPError as exc:
+            if missing and exc.code == 404:
+                exc.close()
+                return None, None
+            raise
+
+    def put(self, key, data, immutable=True, condition=None):
         headers = dict(self.headers)
-        if immutable:
+        if condition is not None:
+            headers.update(condition)
+        elif immutable:
             headers["If-None-Match"] = "*"
         self.puts += 1
         self.uploaded_bytes += len(data)
@@ -51,7 +68,7 @@ class Store:
                 if response.status != 200:
                     raise ValueError("unexpected PUT status")
         except urllib.error.HTTPError as exc:
-            if not immutable or exc.code != 412:
+            if not immutable or condition is not None or exc.code != 412:
                 raise
             exc.close()
             self.gets += 1
@@ -62,13 +79,12 @@ class Store:
             self.reused += 1
 
 
-def shards(directory):
-    """Create deterministic bounded JSONL shards; reject oversized rows instead of losing them."""
+def rows(directory):
+    """Validate and normalize ATIF trajectories, never silently discard a row."""
     paths = sorted(directory.glob("*.json"))
     if not paths:
         raise ValueError("no Funes trajectory JSON files")
     sessions = set()
-    shard = bytearray()
     for path in paths:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > LIMIT:
             raise ValueError("invalid or oversized trajectory file")
@@ -86,6 +102,12 @@ def shards(directory):
                           allow_nan=False) + "\n").encode()
         if len(row) > LIMIT:
             raise ValueError("trajectory exceeds the 4 MB shard limit")
+        yield body["session_id"], row
+
+
+def shards(directory):
+    shard = bytearray()
+    for _, row in rows(directory):
         if len(shard) + len(row) > LIMIT:
             yield bytes(shard)
             shard.clear()
@@ -94,25 +116,85 @@ def shards(directory):
         yield bytes(shard)
 
 
-def publish(store, directory, main):
+def incremental_shards(directory, buckets):
+    """Stable bucket assignment; changes only reshape affected buckets.
+    Spool to disk to bound resident memory independently of dataset size.
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for session, row in rows(directory):
+            bucket = int(sha(session.encode())[:8], 16) % buckets
+            with (root / str(bucket)).open("ab") as handle:
+                handle.write(row)
+        for bucket in range(buckets):
+            path = root / str(bucket)
+            if not path.exists():
+                continue
+            shard = bytearray()
+            n = 0
+            with path.open("rb") as handle:
+                for row in handle:
+                    if len(shard) + len(row) > LIMIT:
+                        yield f"data/b{bucket:03d}-{n:05d}.jsonl", bytes(shard)
+                        n += 1
+                        shard.clear()
+                    shard.extend(row)
+            if shard:
+                yield f"data/b{bucket:03d}-{n:05d}.jsonl", bytes(shard)
+
+
+def publish_files(store, items, main, incremental=False):
+    previous = None
+    etag = None
+    known = {}
+    if incremental:
+        raw, etag = store.get("main", 64, missing=True)
+        if raw is not None:
+            previous = raw.decode("ascii")
+            if not re.fullmatch(r"[0-9a-f]{64}", previous) or not etag:
+                raise ValueError("invalid current dataset head")
+            manifest, _ = store.get("revisions/" + previous)
+            if sha(manifest) != previous:
+                raise ValueError("manifest checksum mismatch")
+            old = json.loads(manifest)
+            if old.get("version") != 1:
+                raise ValueError("unsupported manifest")
+            known = {f["sha256"]: f["size"] for f in old["files"]}
     files = []
-    for n, data in enumerate(shards(directory)):
-        if n >= MAX_FILES:
-            raise ValueError("too many shards")
+    for path, data in items:
+        if len(files) >= MAX_FILES or len(data) > LIMIT:
+            raise ValueError("dataset limit")
         key = sha(data)
-        store.put("objects/" + key, data)
-        files.append({"path": f"data/train-{n:05d}.jsonl", "sha256": key, "size": len(data)})
+        if known.get(key) == len(data):
+            store.reused += 1
+        else:
+            store.put("objects/" + key, data)
+        files.append({"path": path, "sha256": key, "size": len(data)})
     manifest = json.dumps({"version": 1, "files": files}, sort_keys=True,
                           separators=(",", ":")).encode()
     if len(manifest) > LIMIT:
         raise ValueError("manifest exceeds limit")
     revision = sha(manifest)
-    store.put("revisions/" + revision, manifest)
-    if main:
-        store.put("main", revision.encode(), immutable=False)
-    return {"revision": revision, "shards": len(files), "main_updated": main,
+    changed = revision != previous
+    if changed:
+        store.put("revisions/" + revision, manifest)
+    if main and changed:
+        condition = ({"If-Match": etag} if etag else {"If-None-Match": "*"}) if incremental else None
+        store.put("main", revision.encode(), immutable=False, condition=condition)
+    return {"revision": revision, "shards": len(files), "main_updated": main and changed,
             "puts": store.puts, "gets": store.gets, "reused": store.reused,
             "upload_attempt_bytes": store.uploaded_bytes}
+
+
+def publish(store, directory, main, buckets=None):
+    if buckets is None:
+        items = ((f"data/train-{n:05d}.jsonl", data) for n, data in enumerate(shards(directory)))
+    else:
+        if not 1 <= buckets <= 256 or not main:
+            raise ValueError("incremental publishing requires main and 1-256 buckets")
+        items = incremental_shards(directory, buckets)
+    return publish_files(store, items, main, incremental=buckets is not None)
 
 
 def main():
@@ -122,12 +204,13 @@ def main():
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--publish-main", action="store_true",
                         help="explicitly replace the main alias (last writer wins)")
+    parser.add_argument("--incremental-buckets", type=int, help="stable bucket count, retain across publications")
     parser.add_argument("--approved-export", action="store_true", required=True,
                         help="confirm the input is authorized and reviewed for secrets")
     args = parser.parse_args()
     try:
         store = Store(args.endpoint, os.environ.get("IOTADB_TOKEN"), args.dataset)
-        print(json.dumps(publish(store, args.directory, args.publish_main), sort_keys=True))
+        print(json.dumps(publish(store, args.directory, args.publish_main, args.incremental_buckets), sort_keys=True))
     except (ValueError, OSError, urllib.error.URLError) as exc:
         # Error responses can contain sensitive user data; do not print them.
         print(f"export failed: {type(exc).__name__}", file=sys.stderr)
