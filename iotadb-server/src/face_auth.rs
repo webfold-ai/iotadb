@@ -225,6 +225,14 @@ impl FaceAuth {
     }
 
     pub(crate) fn principal(&self, key: &str) -> Result<kleis::KeyMeta, Refusal> {
+        let meta = self.tenant_principal(key)?;
+        if !meta.scopes.iter().any(|s| s == ACCESS_SCOPE) {
+            return Err(Refusal::MissingScope);
+        }
+        Ok(meta)
+    }
+
+    fn tenant_principal(&self, key: &str) -> Result<kleis::KeyMeta, Refusal> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -241,10 +249,25 @@ impl FaceAuth {
         if meta.tenant != self.tenant {
             return Err(Refusal::Unauthorized("WRONG_TENANT"));
         }
-        if !meta.scopes.iter().any(|s| s == ACCESS_SCOPE) {
-            return Err(Refusal::MissingScope);
-        }
         Ok(meta)
+    }
+
+    fn check_http(&self, key: &str, req: &Request) -> Result<(), Refusal> {
+        let meta = self.tenant_principal(key)?;
+        if meta.scopes.iter().any(|s| s == ACCESS_SCOPE) {
+            return Ok(());
+        }
+        // Dataset-only credentials are deliberately incapable of using the
+        // other HTTP and wire faces, including raw S3 mutation.
+        if bearer(req).is_some() && dataset_permission(req).is_some_and(|(repo, write)| {
+            let writer = format!("iotadb:dataset:{repo}:write");
+            let reader = format!("iotadb:dataset:{repo}:read");
+            meta.scopes.iter().any(|s| s == &writer || (!write && s == &reader))
+        }) {
+            Ok(())
+        } else {
+            Err(Refusal::MissingScope)
+        }
     }
 
     pub(crate) fn permits(&self, subject: &str, object: &str, relation: &str) -> bool {
@@ -252,6 +275,44 @@ impl FaceAuth {
             .lock()
             .is_ok_and(|store| store.rel_check(&self.tenant, object, relation, subject))
     }
+}
+
+/// Exact route-scoped capability. No percent encoding, dot components,
+/// wildcard scopes, or arbitrary paths are accepted. Broad iotadb:access
+/// remains an operator credential; do not give it to dataset consumers.
+pub fn dataset_scope(repo: &str, write: bool) -> Option<String> {
+    let (org, name) = repo.split_once('/')?;
+    if !crate::hub_api::component(org) || !crate::hub_api::component(name) {
+        return None;
+    }
+    Some(format!("iotadb:dataset:{org}/{name}:{}", if write { "write" } else { "read" }))
+}
+
+fn dataset_permission(req: &Request) -> Option<(String, bool)> {
+    use iotadb::http_stack::Method;
+    let path = req.uri().path();
+    if path == "/api/repos/create" && req.method() == Method::POST {
+        let body: serde_json::Value = serde_json::from_slice(req.body()).ok()?;
+        if body["type"] != "dataset" { return None; }
+        let repo = format!("{}/{}", body["organization"].as_str()?, body["name"].as_str()?);
+        dataset_scope(&repo, true)?;
+        return Some((repo, true));
+    }
+    let parts: Vec<_> = path.strip_prefix('/')?.split('/').collect();
+    if !parts.iter().all(|p| crate::hub_api::component(p)) { return None; }
+    let reading = req.method() == Method::GET || req.method() == Method::HEAD;
+    let (org, repo, write) = match parts.as_slice() {
+        ["api", "datasets", org, repo] if req.method() == Method::GET => (org, repo, false),
+        ["api", "datasets", org, repo, "revision" | "tree", _] if req.method() == Method::GET => (org, repo, false),
+        ["api", "datasets", org, repo, "preupload" | "commit", "main"] if req.method() == Method::POST => (org, repo, true),
+        ["datasets", org, repo, "resolve", _, rest @ ..] if reading && !rest.is_empty() => (org, repo, false),
+        ["s3", "hf", org, repo, "main"] if reading => (org, repo, false),
+        ["s3", "hf", org, repo, "objects" | "revisions", digest] if reading && crate::hub_api::hex(digest) => (org, repo, false),
+        _ => return None,
+    };
+    let repo = format!("{org}/{repo}");
+    dataset_scope(&repo, write)?;
+    Some((repo, write))
 }
 
 impl iotadb::resp::Authenticator for FaceAuth {
@@ -302,7 +363,7 @@ pub fn http_gate(auth: Arc<FaceAuth>) -> impl Fn(BoxHandler) -> BoxHandler + Sen
         let auth = auth.clone();
         let gated: BoxHandler = Arc::new(move |req: Request| {
             let verdict = match credential(&req) {
-                Some(key) => auth.check(key),
+                Some(key) => auth.check_http(key, &req),
                 None => Err(Refusal::Unauthorized("MISSING")),
             };
             match verdict {
