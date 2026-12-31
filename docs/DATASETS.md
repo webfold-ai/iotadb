@@ -43,7 +43,7 @@ Use separate authenticated deployments for mutual tenant isolation.
 
 ## Read-only Hub-shaped API
 
-Available on a durable non-search-only lake server, behind the same HTTP
+Available on a durable lake server with the default `all` node role, behind the same HTTP
 authentication. Use an authenticated client; there is no public endpoint
 exception. Snapshot IDs are 64-digit SHA-256 content hashes, not Git commits.
 
@@ -51,6 +51,7 @@ exception. Snapshot IDs are 64-digit SHA-256 content hashes, not Git commits.
 | --- | --- |
 | GET /api/datasets/org/repo | Current main snapshot ID and file list |
 | GET /api/datasets/org/repo/revision/REV | Exact snapshot ID and file list |
+| GET /api/datasets/org/repo/tree/REV?recursive=true&expand=false | Recursive root file listing (no Git tree metadata) |
 | HEAD /datasets/org/repo/resolve/REV/data/train-00000.jsonl | Length, SHA-256 ETag, X-Repo-Commit |
 | GET /datasets/org/repo/resolve/REV/data/train-00000.jsonl | Verified JSONL bytes |
 
@@ -62,9 +63,11 @@ should pin the returned revision rather than follow main on subsequent reads.
 This is the dataset info and whole-file resolution subset of the Hub API.
 It does not implement repository create/commit/list/search, model APIs,
 Git, LFS/Xet, range resume, HF account credentials, or the datasets server.
-Unmodified `huggingface_hub` / `datasets` client compatibility is not certified;
-some clients assume 40-character Git commit hashes. Standard HTTP clients can
-use the routes above. Do not advertise full Hub compatibility.
+The stock `huggingface_hub==1.26.0` client passed `HfApi.dataset_info`
+and `hf_hub_download` against the initial native implementation. Full
+`datasets` client compatibility is not certified; some clients assume
+40-character Git commit hashes. Standard HTTP clients can use the routes above.
+Do not advertise full Hub compatibility.
 
 ## Cost and format choices
 
@@ -91,3 +94,36 @@ python scripts/test-funes-export.py target/release/iotadb-server
 Synthetic input only. The test executes the exporter against the actual
 server, verifies immutable replay, file resolution and HEAD, kills the server,
 reopens its persisted lake, and checks an ephemeral negative control.
+
+
+## Native measurement (2026-12-31)
+
+Executed against a freshly rebuilt native release server from main
+`2c32eadac8328649eea75d1c01241b8a93627512` plus this branch's initial
+Hub implementation (binary SHA-256
+`6068fe519c90bc0aa8bdaa993f01304c59ef2655ce419392e10988b75ea8151d`).
+One run per workload, separate temporary durable lake directories, loopback
+HTTP, synthetic ATIF records, sequential writes, no warm cache. Each PUT uses
+the same native durable seal. The per-file baseline does not include a
+publication pointer; sharding includes the manifest and main pointer.
+
+| Sessions | Per-file PUTs | Sharded PUTs | Per-file wall ms | Sharded wall ms | Per-file lake file bytes | Sharded lake file bytes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 100 | 3 | 133.55 | 11.73 | 601679 | 31014 |
+| 1000 | 1000 | 3 | 5801.44 | 176.01 | 52367459 | 283761 |
+
+The 100-session restart test passed: immutable replay, HEAD/GET and SHA-256
+checks, a true SIGKILL/reopen, and the RAM-only negative control (data lost).
+Funes's real export schema was inspected, but the test input is synthetic,
+not a real user's private memory. The measurements are wall-clock and logical
+on-disk file lengths (not allocated extents, worker billing, or percentiles).
+Unlike per-file storage, packed records require reading a shard to recover an
+individual session. Measure that cost for the actual retrieval workload.
+
+Reproduce:
+
+```sh
+python scripts/bench-funes-export.py target/release/iotadb-server
+python -m pip install huggingface_hub==1.26.0
+HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1   python scripts/test-funes-hub.py target/release/iotadb-server
+```
