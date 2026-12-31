@@ -1,0 +1,72 @@
+{
+  "date": "2027-01-01",
+  "source": "scripts/test-hub-models.py",
+  "client": "huggingface_hub 1.26.0",
+  "transport": "native loopback, basic LFS",
+  "binary_sha256": "dbe5023481ba366116d644c1f7ffdcb3a8188a6e648a43ce18aea6e3689bbd0c",
+  "synthetic_fixture": true,
+  "published_external": false,
+  "records": [
+    {
+      "bytes": 5242880,
+      "upload_ms": 173.29,
+      "download_ms": 67.23,
+      "revision": "ef56c5c5f153accdab237acdaf8f498bfe4b8ebffd6761f623901accea5d12f0"
+    },
+    {
+      "case": "model_upload",
+      "resources": {
+        "sample_count": 6,
+        "sample_interval_ms": 25,
+        "client_cpu_ms": 147.48,
+        "server_cpu_ms": 160,
+        "sampled_elapsed_ms": 173.29,
+        "baseline_client_rss_kib": 42880,
+        "peak_client_rss_kib": 43056,
+        "baseline_client_pss_kib": 41945,
+        "peak_client_pss_kib": 42102,
+        "baseline_server_rss_kib": 10040,
+        "peak_server_rss_kib": 12600,
+        "baseline_server_pss_kib": 9224,
+        "peak_server_pss_kib": 11784
+      }
+    },
+    {
+      "case": "model_download",
+      "resources": {
+        "sample_count": 4,
+        "sample_interval_ms": 25,
+        "client_cpu_ms": 40.13,
+        "server_cpu_ms": 40,
+        "sampled_elapsed_ms": 67.23,
+        "baseline_client_rss_kib": 43084,
+        "peak_client_rss_kib": 49040,
+        "baseline_client_pss_kib": 42128,
+        "peak_client_pss_kib": 48084,
+        "baseline_server_rss_kib": 10256,
+        "peak_server_rss_kib": 16736,
+        "baseline_server_pss_kib": 9440,
+        "peak_server_pss_kib": 15920
+      }
+    },
+    {
+      "case": "adapter_folder_publication",
+      "resources": {
+        "sample_count": 2,
+        "sample_interval_ms": 25,
+        "client_cpu_ms": 15,
+        "server_cpu_ms": 0,
+        "sampled_elapsed_ms": 15.78,
+        "baseline_client_rss_kib": 49064,
+        "peak_client_rss_kib": 50380,
+        "baseline_client_pss_kib": 48108,
+        "peak_client_pss_kib": 49424,
+        "baseline_server_rss_kib": 16764,
+        "peak_server_rss_kib": 16796,
+        "baseline_server_pss_kib": 15948,
+        "peak_server_pss_kib": 15980
+      }
+    }
+  ],
+  "limitations": "Single run, sampled process peaks, not concurrent throughput, cloud billing or actual model training."
+}

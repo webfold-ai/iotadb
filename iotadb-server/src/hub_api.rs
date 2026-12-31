@@ -222,6 +222,7 @@ pub fn router(lake: Versioned<Lorelake>, dir: PathBuf) -> Router {
             router = router.route(Method::POST, &path, move |req| write(lake.clone(), dir.clone(), req, action, kind));
         }
     }
+    router = router.route(Method::POST, "/api/validate-yaml", validate_card);
     let list_lake = lake.clone();
     router = router.route(Method::GET, "/api/models", move |req| list_models(list_lake.clone(), req));
     let dir = Arc::new(dir);
@@ -229,6 +230,24 @@ pub fn router(lake: Versioned<Lorelake>, dir: PathBuf) -> Router {
         write(lake.clone(), dir.clone(), req, Action::Create, Kind::Dataset)
     });
     router
+}
+
+/// Stateless compatibility preflight. Like the edge gateway, check boundaries
+/// and report the absence of full Hub YAML schema validation explicitly.
+async fn validate_card(req: Request) -> Response {
+    let invalid = |status, message| json(status, serde_json::json!({"errors":[{"message":message}]}));
+    if req.body().len() > LIMIT { return invalid(413, "card exceeds preflight limit"); }
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) else {
+        return invalid(400, "invalid card");
+    };
+    if input["repoType"].as_str().and_then(Kind::parse).is_none() {
+        return invalid(400, "unsupported card kind");
+    }
+    let Some(content) = input["content"].as_str() else { return invalid(400, "invalid card"); };
+    let mut lines = content.lines();
+    if lines.next() != Some("---") { return json(200, serde_json::json!({"warnings":[]})); }
+    if !lines.any(|line| line == "---") { return invalid(400, "unclosed YAML front matter"); }
+    json(200, serde_json::json!({"warnings":[{"message":"Only front matter boundaries checked. YAML schema validation unavailable."}]}))
 }
 
 async fn list_models(state: Versioned<Lorelake>, req: Request) -> Response {

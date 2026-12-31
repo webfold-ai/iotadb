@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Stock model Hub create/list/commit/LFS/pinned download and repository kind isolation."""
 import hashlib
+import importlib.util
+import struct
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,9 @@ from huggingface_hub import HfApi, CommitOperationAdd, CommitOperationDelete, hf
 import httpx
 set_client_factory(lambda: httpx.Client(trust_env=False, follow_redirects=True, timeout=60))
 http = httpx.Client(trust_env=False, timeout=60)
+spec = importlib.util.spec_from_file_location("resources", Path(__file__).with_name("native-bench-resources.py"))
+resources = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(resources)
 
 
 def port():
@@ -65,11 +70,11 @@ def run(bin_dir, root):
         payload=root/"weights.bin"; payload.write_bytes(hashlib.shake_256(b"synthetic model").digest(5*1024*1024))
         sha=hashlib.sha256(payload.read_bytes()).hexdigest()
         parent=api.model_info(repo).sha
-        start_time=time.monotonic()
-        first=api.create_commit(repo,repo_type="model",operations=[
+        uploaded=resources.measure(child.pid,lambda: {"revision":api.create_commit(repo,repo_type="model",operations=[
             CommitOperationAdd("config.json",cfg),CommitOperationAdd("weights.bin",payload)],
-            commit_message="fixture model",parent_commit=parent[:40]).oid
-        upload_ms=(time.monotonic()-start_time)*1000
+            commit_message="fixture model",parent_commit=parent[:40]).oid})
+        first=uploaded["revision"]
+        upload_ms=uploaded["resources"]["sampled_elapsed_ms"]
         # Same digest and repository spelling must not cross kind boundary.
         batch={"operation":"download","transfers":["basic"],"objects":[{"oid":sha,"size":payload.stat().st_size}]}
         assert http.post(origin+"/datasets/"+repo+".git/info/lfs/objects/batch",headers=auth(dataset),json=batch).json()["objects"][0]["error"]["code"]==404
@@ -82,11 +87,12 @@ def run(bin_dir, root):
         ro=HfApi(endpoint=origin,token=reader)
         assert ro.model_info(repo,revision=first).sha==first
         assert ro.list_repo_refs(repo,repo_type="model").branches[0].target_commit==first
-        start_time=time.monotonic()
-        snap=Path(snapshot_download(repo,repo_type="model",revision=first,endpoint=origin,token=reader,cache_dir=root/"cache"))
+        downloaded=resources.measure(child.pid,lambda: {"path":snapshot_download(repo,repo_type="model",
+            revision=first,endpoint=origin,token=reader,cache_dir=root/"cache")})
+        snap=Path(downloaded["path"])
         assert (snap/"config.json").read_bytes()==cfg
         assert hashlib.sha256((snap/"weights.bin").read_bytes()).hexdigest()==sha
-        download_ms=(time.monotonic()-start_time)*1000
+        download_ms=downloaded["resources"]["sampled_elapsed_ms"]
         second=api.create_commit(repo,repo_type="model",operations=[CommitOperationDelete("config.json")],
                                  commit_message="delete",parent_commit=first[:40]).oid
         assert second!=first
@@ -98,16 +104,39 @@ def run(bin_dir, root):
         except Exception as exc:
             assert getattr(exc,"response",None) is not None and exc.response.status_code==409
         else: raise AssertionError("stale parent accepted")
+        # A synthetic adapter checkpoint with a valid safetensors container, not
+        # a trained model. Exercise the unmodified upload_folder path including card.
+        adapter = root/"adapter"
+        adapter.mkdir()
+        (adapter/"README.md").write_text("---\nlibrary_name: peft\n---\nSynthetic adapter fixture.\n")
+        (adapter/"adapter_config.json").write_text(json.dumps({"peft_type":"LORA","r":1,"base_model_name_or_path":"demo/base"}))
+        raw = struct.pack("<ff", 0.25, -0.5)
+        metadata = json.dumps({"fixture":{"dtype":"F32","shape":[2],"data_offsets":[0,len(raw)]}}).encode()
+        metadata += b" " * (-len(metadata) % 8)
+        (adapter/"adapter_model.safetensors").write_bytes(struct.pack("<Q",len(metadata))+metadata+raw)
+        preflight = origin+"/api/validate-yaml"
+        assert http.post(preflight,headers=auth(reader),json={"repoType":"model","content":"---"}).status_code==403
+        assert http.post(preflight,headers=auth(dataset),json={"repoType":"model","content":"---"}).status_code==403
+        assert http.post(preflight,headers=auth(model),json={"repoType":"model","content":"---"}).status_code==400
+        receipt = resources.measure(child.pid, lambda: {"revision":api.upload_folder(repo_id=repo,repo_type="model",
+            folder_path=adapter,parent_commit=second[:40],commit_message="adapter checkpoint").oid})
+        third=receipt["revision"]
+        adapter_snapshot=Path(snapshot_download(repo,repo_type="model",revision=third,endpoint=origin,token=reader,
+                                              cache_dir=root/"adapter-cache"))
+        assert all((adapter_snapshot/f.name).read_bytes()==f.read_bytes() for f in adapter.iterdir())
         print(json.dumps({"bytes":payload.stat().st_size,"upload_ms":round(upload_ms,2),"download_ms":round(download_ms,2),"revision":first}),flush=True)
+        print(json.dumps({"case":"model_upload","resources":uploaded["resources"]}),flush=True)
+        print(json.dumps({"case":"model_download","resources":downloaded["resources"]}),flush=True)
+        print(json.dumps({"case":"adapter_folder_publication","resources":receipt["resources"]}),flush=True)
     finally: child.kill(); child.wait()
     child,origin=start()
     try:
-        assert HfApi(endpoint=origin,token=reader).model_info(repo).sha==second
+        assert HfApi(endpoint=origin,token=reader).model_info(repo).sha==third
         f=hf_hub_download(repo,"config.json",repo_type="model",revision=first,endpoint=origin,token=reader,cache_dir=root/"restart")
         assert Path(f).read_bytes()==cfg
         assert HfApi(endpoint=origin,token=dataset).dataset_info(repo).siblings==[]
     finally: child.kill(); child.wait()
-    print("PASS stock private model create/list/commit/delete/LFS/pinned snapshot, kind and scope isolation, stale parent, restart")
+    print("PASS stock private model create/list/commit/delete/LFS/pinned snapshot, kind and scope isolation, stale parent, adapter folder/card, restart")
 
 if __name__=="__main__":
     with tempfile.TemporaryDirectory() as temp: run(Path(sys.argv[1]).resolve(),Path(temp))

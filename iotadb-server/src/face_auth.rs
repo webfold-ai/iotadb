@@ -257,6 +257,21 @@ impl FaceAuth {
         if meta.scopes.iter().any(|s| s == ACCESS_SCOPE) {
             return Ok(());
         }
+        // Stateless card preflight is available only to a repository writer of
+        // the requested kind; it grants no repository data access.
+        if bearer(req).is_some() && req.uri().path() == "/api/validate-yaml"
+            && req.method() == iotadb::http_stack::Method::POST && req.body().len() <= 4_000_000 {
+            if let Ok(input) = serde_json::from_slice::<serde_json::Value>(req.body()) {
+                if let Some(kind) = input["repoType"].as_str().and_then(crate::hub_api::Kind::parse) {
+                    let prefix = format!("iotadb:{}:", kind.scope());
+                    if meta.scopes.iter().any(|scope| scope.strip_prefix(&prefix)
+                        .and_then(|scope| scope.strip_suffix(":write"))
+                        .is_some_and(|repo| repository_scope(kind, repo, true).as_ref() == Some(scope))) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
         // Dataset-only credentials are deliberately incapable of using the
         // other HTTP and wire faces, including raw S3 mutation.
         if bearer(req).is_some() && hub_permission(req).is_some_and(|(kind, repo, write)| {

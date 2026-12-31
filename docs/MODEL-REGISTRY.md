@@ -76,3 +76,35 @@ performed 0 PUTs and 1 GET. Memory publication exercised real native durable
 iotaDB using synthetic Telos memory/ATIF and Nexus manifest fixtures; replay,
 binding, pinned history and restart passed. Native Nexus server, live Hugging
 Face, production R2/DO and Xet are not qualified by these runs.
+
+
+## Fine-tuning checkpoint artifacts
+
+After a local trainer saves a checkpoint folder, publish it using stock
+`HfApi.upload_folder`, with the scoped model writer and the observed parent:
+
+```python
+head = api.model_info("org/model").sha
+receipt = api.upload_folder(
+    repo_id="org/model", repo_type="model",
+    folder_path="./adapter-checkpoint", parent_commit=head[:40],
+    commit_message="Publish fine-tuning checkpoint",
+)
+```
+
+Supports the usual storage layout (adapter config, safetensors, model card,
+other opaque files). The stateless `/api/validate-yaml` endpoint checks card
+front matter boundaries, limits request size and returns a warning that full
+Hub YAML schema validation is not implemented. A scoped reader or a writer
+of a different kind cannot call this preflight. This does not run a trainer
+or guarantee every Transformers/PEFT loading workflow.
+
+The actual native stock-client test published a synthetic adapter checkpoint
+using `upload_folder`, downloaded its pinned files byte for byte and recovered
+after SIGKILL. On the final release binary the 5 MiB model loopback test measured
+173.29 ms upload / 67.23 ms download; 15.78 ms tiny adapter folder commit.
+Native server peak RSS/PSS: upload 12,600/11,784 KiB, download 16,736/15,920 KiB,
+adapter 16,796/15,980 KiB. The Python client peak RSS/PSS and sampled CPU
+are recorded in [the benchmark receipt](benchmarks/model-registry-native-20270101.json).
+These single-process, single-run, 25 ms sample peaks are not concurrency
+or Cloudflare billing results.
