@@ -88,5 +88,29 @@
       "train_loss": 0.6938601732254028,
       "logits_sha256": "1fefeb605e3976c249306f5092c58b55a304844b601841c2f2cf452612dd6be4"
     }
+  ],
+  "bounded_append_records": [
+    {
+      "case": "telos_large_part1",
+      "revision": "a89c6b06fa3dfc6aeb9ccff01124381b188dc331cb573f368494e5091d52f65a",
+      "changed": true,
+      "segments_written": 29,
+      "segments_removed": 0,
+      "payload_bytes": 2903712,
+      "cursor_bytes": 6767,
+      "source_bytes_read": 3198388,
+      "new_rows": 29
+    },
+    {
+      "case": "telos_large_part2",
+      "revision": "214b3d9b0fac183d57c6b8093bd6d61abe0ad244c149471b601612ef93c02ad6",
+      "changed": true,
+      "segments_written": 11,
+      "segments_removed": 0,
+      "payload_bytes": 1101408,
+      "cursor_bytes": 8824,
+      "source_bytes_read": 4299796,
+      "new_rows": 11
+    }
   ]
 }

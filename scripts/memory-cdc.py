@@ -24,8 +24,10 @@ def load(name):
 p = load("publish-memory")
 indexed = load("funes-indexed")
 CURSOR = "_iotadb/memory-cursor.json"
-MAX_FILES = 8000
-MAX_CURSOR = 4_000_000
+MAX_FILES = 4000
+MAX_CURSOR = 1_000_000
+MAX_CYCLE_BYTES = 3_000_000
+MAX_COMMIT_BYTES = 5_800_000
 SEGMENT_BYTES = 64 * 1024
 
 def digest(data):
@@ -107,7 +109,7 @@ def telos(source, previous):
         if previous and hasher.hexdigest() != previous["prefix_sha256"]:
             raise ValueError("committed source prefix changed")
         # Freeze the visible byte extent; append during scan is handled next tick.
-        remaining = min(st.st_size - old_offset, p.LIMIT)
+        remaining = min(st.st_size - old_offset, MAX_CYCLE_BYTES)
         while remaining:
             line = f.readline(min(remaining, p.LINE_LIMIT + 1))
             if not line:
@@ -117,6 +119,8 @@ def telos(source, previous):
                     raise ValueError("line limit")
                 # If we hit the batch cap, leave remainder for next tick.
                 if len(line) == remaining:
+                    if new_bytes == 0 and st.st_size - old_offset > MAX_CYCLE_BYTES:
+                        raise ValueError("single record exceeds CDC batch limit")
                     break
                 raise ValueError("unexpected truncated record")
             if len(line) > p.LINE_LIMIT:
@@ -200,9 +204,18 @@ def cycle(endpoint, token, repo, binding, derive):
     additions = new_paths-old_paths
     if any(path not in files for path in additions):
         raise ValueError("missing derived segment")
+    # Native and Worker APIs allow 256 edits and Worker NDJSON is capped at
+    # 6 MB. Reserve framing overhead and account for base64 expansion before
+    # attempting a commit, rather than leaving a permanently failing watcher.
+    cursor_bytes=p.canonical(state)
+    removes=old_paths-new_paths
+    estimated=4*((len(cursor_bytes)+2)//3)+sum(4*((len(files[x])+2)//3) for x in additions)
+    estimated+=512*(len(additions)+len(removes)+2)
+    if len(additions)+len(removes)+1>256 or estimated>MAX_COMMIT_BYTES:
+        raise ValueError("CDC delta exceeds one Hub commit; reduce source scope or rotate repository")
     ops = [CommitOperationAdd(path,files[path]) for path in sorted(additions)]
-    ops.extend(CommitOperationDelete(path) for path in sorted(old_paths-new_paths))
-    ops.append(CommitOperationAdd(CURSOR,p.canonical(state)))
+    ops.extend(CommitOperationDelete(path) for path in sorted(removes))
+    ops.append(CommitOperationAdd(CURSOR,cursor_bytes))
     receipt = api.create_commit(repo,repo_type="dataset",parent_commit=parent[:40],operations=ops,
                                 commit_message="Advance authorized memory CDC")
     return {"revision":receipt.oid,"changed":True,"segments_written":len(additions),
@@ -246,8 +259,8 @@ def main():
                 raise
             # Every retry reloads the durable destination cursor and parent.
             # Do not print credentials, URLs or upstream response bodies.
-            print(json.dumps({"retry_status":status,"retry_in_seconds":delay}),flush=True)
             delay = min(max(delay*2,1),300)
+            print(json.dumps({"retry_status":status,"retry_in_seconds":delay}),flush=True)
         if not a.interval:
             break
         time.sleep(delay)

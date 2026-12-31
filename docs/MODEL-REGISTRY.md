@@ -146,8 +146,12 @@ unchanged head one source GET / 128 bytes / zero payload writes, one modificatio
 and one deletion 39,243 payload bytes in two changed segments. Telos 294,546-byte
 initial log, one 130-byte append, zero writes on replay, restart and torn tail
 tested. Source prefix reads remain full scans; these are logical payload counts,
-not Cloudflare R2 operations. Max 8,000 segments and 4 MB cursor, 128 MiB Telos
-new data per poll and 4 MB Nexus export. Rotate explicitly into a fresh dataset
+not Cloudflare R2 operations. Max 4,000 segments and 1 MB cursor, 3 MB Telos
+new data per cycle and 4 MB Nexus export. Bounded commits reserve space for the
+cursor and cap the estimated NDJSON body at 5.8 MB and edits below 256.
+A Nexus delta exceeding one commit fails closed; no partial head is published.
+A 4,005,120-byte Telos append drained in two commits (2,903,712 and
+1,101,408 bytes), with no-op replay. Rotate explicitly into a fresh dataset
 at the limits; no unbounded automatic compaction. The actual native Nexus
 service was not executed here. No user data was published.
 

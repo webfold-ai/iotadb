@@ -66,9 +66,17 @@ def main(binary,root):
             head="c"*64;samples.clear();empty=nexus();assert empty["changed"] and empty["segments_removed"]>0
             child.kill();child.wait();child,hub=fixture.start(binary,root)
             assert not telos()["changed"] and not nexus()["changed"]
+            # A larger append is drained in bounded commits, never emitting a
+            # 128 MiB inline request that exceeds the Worker transport ceiling.
+            large=b"".join(row(1000+i,"z"*100000) for i in range(40))
+            log.write_bytes(original+addition+large)
+            part1=telos();part2=telos()
+            assert 0<part1["payload_bytes"]<=cdc.MAX_CYCLE_BYTES
+            assert part1["payload_bytes"]+part2["payload_bytes"]==len(large)
+            assert not telos()["changed"]
             api=fixture.HfApi(endpoint=hub,token=t)
             assert api.dataset_info("demo/telos-cdc",revision=initial["revision"]).sha==initial["revision"]
-            for label,receipt in [("telos_initial",initial),("telos_replay",replay),("telos_append",delta),("nexus_initial",first),("nexus_replay",unchanged),("nexus_delta",changed),("nexus_delete_all",empty)]:
+            for label,receipt in [("telos_initial",initial),("telos_replay",replay),("telos_append",delta),("nexus_initial",first),("nexus_replay",unchanged),("nexus_delta",changed),("nexus_delete_all",empty),("telos_large_part1",part1),("telos_large_part2",part2)]:
                 print(json.dumps({"case":label,**receipt}))
             print("PASS append-only cursor, torn tail, prefix integrity, Nexus changed/deleted samples, replay, restart")
         finally:
