@@ -1,0 +1,53 @@
+"""Rebuild and check all local Xet laws. Emit JSON on stdout only on success."""
+from pathlib import Path
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[1]
+os.chdir(root)
+checks = {}
+
+def check(label, *args, **env):
+    output = subprocess.run(args, env={**os.environ, **env}, text=True,
+                            stdout=subprocess.PIPE)
+    if output.returncode:
+        print(output.stdout, file=sys.stderr)
+        output.check_returncode()
+    print(label, "passed", file=sys.stderr)
+    checks[label] = output.stdout.strip().splitlines()
+    return output.stdout
+
+def sha(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+check("rustc","rustc","--version")
+check("lean","lean","--version")
+check("format","cargo","fmt","--check")
+check("clippy","cargo","clippy","--locked","--tests","--","-D","warnings")
+check("extraction",sys.executable,"proofs/extract.py")
+check("smt",sys.executable,"proofs/check.py")
+check("publication",sys.executable,"proofs/model.py")
+tests = check("properties","cargo","test","--locked","--lib","--","--test-threads=1")
+for name in ("arbitrary_splits","lane_roundtrip","malformed_frames_do_not_escape_bounds"):
+    if f"test xet::properties::{name} ... ok" not in tests:
+        raise SystemExit(f"property did not run: {name}")
+check("build","sh","build.sh")
+os.environ.pop("MINIFLARE_WORKERD_PATH",None)
+for runtime, binary in [("stock","node_modules/@cloudflare/workerd-linux-64/bin/workerd"),
+                        ("opencompute",os.environ["OPENCOMPUTE_WORKERD"])]:
+    check(runtime, binary, "--version")
+    check(runtime+"-aba","node","tests/aba.mjs",MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
+    check(runtime+"-frames",sys.executable,"tests/xet-contract.py",
+          MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
+paths = ["Cargo.toml","Cargo.lock","package-lock.json","build.sh","worker.mjs",
+         "build/iotadb_lorelake_edge.wasm","../../src/lore_wire.rs","../../proofs/PINS",
+         "tests/aba.mjs","tests/xet-contract.py","tests/artifact-server.mjs",
+         "proofs/extract/Cargo.toml","proofs/extract/Cargo.lock"]
+for pattern in ("src/*.rs","proofs/*.py","proofs/*.lean","proofs/*.smt2","proofs/XetHub.*"):
+    paths.extend(str(p.relative_to(root)) for p in root.glob(pattern))
+print(json.dumps({"checks":checks,"sha256":{p:sha(p) for p in sorted(paths)},
+                  "tlc_jar_sha256":sha(os.environ["TLA2TOOLS"])},indent=2))

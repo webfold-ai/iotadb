@@ -22,3 +22,11 @@ for mode, kind, mib in cases:
     if len({r["xet"] for r in group if r["engine"] in edges}) != 1:
         raise SystemExit(f"{kind} Xet identity mismatch")
     print(kind, group[0]["commit"])
+
+# Bind recorded client runs to a separately produced proof/test receipt.
+if len(sys.argv) == 3:
+    inputs = json.loads(Path(sys.argv[2]).read_text())["sha256"]
+    for field, path in [("worker", "worker.mjs"), ("wasm", "build/iotadb_lorelake_edge.wasm")]:
+        if any(row[field] != inputs[path] for row in rows):
+            raise SystemExit(f"{field} differs from verification receipt")
+    print("Worker and Wasm digests match verification receipt")

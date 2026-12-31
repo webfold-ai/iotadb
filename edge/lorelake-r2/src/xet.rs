@@ -19,13 +19,8 @@ thread_local! { static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new(
 
 fn display(hash: &[u8; 32]) -> String {
     let mut result = String::with_capacity(64);
-    for word in hash.chunks_exact(8) {
-        write!(
-            result,
-            "{:016x}",
-            u64::from_le_bytes(word.try_into().unwrap())
-        )
-        .unwrap();
+    for word in hash.as_chunks::<8>().0 {
+        write!(result, "{:016x}", u64::from_le_bytes(*word)).unwrap();
     }
     result
 }
@@ -133,7 +128,9 @@ pub extern "C" fn xet_op(op: u32, arg: u32) -> usize {
                 0 => scan(&bytes, arg != 0),
                 1 if bytes.len() % 36 == 0 => {
                     let nodes = bytes
-                        .chunks_exact(36)
+                        .as_chunks::<36>()
+                        .0
+                        .iter()
                         .map(|r| {
                             (
                                 r[..32].try_into().unwrap(),
@@ -178,7 +175,9 @@ mod tests {
                 carry.extend_from_slice(part);
                 let records = scan(&carry, false);
                 let consumed: usize = records
-                    .chunks_exact(36)
+                    .as_chunks::<36>()
+                    .0
+                    .iter()
                     .map(|r| u32::from_le_bytes(r[32..].try_into().unwrap()) as usize)
                     .sum();
                 carry.drain(..consumed);
@@ -246,7 +245,7 @@ mod properties {
             let width: usize = tc.draw(gs::integers().min_value(4096).max_value(MAX + 1));
             stop = n.min(stop + width);
             let batch = scan(&data[cursor..stop], stop == n);
-            for record in batch.chunks_exact(36) {
+            for record in batch.as_chunks::<36>().0 {
                 let len = u32::from_le_bytes(record[32..].try_into().unwrap()) as usize;
                 assert!((1..=MAX).contains(&len) && cursor + len <= stop);
                 assert!(len >= 8192 || cursor + len == n);

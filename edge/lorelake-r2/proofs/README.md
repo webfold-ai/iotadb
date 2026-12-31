@@ -18,6 +18,25 @@ flowchart TD
   D["SQLite Durable Object"] --> S["Stale writer replay"]
 ```
 
+## Reproduce the checks
+
+Install the [client and Worker dependencies](../ARTIFACTS.md) and the pinned
+tools below. Set EVERYSTATE, TLA2TOOLS and OPENCOMPUTE_WORKERD to absolute paths.
+The [local runner](verify.py) exits on any failure. It emits a JSON report with
+source digests, tool versions, audited axioms, property results and both runtime
+checks. The [committed report](verification.json) is a local run, not a signed
+attestation. The separate transfer matrix takes several minutes.
+
+```sh
+python proofs/verify.py > verification-local.json
+sh tests/artifact-matrix.sh > matrix-local.jsonl
+python tests/check-parity.py matrix-local.jsonl verification-local.json
+```
+
+The third command checks that every transfer record identifies the Worker and
+Wasm used in the verification run. To check the archived run directly, use
+`python tests/check-parity.py artifact-results.jsonl proofs/verification.json`.
+
 ## Extraction and proof boundary
 
 Use [the repository pins](../../../proofs/PINS). Install the pinned Rust nightly with
@@ -40,7 +59,7 @@ byte for byte. Changes require reviewing the new extraction before replacing tha
 [Prelude](Prelude.lean) interprets the emitted definitions using naturals and the
 identity monad. The checker retains the definition bodies and drops Aeneas imports,
 options and the global simplification attribute. This interpretation is a trusted
-boundary. The only numeric operations besides comparisons are constant multiplication
+boundary. The two negative controls remove the raw length check and lower the minimum nonfinal chunk size. Each must cause a proof failure. The only numeric operations besides comparisons are constant multiplication
 and addition. Review this assumption again if the guards change. The
 [laws](Laws.lean) establish that the constants fit wasm32, characterize accepted
 frame headers exactly, bound the chosen chunk by the available limit given a valid

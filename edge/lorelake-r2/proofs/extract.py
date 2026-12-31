@@ -64,3 +64,16 @@ with tempfile.TemporaryDirectory() as tmp:
         match = re.fullmatch(r"depends on axioms: \[(.+)\]",line)
         if not match or set(match[1].split(", ")) - {"propext","Classical.choice","Quot.sound"}:
             raise SystemExit(f"unexpected axioms for {name}: {line}")
+
+    # Negative controls must fail a proof, not parsing or tool startup.
+    for original, mutant, label in [
+        ("ok (encoded = decoded)", "ok true", "raw length mismatch"),
+        ("if pos >= 8192#usize", "if pos >= 8191#usize", "short nonfinal chunk"),
+    ]:
+        if defs.count(original) != 1:
+            raise SystemExit(f"mutation target changed: {label}")
+        target.write_text(script.replace(defs,defs.replace(original,mutant)))
+        failed = subprocess.run(["lean",target],text=True,stdout=subprocess.PIPE)
+        if not failed.returncode or "omega could not prove" not in failed.stdout:
+            raise SystemExit(f"missing expected proof failure: {label}\n{failed.stdout}")
+        print("Lean rejected",label)
