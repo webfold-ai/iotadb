@@ -16,6 +16,7 @@ spec.loader.exec_module(export)
 LIMIT = export.LIMIT
 MAX_BUCKET_BYTES = 64 * 1024 * 1024
 LAYOUT = "_iotadb/funes-layout.json"
+LANCE_CURSOR = "_iotadb/funes-lance-cursor.json"
 HEX = re.compile(r"[0-9a-f]{64}")
 
 
@@ -123,6 +124,7 @@ class Snapshot:
             if response.status != 206 or response.headers.get("Content-Range") != f"bytes {offset}-{offset + length - 1}/{f['size']}":
                 raise ValueError("invalid range response")
             row = response.read(length + 1)
+        self.store.downloaded_bytes += len(row)
         if len(row) != length or export.sha(row) != digest or json.loads(row)["session_id"] != session:
             raise ValueError("record digest or identity mismatch")
         return row
@@ -152,7 +154,7 @@ class Snapshot:
 
 _UNFENCED = object()
 
-def publish(store, directory, buckets=None, parent=None, deletes=(), expected_head=_UNFENCED, source=None):
+def publish(store, directory, buckets=None, parent=None, deletes=(), expected_head=_UNFENCED, source=None, checkpoint=None, pinned=None):
     raw, etag = store.get("main", 64, missing=True)
     previous = raw.decode("ascii") if raw is not None else None
     if previous is not None and (not HEX.fullmatch(previous) or not etag):
@@ -162,7 +164,11 @@ def publish(store, directory, buckets=None, parent=None, deletes=(), expected_he
     if parent is not None:
         if parent != previous:
             raise ValueError("stale delta parent")
-        snap = Snapshot(store, parent)
+        snap = pinned if pinned is not None else Snapshot(store, parent)
+        if snap.revision != parent or snap.store is not store:
+            raise ValueError("pinned snapshot does not match publication")
+        if source is not None and snap.source != source:
+            raise ValueError("destination is bound to a different source")
         if buckets is not None and buckets != snap.buckets:
             raise ValueError("cannot change bucket layout on delta")
         buckets = snap.buckets
@@ -175,6 +181,8 @@ def publish(store, directory, buckets=None, parent=None, deletes=(), expected_he
         snap = None
         remaining = {}
     prior = snap.files if snap else (manifest(store, previous) if previous else {})
+    if LANCE_CURSOR in prior and checkpoint is None:
+        raise ValueError("Lance cursor must be published atomically with its data")
     known = {f["sha256"]: f["size"] for f in prior.values()}
     if not directory.is_dir():
         raise ValueError("input directory missing")
@@ -210,7 +218,7 @@ def publish(store, directory, buckets=None, parent=None, deletes=(), expected_he
                 with (spool / str(bucket)).open("ab") as handle:
                     handle.write(row)
         if snap is None:
-            if not touched:
+            if not touched and checkpoint is None:
                 raise ValueError("empty initial snapshot")
             stage(LAYOUT, encode({"version": 1, "buckets": buckets, **({"source": source} if source else {})}))
         for bucket in sorted(touched):
@@ -233,6 +241,8 @@ def publish(store, directory, buckets=None, parent=None, deletes=(), expected_he
                     del remaining[path]
             for path, data in pack(bucket, rows):
                 stage(path, data)
+    if checkpoint is not None:
+        stage(LANCE_CURSOR, encode(checkpoint))
     if len(remaining) > export.MAX_FILES:
         raise ValueError("manifest file limit")
     data = encode({"version": 1, "files": [remaining[p] for p in sorted(remaining)]})

@@ -37,7 +37,7 @@ class Store:
         self.base = endpoint.rstrip("/") + "/s3/hf/" + dataset
         self.headers = {"Authorization": "Bearer " + token} if token else {}
         self.opener = urllib.request.build_opener(NoRedirect())
-        self.puts = self.gets = self.reused = self.uploaded_bytes = 0
+        self.puts = self.gets = self.reused = self.uploaded_bytes = self.downloaded_bytes = 0
 
     def get(self, key, limit=LIMIT, missing=False):
         self.gets += 1
@@ -45,6 +45,7 @@ class Store:
         try:
             with self.opener.open(req, timeout=60) as response:
                 data = response.read(limit + 1)
+                self.downloaded_bytes += len(data)
                 if len(data) > limit:
                     raise ValueError("object exceeds limit")
                 return data, response.headers.get("ETag")
@@ -74,7 +75,9 @@ class Store:
             self.gets += 1
             with self.opener.open(urllib.request.Request(self.base + "/" + key,
                                                         headers=self.headers), timeout=60) as response:
-                if response.read(len(data) + 1) != data:
+                actual = response.read(len(data) + 1)
+                self.downloaded_bytes += len(actual)
+                if actual != data:
                     raise ValueError("immutable key contains different bytes")
             self.reused += 1
 

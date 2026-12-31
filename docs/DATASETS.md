@@ -441,3 +441,123 @@ with Kleis repository scopes, before exposing a CAS token endpoint. Xet
 xorbs/shards are distinct from BDASL proofs or regular LFS objects; do not
 pretend digest aliases provide Xet protocol conformance. Official:
 https://huggingface.co/docs/xet/index.
+
+## Local Funes Lance incremental CDC (2026-12-31)
+
+Use the version-aware path for local Funes memory. The preceding full-snapshot
+CDC is a fallback for sources without local, pinned Lance access. No separate
+Funes fork, parser, authoritative database or checkpoint service is needed.
+
+```sh
+python -m pip install 'pylance==15.0.0' 'pyarrow==27.0.0'
+export IOTADB_TOKEN=... # repository-scoped native dataset write key
+python scripts/funes-lance-cdc.py --endpoint https://YOUR_IOTADB_ORIGIN \
+  --dataset team/funes-memory --funes /path/to/funes \
+  --approved-local-unredacted --interval 30
+```
+
+The default source is `$FUNES_HOME/memory/chunks.lance` (or
+`~/.funes/memory/chunks.lance`), with `--memory-dir` for an explicit
+memory directory. The publisher must be the sole writer for this dataset.
+Local memory is potentially sensitive, including tool outputs and reasoning
+blocks: only enable the explicit unredacted approval for authorized data and
+a private destination. No Hugging Face network upload is made by the exporter.
+
+- Open the current Lance snapshot once, fingerprint native fragment metadata
+  (including deletion files and overlays), and reuse prior fragment/session
+  membership. Only changed fragments need a session-ID scan. Collect the
+  union of new and old memberships, including removed fragments, to identify
+  candidate sessions. Funes' mutable language histogram is not schema drift;
+  other schema or converter-version changes rebuild conservatively.
+- Read complete candidate sessions across every matching fragment, projecting
+  only non-vector columns. Use stock Funes export over a temporary Lance
+  projection with null vectors; validate the export count and exact identities,
+  then compare canonical ATIF digests against the pinned Lorelake bucket
+  indexes. Upload only changed sessions/deletions via the existing publisher.
+- Store the source version, schema/converter identity, fragment digests and
+  memberships at `_iotadb/funes-lance-cursor.json`. Publish that content-addressed
+  object with the indexed data and new manifest via the existing parent-fenced
+  `main` CAS. A SIGKILL, failed exporter, competing writer or failed CAS cannot
+  advance the cursor independently of the data. No local durable dependency.
+  The existing indexed writer refuses to discard or silently retain an old
+  Lance cursor. The generic dataset API still has write access; use a dedicated
+  dataset and scoped credential. Old source versions are not required.
+- Warm no-op checks destination head and source metadata, not the corpus.
+  Cold startup reloads the durable checkpoint. A source rewind or conflicting
+  same-version manifest fails closed unless explicitly rebuilt. A compaction
+  changes physical fragments; conservatively recheck the affected memberships
+  and export their sessions, but do not rewrite unchanged destination buckets.
+  An ephemeral projection write is measured separately from destination writes.
+
+### Native measurements and reproduction
+
+Official Funes 1.16.0 Linux x86-64 binary SHA-256:
+`742f97563d3679a01e62f8974f145b14d25f3b5dec71ced2032da193afb3242e`,
+verified against the upstream release's SHA256SUMS. Pylance 15.0.0 matches
+Funes' Lance dependency. PyArrow 27.0.0. Native iotadb-server release SHA-256:
+`a4b3ffd04554d7cd2bf44bbdb95af3892908b095368dbefc3b5b86f93385db51`
+(the same previously qualified PR server; this change is client-side).
+Run from the repository root:
+
+```sh
+python scripts/test-funes-lance-cdc.py target/release/iotadb-server /path/to/funes 512
+python scripts/test-funes-lance-cdc.py target/release/iotadb-server /path/to/funes 4096
+python scripts/test-funes-native-index-cdc.py target/release/iotadb-server /path/to/funes
+```
+
+The scale test uses synthetic Funes-schema Lance memories, the real Funes
+export executable as both the incremental converter and direct full-export
+oracle, and the real native Lorelake service over loopback. It compares every
+canonical session byte-for-byte after bootstrap, append, cross-fragment
+session append, edit/delete, forced server restart, and compaction. Checks
+pinned historical record reads, stale parent, failed exporter, cursor overwrite
+guard, and a RAM-only negative restart control. Also checks native Hub
+metadata and pinned file resolution, and vacuums the old source versions. Existing snapshot CDC and indexed retrieval regressions
+passed.
+
+The independent stock-Funes indexing test generated synthetic user, assistant,
+tool-use and tool-result turns, then invoked actual `funes index --yes`
+with its real BAAI/bge-small-en-v1.5 embedder. It indexed five initial chunks,
+two chunks in a new session, then two more chunks in the first session.
+The two-session direct Funes oracle and native indexed data agreed exactly
+after each operation. New-session sync: two payload rows, five GETs/five PUTs,
+1723 uploaded bytes. Existing-session sync: seven rows (including its prior
+five), seven GETs/five PUTs; repeat indexing embedded zero chunks and sync
+performed one GET, zero PUTs and zero payload row reads. Funes-native
+indexing timings are separately recorded in the receipt.
+
+4,096-session run, 16 destination buckets, sequential single samples:
+
+| Operation | Source payload rows | Lance read IOPs / bytes | Destination GET / PUT | Destination downloaded / uploaded bytes | Elapsed ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Initial | 8193 | 1029 / 3384513 | 2 / 36 | 0 / 6759620 | 3942.11 |
+| Warm unchanged | 0 | 3 / 20483 | 1 / 0 | 64 / 0 | 22.3 |
+| New session | 2 | 8 / 30806 | 7 / 5 | 481206 / 481723 | 209.08 |
+| Existing session append | 4 | 15 / 57799 | 7 / 5 | 481889 / 481962 | 302.34 |
+| Edit + delete | 64 | 16 / 63703 | 20 / 7 | 1364314 / 881016 | 526.13 |
+| Cold restart unchanged | 0 | 3 / 20865 | 4 / 0 | 54032 / 0 | 27.86 |
+| Cold restart append | 1 | 5 / 28983 | 7 / 5 | 481714 / 482150 | 157.29 |
+| Compaction (no logical change) | 8195 | 13 / 941342 | 21 / 3 | 757638 / 41322 | 1384.57 |
+
+Stock Funes direct full export immediately following the new session
+was 2078.89 ms (4097 sessions, no destination writes included). The incremental
+append was 209.08 ms including destination publication. Initial vs new-session
+append: 4096.5x fewer projected payload rows, 128.6x fewer measured local
+Lance read IOPs, 109.9x fewer source bytes, 7.2x fewer destination PUTs.
+These are workload-specific comparisons, not universal gains. Lance IOStats
+counts Lance object I/O, not kernel disk syscalls. Destination GET/PUT counters
+and bytes are actual native client requests/body bytes, not R2 billing, DO
+SQL rows, network framing or invoice reconciliation. Oracle verification is
+outside publication timing. No concurrent throughput or latency percentile
+claim. Raw receipts are in `docs/benchmarks/funes-lance-cdc-20261231.json`.
+
+Limitations: the cursor inherits the 4 MB regular object ceiling; partition
+large source histories. A changed fragment can have many unchanged sessions;
+a compaction can need full projection, although unchanged records are reused.
+Destination buckets are still reconstructed as a unit (approximately 482 KB
+uploaded for one changed session at 4096 sessions and 16 buckets); the next
+optimization is immutable per-bucket delta segments/compaction or appropriate
+bucket sizing, not additional durable databases. This is pinned local Lance
+manifest-driven CDC, not subscription to a source-native transaction journal
+or a remote Hugging Face CDC consumer. Public/native Xet, Workers LFS and
+production deployment are separate.
