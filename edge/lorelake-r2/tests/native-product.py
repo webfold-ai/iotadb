@@ -30,7 +30,10 @@ def sha(path):
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp); bin_dir = Path(sys.argv[1]).resolve()
+    edge = sys.argv[1]=="edge"
+    lfs_key = secrets.token_hex(32)
     def mint(label, mode, repo):
+        if edge: return secrets.token_hex(32)
         dst = root/label
         subprocess.run([str(bin_dir/"iotadb-mint-key"),str(root/"keys"),"tenant",label,str(dst),mode,repo],
                        check=True,stdout=subprocess.DEVNULL)
@@ -40,6 +43,12 @@ with tempfile.TemporaryDirectory() as temp:
     def start():
         ports=[port() for _ in range(4)]
         origin=f"http://127.0.0.1:{ports[0]}"; blob=f"http://127.0.0.1:{ports[3]}"
+        if edge:
+            child=subprocess.Popen(["node","tests/artifact-server.mjs"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
+                env=dict(os.environ,PORT=str(ports[0]),STATE=str(root/"storage"),READER=reader,WRITER=writer,LFS_KEY=lfs_key))
+            actual=child.stdout.readline().strip()
+            assert actual==origin,(actual,origin)
+            return child,origin,origin
         env=dict(os.environ,IOTADB_BIND="127.0.0.1",IOTADB_DATA_DIR=str(root/"data"),
                  IOTADB_LAKE_DIR=str(root/"lake"),IOTADB_KLEIS_DIR=str(root/"keys"),IOTADB_AUTH_TENANT="tenant",
                  IOTADB_BLOB_PORT=str(ports[3]),IOTADB_HUB_BLOB_ORIGIN=blob)
@@ -114,6 +123,10 @@ with tempfile.TemporaryDirectory() as temp:
                      endpoint=endpoint,token=client,cache_dir=root/"cache"))
             assert sha(dest)==oid and calls==["model.bin"]
             assert Mirror(spec,fetch).ensure()==pin and len(calls)==1
+            if edge:
+                reference=next(json.loads(line) for line in Path("native-results.jsonl").read_text().splitlines()
+                               if json.loads(line)["mode"]=="mirror")
+                assert (pin,xet.hash,oid)==(reference["pin"],reference["xet"],reference["sha256"])
             print(json.dumps(dict(kind=kind,xet=xet.hash,sha256=oid,bytes=size,imports=len(calls),pin=pin)))
         else:
             api.create_repo(**opts,private=True)
@@ -123,6 +136,12 @@ with tempfile.TemporaryDirectory() as temp:
                CommitOperationAdd(path_in_repo="model.bin",path_or_fileobj=source),
                CommitOperationAdd(path_in_repo="config.json",path_or_fileobj=b"{}")])
             uploaded=time.monotonic()
+            if edge:
+                mode="xet" if "--xet" in sys.argv else "lfs"
+                records=map(json.loads,Path("native-results.jsonl").read_text().splitlines())
+                reference=next(r for r in records if (r["kind"],r["bytes"],r["mode"])==(kind,size,mode))
+                assert commit.oid==reference["commit"]
+                print("native revision parity",mode)
             assert api.repo_info(**opts).sha==commit.oid
             assert api.list_repo_refs(**opts).branches[0].target_commit==commit.oid
             assert sorted(api.list_repo_files(**opts))==["config.json","model.bin"]
@@ -161,8 +180,25 @@ with tempfile.TemporaryDirectory() as temp:
             api.delete_file(**opts,path_in_repo="README.md")
             assert api.repo_info(**opts).sha==commit.oid
             print("upload_file + delete_file restored original content identity")
+            if edge:
+                child.stdin.close()
+                assert child.wait(timeout=10)==0
+                child,origin,blob=start()
+                # Bypass Xet staging and all client caches after a full runtime restart.
+                auth={"Authorization":"Bearer "+reader}
+                url=origin+"/datasets/demo/large/resolve/"+commit.oid+"/model.bin"
+                ticket=http.head(url,headers=auth)
+                assert ticket.status_code==302 and ticket.headers["x-repo-commit"]==commit.oid
+                with http.stream("GET",ticket.headers["location"]) as response:
+                    assert response.status_code==200
+                    h=hashlib.sha256()
+                    for b in response.iter_bytes(): h.update(b)
+                    assert h.hexdigest()==oid
+                print("cold restart R2 reconstruction verified")
     finally:
         if mirror: httpd.shutdown()
         gateway.stdin.close()
-        child.kill();child.wait()
+        if edge: child.stdin.close()
+        else: child.kill()
+        child.wait(timeout=10)
         gateway.wait(timeout=10)

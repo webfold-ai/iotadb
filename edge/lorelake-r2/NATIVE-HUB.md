@@ -1,6 +1,6 @@
 # Publish or mirror a private Hub repository
 
-The native path uses the existing [iotaDB Hub and LFS implementation](https://github.com/webfold-ai/iotadb/commit/5aa7a5e907eef862283e888a11eaa45673ed2475) from the separate Funes branch. Build that server with its blob face and repository-scoped Kleis keys. This branch supplies the edge gateway and optional private Python adapters. A deployment with only the R2 Worker remains read-only.
+The native path uses the existing [iotaDB Hub and LFS implementation](https://github.com/webfold-ai/iotadb/commit/5aa7a5e907eef862283e888a11eaa45673ed2475) from the separate Funes branch. Build that server with its blob face and repository-scoped Kleis keys. This branch supplies the edge gateway and optional private Python adapters. The separate [artifact-v1 backend](ARTIFACTS.md) can replace the native storage service using R2 and a SQLite Durable Object. The original read-v1 mode remains read-only.
 
 ```mermaid
 flowchart TD

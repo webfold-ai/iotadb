@@ -1,5 +1,7 @@
 # Read models and datasets through iotaDB
 
+For mutable repositories on Workers or OpenCompute see [Artifact publication and parity](ARTIFACTS.md).
+
 This optional Worker exposes two read-only Hugging Face Hub client workflows over Lorelake. It supports repository metadata, recursive root trees, individual file downloads and snapshots. For native uploads, search, Git LFS, Xet and automatic imports see [NATIVE-HUB.md](NATIVE-HUB.md).
 
 ```mermaid

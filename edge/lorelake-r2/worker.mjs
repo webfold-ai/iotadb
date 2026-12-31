@@ -114,8 +114,38 @@ export class LoreCoordinator extends DurableObject {
   constructor(ctx,env){
     super(ctx,env);
     this.sql=ctx.storage.sql;
+    if(env.IOTADB_HUB==="artifact-v1"){
+      this.sql.exec("CREATE TABLE IF NOT EXISTS hub_artifact(oid TEXT PRIMARY KEY,version TEXT NOT NULL,size INTEGER NOT NULL)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS hub_revision(pin TEXT PRIMARY KEY,version TEXT NOT NULL)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS hub_head(id INTEGER PRIMARY KEY,pin TEXT NOT NULL,generation INTEGER NOT NULL)");
+    }
     this.sql.exec("CREATE TABLE IF NOT EXISTS chunks(hash TEXT PRIMARY KEY,size INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS manifests(hash TEXT PRIMARY KEY,parents TEXT NOT NULL,etag TEXT NOT NULL)");
+  }
+  // One coordinator per dedicated repository. Register only after verifying
+  // both the complete SHA-256 and the Wirefold chunk manifest.
+  artifact(oid) {
+    return this.sql.exec("SELECT version,size FROM hub_artifact WHERE oid=?",oid).toArray()[0]??null;
+  }
+  recordArtifact(oid,version,size) {
+    this.sql.exec("INSERT OR IGNORE INTO hub_artifact VALUES(?,?,?)",oid,version,size);
+    const prior=this.artifact(oid);
+    return prior.version===version && prior.size===size;
+  }
+  revision(rev) {
+    return rev==="main"
+      ? this.sql.exec("SELECT h.pin,h.generation,r.version FROM hub_head h JOIN hub_revision r ON h.pin=r.pin WHERE h.id=1").toArray()[0]??null
+      : this.sql.exec("SELECT pin,version FROM hub_revision WHERE pin=?",rev).toArray()[0]??null;
+  }
+  publishArtifact(expected,pin,version) {
+    return this.ctx.storage.transactionSync(()=>{
+      const head=this.revision("main");
+      if ((head?.generation??0)!==expected) return false;
+      if (this.artifact(pin)?.version!==version) throw Error("missing catalog receipt");
+      this.sql.exec("INSERT OR IGNORE INTO hub_revision VALUES(?,?)",pin,version);
+      this.sql.exec("INSERT OR REPLACE INTO hub_head VALUES(1,?,?)",pin,expected+1);
+      return true;
+    });
   }
   // Cache only derived immutable metadata. A branch pointer is always read from R2.
   async hubLayout(hash) {
@@ -434,11 +464,216 @@ async function hubRead(request,env,url) {
   }),headers);
 }
 
+// Optional single-repository backend for gateway.mjs. Immutable bytes stay
+// in Lorelake. The coordinator owns the only mutable publication pointer.
+const MAX_ARTIFACT=512*1024*1024;
+const hexBytes=buf=>Array.from(new Uint8Array(buf),b=>b.toString(16).padStart(2,"0")).join("");
+const sha=async bytes=>hexBytes(await crypto.subtle.digest("SHA-256",bytes));
+const hubJSON=(body,status=200)=>Response.json(body,{status,headers:noStore});
+function filePath(path) {
+  return typeof path==="string" && path.length<=1024 &&
+    path.split("/").every(s=>s.length<=96 && validRef(s));
+}
+async function ingest(env,stub,stream,size,oid) {
+  const hashes=[];
+  let total=0, used=0;
+  const digest=new crypto.DigestStream("SHA-256");
+  const writer=digest.getWriter();
+  let block=new Uint8Array(Math.min(size,MAX_CHUNK));
+  async function flush() {
+    const hash=run(block,"chunk_digest");
+    const obj=await env.CONTENT.put("chunks/"+hash,block,{onlyIf:conditional("if-none-match","*")});
+    if (!obj) await readVerified(env,{hash,size:block.length},false);
+    if (!await stub.noteChunk(hash,block.length)) throw Error("receipt mismatch");
+    hashes.push(hash);
+    used=0;
+    block=new Uint8Array(Math.min(size-total,MAX_CHUNK));
+  }
+  if (stream) {
+    const reader=stream.getReader();
+    try {
+      for (;;) {
+        const {value,done}=await reader.read();
+        if(done) break;
+        if(value.length>size-total) {await reader.cancel();return false;}
+        await writer.write(value);
+        for(let at=0;at<value.length;){
+          const n=Math.min(block.length-used,value.length-at);
+          block.set(value.subarray(at,at+n),used);
+          at+=n;used+=n;total+=n;
+          if(used===block.length) await flush();
+        }
+      }
+    } finally {reader.releaseLock();}
+  }
+  await writer.close();
+  if(total!==size || used!==0 || hexBytes(await digest.digest)!==oid) return false;
+  const version=run(enc.encode(hashes.map(h=>h+"\n").join("")),"chunk_digest");
+  const line=enc.encode([version,"",size,hashes.join(","),""].join("\t")+"\n");
+  const result=await stub.putManifest(version,line.buffer);
+  if(![200,412].includes(result.status)) throw Error("manifest mismatch");
+  return stub.recordArtifact(oid,version,size);
+}
+async function saveBytes(env,stub,bytes) {
+  const oid=await sha(bytes);
+  if(!await ingest(env,stub,new Response(bytes).body,bytes.length,oid)) throw Error("identity mismatch");
+  return oid;
+}
+async function transferURL(env,method,oid,size,expires=Math.floor(Date.now()/1000)+900) {
+  const scope=await sha(enc.encode(env.IOTADB_HUB_REPO));
+  const path="/hub-lfs/"+scope+"/"+oid+"/"+size+"/"+expires;
+  const key=await crypto.subtle.importKey("raw",enc.encode(env.IOTADB_LFS_KEY),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  return env.IOTADB_HUB_ORIGIN+path+"/"+hexBytes(await crypto.subtle.sign("HMAC",key,enc.encode(method+path)));
+}
+async function deliver(env,stub,request,file,headers) {
+  const receipt=await stub.artifact(file.sha256);
+  if(!receipt || receipt.size!==file.size) return bad(503);
+  const plan=await stub.hubLayout(receipt.version);
+  if(plan.total!==file.size) return bad(503);
+  headers.etag='"'+file.sha256+'"';
+  headers["accept-ranges"]="bytes";
+  headers["content-type"]="application/octet-stream";
+  if(request.headers.get("if-none-match")===headers.etag)return res(304,null,headers);
+  const guard=request.headers.get("if-range");
+  const range=guard && guard!==headers.etag?null:request.headers.get("range");
+  const span=hubRange(range,file.size);
+  if(!span)return res(416,null,{"content-range":"bytes */"+file.size});
+  const [from,to]=span;
+  headers["content-length"]=String(to-from);
+  if(range)headers["content-range"]="bytes "+from+"-"+(to-1)+"/"+file.size;
+  const status=range?206:200;
+  if(request.method==="HEAD"||from===to)return res(status,null,headers);
+  const parts=plan.parts.filter(p=>p.end>from && p.end-p.size<to);
+  let i=0;
+  return res(status,new ReadableStream({async pull(controller){
+    const p=parts[i++],start=p.end-p.size;
+    const bytes=await hubChunk(env,p,false);
+    controller.enqueue(bytes.subarray(Math.max(0,from-start),Math.min(p.size,to-start)));
+    if(i===parts.length)controller.close();
+  }}),headers);
+}
+async function artifactHub(req,env,url) {
+  const id=env.IOTADB_HUB_REPO,origin=env.IOTADB_HUB_ORIGIN;
+  const secrets=[env.IOTADB_HUB_TOKEN,env.IOTADB_HUB_WRITER,env.IOTADB_LFS_KEY];
+  if(typeof id!=="string" || id.split("/").length!==2 || !filePath(id) ||
+     secrets.some(s=>typeof s!=="string"||s.length<32||s.length>256||s===env.IOTADB_OPERATOR_TOKEN) ||
+     new Set(secrets).size!==3 || !/^https:\/\/[a-zA-Z0-9.-]+(:\d+)?$|^http:\/\/127\.0\.0\.1:\d+$/.test(origin))return bad(503);
+  const stub=env.COORDINATOR.getByName("hub/"+env.IOTADB_BUCKET+"/"+id);
+  const path=url.pathname,method=req.method;
+  const ticket=/^\/hub-lfs\/[a-f0-9]{64}\/([a-f0-9]{64})\/(\d+)\/(\d+)\/[a-f0-9]{64}$/.exec(path);
+  if(ticket){
+    const [,oid,n,t]=ticket,size=Number(n),expires=Number(t);
+    if(url.search || size>MAX_ARTIFACT || expires<=Date.now()/1000 || !["PUT","GET"].includes(method) ||
+        origin+path!==await transferURL(env,method,oid,size,expires)) return bad(403);
+    if(method==="GET")return deliver(env,stub,req,{sha256:oid,size},{});
+    return await ingest(env,stub,req.body,size,oid)?res(200):bad(422);
+  }
+  const writer=await authorized(req,env,env.IOTADB_HUB_WRITER);
+  if(!writer && !await authorized(req,env,env.IOTADB_HUB_TOKEN))return bad(401);
+  const api="/api/datasets/"+id,base="/datasets/"+id;
+  const batch=path===base+".git/info/lfs/objects/batch";
+  const create=path==="/api/repos/create", commit=path===api+"/commit/main";
+  let body;
+  if(method==="POST"){
+    if(!writer&&!batch)return bad(403);
+    if(url.search)return bad(400);
+    const raw=await limited(req,6000000);
+    if(!raw)return bad(413);
+    try {
+      const text=dec.decode(raw);
+      body=commit?text.split("\n").filter(Boolean).map(line=>JSON.parse(line)):JSON.parse(text);
+    }catch{return bad(400);}
+    if(create && (body?.type!=="dataset" || body.organization+"/"+body.name!==id ||
+      body.private===false || body.visibility && body.visibility!=="private"))return bad(400);
+  }else if(method!=="GET"&&method!=="HEAD")return bad(405);
+  const file=path.startsWith(base+"/resolve/")?path.slice(base.length+9).split("/"):null;
+  const tree=path.startsWith(api+"/tree/");
+  const rev=file?file.shift():tree?path.slice(api.length+6):path.startsWith(api+"/revision/")?path.slice(api.length+10):"main";
+  if(rev!=="main"&&!HASH.test(rev))return bad(404);
+  const head=await stub.revision(rev);
+  if(method==="POST"&&create&&head)return hubJSON({url:origin+base,error:"already exists"},409);
+  if(!head&&!(method==="POST"&&create))return bad(404);
+  const files=head?JSON.parse(dec.decode(await hfBytes(env,await stub.hubLayout(head.version),4000000,head.pin))).files:[];
+  if(method==="POST"){
+    if(batch){
+      const upload=body?.operation==="upload";
+      if(upload&&!writer)return bad(403);
+      if((!upload&&body?.operation!=="download")||!Array.isArray(body.objects)||body.objects.length>256 ||
+         body.ref && body.ref.name!=="main" || body.hash_algo && body.hash_algo!=="sha256" ||
+         body.transfers && !body.transfers.includes("basic"))return bad(400);
+      const objects=[];
+      for(const item of body.objects){
+        const {oid,size}=item??{};
+        if(typeof oid!=="string"||!HASH.test(oid)||!Number.isSafeInteger(size)||size<0||size>MAX_ARTIFACT)return bad(400);
+        const result={oid,size};
+        if(!upload&&!files.some(f=>f.lfs&&f.sha256===oid&&f.size===size))result.error={code:404,message:"missing"};
+        else if(!upload || (await stub.artifact(oid))?.size!==size)
+          result.actions={[body.operation]:{href:await transferURL(env,upload?"PUT":"GET",oid,size),expires_in:900}};
+        objects.push(result);
+      }
+      return hubJSON({transfer:"basic",objects});
+    }
+    if(path===api+"/preupload/main"){
+      if(!Array.isArray(body?.files)||body.files.length>256||body.files.some(f=>!filePath(f?.path)||
+         !Number.isSafeInteger(f.size)||f.size<0||f.size>MAX_ARTIFACT))return bad(400);
+      return hubJSON({files:body.files.map(f=>({path:f.path,uploadMode:f.size>4000000?"lfs":"regular",shouldIgnore:false}))});
+    }
+    if(!create&&!commit)return bad(404);
+    const next=new Map(files.map(f=>[f.path,f]));
+    if(commit){
+      const header=body.shift();
+      if(header?.key!=="header" || typeof header.value?.summary!=="string" || body.length>256)return bad(400);
+      const parent=header.value.parentCommit;
+      if(parent!==undefined){
+        if(typeof parent!=="string"||!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(parent))return bad(400);
+        if(!head.pin.startsWith(parent))return bad(409);
+      }
+      for(const op of body){
+        const v=op?.value,p=v?.path;
+        if(!filePath(p))return bad(400);
+        if(op.key==="file" && v.encoding==="base64" && typeof v.content==="string"){
+          let data;
+          try{data=Uint8Array.from(atob(v.content),c=>c.charCodeAt(0));}catch{return bad(400);}
+          if(data.length>4000000)return bad(413);
+          next.set(p,{path:p,sha256:await saveBytes(env,stub,data),size:data.length});
+        }else if(op.key==="lfsFile"&&v.algo==="sha256"&&typeof v.oid==="string"&&HASH.test(v.oid)&&
+          Number.isSafeInteger(v.size)&&(await stub.artifact(v.oid))?.size===v.size){
+          next.set(p,{path:p,sha256:v.oid,size:v.size,lfs:true});
+        }else if(op.key==="deletedFile")next.delete(p);
+        else if(op.key==="deletedFolder"){
+          for(const key of next.keys())if(key.startsWith(p+"/"))next.delete(key);
+        }else return bad(400);
+      }
+    }
+    const ordered=[...next.values()].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+    const raw=enc.encode(JSON.stringify({version:1,files:ordered}));
+    if(raw.length>4000000||ordered.length>10000)return bad(413);
+    const pin=await saveBytes(env,stub,raw);
+    if(!await stub.publishArtifact(head?.generation??0,pin,(await stub.artifact(pin)).version))return bad(409);
+    return hubJSON(create?{url:origin+base}:{commitOid:pin,commitUrl:origin+base+"/commit/"+pin});
+  }
+  const headers={"x-repo-commit":head.pin};
+  if(file){
+    const f=files.find(f=>f.path===file.join("/"));
+    if(!f)return bad(404);
+    if(f.lfs)return res(302,null,{...headers,"x-linked-size":String(f.size),"x-linked-etag":'"'+f.sha256+'"',
+      location:await transferURL(env,"GET",f.sha256,f.size)});
+    return deliver(env,stub,req,f,headers);
+  }
+  if(tree && url.searchParams.get("recursive")?.toLowerCase()!=="true")return bad(400);
+  if(!tree&&path!==api&&path!==api+"/revision/"+rev)return bad(404);
+  const info=tree?files.map(f=>({path:f.path,size:f.size,type:"file",oid:f.sha256,
+    lfs:f.lfs?{oid:f.sha256,size:f.size,pointerSize:0}:null})):
+    {id,sha:head.pin,private:true,siblings:files.map(f=>({rfilename:f.path,size:f.size}))};
+  return res(200,method==="HEAD"?null:JSON.stringify(info),{...headers,"content-type":"application/json"});
+}
+
 export default {async fetch(request,env){
   try{
     if(env.IOTADB_MODE!=="single-bucket-v1")return bad(503);
     if(!/^[a-z0-9][a-z0-9-]{2,62}$/.test(env.IOTADB_BUCKET))return bad(503);
     const url=new URL(request.url),key=splitPath(url.pathname,env.IOTADB_BUCKET);
+    if(env.IOTADB_HUB==="artifact-v1")return await artifactHub(request,env,url);
     if(key===null && env.IOTADB_HUB==="read-v1"){
       if(!env.IOTADB_HUB_TOKEN || env.IOTADB_HUB_TOKEN===env.IOTADB_OPERATOR_TOKEN)return bad(503);
       if(!await authorized(request,env,env.IOTADB_HUB_TOKEN))return bad(401);
