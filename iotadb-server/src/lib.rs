@@ -7,6 +7,7 @@ pub mod corpus_transform;
 pub mod drain;
 pub mod face_auth;
 pub mod geo;
+pub mod hub_api;
 pub mod key_admin;
 pub mod lake_api;
 pub mod node_role;
