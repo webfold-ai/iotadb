@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in native ZipNN derivative for all-BF16 safetensors. Original HF bytes remain canonical."""
+"""Opt-in native ZipNN derivative for uniform floating-point safetensors. Original HF bytes remain canonical."""
 import argparse
 import hashlib
 import json
@@ -13,18 +13,22 @@ MAX_FRAMES=16384
 
 def sha(b): return hashlib.sha256(b).hexdigest()
 
-def codec():
+DTYPES={"BF16":("bfloat16",2),"F16":("float16",2),"F32":("float32",4)}
+
+def codec(dtype="BF16"):
     from zipnn import ZipNN
-    return ZipNN(input_format="byte", bytearray_dtype="bfloat16", threads=1)
+    return ZipNN(input_format="byte", bytearray_dtype=DTYPES[dtype][0], threads=1)
 
 def pack(source, destination):
     from safetensors import safe_open
     # Upstream parser validates tensor layout before streaming data.
     with safe_open(str(source),framework="pt",device="cpu") as f:
-        if not f.keys() or any(f.get_slice(k).get_dtype()!="BF16" for k in f.keys()):
-            raise ValueError("only all-BF16 safetensors supported")
+        types={f.get_slice(k).get_dtype() for k in f.keys()}
+        if len(types)!=1 or not types.issubset(DTYPES):
+            raise ValueError("requires uniform BF16/F16/F32 tensors")
+        dtype=types.pop()
     destination.mkdir()
-    z=codec(); raw_sha=hashlib.sha256(); frames=[]; offset=0
+    z=codec(dtype); raw_sha=hashlib.sha256(); frames=[]; offset=0
     with source.open("rb") as r, (destination/"payload.znn").open("xb") as w:
         prefix=r.read(8); n=int.from_bytes(prefix,"little")
         if len(prefix)!=8 or n>MAX_HEADER: raise ValueError("header bound")
@@ -45,9 +49,9 @@ def pack(source, destination):
             offset+=len(payload)
         emit(prefix+header,False)
         while raw:=r.read(MAX_FRAME):
-            if len(raw)%2: raise ValueError("unaligned BF16")
+            if len(raw)%DTYPES[dtype][1]: raise ValueError("unaligned tensor")
             emit(raw,True)
-    manifest=dict(version=1,source_sha256=raw_sha.hexdigest(),source_bytes=source.stat().st_size,frames=frames)
+    manifest=dict(version=1,dtype=dtype,source_sha256=raw_sha.hexdigest(),source_bytes=source.stat().st_size,frames=frames)
     data=(json.dumps(manifest,sort_keys=True,separators=(",",":"))+"\n").encode()
     (destination/"manifest.json").write_bytes(data)
     return sha(data)
@@ -59,7 +63,9 @@ def restore(directory, destination, trusted_manifest_sha):
     m=json.loads(data);frames=m["frames"]
     if m["version"]!=1 or not 0<len(frames)<=MAX_FRAMES: raise ValueError("manifest format")
     if destination.exists(): raise FileExistsError(destination)
-    z=codec(); raw_sha=hashlib.sha256();total=offset=0
+    dtype=m.get("dtype","BF16")
+    if dtype not in DTYPES: raise ValueError("manifest dtype")
+    z=codec(dtype); raw_sha=hashlib.sha256();total=offset=0
     with tempfile.NamedTemporaryFile(dir=destination.parent,delete=False) as tmp:
         temp=Path(tmp.name)
         try:

@@ -1,0 +1,102 @@
+"""Opt-in transparent local materialization of a pinned ZipNN model/PEFT snapshot.
+Canonical HF files and revisions are unchanged. No monkeypatch or remote code.
+"""
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import tempfile
+import shutil
+from contextlib import contextmanager
+
+spec=importlib.util.spec_from_file_location("tensor_archive",Path(__file__).with_name("tensor-archive.py"))
+archive=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(archive)
+
+MAX_FILES=2048
+MAX_DESCRIPTOR=4*1024*1024
+
+def sha(path):
+    with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+
+def name(s):
+    if not isinstance(s,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,192}",s) or s in (".","..","model-archive.json"):
+        raise ValueError("unsafe file name")
+    return s
+
+def pack_model(source,destination):
+    """Archive a stock save_pretrained directory; uncompressible weights stay raw."""
+    destination.mkdir()
+    files=[]
+    children=sorted(source.iterdir())
+    if not 0<len(children)<=MAX_FILES:raise ValueError("file count")
+    for i,p in enumerate(children):
+        n=name(p.name)
+        if not p.is_file() or p.is_symlink():raise ValueError("flat ordinary model files required")
+        if n.endswith(".safetensors"):
+            folder=destination/f"weights-{i}"
+            try:
+                digest=archive.pack(p,folder)
+            except ValueError:
+                if folder.exists():shutil.rmtree(folder)
+            else:
+                if sum(f.stat().st_size for f in folder.iterdir())<p.stat().st_size:
+                    files.append(dict(name=n,archive=folder.name,manifest_sha256=digest,sha256=sha(p)))
+                    continue
+                shutil.rmtree(folder)
+        out=destination/f"raw-{i}"
+        shutil.copyfile(p,out)
+        files.append(dict(name=n,raw=out.name,sha256=sha(p)))
+    descriptor=destination/"model-archive.json"
+    descriptor.write_text(json.dumps(dict(version=1,files=files),sort_keys=True,separators=(",",":")))
+    return sha(descriptor)
+
+@contextmanager
+def materialized(fetch,descriptor_digest):
+    """fetch(relative path) must retrieve from a single pinned authorized revision."""
+    descriptor=Path(fetch("model-archive.json"))
+    if descriptor.stat().st_size>MAX_DESCRIPTOR or sha(descriptor)!=descriptor_digest:raise ValueError("descriptor digest")
+    m=json.loads(descriptor.read_bytes())
+    if m["version"]!=1 or not 0<len(m["files"])<=MAX_FILES:raise ValueError("descriptor format")
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp);seen=set()
+        for entry in m["files"]:
+            n=name(entry["name"])
+            if n in seen:raise ValueError("duplicate model file")
+            seen.add(n)
+            if "raw" in entry:
+                p=Path(fetch(name(entry["raw"])))
+                if sha(p)!=entry["sha256"]:raise ValueError("file digest")
+                shutil.copyfile(p,root/n)
+            else:
+                folder=root/".archive"
+                folder.mkdir()
+                for f in ("manifest.json","payload.znn"):
+                    p=Path(fetch(name(entry["archive"])+"/"+f))
+                    shutil.copyfile(p,folder/f)
+                archive.restore(folder,root/n,entry["manifest_sha256"])
+                shutil.rmtree(folder)
+                if sha(root/n)!=entry["sha256"]:raise ValueError("restored model digest")
+        yield root
+
+def hub_fetch(repo,revision,endpoint,token,cache_dir=None):
+    """Use stock Hub client with exact revision; never obtain a descriptor from moving main."""
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",revision):raise ValueError("pinned revision required")
+    from huggingface_hub import hf_hub_download
+    return lambda p:hf_hub_download(repo,p,repo_type="model",revision=revision,endpoint=endpoint,token=token,cache_dir=cache_dir)
+
+def transformers_load(model_class,fetch,descriptor_digest,**kwargs):
+    """Load stock Transformers class from verified original files."""
+    if kwargs.get("trust_remote_code") or kwargs.get("device_map") or kwargs.get("offload_folder"):
+        raise ValueError("only eager trusted local loading supported")
+    with materialized(fetch,descriptor_digest) as root:
+        return model_class.from_pretrained(root,local_files_only=True,**kwargs)
+
+def peft_load(base,fetch,descriptor_digest,**kwargs):
+    """Load stock PEFT adapter onto the caller's independently pinned base."""
+    if kwargs.get("device_map") or kwargs.get("offload_folder"):
+        raise ValueError("only eager local adapter loading supported")
+    from peft import PeftModel
+    with materialized(fetch,descriptor_digest) as root:
+        return PeftModel.from_pretrained(base,root,local_files_only=True,**kwargs)
