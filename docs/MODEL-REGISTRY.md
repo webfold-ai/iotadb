@@ -108,3 +108,66 @@ adapter 16,796/15,980 KiB. The Python client peak RSS/PSS and sampled CPU
 are recorded in [the benchmark receipt](benchmarks/model-registry-native-20270101.json).
 These single-process, single-run, 25 ms sample peaks are not concurrency
 or Cloudflare billing results.
+
+
+## Continuous memory CDC (explicitly opt in)
+
+Use a new, private, dedicated dataset. This is a different layout from the
+reviewed snapshot publisher. Operator approval covers **future** changes of
+one explicitly selected source, including historical retractions for Telos.
+Do not enable this against unreviewed sensitive or customer data. Use separate
+source and destination credentials and do not export tokens in logs.
+
+```sh
+python scripts/memory-cdc.py --hub-origin "$HF_ENDPOINT" --dataset org/telos-cdc \
+  --source-id project-a --approve-continuous-export --interval 30 \
+  telos --memory-file /path/to/.intent/memory.jsonl --include-history
+
+python scripts/memory-cdc.py --hub-origin "$HF_ENDPOINT" --dataset org/nexus-cdc \
+  --source-id corpus-a --approve-continuous-export --interval 30 \
+  nexus --nexus-origin "$NEXUS_ORIGIN" --nexus-dataset corpus-a --workspace "$WORKSPACE_ID"
+```
+
+Use HUB_TOKEN for the destination, NEXUS_TOKEN for Nexus. Set interval 0 for
+a single scheduled cycle. The cursor and immutable, content-addressed JSONL
+segments are committed atomically with parent CAS. Each cycle reads the pinned
+cursor; restart and uncertain acknowledgment therefore do not depend on local
+state. A no-op creates no commit. Telos hashes the committed prefix each time,
+so local read I/O is O(history) for rewrite detection, but only complete appended
+lines are transferred. A torn tail is deferred; truncation or modification of
+the committed prefix fails closed. Nexus checks Member access and current head
+first; on change it fetches a bounded current manifest, partitions records
+using the existing Funes segment helpers, and uploads only changed segments.
+Removed samples disappear from the new head; immutable historical revisions
+are retained. No continuous CDC for arbitrary other stores or ATIF is implied.
+
+Nexus source fixture, real native destination: 256 sample initial 271,250 bytes,
+unchanged head one source GET / 128 bytes / zero payload writes, one modification
+and one deletion 39,243 payload bytes in two changed segments. Telos 294,546-byte
+initial log, one 130-byte append, zero writes on replay, restart and torn tail
+tested. Source prefix reads remain full scans; these are logical payload counts,
+not Cloudflare R2 operations. Max 8,000 segments and 4 MB cursor, 128 MiB Telos
+new data per poll and 4 MB Nexus export. Rotate explicitly into a fresh dataset
+at the limits; no unbounded automatic compaction. The actual native Nexus
+service was not executed here. No user data was published.
+
+## Actual Transformers / PEFT qualification
+
+```sh
+python scripts/test-transformers-peft.py target/release/iotadb-server
+```
+
+PyTorch 2.9.1 CPU, Transformers 4.57.3, PEFT 0.18.0, stock Hub 0.36.0.
+A tiny randomly initialized BERT was pushed using the actual Transformers
+`push_to_hub`, loaded by immutable revision, trained for one LoRA step, and
+pushed using actual PEFT. Loading pinned base and adapter revisions with
+separate scoped credentials reproduced logits exactly. The base push took
+64.30 ms and adapter push 33.69 ms in a single loopback run. PEFT's optional
+unauthenticated base card lookup received 401 and was ignored by upstream;
+the explicit base reader remained separate. No external pretrained weights
+or real training dataset were used.
+
+[CDC and PEFT evidence](benchmarks/memory-cdc-peft-native-20270101.json).
+For the newer Worker Xet codec and cross-engine parity receipts, see
+[iotaDB #72](https://github.com/webfold-ai/iotadb/pull/72). The native Hub
+still uses the matching scoped Xet adapter, not a native CAS server.
