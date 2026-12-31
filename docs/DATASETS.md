@@ -62,7 +62,7 @@ manifest and stored version length without reading the whole file. Clients
 should pin the returned revision rather than follow main on subsequent reads.
 
 This implements private dataset create, regular-file commit, info and whole-file resolution. Commit uses a single native durable transaction, and accepts a parent of 64 lowercase hexadecimal characters or an exact 40-character prefix for stock clients. Configure IOTADB_HUB_ORIGIN to the public HTTPS origin. It does not implement repository list/search, model APIs,
-Git, LFS/Xet, range resume, HF account credentials, or the datasets server.
+Git server, native Xet, regular-file range resume, HF account credentials, or the datasets server. Native basic Hub LFS is available as described [below](#native-streaming-hub-lfs).
 The stock `huggingface_hub==1.26.0` client passed `HfApi.dataset_info`
 and `hf_hub_download`, plus `snapshot_download` against the final native implementation. Full
 `datasets` client compatibility is not certified; some clients assume
@@ -138,7 +138,7 @@ python scripts/test-hub-write.py target/release/iotadb-server
 
 Local Parquet import preserves original bytes below 4 MB; oversized files are
 re-encoded in bounded row batches, with consistent Arrow schemas and Zstd.
-This does not expose arbitrary remote URL import or LFS/Xet. Dataset-only Kleis scopes limit HTTP consumers to one authorized repository. The operator and deployment remain tenant-wide; use separate deployments for mutually untrusted tenants.
+This importer does not expose arbitrary remote URL import; native basic LFS is a separate Hub transfer surface, and Xet is not implemented. Dataset-only Kleis scopes limit HTTP consumers to one authorized repository. The operator and deployment remain tenant-wide; use separate deployments for mutually untrusted tenants.
 
 Executed on the native release server: real stock client private create,
 exist_ok, regular add/delete, four concurrent CAS writers (one winner),
@@ -554,10 +554,180 @@ claim. Raw receipts are in `docs/benchmarks/funes-lance-cdc-20261231.json`.
 Limitations: the cursor inherits the 4 MB regular object ceiling; partition
 large source histories. A changed fragment can have many unchanged sessions;
 a compaction can need full projection, although unchanged records are reused.
-Destination buckets are still reconstructed as a unit (approximately 482 KB
-uploaded for one changed session at 4096 sessions and 16 buckets); the next
-optimization is immutable per-bucket delta segments/compaction or appropriate
-bucket sizing, not additional durable databases. This is pinned local Lance
+In the original v1 baseline, destination buckets were reconstructed as a unit (approximately 482 KB uploaded for one changed session at 4096 sessions and 16 buckets). The v2 layout and paired benchmark below address that amplification. This is pinned local Lance
 manifest-driven CDC, not subscription to a source-native transaction journal
 or a remote Hugging Face CDC consumer. Public/native Xet, Workers LFS and
 production deployment are separate.
+
+## Quickstart: private Hub and Funes
+
+Use iotaDB's native server with `IOTADB_LAKE_DIR` configured for persistent
+storage, `IOTADB_ENABLE_S3=1`, and the existing
+Kleis gate. Set `IOTADB_HUB_ORIGIN` to your actual trusted HTTPS origin
+for the dataset API; configure `IOTADB_HUB_BLOB_ORIGIN` and `IOTADB_BLOB_PORT` for signed LFS actions. See [the production acceptance guide](PRODUCTION-ACCEPTANCE.md)
+and [the BLOB guide](BLOB.md). Do not expose an unauthenticated server.
+Use a repository-scoped write key for publication and a separate read key
+for consumers. Supply credentials via environment/secret management.
+
+```sh
+python -m pip install 'huggingface_hub==1.26.0' 'pylance==15.0.0' 'pyarrow==27.0.0'
+export HF_ENDPOINT=https://YOUR_IOTADB_HOST
+export HF_HUB_DISABLE_XET=1 # use the qualified basic LFS path
+# Set IOTADB_TOKEN from your secret manager.
+# Index the authorized local source using the original Funes application:
+funes index /path/to/authorized-transcript.funes.jsonl --yes
+python scripts/funes-lance-cdc.py --endpoint "$HF_ENDPOINT" \
+  --dataset team/agent-memory --approved-local-unredacted \
+  --segment-bytes 65536 --interval 30
+```
+
+The client creates immutable objects and a dataset head using the same
+native store. A separate explicit repo creation using the Hub API is
+supported for ordinary manually managed datasets. Use a dedicated dataset
+for Funes, not an arbitrary Hub-commit destination. Do not overwrite
+a CDC-managed head with a manual Hub commit.
+
+### Read a pinned dataset with stock clients
+
+```python
+import os
+from huggingface_hub import HfApi, snapshot_download
+
+endpoint = os.environ["HF_ENDPOINT"]
+token = os.environ["IOTADB_TOKEN"]  # repository-scoped read key
+repo = "team/agent-memory"
+api = HfApi(endpoint=endpoint, token=token)
+info = api.dataset_info(repo)
+path = snapshot_download(
+    repo, repo_type="dataset", revision=info.sha,
+    endpoint=endpoint, token=token, allow_patterns="data/*.jsonl",
+)
+print(info.sha, path)
+```
+
+The equivalent authenticated HTTP surface is
+`GET /api/datasets/team/agent-memory` followed by
+`GET /api/datasets/team/agent-memory/tree/REV?recursive=true&expand=false`
+and `GET /datasets/team/agent-memory/resolve/REV/PATH`. Use the exact
+manifest SHA and paths from the tree, not a guessed shard name.
+Read a single indexed session via the existing range-verification client:
+
+```sh
+python scripts/funes-indexed.py --endpoint "$HF_ENDPOINT" \
+  --dataset team/agent-memory point REV SESSION_ID
+```
+
+For independent ordinary dataset commits, the stock client
+`HfApi.create_repo(repo, repo_type="dataset", private=True)` and
+`HfApi.upload_file(path_or_fileobj=..., path_in_repo=..., repo_id=repo,
+repo_type="dataset")` use the qualified create/preupload/commit interfaces,
+including basic LFS where appropriate. [Native streaming Hub LFS](#native-streaming-hub-lfs)
+documents the size limits, restart behavior and signed transfers.
+The supported surface is datasets, not model hosting or native Xet.
+
+### Bounded immutable segment layout (version 2)
+
+New Lance CDC datasets default to 64 KiB target segments. Existing v1
+datasets remain readable and retain their layout unless explicitly migrated
+with `--segment-bytes 65536`. A migration is a parent-fenced repack using the
+same checkpoint, not a new source export. Set `--segment-bytes 0` to select
+the legacy whole-bucket layout; a changed setting explicitly repacks the
+existing layout. A trajectory larger than the target forms its own segment
+(up to the existing 4 MB file ceiling).
+
+Only modified segments are fetched and replaced. New records fill a fitting
+small segment or create an immutable segment; edited/deleted sessions remove
+the stale bytes from the current JSONL view. Old revisions still reference
+their original content. Untouched segment hashes remain unchanged. The
+per-bucket index verifies coverage, offsets, identity and record hashes;
+the cursor, index and manifest use the same native CAS. The 64 MiB bucket
+and 10,000 file limits still apply. Fragmented workloads may need an
+explicit repack or a less granular layout; there is no background compactor
+or orphan reclamation. Current JSONL files may be in a different order
+than v1. The logical session set is unchanged.
+
+### Native benchmark: speed, I/O, CPU and memory
+
+Paired fresh 4,096-session synthetic Lance datasets, 16 buckets, exact same
+native server and stock Funes executable as the previous qualification.
+One sample per phase, excluding the correctness oracle and HF download.
+Linux procfs samples summed client-tree and separate server RSS/PSS at
+approximately 25 ms intervals, so peaks are sampled lower bounds; CPU
+uses process resource counters (server tick resolution 10 ms).
+The client includes Python, Arrow, Lance and any Funes subprocess. It is
+not a measurement of incremental Rust engine memory alone.
+
+| Operation | Old GET/PUT | Segmented GET/PUT | Old upload B | Segmented upload B | Old ms | Segmented ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial | 2/36 | 2/120 | 6759620 | 6766051 | 3494.38 | 4388.56 |
+| Warm no-op | 1/0 | 1/0 | 0 | 0 | 21.48 | 29.03 |
+| Append new | 7/5 | 7/5 | 481723 | 169214 | 266.12 | 218.29 |
+| Append existing | 7/5 | 7/5 | 481962 | 173446 | 205.47 | 188.37 |
+| Edit/delete | 20/7 | 20/7 | 881016 | 277635 | 324.32 | 350.06 |
+| Cold restart append | 7/5 | 7/5 | 482150 | 170017 | 140.66 | 108.10 |
+| Compaction (source physical rewrite) | 21/3 | 21/3 | 41322 | 51552 | 1415.63 | 1402.58 |
+
+| New-session append | Whole bucket | 64 KiB segments |
+| --- | ---: | ---: |
+| Client CPU ms | 145.71 | 148.57 |
+| Server CPU ms | 170 | 120 |
+| Client peak RSS KiB | 263284 | 260400 |
+| Client peak PSS KiB | 261902 | 259018 |
+| Server peak RSS KiB | 48628 | 59352 |
+| Server peak PSS KiB | 47823 | 58547 |
+
+Destination download bytes fell from 481206 to 168720 on one new session.
+The improvement is in changed bytes and touched payload size, not physical
+request count. Bootstrap PUTs and sampled server memory increased. Native
+CPU and memory are not Cloudflare billable CPU/duration or R2 activity.
+Cold one-off reads and full snapshot scans may incur extra file requests.
+Choose the layout by actual workload rather than advertise all cost
+dimensions as improved. Manifest, per-bucket indexes and cursor dominate
+remaining metadata amplification. See the [raw paired receipts](benchmarks/funes-segments-native-20261231.json).
+
+Reproduce from the repository root (Linux):
+
+```sh
+FUNES_BENCH_METRICS=1 python scripts/test-funes-lance-cdc.py target/release/iotadb-server /path/to/funes 4096 0
+FUNES_BENCH_METRICS=1 python scripts/test-funes-lance-cdc.py target/release/iotadb-server /path/to/funes 4096 65536
+FUNES_STOCK_HUB=1 FUNES_TEST_MIGRATION=1 python scripts/test-funes-lance-cdc.py target/release/iotadb-server /path/to/funes 512 0
+FUNES_STOCK_HUB=1 python scripts/test-funes-lance-cdc.py target/release/iotadb-server /path/to/funes 512 4096
+python scripts/test-funes-segments.py target/release/iotadb-server
+```
+
+Stock `huggingface_hub==1.26.0` downloaded the pinned 512-session v2
+snapshot (261 data files at the intentionally small 4 KiB test target)
+after append, edit and deletion; all canonical records matched, no duplicates.
+The explicit v1-to-v2 migration retained the durable cursor, exact data and
+old pinned history without source payload reads. The 4 KiB target is a
+stress test, not a recommended default.
+
+For the product-facing introduction, see
+[Turn agent memory into a private, versioned dataset with iotaDB and Funes](articles/funes-private-dataset-hub.md).
+
+### Stock Hub LFS: CPU and resident memory, same native server
+
+Re-executed regular Hub create/commit/delete, competing CAS, Parquet
+10,000-row equality and native restart tests. Also exercised actual stock
+Hub LFS streaming for two distinct file sizes with valid and invalid
+capabilities, exact range, repository isolation and SIGKILL/recovery.
+Numbers below are sequential loopback upload+commit and download+SHA-256
+verification, with the same procfs sampling methodology.
+
+| Payload | Phase | Wall ms | client CPU ms | server CPU ms | client RSS/PSS KiB | server RSS/PSS KiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 33 MiB + 4 B | Upload+commit | 526.9 | 171.16 | 510 | 40004/39052 | 16336/15528 |
+| 33 MiB + 4 B | Download+verify | 449.9 | 403.06 | 210 | 70004/69049 | 27920/27112 |
+| 128 MiB + 4 B | Upload+commit | 1370.6 | 413.06 | 1180 | 39872/38920 | 16076/15268 |
+| 128 MiB + 4 B | Download+verify | 1293.5 | 1254.71 | 560 | 90368/89413 | 31360/30552 |
+
+The 128 MiB upload and download were approximately 93.4 and 99.0 MiB/s
+respectively. The client download used more memory than the server, so
+do not mistake server RSS for total application memory. These figures
+are sampled, not a guaranteed memory cap or parallel throughput claim.
+Reproduce:
+
+```sh
+IOTADB_BENCH_METRICS=1 python scripts/test-hub-lfs.py target/release 33
+IOTADB_BENCH_METRICS=1 python scripts/test-hub-lfs.py target/release 128
+```

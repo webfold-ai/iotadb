@@ -203,7 +203,7 @@ def export_affected(ds, cursor, affected, fragments, command, directory, stats):
     return present
 
 
-def cycle(store, memory, command, buckets=16, cache=None, allow_rebuild=False):
+def cycle(store, memory, command, buckets=16, cache=None, allow_rebuild=False, segment_bytes=None):
     started = time.monotonic()
     memory = Path(memory).resolve()
     identity = source_id(memory)
@@ -213,18 +213,22 @@ def cycle(store, memory, command, buckets=16, cache=None, allow_rebuild=False):
     snap = None
     if warm:
         prior = cache["cursor"]
+        current_segment = cache.get("segment_bytes", 0)
     else:
         snap = indexed.Snapshot(store, parent) if parent else None
         if snap and (snap.source != identity or snap.buckets != buckets):
             raise ValueError("destination source or layout mismatch")
         prior = checked_cursor(snap)
+        current_segment = snap.segment_bytes if snap else indexed.DEFAULT_SEGMENT_BYTES
+    target_segment = current_segment if segment_bytes is None else segment_bytes
+    migrate = parent is not None and target_segment != current_segment
     ds = lance.dataset(str(memory / "chunks.lance"))
     converter = converter_version(command)
     stats = {key: 0 for key in ("source_id_rows", "source_id_arrow_bytes", "source_payload_rows",
              "source_payload_arrow_bytes", "source_payload_fragments", "projection_write_iops",
              "projection_write_bytes")}
     cursor, affected, fragments = derive(ds, prior, converter, allow_rebuild, stats)
-    if prior == cursor:
+    if prior == cursor and not migrate:
         receipt = {"revision": parent, "puts": store.puts, "gets": store.gets,
                    "upload_attempt_bytes": store.uploaded_bytes, "touched_buckets": 0}
         changed = deletes = 0
@@ -264,10 +268,11 @@ def cycle(store, memory, command, buckets=16, cache=None, allow_rebuild=False):
             deletes = sorted(s for s in removed if snap and export.sha(s.encode()) in
                              snap.index(indexed.bucket_for(s, buckets)))
             receipt = indexed.publish(store, delta, buckets=buckets, parent=parent, deletes=deletes,
-                                      expected_head=parent, source=identity, checkpoint=cursor, pinned=snap)
+                                      expected_head=parent, source=identity, checkpoint=cursor, pinned=snap,
+                                      segment_bytes=target_segment)
             deletes = len(deletes)
     if cache is not None:
-        cache.update(head=receipt["revision"], source=identity, cursor=cursor)
+        cache.update(head=receipt["revision"], source=identity, cursor=cursor, segment_bytes=target_segment)
     io = ds.io_stats_snapshot()
     return {**receipt, **stats, "source_version": ds.version, "upserts": changed, "deletes": deletes,
             "source_read_iops": io.read_iops, "source_read_bytes": io.read_bytes,
@@ -285,6 +290,7 @@ def main():
     parser.add_argument("--approved-local-unredacted", required=True, action="store_true")
     parser.add_argument("--buckets", type=int, default=16)
     parser.add_argument("--interval", type=float, default=0)
+    parser.add_argument("--segment-bytes", type=int, help="default 65536 for new datasets; explicitly repack existing layout")
     parser.add_argument("--allow-rebuild", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.buckets <= 256 or args.interval < 0:
@@ -292,7 +298,7 @@ def main():
     cache = {}
     while True:
         store = export.Store(args.endpoint, os.environ.get("IOTADB_TOKEN"), args.dataset)
-        print(json.dumps(cycle(store, args.memory_dir, args.funes, args.buckets, cache, args.allow_rebuild)), flush=True)
+        print(json.dumps(cycle(store, args.memory_dir, args.funes, args.buckets, cache, args.allow_rebuild, args.segment_bytes)), flush=True)
         if not args.interval:
             break
         time.sleep(args.interval)

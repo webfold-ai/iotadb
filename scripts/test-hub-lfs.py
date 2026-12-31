@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stock HF LFS large-file transfer, capability isolation and restart, native server."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,13 @@ import httpx
 set_client_factory(lambda: httpx.Client(trust_env=False, follow_redirects=True, timeout=60))
 
 http = httpx.Client(trust_env=False, timeout=60)
+resource_spec = importlib.util.spec_from_file_location("resources", Path(__file__).with_name("native-bench-resources.py"))
+resources = importlib.util.module_from_spec(resource_spec)
+resource_spec.loader.exec_module(resources)
+
+
+def measured(pid, fn):
+    return resources.measure(pid, fn) if os.getenv("IOTADB_BENCH_METRICS") else fn()
 
 def port():
     with socket.socket() as s:
@@ -81,8 +89,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert http.get(ticket).status_code==403
         assert http.put(ticket[:-1]+("0" if ticket[-1]!="0" else "1"),content=b"bad!").status_code==403
         before=rss(); start_time=time.monotonic()
-        first=api.create_commit("demo/large",repo_type="dataset",commit_message="large",
-                    parent_commit=parent[:40],operations=[CommitOperationAdd(path_in_repo="model.bin",path_or_fileobj=source)]).oid
+        upload=measured(child.pid, lambda: {"revision": api.create_commit("demo/large",repo_type="dataset",commit_message="large",
+                    parent_commit=parent[:40],operations=[CommitOperationAdd(path_in_repo="model.bin",path_or_fileobj=source)]).oid})
+        first=upload["revision"]
         upload_ms=(time.monotonic()-start_time)*1000
         assert "actions" not in batch("demo/large",writer).json()["objects"][0]
         assert "download" in batch("demo/large",reader,operation="download").json()["objects"][0]["actions"]
@@ -99,11 +108,15 @@ with tempfile.TemporaryDirectory() as temp:
         ran=http.get(url,headers={"Range":"bytes=1048575-1048577"})
         with source.open("rb") as f:f.seek(1048575); assert ran.status_code==206 and ran.content==f.read(3)
         start_time=time.monotonic()
-        dest=Path(hf_hub_download("demo/large","model.bin",repo_type="dataset",revision=first,
-                     endpoint=origin,token=reader,cache_dir=root/"cache"))
-        assert sha(dest)==oid and dest.stat().st_size==size
+        def download_verified():
+            dest=Path(hf_hub_download("demo/large","model.bin",repo_type="dataset",revision=first,
+                         endpoint=origin,token=reader,cache_dir=root/"cache"))
+            assert sha(dest)==oid and dest.stat().st_size==size
+            return {}
+        download=measured(child.pid, download_verified)
         print(json.dumps({"bytes":size,"upload_ms":round(upload_ms,1),"download_ms":round((time.monotonic()-start_time)*1000,1),
-                          "baseline_peak_rss_kib":before,"peak_rss_kib":rss(),"revision":first}))
+                          "baseline_peak_rss_kib":before,"peak_rss_kib":rss(),"revision":first,
+                          **({"upload_resources":upload["resources"],"download_resources":download["resources"]} if "resources" in upload else {})}))
     finally:child.kill();child.wait()
     child,origin,blob=start()
     try:

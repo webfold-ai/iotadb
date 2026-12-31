@@ -30,7 +30,18 @@ The older, longer description of the engine, with its internal wording, is kept 
 ## Storage, datasets and agent memory
 
 **Lorelake** is the versioned content-addressed lake inside iotaDB, not a
-separate database. Choose the face that matches the access pattern:
+separate database. It includes a self-hosted private dataset Hub-compatible
+API: create datasets, commit ordinary and large files, pin immutable revisions,
+download with the stock Hugging Face Python client, and automatically sync Funes
+agent trajectories from Lance. Native LFS streaming, Parquet import, exact
+repository credentials and verified indexed session retrieval use the same
+durable storage.
+
+[Quickstart: private Hub and Funes](docs/DATASETS.md#quickstart-private-hub-and-funes) ·
+[Technical article: private, versioned agent memory](docs/articles/funes-private-dataset-hub.md) ·
+[Measured CPU, RSS, PSS and I/O](docs/benchmarks/funes-segments-native-20261231.json).
+
+Choose the face that matches the access pattern:
 
 | Need | Interface | Persistence |
 | --- | --- | --- |
@@ -38,7 +49,7 @@ separate database. Choose the face that matches the access pattern:
 | Search text and documents | HTTP posting/BM25 | Durable posting log |
 | Corpus datasets, files, snapshots | `/s3/*` and Lorelake Rust API | Durable with `IOTADB_LAKE_DIR` |
 | Search sharded corpora | `/lake/:collection/search` (LXS3) | Loaded lake snapshot; bounded peer search available |
-| Agent trajectory datasets | Funes ATIF and Lance manifest CDC, indexed deltas; HF-compatible private dataset create, commit, info and resolution; Parquet import | Same durable Lorelake refs |
+| Agent trajectory datasets | Funes ATIF and Lance manifest CDC, bounded immutable JSONL segments; Hub dataset create, commit, basic LFS, info and resolution; Parquet import | Same durable Lorelake refs |
 | Large streaming blobs and OCI layers | Optional native [blob face](docs/BLOB.md) | Content-addressed chunks and durable refs |
 | Authorization relationships | `/rel/*` | Durable rel store |
 | Analytics, vectors, SQL and stream faces | HTTP / Postgres wire | RAM-only in the server build |

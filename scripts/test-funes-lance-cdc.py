@@ -25,6 +25,7 @@ cdc = load("funes-lance-cdc")
 server = load("test-funes-export")
 indexed = cdc.indexed
 export = cdc.export
+resources = load("native-bench-resources")
 
 SCHEMA = pa.schema([
     (name, pa.int64() if name in {"seq", "block_idx", "split_idx"} else
@@ -61,7 +62,7 @@ def oracle(funes, home, directory):
     return dict(export.rows(directory))
 
 
-def run(binary, funes, root, count):
+def run(binary, funes, root, count, segment_bytes=None):
     home = root / "funes"
     memory = home / "memory"
     memory.mkdir(parents=True)
@@ -79,7 +80,10 @@ def run(binary, funes, root, count):
         return export.Store(origin, None, dataset)
 
     def publish(label, cached=True):
-        result = cdc.cycle(store(), memory, funes, 16, cache if cached else None)
+        def execute():
+            return cdc.cycle(store(), memory, funes, 16, cache if cached else None,
+                             segment_bytes=segment_bytes)
+        result = resources.measure(process.pid, execute) if os.getenv("FUNES_BENCH_METRICS") else execute()
         print(json.dumps({"case": label, **result}), flush=True)
         return result
 
@@ -120,7 +124,27 @@ def run(binary, funes, root, count):
         ds.delete("session_id = 's00009'")
         updated = publish("edit_and_delete")
         assert updated["upserts"] == 1 and updated["deletes"] == 1
-        check(updated, "edited")
+        updated_snap = check(updated, "edited")
+        if os.getenv("FUNES_STOCK_HUB"):
+            from huggingface_hub import HfApi, snapshot_download, set_client_factory
+            import httpx
+            set_client_factory(lambda: httpx.Client(trust_env=False, timeout=60))
+            api = HfApi(endpoint=origin, token=False)
+            info = api.dataset_info(dataset, revision="main")
+            assert info.sha == updated["revision"]
+            download = Path(snapshot_download(dataset, repo_type="dataset", revision=info.sha,
+                            endpoint=origin, token=False, cache_dir=root / "hf-cache",
+                            allow_patterns="data/*.jsonl"))
+            hf_rows = {}
+            for file in (download / "data").glob("*.jsonl"):
+                for row in file.read_bytes().splitlines(keepends=True):
+                    session = json.loads(row)["session_id"]
+                    assert session not in hf_rows
+                    hf_rows[session] = row
+            expected = {s:r for b in range(updated_snap.buckets) for s,r in updated_snap.bucket_rows(b).items()}
+            assert hf_rows == expected
+            print(json.dumps({"case": "stock_hub_snapshot", "sessions": len(hf_rows),
+                              "files": len(list((download / "data").glob("*.jsonl")))}), flush=True)
         assert indexed.Snapshot(store(), initial["revision"]).point("s00009")
         # Manual publication cannot silently discard/stale the authoritative cursor.
         empty = root / "empty"; empty.mkdir()
@@ -162,6 +186,15 @@ def run(binary, funes, root, count):
         compacted = publish("compaction", False)
         assert compacted["upserts"] == compacted["deletes"] == 0
         check(compacted, "compacted")
+        if os.getenv("FUNES_TEST_MIGRATION"):
+            old = indexed.Snapshot(store(), compacted["revision"])
+            target = 4096 if old.segment_bytes != 4096 else 65536
+            migrated = cdc.cycle(store(), memory, funes, 16, cache, segment_bytes=target)
+            assert migrated["source_payload_rows"] == migrated["upserts"] == 0
+            migrated_snap = check(migrated, "migrated")
+            assert migrated_snap.segment_bytes == target and cdc.checked_cursor(migrated_snap) == cdc.checked_cursor(old)
+            assert old.point("s00007") == migrated_snap.point("s00007")
+            print(json.dumps({"case":"migration", "target":target, **migrated}), flush=True)
         # A stale parent cannot commit even a cursor-only revision.
         stale = store()
         try:
@@ -192,4 +225,5 @@ def run(binary, funes, root, count):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="funes-lance-e2e-") as tmp:
         run(str(Path(sys.argv[1]).resolve()), str(Path(sys.argv[2]).resolve()),
-            Path(tmp), int(sys.argv[3]) if len(sys.argv) > 3 else 512)
+            Path(tmp), int(sys.argv[3]) if len(sys.argv) > 3 else 512,
+            int(sys.argv[4]) if len(sys.argv) > 4 else None)
