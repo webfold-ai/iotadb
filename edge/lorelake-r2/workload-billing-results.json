@@ -1,0 +1,214 @@
+{
+  "receipts": [
+    {
+      "workload": "direct-r2-64KiB-control",
+      "successful": 1,
+      "metrics": {
+        "r2_class_a": 1,
+        "r2_class_b": 1,
+        "worker_requests": null,
+        "worker_cpu_us": null,
+        "do_requests": null,
+        "do_active_raw": null,
+        "sql_rows_read": null,
+        "sql_rows_written": null
+      },
+      "r2_actions": {
+        "PutObject": 1,
+        "GetObject": 1,
+        "DeleteObject": 1
+      },
+      "unclassified_actions": [],
+      "marginal_components_usd": {
+        "r2_class_a": "0.0000045",
+        "r2_class_b": "3.6E-7"
+      },
+      "priced_subtotal_usd": "0.00000486",
+      "priced_subtotal_per_million_successes_usd": "4.86000000",
+      "unpriced_or_missing": [
+        "worker_requests",
+        "worker_cpu_us",
+        "do_requests",
+        "do_active_raw",
+        "sql_rows_read",
+        "sql_rows_written"
+      ],
+      "invoice": false,
+      "raw_provider_rows": {
+        "r2OperationsAdaptiveGroups": [
+          {
+            "dimensions": {
+              "actionType": "PutObject",
+              "datetimeMinute": "2026-12-31T16:16:00Z"
+            },
+            "sum": {
+              "requests": 1
+            }
+          },
+          {
+            "dimensions": {
+              "actionType": "GetObject",
+              "datetimeMinute": "2026-12-31T16:16:00Z"
+            },
+            "sum": {
+              "requests": 1
+            }
+          },
+          {
+            "dimensions": {
+              "actionType": "DeleteObject",
+              "datetimeMinute": "2026-12-31T16:16:00Z"
+            },
+            "sum": {
+              "requests": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "workload": "mixed-prior-model-qa",
+      "successful": 3,
+      "metrics": {
+        "r2_class_a": 9,
+        "r2_class_b": 30,
+        "worker_requests": 29,
+        "worker_cpu_us": 1507881,
+        "do_requests": 62,
+        "do_active_raw": 7002005,
+        "sql_rows_read": null,
+        "sql_rows_written": null
+      },
+      "r2_actions": {
+        "GetObject": 30,
+        "PutObject": 9
+      },
+      "unclassified_actions": [],
+      "marginal_components_usd": {
+        "r2_class_a": "0.0000405",
+        "r2_class_b": "0.00001080",
+        "worker_requests": "0.00000870",
+        "worker_cpu_us": "0.00003015762",
+        "do_requests": "0.00000930"
+      },
+      "priced_subtotal_usd": "0.00009945762",
+      "priced_subtotal_per_million_successes_usd": "33.15254000000",
+      "unpriced_or_missing": [
+        "do_active_raw",
+        "sql_rows_read",
+        "sql_rows_written"
+      ],
+      "invoice": false,
+      "raw_provider_rows": {
+        "durableObjectsInvocationsAdaptiveGroups": [
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:26:00Z"
+            },
+            "sum": {
+              "requests": 21
+            }
+          },
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:25:00Z"
+            },
+            "sum": {
+              "requests": 41
+            }
+          }
+        ],
+        "durableObjectsPeriodicGroups": [
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:25:00Z"
+            },
+            "sum": {
+              "activeTime": 7002005,
+              "cpuTime": 23366
+            }
+          }
+        ],
+        "workersInvocationsAdaptive": [
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:26:00Z"
+            },
+            "sum": {
+              "cpuTimeUs": 44889,
+              "errors": 0,
+              "requests": 5,
+              "subrequests": 15
+            }
+          },
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:25:00Z"
+            },
+            "sum": {
+              "cpuTimeUs": 1462992,
+              "errors": 0,
+              "requests": 24,
+              "subrequests": 74
+            }
+          }
+        ],
+        "r2OperationsAdaptiveGroups": [
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:25:00Z",
+              "actionType": "GetObject"
+            },
+            "sum": {
+              "requests": 22
+            }
+          },
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:25:00Z",
+              "actionType": "PutObject"
+            },
+            "sum": {
+              "requests": 7
+            }
+          },
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:26:00Z",
+              "actionType": "PutObject"
+            },
+            "sum": {
+              "requests": 2
+            }
+          },
+          {
+            "dimensions": {
+              "datetimeMinute": "2026-12-31T15:26:00Z",
+              "actionType": "GetObject"
+            },
+            "sum": {
+              "requests": 8
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "direct_r2_probe": {
+    "start": "2026-12-31T16:16:06.114Z",
+    "end": "2026-12-31T16:16:08.561Z",
+    "bytes": 65536,
+    "upload_ms": 1578,
+    "download_ms": 869,
+    "verified": true,
+    "put": 1,
+    "get": 1,
+    "storage": "QA only"
+  },
+  "pricing_sources": [
+    "https://developers.cloudflare.com/r2/pricing/",
+    "https://developers.cloudflare.com/workers/platform/pricing/",
+    "https://developers.cloudflare.com/durable-objects/platform/pricing/"
+  ],
+  "billing_scope": "Published marginal standard rates; actual analytics observations, not invoices. Excludes allocation, rounding, storage, DO duration and SQL rows."
+}
