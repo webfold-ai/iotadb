@@ -72,8 +72,8 @@ def main(binary, tmp):
             t=time.monotonic();revision=api.upload_folder(repo_id=repo,folder_path=packed,repo_type="model").oid;upload_ms=(time.monotonic()-t)*1000
             fetch=tensor_model.hub_fetch(repo,revision,origin,reader,tmp/(label+"-cache"))
             print(json.dumps(dict(label=label,revision=revision,pack_ms=pack_ms,upload_ms=upload_ms,**sizes)),flush=True)
-            return fetch,digest,sizes
-        f,d,m=publish(model,"demo/base",base_writer,base_reader,"base")
+            return fetch,digest,sizes,revision
+        f,d,m,base_revision=publish(model,"demo/base",base_writer,base_reader,"base")
         assert m["compressed_files"]>0
         t=time.monotonic();loaded=tensor_model.transformers_load(BertForSequenceClassification,f,d).eval();base_load=(time.monotonic()-t)*1000
         torch.testing.assert_close(loaded(ids).logits.detach(),expected,rtol=0,atol=0)
@@ -81,11 +81,38 @@ def main(binary, tmp):
         lora.train();opt=torch.optim.SGD((p for p in lora.parameters() if p.requires_grad),lr=0.1)
         loss=lora(ids,labels=torch.tensor([0,1])).loss;loss.backward();opt.step();opt.zero_grad();lora.eval()
         expected=lora(ids).logits.detach()
-        af,ad,am=publish(lora,"demo/adapter",adapter_writer,adapter_reader,"adapter")
+        af,ad,am,adapter_revision=publish(lora,"demo/adapter",adapter_writer,adapter_reader,"adapter")
         assert am["compressed_files"]>0
         fresh=tensor_model.transformers_load(BertForSequenceClassification,f,d)
         t=time.monotonic();restored=tensor_model.peft_load(fresh,af,ad).eval();adapter_load=(time.monotonic()-t)*1000
         torch.testing.assert_close(restored(ids).logits.detach(),expected,rtol=0,atol=0)
+        # New process imports stock client with the loopback endpoint. No API
+        # monkeypatch or loader wrapper. Compare output tensors byte-for-byte.
+        import secrets,sys
+        local_token=secrets.token_hex(32)
+        with tensor_model.canonical_endpoint({("demo/base",base_revision):(f,d),("demo/adapter",adapter_revision):(af,ad)},local_token) as endpoint:
+            script="""import os,torch
+from transformers import BertForSequenceClassification
+from peft import PeftModel
+torch.set_num_threads(1)
+base=BertForSequenceClassification.from_pretrained('demo/base',revision=os.environ['BASE_REV'],token=os.environ['LOCAL_TOKEN']).eval()
+model=PeftModel.from_pretrained(base,'demo/adapter',revision=os.environ['ADAPTER_REV'],token=os.environ['LOCAL_TOKEN']).eval()
+torch.save(model(torch.tensor([[1,2,3,4],[5,6,7,8]])).logits.detach(),os.environ['OUTPUT'])
+"""
+            output=tmp/"stock.logits"
+            env=dict(os.environ,HF_ENDPOINT=endpoint,HF_HOME=str(tmp/"stock-cache"),BASE_REV=base_revision,ADAPTER_REV=adapter_revision,LOCAL_TOKEN=local_token,OUTPUT=str(output))
+            start=time.monotonic()
+            subprocess.run([sys.executable,"-c",script],env=env,check=True)
+            stock_ms=(time.monotonic()-start)*1000
+            torch.testing.assert_close(torch.load(output,weights_only=True),expected,rtol=0,atol=0)
+            import urllib.request,urllib.error
+            url=f"{endpoint}/demo/base/resolve/{base_revision}/config.json"
+            try:urllib.request.urlopen(url,timeout=3)
+            except urllib.error.HTTPError as exc:assert exc.code==401
+            else:raise AssertionError("unauthenticated resolution accepted")
+            with urllib.request.urlopen(urllib.request.Request(url,headers={"Authorization":"Bearer "+local_token,"Range":"bytes=0-3"}),timeout=3) as response:
+                assert response.status==206 and len(response.read())==4
+            print(json.dumps(dict(stock_remote_exact_logits=True,stock_client_process_ms=stock_ms,range_and_auth=True)),flush=True)
         try:
             with tensor_model.materialized(af,"0"*64): pass
         except ValueError: pass

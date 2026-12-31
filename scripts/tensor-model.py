@@ -100,3 +100,85 @@ def peft_load(base,fetch,descriptor_digest,**kwargs):
     from peft import PeftModel
     with materialized(fetch,descriptor_digest) as root:
         return PeftModel.from_pretrained(base,root,local_files_only=True,**kwargs)
+
+@contextmanager
+def canonical_endpoint(snapshots, access_token):
+    """Loopback-only stock HF resolve surface for explicitly pinned archives.
+
+    Each mapping key is (repo_id, revision); value is (authorized fetch, SHA256).
+    The caller owns the short-lived local token. No upstream credentials are
+    forwarded to clients, and no moving revisions or remote-code loading.
+    """
+    import hmac
+    import http.server
+    import threading
+    from contextlib import ExitStack
+    from urllib.parse import urlsplit,unquote
+    if not access_token or len(access_token)<32:raise ValueError("local token must be unguessable")
+    with ExitStack() as stack:
+        files={}
+        for (repo,revision),(fetch,pin) in snapshots.items():
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",revision):
+                raise ValueError("explicit repository revision required")
+            root=stack.enter_context(materialized(fetch,pin))
+            for item in root.iterdir():
+                files[f"/{repo}/resolve/{revision}/{item.name}"]=(item,sha(item),revision)
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_HEAD(self):self.resolve(False)
+            def do_GET(self):self.resolve(True)
+            def resolve(self,body):
+                supplied=self.headers.get("Authorization","")
+                if not hmac.compare_digest(supplied,"Bearer "+access_token):
+                    self.send_error(401);return
+                entry=files.get(unquote(urlsplit(self.path).path))
+                if not entry:
+                    self.send_response(404);self.send_header("X-Error-Code","EntryNotFound");self.send_header("Content-Length","0");self.end_headers();return
+                path,etag,revision=entry;size=path.stat().st_size
+                start,end=0,size-1
+                r=self.headers.get("Range") if body else None
+                if r:
+                    match=re.fullmatch(r"bytes=([0-9]+)-([0-9]*)",r)
+                    if not match:
+                        self.send_error(416);return
+                    start=int(match[1]);end=min(end,int(match[2])) if match[2] else end
+                    if start>end:
+                        self.send_error(416);return
+                self.send_response(206 if r else 200)
+                self.send_header("Content-Length",str(end-start+1))
+                self.send_header("Content-Type","application/octet-stream")
+                self.send_header("ETag",'"'+etag+'"')
+                self.send_header("X-Repo-Commit",revision)
+                self.send_header("Accept-Ranges","bytes")
+                if r:self.send_header("Content-Range",f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                if body:
+                    with path.open("rb") as f:
+                        f.seek(start);remaining=end-start+1
+                        while remaining:
+                            chunk=f.read(min(1024*1024,remaining))
+                            if not chunk:break
+                            self.wfile.write(chunk);remaining-=len(chunk)
+        server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:yield f"http://127.0.0.1:{server.server_port}"
+        finally:server.shutdown();server.server_close();thread.join()
+
+if __name__=="__main__":
+    import argparse,os
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--endpoint",required=True)
+    parser.add_argument("--snapshot",action="append",nargs=3,metavar=("REPO","REVISION","ARCHIVE_SHA256"),required=True)
+    args=parser.parse_args()
+    # Explicit upstream origin, exact pins, credentials only from environment.
+    upstream=os.environ["HUB_TOKEN"];local=os.environ["LOCAL_HF_TOKEN"]
+    snapshots={}
+    for repo,revision,pin in args.snapshot:
+        if (repo,revision) in snapshots:raise ValueError("duplicate snapshot")
+        snapshots[(repo,revision)]=(hub_fetch(repo,revision,args.endpoint,upstream),pin)
+    with canonical_endpoint(snapshots,local) as url:
+        print(url,flush=True)
+        try:
+            import threading
+            threading.Event().wait()
+        except KeyboardInterrupt:pass

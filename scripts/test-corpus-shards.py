@@ -12,11 +12,15 @@ with tempfile.TemporaryDirectory() as tmp:
     root=pathlib.Path(tmp);repo="demo/corpus-shards";token=fixture.mint(str(binary),root,"corpus",repo)
     child,hub=fixture.start(str(binary),root)
     try:
-        indices=[]
+        indices=[];previous={}
         def run(source):
-            index=root/f"inventory-{len(indices)}" if wirefold else None
-            t=time.perf_counter();r=p.publish(hub,token,repo,"fixture",source,verifier,p.sha((source/"manifest.json").read_bytes()),index,wirefold)
-            if wirefold:indices.append((str(index),r["inventory_sha256"]))
+            reviewed=p.sha((source/"manifest.json").read_bytes())
+            reuse=previous.get(reviewed)
+            index=(pathlib.Path(reuse[0]) if reuse else root/f"inventory-{len(indices)}") if wirefold else None
+            t=time.perf_counter();r=p.publish(hub,token,repo,"fixture",source,verifier,reviewed,index,wirefold,(reviewed,reuse[1]) if reuse else None)
+            if wirefold:
+                assert r["inventory_reused"]==bool(reuse)
+                previous[reviewed]=(str(index),r["inventory_sha256"]);indices.append(previous[reviewed])
             r["ms"]=(time.perf_counter()-t)*1000;print(json.dumps(r),flush=True);return r
         first=run(initial);assert first["changed"]
         second=run(initial);assert not second["changed"]

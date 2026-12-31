@@ -8,6 +8,7 @@ import httpx
 set_client_factory(lambda:httpx.Client(trust_env=False,follow_redirects=True,timeout=90))
 s=importlib.util.spec_from_file_location("publish",pathlib.Path(__file__).with_name("publish-corpus-shards.py"));p=importlib.util.module_from_spec(s);s.loader.exec_module(p)
 edge,verifier,initial,changed=map(lambda s:pathlib.Path(s).resolve(),sys.argv[1:5]);label=sys.argv[5]
+wirefold=pathlib.Path(sys.argv[6]).resolve() if len(sys.argv)>6 else None
 reader,writer,key=(secrets.token_hex(32) for _ in range(3));repo="demo/large"
 with tempfile.TemporaryDirectory() as tmp:
     root=pathlib.Path(tmp)
@@ -19,10 +20,20 @@ with tempfile.TemporaryDirectory() as tmp:
         return proc,hub
     proc,hub=start()
     try:
+        indices=[];previous={}
         def run(source):
-            t=time.perf_counter();r=p.publish(hub,writer,repo,"fixture",source,verifier,p.sha((source/"manifest.json").read_bytes()));r["ms"]=(time.perf_counter()-t)*1000;r["backend"]=label;print(json.dumps(r),flush=True);return r
+            reviewed=p.sha((source/"manifest.json").read_bytes());reuse=previous.get(reviewed)
+            index=(pathlib.Path(reuse[0]) if reuse else root/f"inventory-{len(indices)}") if wirefold else None
+            t=time.perf_counter();r=p.publish(hub,writer,repo,"fixture",source,verifier,reviewed,index,wirefold,(reviewed,reuse[1]) if reuse else None)
+            if wirefold:
+                assert r["inventory_reused"]==bool(reuse)
+                previous[reviewed]=(str(index),r["inventory_sha256"]);indices.append(previous[reviewed])
+            r["ms"]=(time.perf_counter()-t)*1000;r["backend"]=label;print(json.dumps(r),flush=True);return r
         first=run(initial);assert first["changed"];assert not run(initial)["changed"]
         delta=run(changed);assert delta["changed"] and delta["payload_bytes"]<first["payload_bytes"];assert not run(changed)["changed"]
+        if wirefold:
+            assert not subprocess.check_output([str(wirefold),"diff",*indices[0],*indices[1]],text=True)
+            assert subprocess.check_output([str(wirefold),"diff",*indices[0],*indices[2]],text=True)
         proc.stdin.close();proc.wait(timeout=15);proc,hub=start();assert not run(changed)["changed"]
         got=pathlib.Path(hf_hub_download(repo,"manifest.json",repo_type="dataset",revision=first["revision"],endpoint=hub,token=reader,cache_dir=root/"cache"));assert got.read_bytes()==(initial/"manifest.json").read_bytes()
     finally:proc.stdin.close();proc.wait(timeout=15)

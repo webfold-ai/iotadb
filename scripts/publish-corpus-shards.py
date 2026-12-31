@@ -15,7 +15,7 @@ MARKER="_iotadb/corpusforge-source.json"
 NAME=re.compile(r"shard-[0-9]+\.(bin|idx)")
 def sha(b):return hashlib.sha256(b).hexdigest()
 def allowed(name):return name in (MARKER,"manifest.json",".gitattributes") or bool(NAME.fullmatch(name))
-def publish(hub,token,repo,source_id,directory,verifier,reviewed,inventory_dir=None,wirefold_inventory=None):
+def publish(hub,token,repo,source_id,directory,verifier,reviewed,inventory_dir=None,wirefold_inventory=None,reuse_inventory=None):
     if not p.valid_id(source_id) or not all(p.valid_id(x) for x in repo.split("/")) or len(repo.split("/"))!=2 or not p.HEX.fullmatch(reviewed) or not token:raise ValueError("invalid binding")
     hub=p.origin(hub);root=directory.resolve(strict=True)
     manifest=root/"manifest.json"
@@ -59,13 +59,19 @@ def publish(hub,token,repo,source_id,directory,verifier,reviewed,inventory_dir=N
     # The path/size mapping and parent-commit CAS remain authoritative. The
     # content inventory is a separately pinned reconciliation hint for peers.
     pin={}
+    if reuse_inventory is not None and inventory_dir is None:raise ValueError("inventory arguments required for reuse")
     if (inventory_dir is None)!=(wirefold_inventory is None):raise ValueError("both inventory arguments required")
     if inventory_dir is not None:
         if inventory_dir.resolve().is_relative_to(root):raise ValueError("inventory must be outside source")
-        result=subprocess.run([str(verifier.resolve()),"index",str(root),str(inventory_dir),str(wirefold_inventory.resolve())],check=True,capture_output=True,text=True)
+        if reuse_inventory is not None:
+            old_source,old_pin=reuse_inventory
+            if old_source!=reviewed or not p.HEX.fullmatch(old_pin):raise ValueError("inventory reuse requires trusted receipt for this source")
+            result=subprocess.run([str(wirefold_inventory.resolve()),"check",str(inventory_dir),old_pin],check=True,capture_output=True,text=True)
+        else:
+            result=subprocess.run([str(verifier.resolve()),"index",str(root),str(inventory_dir),str(wirefold_inventory.resolve())],check=True,capture_output=True,text=True)
         digest=result.stdout.strip()
         if not p.HEX.fullmatch(digest) or manifest.read_bytes()!=original:raise ValueError("inventory binding changed")
-        pin={"inventory_sha256":digest,"source_manifest_sha256":reviewed}
+        pin={"inventory_sha256":digest,"source_manifest_sha256":reviewed,"inventory_reused":reuse_inventory is not None}
     if not changed and not removed:return dict(revision=info.sha,changed=False,payload_bytes=0,files_written=0,files_removed=0,**pin)
     with tempfile.TemporaryDirectory() as tmp:
         ops=[];count=0
@@ -86,6 +92,6 @@ if __name__=="__main__":
     cli=argparse.ArgumentParser(description=__doc__)
     for arg in ("hub-origin","dataset","source-id","reviewed-manifest-sha256"):cli.add_argument("--"+arg,required=True)
     cli.add_argument("--directory",type=Path,required=True);cli.add_argument("--verifier",type=Path,required=True);cli.add_argument("--approved-export",action="store_true",required=True)
-    cli.add_argument("--inventory-dir",type=Path);cli.add_argument("--wirefold-inventory",type=Path)
+    cli.add_argument("--inventory-dir",type=Path);cli.add_argument("--wirefold-inventory",type=Path);cli.add_argument("--reuse-inventory",nargs=2,metavar=("SOURCE_MANIFEST_SHA256","INVENTORY_SHA256"))
     a=cli.parse_args()
-    print(json.dumps(publish(a.hub_origin,os.environ["HUB_TOKEN"],a.dataset,a.source_id,a.directory,a.verifier,a.reviewed_manifest_sha256,a.inventory_dir,a.wirefold_inventory)))
+    print(json.dumps(publish(a.hub_origin,os.environ["HUB_TOKEN"],a.dataset,a.source_id,a.directory,a.verifier,a.reviewed_manifest_sha256,a.inventory_dir,a.wirefold_inventory,a.reuse_inventory)))
