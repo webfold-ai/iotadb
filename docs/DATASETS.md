@@ -326,3 +326,32 @@ Executed on an isolated real Cloudflare Worker with a fresh R2 Standard bucket, 
 Setup three PUTs/135413 bytes; one extra negative-control GET; lock and receipt each add a PUT (any failed conditional schedule attempts are not in workload counters). These are measured Worker elapsed times, not CPU time, account invoice data or a full deployed dataset API. For repeated hot small shards, fetch and verify once; for sparse cold reads, weigh extra index GETs and latency against bytes saved. Both benchmark Workers and buckets from the two iterations were deleted, including all synthetic objects. The native and managed workload match byte-for-byte; no extrapolation to production traffic.
 
 The real Superdocuments source round trip was repeated using the fresh server with a repository-scoped reader and writer, using its previously built source branch server; wrong digest and mutable revision rejected.
+
+## Automatic Funes snapshot CDC
+
+Use an explicitly approved published Funes memory and a dedicated new dataset:
+
+```sh
+IOTADB_TOKEN=... python scripts/funes-cdc.py --endpoint https://lake.example \
+  --dataset org/agent-memory --memory org/funes-memory --approved-export --interval 60
+```
+
+The adapter calls the upstream `funes export` command without manual session
+lists, validates its completion count and ATIF payloads, derives additions,
+edits and deletions from canonical hashes, and commits only touched buckets
+with parent CAS. It binds the destination layout to a hash of the source
+identity. It refuses failed, incomplete, skipped or unexpectedly empty exports.
+Explicit `--approved-local-unredacted` is required for local raw memory; do
+not use it for data that has not been approved for the destination. Empty
+snapshots need `--allow-empty`. It does not run a service automatically; use
+the polling mode or a supervisor. A warm process caches only the verified
+prior head and row fingerprints; loss of that cache rebuilds from immutable
+dataset metadata. No separate authoritative checkpoint store.
+
+This is automatic **snapshot-derived CDC**, not an upstream Lance transaction
+log subscription; it still exports the full source snapshot on each poll.
+The 128-session synthetic CLI fixture against native iotaDB exercised initial
+publication (35 PUT/2 GET), unchanged warm poll (0 PUT/1 GET), two upserts and
+one delete (6 PUT/8 GET, two touched buckets, 9246 upload bytes), failed/skip
+rejection, SIGKILL/reopen and pinned history. The CLI process was a fixture
+matching Funes' current export summary, not an executed upstream Funes binary.

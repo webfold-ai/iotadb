@@ -95,6 +95,7 @@ class Snapshot:
         if layout.get("version") != 1 or type(layout.get("buckets")) is not int or not 1 <= layout["buckets"] <= 256:
             raise ValueError("invalid indexed layout")
         self.buckets = layout["buckets"]
+        self.source = layout.get("source")
         self.indexes = {}
 
     def index(self, bucket):
@@ -149,11 +150,15 @@ class Snapshot:
         return rows
 
 
-def publish(store, directory, buckets=None, parent=None, deletes=()):
+_UNFENCED = object()
+
+def publish(store, directory, buckets=None, parent=None, deletes=(), expected_head=_UNFENCED, source=None):
     raw, etag = store.get("main", 64, missing=True)
     previous = raw.decode("ascii") if raw is not None else None
     if previous is not None and (not HEX.fullmatch(previous) or not etag):
         raise ValueError("invalid current head")
+    if expected_head is not _UNFENCED and previous != expected_head:
+        raise ValueError("stale source snapshot parent")
     if parent is not None:
         if parent != previous:
             raise ValueError("stale delta parent")
@@ -207,7 +212,7 @@ def publish(store, directory, buckets=None, parent=None, deletes=()):
         if snap is None:
             if not touched:
                 raise ValueError("empty initial snapshot")
-            stage(LAYOUT, encode({"version": 1, "buckets": buckets}))
+            stage(LAYOUT, encode({"version": 1, "buckets": buckets, **({"source": source} if source else {})}))
         for bucket in sorted(touched):
             rows = snap.bucket_rows(bucket) if snap else {}
             deleted = deletion_buckets.get(bucket, set())
