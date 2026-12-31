@@ -64,7 +64,7 @@ This is the dataset info and whole-file resolution subset of the Hub API.
 It does not implement repository create/commit/list/search, model APIs,
 Git, LFS/Xet, range resume, HF account credentials, or the datasets server.
 The stock `huggingface_hub==1.26.0` client passed `HfApi.dataset_info`
-and `hf_hub_download` against the initial native implementation. Full
+and `hf_hub_download`, plus `snapshot_download` against the final native implementation. Full
 `datasets` client compatibility is not certified; some clients assume
 40-character Git commit hashes. Standard HTTP clients can use the routes above.
 Do not advertise full Hub compatibility.
@@ -99,9 +99,9 @@ reopens its persisted lake, and checks an ephemeral negative control.
 ## Native measurement (2026-12-31)
 
 Executed against a freshly rebuilt native release server from main
-`2c32eadac8328649eea75d1c01241b8a93627512` plus this branch's initial
+`2c32eadac8328649eea75d1c01241b8a93627512` plus this branch's final
 Hub implementation (binary SHA-256
-`6068fe519c90bc0aa8bdaa993f01304c59ef2655ce419392e10988b75ea8151d`).
+`40d717592e037376416efb25e9412566ace82431b3c2c2fabfc22fd1865f380e`).
 One run per workload, separate temporary durable lake directories, loopback
 HTTP, synthetic ATIF records, sequential writes, no warm cache. Each PUT uses
 the same native durable seal. The per-file baseline does not include a
@@ -109,13 +109,13 @@ publication pointer; sharding includes the manifest and main pointer.
 
 | Sessions | Per-file PUTs | Sharded PUTs | Per-file wall ms | Sharded wall ms | Per-file lake file bytes | Sharded lake file bytes |
 |---:|---:|---:|---:|---:|---:|---:|
-| 100 | 100 | 3 | 133.55 | 11.73 | 601679 | 31014 |
-| 1000 | 1000 | 3 | 5801.44 | 176.01 | 52367459 | 283761 |
+| 100 | 100 | 3 | 146.36 | 16.24 | 601679 | 31014 |
+| 1000 | 1000 | 3 | 5717.84 | 88.13 | 52367459 | 283761 |
 
-The 100-session restart test passed: immutable replay, HEAD/GET and SHA-256
+The final 100-session restart test passed (18.50 ms initial publish): immutable replay, HEAD/GET and SHA-256
 checks, a true SIGKILL/reopen, and the RAM-only negative control (data lost).
 Funes's real export schema was inspected, but the test input is synthetic,
-not a real user's private memory. The measurements are wall-clock and logical
+not a real user's private memory. The stock HF client additionally resolved the SHA-256 revision, downloaded a file, and downloaded the complete snapshot. The measurements are wall-clock and logical
 on-disk file lengths (not allocated extents, worker billing, or percentiles).
 Unlike per-file storage, packed records require reading a shard to recover an
 individual session. Measure that cost for the actual retrieval workload.
