@@ -19,7 +19,7 @@ funes export ./trajectories --memory your-org/your-reviewed-memory
 # Set IOTADB_TOKEN to the scoped Kleis key using your secret manager.
 python scripts/funes-export.py ./trajectories \
   --endpoint https://your-iotadb-host --dataset your-org/agent-memory \
-  --approved-export --publish-main
+  --approved-export --publish-main --incremental-buckets 16
 ```
 
 The tool does NOT run Funes, upload to Hugging Face, or claim to perform secret
@@ -35,13 +35,12 @@ replays use conditional create and verify an existing object byte-for-byte.
 The manifest at `revisions/<sha256>` lists every shard with its path, SHA-256
 and byte size. A revision becomes visible only after all referenced shards
 are written. A failed export can leave unreachable immutable objects; it
-does not change the main alias. The optional main alias is a single last-writer-
-wins update, not compare-and-swap; omit it for independent immutable snapshots.
+does not change the main alias. With stable incremental buckets, the main alias uses an ETag compare-and-swap. Unchanged shards are reused from the verified previous manifest; their immutable keys must remain protected, and reads verify the actual bytes. Without incremental mode the legacy main update remains last-writer-wins. Omit main for independent immutable snapshots.
 Only the caller's dataset publication process should write these reserved
 refs. The existing Kleis gate applies; namespaces are paths, NOT tenant ACLs.
 Use separate authenticated deployments for mutual tenant isolation.
 
-## Read-only Hub-shaped API
+## Private Hub-shaped dataset API
 
 Available on a durable lake server with the default `all` node role, behind the same HTTP
 authentication. Use an authenticated client; there is no public endpoint
@@ -49,6 +48,9 @@ exception. Snapshot IDs are 64-digit SHA-256 content hashes, not Git commits.
 
 | Request | Purpose |
 | --- | --- |
+| POST /api/repos/create | Create a private dataset |
+| POST /api/datasets/org/repo/preupload/main | Regular-file upload negotiation |
+| POST /api/datasets/org/repo/commit/main | Atomic bounded NDJSON add/delete commit |
 | GET /api/datasets/org/repo | Current main snapshot ID and file list |
 | GET /api/datasets/org/repo/revision/REV | Exact snapshot ID and file list |
 | GET /api/datasets/org/repo/tree/REV?recursive=true&expand=false | Recursive root file listing (no Git tree metadata) |
@@ -60,8 +62,7 @@ manifest hash and the file's SHA-256 before returning bytes. HEAD uses the
 manifest and stored version length without reading the whole file. Clients
 should pin the returned revision rather than follow main on subsequent reads.
 
-This is the dataset info and whole-file resolution subset of the Hub API.
-It does not implement repository create/commit/list/search, model APIs,
+This implements private dataset create, regular-file commit, info and whole-file resolution. Commit uses a single native durable transaction, and accepts a parent of 64 lowercase hexadecimal characters or an exact 40-character prefix for stock clients. Configure IOTADB_HUB_ORIGIN to the public HTTPS origin. It does not implement repository list/search, model APIs,
 Git, LFS/Xet, range resume, HF account credentials, or the datasets server.
 The stock `huggingface_hub==1.26.0` client passed `HfApi.dataset_info`
 and `hf_hub_download`, plus `snapshot_download` against the final native implementation. Full
@@ -73,8 +74,7 @@ Do not advertise full Hub compatibility.
 
 - A 100-trajectory shard fits in one object when under 4 MB: one shard write,
   one manifest write and an optional main update instead of 100 file writes.
-  Replays currently send conditional PUTs and verify existing bytes; they are
-  not free and this is not an R2 billable-activity measurement.
+  Incremental replays read main and its verified manifest, issue zero PUTs on no change, and rewrite only changed buckets and the two publication refs. The source export still scans all input sessions.
 - Use SHA-256 DASL CIDs for portable exact bytes, DRISL/MASL for interoperable
   metadata graphs, BDASL/Bao for large sparse verified reads, and RASL/FISL for
   retrieval and discovery only when there are independent origins. This
@@ -127,3 +127,63 @@ python scripts/bench-funes-export.py target/release/iotadb-server
 python -m pip install huggingface_hub==1.26.0
 HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1   python scripts/test-funes-hub.py target/release/iotadb-server
 ```
+
+## Parquet and stock-client write verification (2026-12-31)
+
+```sh
+python -m pip install huggingface_hub==1.26.0 pyarrow==27.0.0
+python scripts/parquet-import.py ./part.parquet --endpoint https://your-iotadb-host \
+  --dataset your-org/corpus --approved-import
+python scripts/test-hub-write.py target/release/iotadb-server
+```
+
+Local Parquet import preserves original bytes below 4 MB; oversized files are
+re-encoded in bounded row batches, with consistent Arrow schemas and Zstd.
+This does not expose arbitrary remote URL import or LFS/Xet. The current
+authentication boundary is the deployment, not per-dataset ACLs. Use separate
+deployments for mutually untrusted tenants.
+
+Executed on the native release server: real stock client private create,
+exist_ok, regular add/delete, four concurrent CAS writers (one winner),
+malformed commit atomicity, pinned old revision, full snapshot download,
+10,000-row Parquet equality and SIGKILL/reopen. The synthetic 5,246,991-byte
+Parquet input produced three shards and two publication refs (40,305 attempted
+upload bytes; synthetic compressibility is not indicative of general data).
+
+| Funes 1,000 sessions | PUTs | GETs | Attempted upload bytes | Reused shards |
+| --- | ---: | ---: | ---: | ---: |
+| Initial | 18 | 1 | 265929 | 0 |
+| Unchanged | 0 | 2 | 0 | 16 |
+| One changed session | 3 | 2 | 17191 | 15 |
+
+## Comparable read/write workloads
+
+One sequential native loopback run, synthetic ATIF, verified complete read and
+point read; packed includes manifest and main. Milliseconds are wall time.
+
+| Sessions | Layout | PUTs | Write ms | Scan GETs | Scan ms | Point GETs | Point bytes |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | per file | 100 | 256.26 | 100 | 114.16 | 1 | 262 |
+| 100 | packed | 3 | 11.46 | 3 | 3.16 | 3 | 26500 |
+| 512 | per file | 512 | 2564.84 | 512 | 662.02 | 1 | 263 |
+| 512 | packed | 3 | 17.87 | 3 | 4.09 | 3 | 135269 |
+
+Actual isolated Cloudflare R2 Standard bucket, REST object API, exact same
+16-record control payload as native --rest-control (simple manifest, not
+Hub protocol). All bytes verified. No invoice or Worker-binding latency
+measurement; REST timings include management API/network/pacing overhead.
+
+| Backend | Layout | PUTs | Write ms | Scan GETs | Scan ms | Point GETs | Point ms | Point bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native | per file | 16 | 26.49 | 16 | 14.87 | 1 | 0.45 | 261 |
+| Native | packed | 3 | 3.84 | 3 | 1.99 | 3 | 1.82 | 4288 |
+| R2 REST | per file | 16 | 16922 | 16 | 13859 | 1 | 774 | 261 |
+| R2 REST | packed | 3 | 2737 | 3 | 2778 | 3 | 1584 | 4288 |
+
+Reproduce native with `python scripts/bench-dataset-native.py target/release/iotadb-server`
+and `--rest-control` for the small control. The Worker R2 binding harness is
+`scripts/bench-r2-dataset.mjs`; a complete binding receipt was not obtained.
+Choose packed snapshots for scan-heavy datasets, not random session lookup.
+Use native indexes or immutable indexed ranges and independently verified
+BDASL proofs for large sparse reads. Do not add CAR/BDASL merely to reduce
+object counts: measure the retrieval path.
