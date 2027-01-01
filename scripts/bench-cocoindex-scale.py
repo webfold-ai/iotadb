@@ -3,7 +3,7 @@ import os, sys, tempfile, subprocess, time, resource, shutil
 from pathlib import Path
 script = Path(__file__).resolve()
 if __name__=="__main__" and len(sys.argv)==1:
-    for n in [1000,10000,100000]:
+    for n in map(int, os.environ.get("CREW_SIZES", "1000,10000,100000").split(",")):
         with tempfile.TemporaryDirectory(dir=".") as d:
             env=dict(os.environ,COCOINDEX_DISABLE_USAGE_TRACKING="true",COCOINDEX_DB=str(Path(d).resolve()/"state.db"),CREW_SIZE=str(n))
             for mode in ("first","restart"):
@@ -24,8 +24,7 @@ async def project(i: int, own: str, shared: str):
     localfs.declare_file(
         Path("targets") / str(i), own + "|" + shared, create_parent_dirs=True
     )
-    with open("calls", "a") as out:
-        out.write(f"{i}\n")
+    calls.append(i)
 
 
 @coco.fn
@@ -34,19 +33,21 @@ async def main():
     import itertools
     while batch := list(itertools.islice(pairs, 256)):
         jobs = [
-        coco.mount(coco.component_subpath("recall", str(i)), project, i, own, shared)
-        for i, (own, shared) in batch
-    ]
+            coco.mount(coco.component_subpath("recall", str(i)), project, i, own, shared)
+            for i, (own, shared) in batch
+        ]
         for job in jobs:
             await job
 
 
+calls = []
+
 def run(label, expected):
-    Path("calls").write_text("")
+    calls.clear()
     start = time.perf_counter()
     app.update_blocking()
     ms = (time.perf_counter() - start) * 1000
-    got = sorted(map(int, Path("calls").read_text().splitlines()))
+    got = sorted(calls)
     print(label, len(got), round(ms, 2), flush=True)
     assert got == list(expected), (label, got)
     actual = {int(p.name): p.read_text() for p in Path("targets").iterdir()}

@@ -1,0 +1,8 @@
+initial 100000 16730.690
+repeat 0 844.961
+single 1 4575.508
+group 10 7048.624
+retract 1 2687.015
+unsubscribe 0 1818.169
+restart 0 7006.093
+allocated 6279168

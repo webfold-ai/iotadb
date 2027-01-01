@@ -1,0 +1,18 @@
+# Opt in with cargo --config .cargo/crew.toml build --profile crew
+[build]
+jobs = 1
+rustflags = ["-Cllvm-args=-threads=1"]
+
+[env]
+MALLOC_ARENA_MAX = "2"
+RAYON_NUM_THREADS = "1"
+
+[profile.crew]
+inherits = "release"
+opt-level = 1
+codegen-units = 32
+panic = "abort"
+lto = false
+incremental = false
+debug = 0
+strip = "debuginfo"
