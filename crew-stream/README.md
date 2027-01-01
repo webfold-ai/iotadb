@@ -4,7 +4,32 @@ The caller owns authorization, the approved locations, expected content root, fe
 
 From the checkout root run `cargo --config .cargo/crew.toml build --manifest-path crew-stream/Cargo.toml --profile crew`. This native benchmark profile uses panic abort. In an empty working directory run the resulting crew-stream binary with `first`, then `restart`. Set CREW_SIZE=100000. For full input enumeration repeat both processes in another empty directory with CREW_SCAN=1. For the optional comparator run `CREW_SIZES=100000 python scripts/bench-cocoindex-buckets.py` with CocoIndex 1.4.1 installed. The separate packed script also memoizes individual keys and exhausted memory here.
 
-## Local measurements on 2 January 2027
+## Cold snapshot and publication experiment
+
+`packed::seed` reads sorted inputs once, computes each pin and appends rows directly to LP01 buffers. Only use it on an empty tree. The caller must use the same pin function and recipe as subsequent edits. Buffers hold one encoded snapshot until publication. The driver defaults to 512 rows per bucket before power-of-two rounding. The density is fixed once seeded. A different density changes content identities.
+
+The cold writer holds one temporary file open through sync_all, drops it before rename and retains the stock directory barriers. A temporary-name collision fails closed. The writer still scans chunks and rewrites the standard indexes. The default keeps subsequent writes on RealFs. Never acknowledge a failed seal or a ref conflict. Recover the durable head before retrying.
+
+Run `python crew-stream/verify/paired.py path/to/crew-stream > paired.csv` to compare the baseline with the selected defaults. Append `--matrix` for the exploratory variants. These runs create temporary stores on the current volume. Use `cargo test --manifest-path crew-stream/Cargo.toml --test startup` for cross-reader coverage.
+
+### Measurements from three 100k runs per variant
+
+All times are medians in milliseconds, separately computed per column. Cold covers the first projection and seal from prepared inputs. It excludes process startup and source preparation. The isolated optimized projection linked to the cached debug storage core. The host was under severe resource pressure. These results are descriptive only.
+
+| Variant | Cold | Before seal | Cold seal | Single edit | Ten edits | Reopen |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline | 2727.88 | 1422.88 | 1650.72 | 102.79 | 107.39 | 67.12 |
+| retain512 | 1993.50 | 729.58 | 1263.92 | 266.11 | 1341.79 | 17.73 |
+| retain2048 | 2552.08 | 1391.16 | 973.81 | 66.49 | 472.17 | 12.22 |
+| stock2048 | 3550.40 | 1954.59 | 1595.81 | 107.08 | 230.94 | 3.74 |
+
+The retained-handle variants used the new writer for all phases. stock2048 used the direct seed and the original writer. The legacy and direct 512 runs matched every revision and allocated 6,279,168 regular file bytes. At 2048, the first seal wrote 68 chunks instead of 260 but ten edits wrote 847,233 chunk bytes instead of 237,567. The cold path therefore keeps 512 and warm retention is opt-in. The final mixed configuration did not complete its rerun. The executor disconnected after exhausting disk and the raw matrix was unavailable for upload. The source changes and runner were reconstructed from the session after that disconnect. Retest the exact PR head before rollout.
+
+### Hegel under memory pressure
+
+The prebuilt Hegel engine can drive the same Rust assertion as the two Rust frontends. With `hegeltest==0.6.3` installed in an isolated Python environment run `python crew-stream/verify/hegel_probe.py`. The driver compiles a Rust subprocess and sends generated cases to it. No runtime dependency changes. This passed 512 checks. A local mutant skipping empty migrations shrank to one bucket, rotation enabled and no keys. The locked Proptest suite and finite checks passed. The native Cargo Hegel engine build still received SIGKILL. The wheel check does not verify the Rust macro or its linkage.
+
+## Earlier local measurements on 2 January 2027
 
 One successful run per column in ms. Host contention was severe. These samples do not estimate production latency.
 
