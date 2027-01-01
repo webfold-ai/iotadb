@@ -109,3 +109,19 @@ overwrite and uneconomic candidate rejected. Upstream benchmark on the
 Do not use a reference delta for unrelated checkpoints. The direct range
 option also works through the existing loopback HF resolve adapter
 (`tensor-model.py --direct-ranges`); raw-frame tests exercise the route.
+
+## Optional Blosc2 derivative
+
+`tensor-archive.py pack ... --codec blosc2` or
+`pack_model(..., encoding="blosc2")` selects upstream Blosc2 Zstd on the
+same independently hashed and bounded frames. Format version 2 marks this
+explicit derivative; version 1 remains ZipNN, and older readers reject v2.
+The payload retains the historical filename for the existing model descriptor
+resolver. Each frame falls back to raw if compression is uneconomic. The
+canonical Safetensors file/revision, Xet, and Worker codecs are unchanged.
+Only operator-installed Blosc2 is used, no service dependency added. The
+existing raw-frame regression and Python syntax check ran; actual Blosc2,
+Torch, Safetensors and v2 compressed-frame tests need those upstream packages.
+Do not enable by default until `scripts/test-tensor-blosc2.py` and the
+stock Hub/inference integration pass with the actual codec. Bulk numerical
+array support in Apeiron/Transcode is a separate native integration.

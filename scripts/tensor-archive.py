@@ -19,7 +19,14 @@ def codec(dtype="BF16"):
     from zipnn import ZipNN
     return ZipNN(input_format="byte", bytearray_dtype=DTYPES[dtype][0], threads=1)
 
-def pack(source, destination):
+def blosc_codec(dtype):
+    import blosc2
+    return (lambda raw: blosc2.compress2(raw,typesize=DTYPES[dtype][1],
+                                          codec=blosc2.Codec.ZSTD,clevel=3,nthreads=1),
+            blosc2.decompress2)
+
+def pack(source, destination,*,encoding="zipnn"):
+    if encoding not in ("zipnn","blosc2"):raise ValueError("codec selection")
     from safetensors import safe_open
     # Upstream parser validates tensor layout before streaming data.
     with safe_open(str(source),framework="pt",device="cpu") as f:
@@ -28,7 +35,11 @@ def pack(source, destination):
             raise ValueError("requires uniform BF16/F16/F32 tensors")
         dtype=types.pop()
     destination.mkdir()
-    z=codec(dtype); raw_sha=hashlib.sha256(); frames=[]; offset=0
+    if encoding=="zipnn":
+        z=codec(dtype)
+        encode,decode=lambda raw:z.compress(bytearray(raw)),z.decompress
+    else:encode,decode=blosc_codec(dtype)
+    raw_sha=hashlib.sha256(); frames=[]; offset=0
     with source.open("rb") as r, (destination/"payload.znn").open("xb") as w:
         prefix=r.read(8); n=int.from_bytes(prefix,"little")
         if len(prefix)!=8 or n>MAX_HEADER: raise ValueError("header bound")
@@ -37,21 +48,21 @@ def pack(source, destination):
         def emit(raw,compress):
             nonlocal offset
             if len(frames)>=MAX_FRAMES: raise ValueError("frame bound")
-            encoded=bytes(z.compress(bytearray(raw))) if compress else raw
+            encoded=bytes(encode(raw)) if compress else raw
             # ZipNN mutates its input buffer; keep canonical bytes untouched.
-            if compress and bytes(z.decompress(encoded)) != raw:
+            if compress and bytes(decode(encoded)) != raw:
                 raise ValueError("upstream codec failed exact roundtrip")
             use=compress and len(encoded)<len(raw)
             payload=encoded if use else raw
             w.write(payload);raw_sha.update(raw)
             frames.append(dict(offset=offset,stored=len(payload),size=len(raw),
-                encoding="zipnn" if use else "raw",sha256=sha(raw),stored_sha256=sha(payload)))
+                encoding=encoding if use else "raw",sha256=sha(raw),stored_sha256=sha(payload)))
             offset+=len(payload)
         emit(prefix+header,False)
         while raw:=r.read(MAX_FRAME):
             if len(raw)%DTYPES[dtype][1]: raise ValueError("unaligned tensor")
             emit(raw,True)
-    manifest=dict(version=1,dtype=dtype,source_sha256=raw_sha.hexdigest(),source_bytes=source.stat().st_size,frames=frames)
+    manifest=dict(version=1 if encoding=="zipnn" else 2,dtype=dtype,source_sha256=raw_sha.hexdigest(),source_bytes=source.stat().st_size,frames=frames)
     data=(json.dumps(manifest,sort_keys=True,separators=(",",":"))+"\n").encode()
     (destination/"manifest.json").write_bytes(data)
     return sha(data)
@@ -70,7 +81,8 @@ def restore_ranges(data, fetch_range, destination, trusted_manifest_sha,
     if len(data)>MAX_MANIFEST or sha(data)!=trusted_manifest_sha:
         raise ValueError("manifest digest mismatch")
     m=json.loads(data);frames=m["frames"]
-    if m["version"]!=1 or not 0<len(frames)<=MAX_FRAMES: raise ValueError("manifest format")
+    if m["version"] not in (1,2) or not 0<len(frames)<=MAX_FRAMES: raise ValueError("manifest format")
+    compressed="zipnn" if m["version"]==1 else "blosc2"
     if not 0<window<=MAX_WINDOW or type(max_output) is not int or max_output<0:
         raise ValueError("restore budget")
     if destination.exists(): raise FileExistsError(destination)
@@ -82,14 +94,14 @@ def restore_ranges(data, fetch_range, destination, trusted_manifest_sha,
         limit=MAX_HEADER+8 if i==0 else MAX_FRAME
         if (type(f["offset"]) is not int or f["offset"]!=stored_total
             or type(f["size"]) is not int or type(f["stored"]) is not int
-            or not 0<f["stored"]<=f["size"]<=limit or f["encoding"] not in ("raw","zipnn")
+            or not 0<f["stored"]<=f["size"]<=limit or f["encoding"] not in ("raw",compressed)
             or (i==0 and f["encoding"]!="raw")
             or (f["encoding"]=="raw" and f["stored"]!=f["size"])
             or f["stored"]>window): raise ValueError("frame bound or offset")
         stored_total+=f["stored"];raw_total+=f["size"]
     if type(m["source_bytes"]) is not int or raw_total!=m["source_bytes"] or raw_total>max_output:
         raise ValueError("output budget or size mismatch")
-    z=None;raw_sha=hashlib.sha256()
+    decode=None;raw_sha=hashlib.sha256()
     with tempfile.NamedTemporaryFile(dir=destination.parent,delete=False) as tmp:
         temp=Path(tmp.name)
         try:
@@ -104,9 +116,10 @@ def restore_ranges(data, fetch_range, destination, trusted_manifest_sha,
                 for f in frames[first:i]:
                     frame=payload[pos:pos+f["stored"]];pos+=f["stored"]
                     if sha(frame)!=f["stored_sha256"]:raise ValueError("stored frame digest mismatch")
-                    if f["encoding"]=="zipnn":
-                        if z is None:z=codec(dtype)
-                        raw=bytes(z.decompress(frame))
+                    if f["encoding"]==compressed:
+                        if decode is None:
+                            decode=codec(dtype).decompress if compressed=="zipnn" else blosc_codec(dtype)[1]
+                        raw=bytes(decode(frame))
                     else:raw=frame
                     if len(raw)!=f["size"] or sha(raw)!=f["sha256"]:raise ValueError("raw frame digest mismatch")
                     tmp.write(raw);raw_sha.update(raw)
@@ -126,9 +139,9 @@ def restore(directory, destination, trusted_manifest_sha):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__); s=p.add_subparsers(dest="action",required=True)
-    a=s.add_parser("pack");a.add_argument("source",type=Path);a.add_argument("directory",type=Path)
+    a=s.add_parser("pack");a.add_argument("source",type=Path);a.add_argument("directory",type=Path);a.add_argument("--codec",choices=("zipnn","blosc2"),default="zipnn")
     a=s.add_parser("restore");a.add_argument("directory",type=Path);a.add_argument("destination",type=Path);a.add_argument("--trusted-manifest-sha256",required=True)
     a=p.parse_args()
-    if a.action=="pack": print(pack(a.source,a.directory))
+    if a.action=="pack": print(pack(a.source,a.directory,encoding=a.codec))
     else: restore(a.directory,a.destination,a.trusted_manifest_sha256)
 

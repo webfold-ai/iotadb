@@ -25,8 +25,9 @@ def name(s):
         raise ValueError("unsafe file name")
     return s
 
-def pack_model(source,destination):
+def pack_model(source,destination,*,encoding="zipnn"):
     """Archive a stock save_pretrained directory; uncompressible weights stay raw."""
+    if encoding not in ("zipnn","blosc2"):raise ValueError("codec selection")
     destination.mkdir()
     files=[]
     children=sorted(source.iterdir())
@@ -37,7 +38,7 @@ def pack_model(source,destination):
         if n.endswith(".safetensors"):
             folder=destination/f"weights-{i}"
             try:
-                digest=archive.pack(p,folder)
+                digest=archive.pack(p,folder,encoding=encoding)
             except ValueError:
                 if folder.exists():shutil.rmtree(folder)
             else:
