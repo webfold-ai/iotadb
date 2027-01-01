@@ -1,0 +1,2045 @@
+{
+  "scope": "synthetic raw words; CPU Python reference versus native Zstd bindings; not paper performance",
+  "seed": 137,
+  "rows": [
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 1,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 25.916803,
+      "order": [
+        "shared",
+        "zstd",
+        "conditioned",
+        "xor"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 65802,
+          "encode_ms": 4.919986,
+          "decode_ms": 0.524633
+        },
+        "zstd": {
+          "bytes": 65546,
+          "encode_ms": 1.121916,
+          "decode_ms": 0.113592
+        },
+        "conditioned": {
+          "bytes": 65811,
+          "encode_ms": 201.547136,
+          "decode_ms": 0.5219
+        },
+        "xor": {
+          "bytes": 65546,
+          "encode_ms": 0.280394,
+          "decode_ms": 0.141534
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 0,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 24.906806,
+      "order": [
+        "zstd",
+        "conditioned",
+        "shared",
+        "xor"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 119523,
+          "encode_ms": 1.213857,
+          "decode_ms": 0.220995
+        },
+        "conditioned": {
+          "bytes": 8555,
+          "encode_ms": 128.000809,
+          "decode_ms": 109.886631
+        },
+        "shared": {
+          "bytes": 103194,
+          "encode_ms": 47.40679,
+          "decode_ms": 83.617539
+        },
+        "xor": {
+          "bytes": 11602,
+          "encode_ms": 0.487568,
+          "decode_ms": 0.324611
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 0,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 6.141013,
+      "order": [
+        "zstd",
+        "conditioned",
+        "shared",
+        "xor"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 16394,
+          "encode_ms": 0.054522,
+          "decode_ms": 0.016024
+        },
+        "conditioned": {
+          "bytes": 16658,
+          "encode_ms": 35.922612,
+          "decode_ms": 0.099341
+        },
+        "shared": {
+          "bytes": 16649,
+          "encode_ms": 0.947624,
+          "decode_ms": 1.207628
+        },
+        "xor": {
+          "bytes": 16394,
+          "encode_ms": 0.123276,
+          "decode_ms": 0.063185
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 0,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 4.93615,
+      "order": [
+        "zstd",
+        "shared",
+        "conditioned",
+        "xor"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 16394,
+          "encode_ms": 0.054643,
+          "decode_ms": 0.015523
+        },
+        "shared": {
+          "bytes": 16650,
+          "encode_ms": 2.704883,
+          "decode_ms": 0.246754
+        },
+        "conditioned": {
+          "bytes": 16659,
+          "encode_ms": 28.333878,
+          "decode_ms": 0.095234
+        },
+        "xor": {
+          "bytes": 16394,
+          "encode_ms": 0.130628,
+          "decode_ms": 0.055274
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 2,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 20.533383,
+      "order": [
+        "zstd",
+        "xor",
+        "conditioned",
+        "shared"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 131084,
+          "encode_ms": 0.089115,
+          "decode_ms": 0.025259
+        },
+        "xor": {
+          "bytes": 131084,
+          "encode_ms": 0.144549,
+          "decode_ms": 0.292413
+        },
+        "conditioned": {
+          "bytes": 131349,
+          "encode_ms": 134.802126,
+          "decode_ms": 0.470302
+        },
+        "shared": {
+          "bytes": 131340,
+          "encode_ms": 7.581132,
+          "decode_ms": 0.555821
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 0,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 6.909326,
+      "order": [
+        "zstd",
+        "conditioned",
+        "shared",
+        "xor"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 14879,
+          "encode_ms": 0.071268,
+          "decode_ms": 0.033941
+        },
+        "conditioned": {
+          "bytes": 1392,
+          "encode_ms": 16.505357,
+          "decode_ms": 12.193477
+        },
+        "shared": {
+          "bytes": 12704,
+          "encode_ms": 9.424351,
+          "decode_ms": 11.437419
+        },
+        "xor": {
+          "bytes": 292,
+          "encode_ms": 0.119711,
+          "decode_ms": 0.122695
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 2,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 17.521234,
+      "order": [
+        "xor",
+        "zstd",
+        "shared",
+        "conditioned"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 65546,
+          "encode_ms": 0.148405,
+          "decode_ms": 0.136166
+        },
+        "zstd": {
+          "bytes": 65546,
+          "encode_ms": 0.031779,
+          "decode_ms": 0.012058
+        },
+        "shared": {
+          "bytes": 65802,
+          "encode_ms": 4.297654,
+          "decode_ms": 0.395138
+        },
+        "conditioned": {
+          "bytes": 65811,
+          "encode_ms": 92.814105,
+          "decode_ms": 0.260654
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 1,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 18.061293,
+      "order": [
+        "shared",
+        "zstd",
+        "conditioned",
+        "xor"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 44220,
+          "encode_ms": 29.895601,
+          "decode_ms": 85.588251
+        },
+        "zstd": {
+          "bytes": 48779,
+          "encode_ms": 0.124118,
+          "decode_ms": 0.078328
+        },
+        "conditioned": {
+          "bytes": 8554,
+          "encode_ms": 125.329842,
+          "decode_ms": 103.557684
+        },
+        "xor": {
+          "bytes": 11565,
+          "encode_ms": 0.336499,
+          "decode_ms": 0.199402
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 1,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 6.157579,
+      "order": [
+        "xor",
+        "shared",
+        "conditioned",
+        "zstd"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 282,
+          "encode_ms": 0.132841,
+          "decode_ms": 0.076616
+        },
+        "shared": {
+          "bytes": 26015,
+          "encode_ms": 13.137511,
+          "decode_ms": 28.989165
+        },
+        "conditioned": {
+          "bytes": 1395,
+          "encode_ms": 37.133304,
+          "decode_ms": 21.569471
+        },
+        "zstd": {
+          "bytes": 29875,
+          "encode_ms": 0.078929,
+          "decode_ms": 0.044217
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 2,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 42.050074,
+      "order": [
+        "xor",
+        "zstd",
+        "conditioned",
+        "shared"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 902,
+          "encode_ms": 0.19774,
+          "decode_ms": 1.345196
+        },
+        "zstd": {
+          "bytes": 119474,
+          "encode_ms": 0.175355,
+          "decode_ms": 0.117668
+        },
+        "conditioned": {
+          "bytes": 4500,
+          "encode_ms": 104.710889,
+          "decode_ms": 68.207173
+        },
+        "shared": {
+          "bytes": 103200,
+          "encode_ms": 44.248672,
+          "decode_ms": 77.372137
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 1,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 3.998421,
+      "order": [
+        "conditioned",
+        "xor",
+        "shared",
+        "zstd"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 1392,
+          "encode_ms": 13.932314,
+          "decode_ms": 10.038511
+        },
+        "xor": {
+          "bytes": 270,
+          "encode_ms": 0.120913,
+          "decode_ms": 0.068514
+        },
+        "shared": {
+          "bytes": 12702,
+          "encode_ms": 6.453105,
+          "decode_ms": 13.699171
+        },
+        "zstd": {
+          "bytes": 14881,
+          "encode_ms": 0.061754,
+          "decode_ms": 0.032689
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 0,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 4.708976,
+      "order": [
+        "shared",
+        "zstd",
+        "xor",
+        "conditioned"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 12008,
+          "encode_ms": 8.363167,
+          "decode_ms": 19.516234
+        },
+        "zstd": {
+          "bytes": 12240,
+          "encode_ms": 0.071197,
+          "decode_ms": 0.036144
+        },
+        "xor": {
+          "bytes": 3054,
+          "encode_ms": 0.132791,
+          "decode_ms": 0.070787
+        },
+        "conditioned": {
+          "bytes": 2410,
+          "encode_ms": 23.535586,
+          "decode_ms": 19.642415
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 1,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 6.996307,
+      "order": [
+        "conditioned",
+        "zstd",
+        "shared",
+        "xor"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 33042,
+          "encode_ms": 34.825912,
+          "decode_ms": 3.078168
+        },
+        "zstd": {
+          "bytes": 32778,
+          "encode_ms": 0.071378,
+          "decode_ms": 0.017727
+        },
+        "shared": {
+          "bytes": 33033,
+          "encode_ms": 1.517036,
+          "decode_ms": 0.29754
+        },
+        "xor": {
+          "bytes": 32778,
+          "encode_ms": 0.110948,
+          "decode_ms": 0.05955
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 2,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 4.773033,
+      "order": [
+        "zstd",
+        "conditioned",
+        "shared",
+        "xor"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 29868,
+          "encode_ms": 0.086321,
+          "decode_ms": 0.04576
+        },
+        "conditioned": {
+          "bytes": 1395,
+          "encode_ms": 16.571428,
+          "decode_ms": 11.462315
+        },
+        "shared": {
+          "bytes": 26015,
+          "encode_ms": 11.70964,
+          "decode_ms": 20.891405
+        },
+        "xor": {
+          "bytes": 266,
+          "encode_ms": 0.129166,
+          "decode_ms": 0.073972
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 2,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 9.323549,
+      "order": [
+        "shared",
+        "zstd",
+        "conditioned",
+        "xor"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 13590,
+          "encode_ms": 6.76683,
+          "decode_ms": 21.045268
+        },
+        "zstd": {
+          "bytes": 14880,
+          "encode_ms": 0.062525,
+          "decode_ms": 0.034001
+        },
+        "conditioned": {
+          "bytes": 2408,
+          "encode_ms": 26.96731,
+          "decode_ms": 17.904224
+        },
+        "xor": {
+          "bytes": 3017,
+          "encode_ms": 0.159292,
+          "decode_ms": 0.078279
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 0,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 22.848507,
+      "order": [
+        "conditioned",
+        "shared",
+        "xor",
+        "zstd"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 131349,
+          "encode_ms": 156.090221,
+          "decode_ms": 0.738768
+        },
+        "shared": {
+          "bytes": 131340,
+          "encode_ms": 7.244292,
+          "decode_ms": 0.639848
+        },
+        "xor": {
+          "bytes": 131084,
+          "encode_ms": 0.56146,
+          "decode_ms": 0.168685
+        },
+        "zstd": {
+          "bytes": 131084,
+          "encode_ms": 0.215707,
+          "decode_ms": 0.021112
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 2,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 6.821703,
+      "order": [
+        "zstd",
+        "xor",
+        "shared",
+        "conditioned"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 12220,
+          "encode_ms": 0.071128,
+          "decode_ms": 0.040581
+        },
+        "xor": {
+          "bytes": 292,
+          "encode_ms": 0.132932,
+          "decode_ms": 0.053681
+        },
+        "shared": {
+          "bytes": 9631,
+          "encode_ms": 8.449106,
+          "decode_ms": 17.776401
+        },
+        "conditioned": {
+          "bytes": 1396,
+          "encode_ms": 19.991363,
+          "decode_ms": 13.970852
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 0,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 10.15586,
+      "order": [
+        "shared",
+        "xor",
+        "conditioned",
+        "zstd"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 33033,
+          "encode_ms": 2.360783,
+          "decode_ms": 0.776515
+        },
+        "xor": {
+          "bytes": 32778,
+          "encode_ms": 0.12557,
+          "decode_ms": 0.081694
+        },
+        "conditioned": {
+          "bytes": 33042,
+          "encode_ms": 40.204751,
+          "decode_ms": 0.147343
+        },
+        "zstd": {
+          "bytes": 32778,
+          "encode_ms": 0.066952,
+          "decode_ms": 0.015584
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 1,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 21.055273,
+      "order": [
+        "conditioned",
+        "shared",
+        "xor",
+        "zstd"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 4500,
+          "encode_ms": 85.57432,
+          "decode_ms": 41.609788
+        },
+        "shared": {
+          "bytes": 103203,
+          "encode_ms": 35.998045,
+          "decode_ms": 88.81916
+        },
+        "xor": {
+          "bytes": 860,
+          "encode_ms": 0.192962,
+          "decode_ms": 0.207795
+        },
+        "zstd": {
+          "bytes": 119490,
+          "encode_ms": 0.178781,
+          "decode_ms": 0.147373
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 2,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 23.160579,
+      "order": [
+        "zstd",
+        "conditioned",
+        "xor",
+        "shared"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 65546,
+          "encode_ms": 0.07297,
+          "decode_ms": 0.024397
+        },
+        "conditioned": {
+          "bytes": 65810,
+          "encode_ms": 128.183901,
+          "decode_ms": 0.280845
+        },
+        "xor": {
+          "bytes": 65546,
+          "encode_ms": 0.142576,
+          "decode_ms": 0.149676
+        },
+        "shared": {
+          "bytes": 65801,
+          "encode_ms": 4.61289,
+          "decode_ms": 0.274295
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 1,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 17.74877,
+      "order": [
+        "conditioned",
+        "shared",
+        "xor",
+        "zstd"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 65810,
+          "encode_ms": 140.234567,
+          "decode_ms": 0.381738
+        },
+        "shared": {
+          "bytes": 65801,
+          "encode_ms": 15.118658,
+          "decode_ms": 0.390611
+        },
+        "xor": {
+          "bytes": 65546,
+          "encode_ms": 0.143047,
+          "decode_ms": 0.141384
+        },
+        "zstd": {
+          "bytes": 65546,
+          "encode_ms": 0.031558,
+          "decode_ms": 0.323449
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 1,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 40.06445,
+      "order": [
+        "shared",
+        "conditioned",
+        "xor",
+        "zstd"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 41516,
+          "encode_ms": 56.495525,
+          "decode_ms": 84.711133
+        },
+        "conditioned": {
+          "bytes": 4499,
+          "encode_ms": 67.389721,
+          "decode_ms": 40.774494
+        },
+        "xor": {
+          "bytes": 914,
+          "encode_ms": 0.393765,
+          "decode_ms": 0.179031
+        },
+        "zstd": {
+          "bytes": 48721,
+          "encode_ms": 0.122355,
+          "decode_ms": 0.069004
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 1,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 19.768215,
+      "order": [
+        "zstd",
+        "shared",
+        "conditioned",
+        "xor"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 119470,
+          "encode_ms": 0.189738,
+          "decode_ms": 0.121714
+        },
+        "shared": {
+          "bytes": 103203,
+          "encode_ms": 43.032711,
+          "decode_ms": 78.443338
+        },
+        "conditioned": {
+          "bytes": 8555,
+          "encode_ms": 108.460723,
+          "decode_ms": 90.100649
+        },
+        "xor": {
+          "bytes": 11585,
+          "encode_ms": 0.337621,
+          "decode_ms": 0.388708
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 0,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 6.479255,
+      "order": [
+        "xor",
+        "conditioned",
+        "shared",
+        "zstd"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 2900,
+          "encode_ms": 0.162967,
+          "decode_ms": 0.083507
+        },
+        "conditioned": {
+          "bytes": 2409,
+          "encode_ms": 26.279979,
+          "decode_ms": 25.359216
+        },
+        "shared": {
+          "bytes": 26017,
+          "encode_ms": 10.234258,
+          "decode_ms": 15.677845
+        },
+        "zstd": {
+          "bytes": 29870,
+          "encode_ms": 0.079781,
+          "decode_ms": 0.045529
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 1,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 9.319013,
+      "order": [
+        "xor",
+        "shared",
+        "conditioned",
+        "zstd"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 16394,
+          "encode_ms": 0.102465,
+          "decode_ms": 0.052589
+        },
+        "shared": {
+          "bytes": 16650,
+          "encode_ms": 1.443835,
+          "decode_ms": 0.264811
+        },
+        "conditioned": {
+          "bytes": 16659,
+          "encode_ms": 34.571247,
+          "decode_ms": 0.103226
+        },
+        "zstd": {
+          "bytes": 16394,
+          "encode_ms": 0.049826,
+          "decode_ms": 0.063215
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 2,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 6.034431,
+      "order": [
+        "conditioned",
+        "zstd",
+        "xor",
+        "shared"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 2409,
+          "encode_ms": 22.648034,
+          "decode_ms": 18.247574
+        },
+        "zstd": {
+          "bytes": 29860,
+          "encode_ms": 0.116296,
+          "decode_ms": 0.045528
+        },
+        "xor": {
+          "bytes": 2891,
+          "encode_ms": 0.163718,
+          "decode_ms": 0.302408
+        },
+        "shared": {
+          "bytes": 26015,
+          "encode_ms": 15.242787,
+          "decode_ms": 20.653244
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 2,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 18.203627,
+      "order": [
+        "xor",
+        "zstd",
+        "shared",
+        "conditioned"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 882,
+          "encode_ms": 0.241165,
+          "decode_ms": 0.163468
+        },
+        "zstd": {
+          "bytes": 59361,
+          "encode_ms": 0.092,
+          "decode_ms": 0.061874
+        },
+        "shared": {
+          "bytes": 49949,
+          "encode_ms": 43.764689,
+          "decode_ms": 74.305146
+        },
+        "conditioned": {
+          "bytes": 4495,
+          "encode_ms": 136.204168,
+          "decode_ms": 68.45937
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 2,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 8.581136,
+      "order": [
+        "zstd",
+        "shared",
+        "xor",
+        "conditioned"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 12232,
+          "encode_ms": 0.074052,
+          "decode_ms": 0.037667
+        },
+        "shared": {
+          "bytes": 10390,
+          "encode_ms": 14.159678,
+          "decode_ms": 20.490477
+        },
+        "xor": {
+          "bytes": 2981,
+          "encode_ms": 0.154454,
+          "decode_ms": 0.07974
+        },
+        "conditioned": {
+          "bytes": 2410,
+          "encode_ms": 31.008846,
+          "decode_ms": 23.935913
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 1,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 32.989683,
+      "order": [
+        "conditioned",
+        "zstd",
+        "shared",
+        "xor"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 131349,
+          "encode_ms": 141.640505,
+          "decode_ms": 0.573317
+        },
+        "zstd": {
+          "bytes": 131084,
+          "encode_ms": 0.098159,
+          "decode_ms": 0.021934
+        },
+        "shared": {
+          "bytes": 131340,
+          "encode_ms": 6.156107,
+          "decode_ms": 0.576483
+        },
+        "xor": {
+          "bytes": 131084,
+          "encode_ms": 0.307525,
+          "decode_ms": 0.176176
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 1,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 21.069174,
+      "order": [
+        "zstd",
+        "conditioned",
+        "xor",
+        "shared"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 59344,
+          "encode_ms": 0.127213,
+          "decode_ms": 0.072299
+        },
+        "conditioned": {
+          "bytes": 4495,
+          "encode_ms": 64.656234,
+          "decode_ms": 45.346112
+        },
+        "xor": {
+          "bytes": 858,
+          "encode_ms": 0.420547,
+          "decode_ms": 0.170398
+        },
+        "shared": {
+          "bytes": 49952,
+          "encode_ms": 43.705329,
+          "decode_ms": 89.518168
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 0,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 34.082597,
+      "order": [
+        "zstd",
+        "conditioned",
+        "xor",
+        "shared"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 65546,
+          "encode_ms": 0.068644,
+          "decode_ms": 0.021292
+        },
+        "conditioned": {
+          "bytes": 65811,
+          "encode_ms": 101.641574,
+          "decode_ms": 0.27775
+        },
+        "xor": {
+          "bytes": 65546,
+          "encode_ms": 0.14578,
+          "decode_ms": 0.144298
+        },
+        "shared": {
+          "bytes": 65802,
+          "encode_ms": 6.580238,
+          "decode_ms": 0.426635
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 0,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 20.37954,
+      "order": [
+        "zstd",
+        "xor",
+        "conditioned",
+        "shared"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 48731,
+          "encode_ms": 0.120322,
+          "decode_ms": 0.076947
+        },
+        "xor": {
+          "bytes": 881,
+          "encode_ms": 1.263933,
+          "decode_ms": 0.170698
+        },
+        "conditioned": {
+          "bytes": 4499,
+          "encode_ms": 71.099095,
+          "decode_ms": 45.06065
+        },
+        "shared": {
+          "bytes": 37657,
+          "encode_ms": 25.738009,
+          "decode_ms": 49.295289
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 1,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 4.996432,
+      "order": [
+        "zstd",
+        "shared",
+        "xor",
+        "conditioned"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 12226,
+          "encode_ms": 0.075674,
+          "decode_ms": 0.037577
+        },
+        "shared": {
+          "bytes": 9630,
+          "encode_ms": 5.776702,
+          "decode_ms": 11.366511
+        },
+        "xor": {
+          "bytes": 281,
+          "encode_ms": 0.119841,
+          "decode_ms": 0.06582
+        },
+        "conditioned": {
+          "bytes": 1396,
+          "encode_ms": 12.003806,
+          "decode_ms": 9.973202
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 0,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 19.11015,
+      "order": [
+        "conditioned",
+        "zstd",
+        "xor",
+        "shared"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 4500,
+          "encode_ms": 64.682123,
+          "decode_ms": 40.9308
+        },
+        "zstd": {
+          "bytes": 119495,
+          "encode_ms": 0.183708,
+          "decode_ms": 0.119571
+        },
+        "xor": {
+          "bytes": 889,
+          "encode_ms": 0.187504,
+          "decode_ms": 0.202286
+        },
+        "shared": {
+          "bytes": 103194,
+          "encode_ms": 39.205039,
+          "decode_ms": 97.723962
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 0,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 6.628389,
+      "order": [
+        "zstd",
+        "conditioned",
+        "xor",
+        "shared"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 14884,
+          "encode_ms": 0.071448,
+          "decode_ms": 0.035774
+        },
+        "conditioned": {
+          "bytes": 2408,
+          "encode_ms": 21.620729,
+          "decode_ms": 16.365066
+        },
+        "xor": {
+          "bytes": 3052,
+          "encode_ms": 0.162576,
+          "decode_ms": 0.080191
+        },
+        "shared": {
+          "bytes": 14379,
+          "encode_ms": 6.943335,
+          "decode_ms": 21.557524
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 0,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 5.986488,
+      "order": [
+        "zstd",
+        "xor",
+        "conditioned",
+        "shared"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 29874,
+          "encode_ms": 0.093031,
+          "decode_ms": 0.04612
+        },
+        "xor": {
+          "bytes": 273,
+          "encode_ms": 0.260503,
+          "decode_ms": 0.068884
+        },
+        "conditioned": {
+          "bytes": 1395,
+          "encode_ms": 16.893154,
+          "decode_ms": 11.385509
+        },
+        "shared": {
+          "bytes": 26017,
+          "encode_ms": 9.56048,
+          "decode_ms": 13.649441
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 1,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 9.585388,
+      "order": [
+        "conditioned",
+        "zstd",
+        "xor",
+        "shared"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 2409,
+          "encode_ms": 48.940371,
+          "decode_ms": 35.72643
+        },
+        "zstd": {
+          "bytes": 29879,
+          "encode_ms": 0.093831,
+          "decode_ms": 0.046941
+        },
+        "xor": {
+          "bytes": 2911,
+          "encode_ms": 0.197028,
+          "decode_ms": 0.092981
+        },
+        "shared": {
+          "bytes": 26015,
+          "encode_ms": 17.667053,
+          "decode_ms": 32.980809
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 0,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 34.786147,
+      "order": [
+        "shared",
+        "conditioned",
+        "xor",
+        "zstd"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 49943,
+          "encode_ms": 44.611158,
+          "decode_ms": 58.768296
+        },
+        "conditioned": {
+          "bytes": 4495,
+          "encode_ms": 62.66779,
+          "decode_ms": 43.563103
+        },
+        "xor": {
+          "bytes": 876,
+          "encode_ms": 0.207564,
+          "decode_ms": 0.217358
+        },
+        "zstd": {
+          "bytes": 59395,
+          "encode_ms": 0.08623,
+          "decode_ms": 0.2122
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 2,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 5.575778,
+      "order": [
+        "conditioned",
+        "zstd",
+        "xor",
+        "shared"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 16659,
+          "encode_ms": 26.642649,
+          "decode_ms": 0.102715
+        },
+        "zstd": {
+          "bytes": 16394,
+          "encode_ms": 0.071308,
+          "decode_ms": 0.016254
+        },
+        "xor": {
+          "bytes": 16394,
+          "encode_ms": 0.080381,
+          "decode_ms": 0.084337
+        },
+        "shared": {
+          "bytes": 16650,
+          "encode_ms": 1.471354,
+          "decode_ms": 0.229897
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 0,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 18.292748,
+      "order": [
+        "xor",
+        "shared",
+        "conditioned",
+        "zstd"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 11512,
+          "encode_ms": 0.372553,
+          "decode_ms": 0.195285
+        },
+        "shared": {
+          "bytes": 53461,
+          "encode_ms": 32.629258,
+          "decode_ms": 63.174305
+        },
+        "conditioned": {
+          "bytes": 8552,
+          "encode_ms": 92.715176,
+          "decode_ms": 78.852763
+        },
+        "zstd": {
+          "bytes": 59389,
+          "encode_ms": 0.131148,
+          "decode_ms": 0.075684
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "independent",
+      "trial": 0,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 24.240133,
+      "order": [
+        "zstd",
+        "xor",
+        "shared",
+        "conditioned"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 65546,
+          "encode_ms": 0.074172,
+          "decode_ms": 0.020361
+        },
+        "xor": {
+          "bytes": 65546,
+          "encode_ms": 0.13213,
+          "decode_ms": 0.405133
+        },
+        "shared": {
+          "bytes": 65801,
+          "encode_ms": 6.116254,
+          "decode_ms": 0.703704
+        },
+        "conditioned": {
+          "bytes": 65810,
+          "encode_ms": 164.749864,
+          "decode_ms": 0.298431
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 2,
+      "raw_bytes": 32768,
+      "setup_bytes": 2457,
+      "setup_ms": 11.991495,
+      "order": [
+        "conditioned",
+        "xor",
+        "shared",
+        "zstd"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 33042,
+          "encode_ms": 40.383699,
+          "decode_ms": 0.174413
+        },
+        "xor": {
+          "bytes": 32778,
+          "encode_ms": 0.266913,
+          "decode_ms": 0.067923
+        },
+        "shared": {
+          "bytes": 33033,
+          "encode_ms": 1.648772,
+          "decode_ms": 0.841012
+        },
+        "zstd": {
+          "bytes": 32778,
+          "encode_ms": 0.062224,
+          "decode_ms": 0.015663
+        }
+      }
+    },
+    {
+      "kind": "F32",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 2,
+      "raw_bytes": 131072,
+      "setup_bytes": 2457,
+      "setup_ms": 31.737519,
+      "order": [
+        "xor",
+        "shared",
+        "conditioned",
+        "zstd"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 11533,
+          "encode_ms": 0.399333,
+          "decode_ms": 0.226372
+        },
+        "shared": {
+          "bytes": 103200,
+          "encode_ms": 39.694387,
+          "decode_ms": 101.463198
+        },
+        "conditioned": {
+          "bytes": 8555,
+          "encode_ms": 98.532589,
+          "decode_ms": 97.609193
+        },
+        "zstd": {
+          "bytes": 119424,
+          "encode_ms": 0.351752,
+          "decode_ms": 0.122756
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 2,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 34.230242,
+      "order": [
+        "shared",
+        "conditioned",
+        "xor",
+        "zstd"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 54705,
+          "encode_ms": 47.611233,
+          "decode_ms": 88.168844
+        },
+        "conditioned": {
+          "bytes": 8552,
+          "encode_ms": 116.545794,
+          "decode_ms": 85.124007
+        },
+        "xor": {
+          "bytes": 11506,
+          "encode_ms": 0.619837,
+          "decode_ms": 0.199382
+        },
+        "zstd": {
+          "bytes": 59361,
+          "encode_ms": 0.113352,
+          "decode_ms": 0.141093
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 1,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 6.786988,
+      "order": [
+        "xor",
+        "zstd",
+        "conditioned",
+        "shared"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 16394,
+          "encode_ms": 0.109385,
+          "decode_ms": 0.052569
+        },
+        "zstd": {
+          "bytes": 16394,
+          "encode_ms": 0.023345,
+          "decode_ms": 0.011717
+        },
+        "conditioned": {
+          "bytes": 16658,
+          "encode_ms": 61.482308,
+          "decode_ms": 0.107652
+        },
+        "shared": {
+          "bytes": 16649,
+          "encode_ms": 4.311787,
+          "decode_ms": 0.174975
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 0,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 12.410378,
+      "order": [
+        "zstd",
+        "xor",
+        "conditioned",
+        "shared"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 12221,
+          "encode_ms": 0.099761,
+          "decode_ms": 0.037697
+        },
+        "xor": {
+          "bytes": 263,
+          "encode_ms": 0.084818,
+          "decode_ms": 0.057808
+        },
+        "conditioned": {
+          "bytes": 1396,
+          "encode_ms": 31.907257,
+          "decode_ms": 13.302116
+        },
+        "shared": {
+          "bytes": 9632,
+          "encode_ms": 6.879478,
+          "decode_ms": 13.592244
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 1,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 4.684651,
+      "order": [
+        "xor",
+        "shared",
+        "zstd",
+        "conditioned"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 3019,
+          "encode_ms": 0.264801,
+          "decode_ms": 0.087462
+        },
+        "shared": {
+          "bytes": 14253,
+          "encode_ms": 12.156574,
+          "decode_ms": 22.36589
+        },
+        "zstd": {
+          "bytes": 14879,
+          "encode_ms": 0.065589,
+          "decode_ms": 0.033681
+        },
+        "conditioned": {
+          "bytes": 2408,
+          "encode_ms": 25.666514,
+          "decode_ms": 20.116195
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 1,
+      "raw_bytes": 65536,
+      "setup_bytes": 429,
+      "setup_ms": 21.891427,
+      "order": [
+        "shared",
+        "xor",
+        "zstd",
+        "conditioned"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 53535,
+          "encode_ms": 36.994697,
+          "decode_ms": 92.215725
+        },
+        "xor": {
+          "bytes": 11476,
+          "encode_ms": 1.543343,
+          "decode_ms": 2.264633
+        },
+        "zstd": {
+          "bytes": 59358,
+          "encode_ms": 0.118879,
+          "decode_ms": 0.0657
+        },
+        "conditioned": {
+          "bytes": 8552,
+          "encode_ms": 107.673764,
+          "decode_ms": 98.101313
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 2,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 22.115216,
+      "order": [
+        "shared",
+        "zstd",
+        "xor",
+        "conditioned"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 46106,
+          "encode_ms": 25.347362,
+          "decode_ms": 79.706341
+        },
+        "zstd": {
+          "bytes": 48785,
+          "encode_ms": 0.14501,
+          "decode_ms": 0.077638
+        },
+        "xor": {
+          "bytes": 11507,
+          "encode_ms": 0.277269,
+          "decode_ms": 0.243539
+        },
+        "conditioned": {
+          "bytes": 8554,
+          "encode_ms": 100.222525,
+          "decode_ms": 71.012056
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "dense",
+      "trial": 0,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 22.772363,
+      "order": [
+        "xor",
+        "zstd",
+        "conditioned",
+        "shared"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 11443,
+          "encode_ms": 0.327556,
+          "decode_ms": 0.197529
+        },
+        "zstd": {
+          "bytes": 48748,
+          "encode_ms": 0.170769,
+          "decode_ms": 0.228496
+        },
+        "conditioned": {
+          "bytes": 8554,
+          "encode_ms": 94.988831,
+          "decode_ms": 72.80457
+        },
+        "shared": {
+          "bytes": 44242,
+          "encode_ms": 29.399515,
+          "decode_ms": 76.189754
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "sparse",
+      "trial": 2,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 6.457215,
+      "order": [
+        "shared",
+        "xor",
+        "zstd",
+        "conditioned"
+      ],
+      "results": {
+        "shared": {
+          "bytes": 12702,
+          "encode_ms": 11.585719,
+          "decode_ms": 19.0321
+        },
+        "xor": {
+          "bytes": 276,
+          "encode_ms": 0.795004,
+          "decode_ms": 0.111849
+        },
+        "zstd": {
+          "bytes": 14883,
+          "encode_ms": 0.043796,
+          "decode_ms": 0.02604
+        },
+        "conditioned": {
+          "bytes": 1392,
+          "encode_ms": 22.06409,
+          "decode_ms": 16.492165
+        }
+      }
+    },
+    {
+      "kind": "F16",
+      "words": 8192,
+      "changes": "independent",
+      "trial": 2,
+      "raw_bytes": 16384,
+      "setup_bytes": 429,
+      "setup_ms": 11.715705,
+      "order": [
+        "xor",
+        "zstd",
+        "shared",
+        "conditioned"
+      ],
+      "results": {
+        "xor": {
+          "bytes": 16394,
+          "encode_ms": 0.114293,
+          "decode_ms": 0.051848
+        },
+        "zstd": {
+          "bytes": 16394,
+          "encode_ms": 0.131699,
+          "decode_ms": 0.014892
+        },
+        "shared": {
+          "bytes": 16649,
+          "encode_ms": 3.302139,
+          "decode_ms": 0.185721
+        },
+        "conditioned": {
+          "bytes": 16658,
+          "encode_ms": 57.279568,
+          "decode_ms": 0.104879
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 32768,
+      "changes": "sparse",
+      "trial": 2,
+      "raw_bytes": 65536,
+      "setup_bytes": 2458,
+      "setup_ms": 20.865446,
+      "order": [
+        "conditioned",
+        "shared",
+        "zstd",
+        "xor"
+      ],
+      "results": {
+        "conditioned": {
+          "bytes": 4499,
+          "encode_ms": 92.776698,
+          "decode_ms": 79.984449
+        },
+        "shared": {
+          "bytes": 37666,
+          "encode_ms": 35.562192,
+          "decode_ms": 65.444187
+        },
+        "zstd": {
+          "bytes": 48727,
+          "encode_ms": 0.391643,
+          "decode_ms": 0.274356
+        },
+        "xor": {
+          "bytes": 906,
+          "encode_ms": 0.136367,
+          "decode_ms": 0.150117
+        }
+      }
+    },
+    {
+      "kind": "BF16",
+      "words": 8192,
+      "changes": "dense",
+      "trial": 1,
+      "raw_bytes": 16384,
+      "setup_bytes": 2458,
+      "setup_ms": 7.237337,
+      "order": [
+        "zstd",
+        "conditioned",
+        "shared",
+        "xor"
+      ],
+      "results": {
+        "zstd": {
+          "bytes": 12237,
+          "encode_ms": 0.078749,
+          "decode_ms": 0.035634
+        },
+        "conditioned": {
+          "bytes": 2410,
+          "encode_ms": 24.19864,
+          "decode_ms": 25.051332
+        },
+        "shared": {
+          "bytes": 11661,
+          "encode_ms": 7.604351,
+          "decode_ms": 23.676131
+        },
+        "xor": {
+          "bytes": 3015,
+          "encode_ms": 0.207474,
+          "decode_ms": 0.078208
+        }
+      }
+    }
+  ],
+  "median": {
+    "zstd": {
+      "bytes": 0.9114913940429688,
+      "encode_ms": 0.0862755,
+      "decode_ms": 0.042399
+    },
+    "xor": {
+      "bytes": 0.17557525634765625,
+      "encode_ms": 0.1633425,
+      "decode_ms": 0.138775
+    },
+    "shared": {
+      "bytes": 0.793914794921875,
+      "encode_ms": 9.897369000000001,
+      "decode_ms": 20.003355499999998
+    },
+    "conditioned": {
+      "bytes": 0.1305084228515625,
+      "encode_ms": 62.075049,
+      "decode_ms": 17.1981945
+    }
+  },
+  "joint": [
+    {
+      "mode": "shared",
+      "baseline": "zstd",
+      "blocks": 18,
+      "draws": 8192,
+      "statistic": 2.423491659356533,
+      "p_exploratory": 0.00012205541315757354
+    },
+    {
+      "mode": "conditioned",
+      "baseline": "xor",
+      "blocks": 18,
+      "draws": 8192,
+      "statistic": 1.9836658905279898,
+      "p_exploratory": 0.00012205541315757354
+    }
+  ],
+  "peak_process_rss_kib": 37264
+}
