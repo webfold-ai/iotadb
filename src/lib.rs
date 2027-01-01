@@ -133,6 +133,7 @@ pub mod blob;
 pub mod durable_fs;
 pub mod peer_delivery;
 pub mod tensorizer;
+pub mod ulpack;
 /// FIPS 140-3 candidate identity, runtime indicators, fail-closed checks and a crypto inventory.
 /// The current AWS-LC candidate is not matched to CMVP #5595; see `docs/FIPS.md`.
 pub mod fips;
