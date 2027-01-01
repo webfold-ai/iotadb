@@ -1,0 +1,534 @@
+{
+ "corpus_events": 10000000,
+ "dataset": "astra-bench",
+ "dataset_sha256": "9422dd7becd88652d104ba0601d4545e34f86376bc448172ef322deaeb943a2d",
+ "iterations_per_query": 200,
+ "node": "cp1-mini1",
+ "phase": "cold",
+ "queries": [
+  {
+   "count_request": {
+    "exact_count": [
+     1109786
+    ],
+    "hit_count_is_stable": true,
+    "latency_ms": {
+     "max": 49.006,
+     "mean": 23.832,
+     "min": 16.611,
+     "p50": 22.928,
+     "p95": 31.618,
+     "p99": 37.564
+    }
+   },
+   "description": "All documents in the first hour of the corpus window (range filter on @timestamp).",
+   "error_count": 0,
+   "errors": [],
+   "hits_request": {
+    "hits_returned": [
+     10
+    ],
+    "latency_ms": {
+     "max": 46.559,
+     "mean": 13.602,
+     "min": 7.443,
+     "p50": 12.658,
+     "p95": 20.993,
+     "p99": 24.127
+    }
+   },
+   "http_statuses": [
+    200
+   ],
+   "iterations": 200,
+   "kind": "time-range filter",
+   "name": "q1_time_range_first_hour",
+   "oracle": {
+    "detail": {
+     "expected": 1109786,
+     "got": [
+      1109786
+     ],
+     "stable": true
+    },
+    "expected": 1109786,
+    "match": true,
+    "path": "counts.by_hour.0"
+   },
+   "phase": "cold",
+   "timed_out_count": 0,
+   "wall_seconds": 7.531,
+   "warmup": 10
+  },
+  {
+   "count_request": {
+    "exact_count": [
+     799625
+    ],
+    "hit_count_is_stable": true,
+    "latency_ms": {
+     "max": 24.587,
+     "mean": 10.855,
+     "min": 7.3,
+     "p50": 10.681,
+     "p95": 13.751,
+     "p99": 19.577
+    }
+   },
+   "description": "Term query on the level keyword field: level:error.",
+   "error_count": 0,
+   "errors": [],
+   "hits_request": {
+    "hits_returned": [
+     10
+    ],
+    "latency_ms": {
+     "max": 17.363,
+     "mean": 8.636,
+     "min": 5.441,
+     "p50": 8.2,
+     "p95": 12.179,
+     "p99": 13.526
+    }
+   },
+   "http_statuses": [
+    200
+   ],
+   "iterations": 200,
+   "kind": "term full-text",
+   "name": "q2_term_level_error",
+   "oracle": {
+    "detail": {
+     "expected": 799625,
+     "got": [
+      799625
+     ],
+     "stable": true
+    },
+    "expected": 799625,
+    "match": true,
+    "path": "counts.by_level.error"
+   },
+   "phase": "cold",
+   "timed_out_count": 0,
+   "wall_seconds": 3.937,
+   "warmup": 10
+  },
+  {
+   "count_request": {
+    "exact_count": [
+     99360
+    ],
+    "hit_count_is_stable": true,
+    "latency_ms": {
+     "max": 85.705,
+     "mean": 8.098,
+     "min": 5.903,
+     "p50": 7.464,
+     "p95": 9.642,
+     "p99": 13.537
+    }
+   },
+   "description": "Phrase query over the analysed message field: \"connection refused\".",
+   "error_count": 0,
+   "errors": [],
+   "hits_request": {
+    "hits_returned": [
+     10
+    ],
+    "latency_ms": {
+     "max": 16.074,
+     "mean": 7.637,
+     "min": 5.732,
+     "p50": 7.331,
+     "p95": 9.674,
+     "p99": 12.947
+    }
+   },
+   "http_statuses": [
+    200
+   ],
+   "iterations": 200,
+   "kind": "phrase",
+   "name": "q3_phrase_connection_refused",
+   "oracle": {
+    "detail": {
+     "expected": 99360,
+     "got": [
+      99360
+     ],
+     "stable": true
+    },
+    "expected": 99360,
+    "match": true,
+    "path": "counts.by_needle.connection refused"
+   },
+   "phase": "cold",
+   "timed_out_count": 0,
+   "wall_seconds": 3.186,
+   "warmup": 10
+  },
+  {
+   "count_request": {
+    "exact_count": [
+     4199897
+    ],
+    "hit_count_is_stable": true,
+    "latency_ms": {
+     "max": 34.411,
+     "mean": 23.237,
+     "min": 17.66,
+     "p50": 22.314,
+     "p95": 29.253,
+     "p99": 32.582
+    }
+   },
+   "description": "Wildcard query on the service keyword field: service:web*.",
+   "error_count": 0,
+   "errors": [],
+   "hits_request": {
+    "hits_returned": [
+     10
+    ],
+    "latency_ms": {
+     "max": 14.545,
+     "mean": 7.432,
+     "min": 5.163,
+     "p50": 7.211,
+     "p95": 9.101,
+     "p99": 11.854
+    }
+   },
+   "http_statuses": [
+    200
+   ],
+   "iterations": 200,
+   "kind": "wildcard",
+   "name": "q4_wildcard_service_web",
+   "oracle": {
+    "detail": {
+     "expected": 4199897,
+     "got": [
+      4199897
+     ],
+     "stable": true
+    },
+    "expected": 4199897,
+    "match": true,
+    "path": "counts.service_prefix_web"
+   },
+   "phase": "cold",
+   "timed_out_count": 0,
+   "wall_seconds": 6.176,
+   "warmup": 10
+  },
+  {
+   "count_request": {
+    "exact_count": [
+     10000000
+    ],
+    "hit_count_is_stable": true,
+    "latency_ms": {
+     "max": 51.44,
+     "mean": 19.101,
+     "min": 14.587,
+     "p50": 17.753,
+     "p95": 25.376,
+     "p99": 31.026
+    }
+   },
+   "description": "Terms aggregation on the service keyword field, top 10.",
+   "error_count": 0,
+   "errors": [],
+   "hits_request": {
+    "hits_returned": [
+     10
+    ],
+    "latency_ms": {
+     "max": 64.372,
+     "mean": 32.271,
+     "min": 25.524,
+     "p50": 30.379,
+     "p95": 43.374,
+     "p99": 53.836
+    }
+   },
+   "http_statuses": [
+    200
+   ],
+   "iterations": 200,
+   "kind": "top-N aggregation on service",
+   "name": "q5_topn_by_service",
+   "oracle": {
+    "detail": {
+     "expected": [
+      {
+       "doc_count": 2398675,
+       "key": "web-gateway"
+      },
+      {
+       "doc_count": 1801222,
+       "key": "web-frontend"
+      },
+      {
+       "doc_count": 1501065,
+       "key": "checkout-api"
+      },
+      {
+       "doc_count": 1299232,
+       "key": "billing-worker"
+      },
+      {
+       "doc_count": 1097976,
+       "key": "search-indexer"
+      },
+      {
+       "doc_count": 900371,
+       "key": "auth-service"
+      },
+      {
+       "doc_count": 600327,
+       "key": "notification-worker"
+      },
+      {
+       "doc_count": 401132,
+       "key": "platform-api"
+      }
+     ],
+     "got": [
+      {
+       "doc_count": 2398675,
+       "key": "web-gateway"
+      },
+      {
+       "doc_count": 1801222,
+       "key": "web-frontend"
+      },
+      {
+       "doc_count": 1501065,
+       "key": "checkout-api"
+      },
+      {
+       "doc_count": 1299232,
+       "key": "billing-worker"
+      },
+      {
+       "doc_count": 1097976,
+       "key": "search-indexer"
+      },
+      {
+       "doc_count": 900371,
+       "key": "auth-service"
+      },
+      {
+       "doc_count": 600327,
+       "key": "notification-worker"
+      },
+      {
+       "doc_count": 401132,
+       "key": "platform-api"
+      }
+     ]
+    },
+    "expected": [
+     {
+      "doc_count": 2398675,
+      "key": "web-gateway"
+     },
+     {
+      "doc_count": 1801222,
+      "key": "web-frontend"
+     },
+     {
+      "doc_count": 1501065,
+      "key": "checkout-api"
+     },
+     {
+      "doc_count": 1299232,
+      "key": "billing-worker"
+     },
+     {
+      "doc_count": 1097976,
+      "key": "search-indexer"
+     },
+     {
+      "doc_count": 900371,
+      "key": "auth-service"
+     },
+     {
+      "doc_count": 600327,
+      "key": "notification-worker"
+     },
+     {
+      "doc_count": 401132,
+      "key": "platform-api"
+     }
+    ],
+    "match": true,
+    "path": "top_service"
+   },
+   "phase": "cold",
+   "timed_out_count": 0,
+   "wall_seconds": 10.321,
+   "warmup": 10
+  },
+  {
+   "count_request": {
+    "exact_count": [
+     10000000
+    ],
+    "hit_count_is_stable": true,
+    "latency_ms": {
+     "max": 26.982,
+     "mean": 18.045,
+     "min": 14.153,
+     "p50": 17.223,
+     "p95": 23.944,
+     "p99": 26.857
+    }
+   },
+   "description": "Terms aggregation on the level keyword field, top 10.",
+   "error_count": 0,
+   "errors": [],
+   "hits_request": {
+    "hits_returned": [
+     10
+    ],
+    "latency_ms": {
+     "max": 54.266,
+     "mean": 33.324,
+     "min": 27.395,
+     "p50": 32.186,
+     "p95": 41.314,
+     "p99": 46.724
+    }
+   },
+   "http_statuses": [
+    200
+   ],
+   "iterations": 200,
+   "kind": "top-N aggregation on level",
+   "name": "q6_topn_by_level",
+   "oracle": {
+    "detail": {
+     "expected": [
+      {
+       "doc_count": 7001801,
+       "key": "info"
+      },
+      {
+       "doc_count": 1999628,
+       "key": "warn"
+      },
+      {
+       "doc_count": 799625,
+       "key": "error"
+      },
+      {
+       "doc_count": 198946,
+       "key": "debug"
+      }
+     ],
+     "got": [
+      {
+       "doc_count": 7001801,
+       "key": "info"
+      },
+      {
+       "doc_count": 1999628,
+       "key": "warn"
+      },
+      {
+       "doc_count": 799625,
+       "key": "error"
+      },
+      {
+       "doc_count": 198946,
+       "key": "debug"
+      }
+     ]
+    },
+    "expected": [
+     {
+      "doc_count": 7001801,
+      "key": "info"
+     },
+     {
+      "doc_count": 1999628,
+      "key": "warn"
+     },
+     {
+      "doc_count": 799625,
+      "key": "error"
+     },
+     {
+      "doc_count": 198946,
+      "key": "debug"
+     }
+    ],
+    "match": true,
+    "path": "top_level"
+   },
+   "phase": "cold",
+   "timed_out_count": 0,
+   "wall_seconds": 10.319,
+   "warmup": 10
+  },
+  {
+   "count_request": {
+    "exact_count": [
+     94800
+    ],
+    "hit_count_is_stable": true,
+    "latency_ms": {
+     "max": 12.688,
+     "mean": 6.077,
+     "min": 4.519,
+     "p50": 5.917,
+     "p95": 7.644,
+     "p99": 9.645
+    }
+   },
+   "description": "The tail of the corpus window (last 5 minutes), newest first.",
+   "error_count": 0,
+   "errors": [],
+   "hits_request": {
+    "hits_returned": [
+     100
+    ],
+    "latency_ms": {
+     "max": 24.567,
+     "mean": 9.816,
+     "min": 7.473,
+     "p50": 9.254,
+     "p95": 14.033,
+     "p99": 15.442
+    }
+   },
+   "http_statuses": [
+    200
+   ],
+   "iterations": 200,
+   "kind": "tail of the most recent 5 minutes",
+   "name": "q7_tail_last_5m",
+   "oracle": {
+    "detail": {
+     "expected": 94800,
+     "got": [
+      94800
+     ],
+     "stable": true
+    },
+    "expected": 94800,
+    "match": true,
+    "path": "counts.tail_5m"
+   },
+   "phase": "cold",
+   "timed_out_count": 0,
+   "wall_seconds": 3.227,
+   "warmup": 10
+  }
+ ],
+ "url": "http://astra-query:8081/_msearch",
+ "warmup_per_query": 10
+}

@@ -1,0 +1,2 @@
+{"name":"astra-bench","owner":"bench@astra-h2h","serviceNamePattern":"_all"}
+{"assignedPartitionIds":["0"]}

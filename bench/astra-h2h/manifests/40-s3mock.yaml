@@ -1,0 +1,108 @@
+# S3-compatible blob store for Astra's index chunks.
+#
+# Astra's blob store is S3-only (astra/src/main/java/com/slack/astra/blobfs/S3RemoteDirectory.java):
+# the indexer commits Lucene chunks to S3 and the query path reads them back. The upstream
+# docker-compose uses `adobe/s3mock:2.1.29` - the same mock is used here (5.2.3), file-backed on a
+# node-local volume so that the persisted index size (bytes on disk) is a real measurement.
+# MinIO was considered and rejected: quay.io/minio/minio refuses anonymous manifest access
+# (401 Unauthorized) and docker.io/minio/minio no longer resolves.
+#
+# The cluster's only StorageClass (bridge-local-retain) is restricted by the
+# ValidatingAdmissionPolicy `bridge-mini1-storage-scope` to named claims in other namespaces, so
+# the store lives on a node-local emptyDir whose usage is measured directly (du).
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3mock
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: s3mock
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: s3mock
+  ports:
+    - name: http
+      port: 9090
+      targetPort: 9090
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3mock
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: s3mock
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: s3mock
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: s3mock
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: s3mock
+          image: docker.io/adobe/s3mock:5.2.3@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS
+              value: astra_bench
+            - name: COM_ADOBE_TESTING_S3MOCK_STORE_ROOT
+              value: /s3mockroot
+            - name: COM_ADOBE_TESTING_S3MOCK_STORE_RETAIN_FILES_ON_EXIT
+              value: "true"
+            - name: COM_ADOBE_TESTING_S3MOCK_STORE_REGION
+              value: us-east-1
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /favicon.ico
+              port: 9090
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: s3-data
+              mountPath: /s3mockroot
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: s3-data
+          emptyDir:
+            sizeLimit: 40Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi

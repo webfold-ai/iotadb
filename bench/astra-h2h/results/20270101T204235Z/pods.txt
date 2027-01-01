@@ -1,0 +1,12 @@
+NAME                                 READY   STATUS    RESTARTS   AGE    IP             NODE        NOMINATED NODE   READINESS GATES
+astra-cache-544699997d-rc479         1/1     Running   0          106s   10.244.2.105   cp1-mini1   <none>           <none>
+astra-index-84b84654ff-l987m         1/1     Running   0          13m    10.244.2.98    cp1-mini1   <none>           <none>
+astra-manager-6bd84d4b78-87l7d       1/1     Running   0          13m    10.244.2.99    cp1-mini1   <none>           <none>
+astra-preprocessor-87656c9bd-fnp7z   1/1     Running   0          13m    10.244.2.97    cp1-mini1   <none>           <none>
+astra-query-79c6777c84-thq6z         1/1     Running   0          110s   10.244.2.104   cp1-mini1   <none>           <none>
+astra-recovery-58f4fd6686-2zl4c      1/1     Running   0          12m    10.244.2.102   cp1-mini1   <none>           <none>
+astra-seed-5849ff9d87-nbx7m          1/1     Running   0          14m    10.244.2.95    cp1-mini1   <none>           <none>
+bench-driver-545c46bfcc-stvw8        1/1     Running   0          14m    10.244.2.96    cp1-mini1   <none>           <none>
+kafka-7787ff65-tr6rn                 1/1     Running   0          14m    10.244.2.93    cp1-mini1   <none>           <none>
+s3mock-547fbf8b6f-kq5cn              1/1     Running   0          14m    10.244.2.94    cp1-mini1   <none>           <none>
+zookeeper-768b7669b-q6nk8            1/1     Running   0          14m    10.244.2.92    cp1-mini1   <none>           <none>

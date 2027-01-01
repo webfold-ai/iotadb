@@ -1,0 +1,117 @@
+# Single-node ZooKeeper (Astra metadata store).
+#
+# Astra keeps its dataset/snapshot/replica metadata in ZooKeeper (config.yaml
+# metadataStoreConfig.zookeeperConfig, enabled by default). Upstream recommends a 5-node quorum
+# for production; a single node is the honest minimal install for a single-node benchmark and is
+# what the upstream docker-compose does (bitnami/zookeeper:3.6.3).
+# Image pinned by manifest-list digest; the upstream compose image (bitnami/zookeeper) is no longer
+# published on Docker Hub under the `bitnami` namespace, so the official `zookeeper` image is used.
+# The container runs as uid 1000 (the image's own zookeeper user) so the namespace can stay at
+# Pod Security `restricted`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: zookeeper
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: zookeeper
+spec:
+  selector:
+    app.kubernetes.io/name: zookeeper
+  clusterIP: None
+  ports:
+    - name: client
+      port: 2181
+      targetPort: 2181
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zookeeper
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: zookeeper
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zookeeper
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: zookeeper
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: zookeeper
+          image: docker.io/library/zookeeper:3.9.4@sha256:dfa9ba46d14bd52bcb3c1dac3ba91f179cf4cebf7ee576e1c2df09c68fc1d30d
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ZK_UID
+              value: "1000"
+            - name: ZK_GID
+              value: "1000"
+            - name: ZK_SERVER_ID
+              value: "1"
+            - name: ZK_DATADIR
+              value: /data
+            - name: ZK_LOG_DIR
+              value: /datalog
+            - name: JVMFLAGS
+              value: "-Xms256m -Xmx512m"
+          ports:
+            - name: client
+              containerPort: 2181
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - "echo srvr | nc -w 2 127.0.0.1 2181 | grep -q Mode"
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: datalog
+              mountPath: /datalog
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: datalog
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi

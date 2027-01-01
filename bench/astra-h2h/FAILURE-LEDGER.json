@@ -1,0 +1,82 @@
+{
+  "entries": [
+    {
+      "id": "astra-h2h-001",
+      "date": "2027-01-01",
+      "run": "results/20270101T165835Z",
+      "status": "failed",
+      "symptom": "the Astra indexer pod crashed during an unpaced ingest and restarted in a loop",
+      "exception": "com.slack.astra.chunkManager.ChunkRollOverException",
+      "root_cause": "Astra serialises indexing and the unit-of-work roll-over; the sustainable rate is bounded by the roll-over cost",
+      "evidence": [
+        "results/20270101T165835Z/astra-index-crash.log"
+      ],
+      "fix": "the ingest driver paces the bulk ingest (default 25,000 events/s)"
+    },
+    {
+      "id": "astra-h2h-002",
+      "date": "2027-01-01",
+      "run": "results/20270101T171615Z",
+      "status": "failed",
+      "symptom": "the chunk copy to the blob store failed at the first roll-over",
+      "exception": "java.net.UnknownHostException: astra-bench.s3.us-east-1.amazonaws.com",
+      "root_cause": "the AWS CRT client used virtual-host addressing, so the request left the cluster",
+      "evidence": [
+        "the run directory was pruned after the fix; the exception is quoted in FAILURE-LEDGER.md"
+      ],
+      "fix": "the bucket is named astra_bench (not a DNS label), so the client falls back to path-style addressing"
+    },
+    {
+      "id": "astra-h2h-003",
+      "date": "2027-01-01",
+      "run": "results/20270101T182931Z",
+      "status": "failed",
+      "symptom": "the indexer died at the first roll-over and never became healthy",
+      "exception": "Failed to get offsets by times in 60000ms / {astra_bench=UNKNOWN_TOPIC_OR_PARTITION}",
+      "root_cause": "a blanket rename had changed the Kafka topic as well as the S3 bucket",
+      "evidence": [
+        "the consumer warning and the exception are quoted in FAILURE-LEDGER.md"
+      ],
+      "fix": "KAFKA_TOPIC is astra-bench again; only S3_BUCKET is astra_bench"
+    },
+    {
+      "id": "astra-h2h-004",
+      "date": "2027-01-01",
+      "run": "results/20270101T201106Z",
+      "status": "failed",
+      "symptom": "the tail query returned 95,736 instead of 113,982 documents and two cold-phase queries were short",
+      "exception": null,
+      "root_cause": "the harness queried while the corpus was only partially indexed (Astra commits its units of work one at a time)",
+      "evidence": [
+        "results/20270101T201106Z/queries-warm.txt (the first attempt)"
+      ],
+      "fix": "wait_for_queryable waits for the whole corpus (the plan's document count), before the warm phase and again after the cold restart"
+    },
+    {
+      "id": "astra-h2h-005",
+      "date": "2027-01-01",
+      "run": null,
+      "status": "fixed",
+      "symptom": "the tail query was short by 18,246 documents even with the whole corpus queryable",
+      "exception": null,
+      "root_cause": "the generator's random in-bin offset made the event stream non-monotonic, and the monotonic correction walked 1,648 documents past the end of the corpus window",
+      "evidence": [
+        "the per-minute date_histogram against the corpus file, quoted in FAILURE-LEDGER.md"
+      ],
+      "fix": "the in-bin offset is derived from the stratified position, so the stream is strictly increasing and no event leaves the window"
+    },
+    {
+      "id": "astra-h2h-006",
+      "date": "2027-01-01",
+      "run": null,
+      "status": "fixed",
+      "symptom": "environment.json was not valid JSON and carried no image ids; the storage table double-counted the chunks",
+      "exception": null,
+      "root_cause": "unescaped quotes in the JSON and a broken kubectl jsonpath in measure.sh; a wrong ratio in tools/summarise.py",
+      "evidence": [
+        "the live image ids were compared with the digest pins in manifests/ and are identical"
+      ],
+      "fix": "both fixed and re-verified"
+    }
+  ]
+}

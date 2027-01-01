@@ -1,0 +1,7 @@
+q1_time_range_first_hour           p50=   21.18ms p95=   29.03ms p99=   40.89ms exact=[1109786] oracle=True
+q2_term_level_error                p50=   10.68ms p95=   14.71ms p99=   16.77ms exact=[799625] oracle=True
+q3_phrase_connection_refused       p50=    7.24ms p95=    9.94ms p99=   11.64ms exact=[99360] oracle=True
+q4_wildcard_service_web            p50=   21.50ms p95=   28.11ms p99=   30.70ms exact=[4199897] oracle=True
+q5_topn_by_service                 p50=   26.48ms p95=   36.46ms p99=   41.67ms exact=[10000000] oracle=True
+q6_topn_by_level                   p50=   25.93ms p95=   33.03ms p99=   37.56ms exact=[10000000] oracle=True
+q7_tail_last_5m                    p50=    6.01ms p95=    7.82ms p99=   13.79ms exact=[94800] oracle=True

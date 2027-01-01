@@ -1,0 +1,13 @@
+{
+  "run": "20270101T204235Z",
+  "node": "cp1-mini1",
+  "events": 10000000,
+  "iterations": 200,
+  "warmup": 10,
+  "seed": 42,
+  "anchor_ms": 1798836356456,
+  "batch_docs": 5000,
+  "ingest_rate_limit_events_per_second": 25000,
+  "astra_jar_sha256": "08d1324b477bcfd3bfaff05326e636aabb7c358f661e9079a7799bfdce8304c2",
+  "cold_restart": {"started": "2027-01-01T20:56:31Z", "ready": "2027-01-01T20:57:03Z", "queryable": "2027-01-01T20:57:23Z", "queryable_docs": 10000000}
+}

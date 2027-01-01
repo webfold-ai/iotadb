@@ -1,0 +1,49 @@
+# Network isolation for the Astra benchmark namespace.
+#
+# Requirement (brief): "Kafka and Astra pods must talk to each other but nothing else:
+# allow ingress/egress only within the namespace."
+#
+# Implementation: ONE CiliumNetworkPolicy, `allow-intra-namespace`, selects every pod of this
+# benchmark (app.kubernetes.io/part-of=astra-h2h) and allows
+#   * ingress from endpoints with the same label  -> the only pods that may talk to us
+#   * egress  to endpoints with the same label  -> the only pods we may talk to
+#   * egress  to the cluster DNS (coredns in kube-system, UDP/TCP 53) -> the one documented
+#     exception: without it the pods cannot resolve the in-namespace Service names
+#     (kafka / zookeeper / s3mock / astra-* / astra-seed).
+# Cilium enforces default-deny for the selected endpoints in both directions, so everything that
+# is not explicitly allowed above (including traffic to the host, to other namespaces and to the
+# internet) is dropped. No hostNetwork, no NodePort, no LoadBalancer: nothing here is reachable
+# from outside the cluster, and nothing outside the namespace can reach it.
+#
+# NOTE (measured on this cluster): a k8s NetworkPolicy with empty ingress/egress rule lists is
+# translated by Cilium into an EXPLICIT deny-all that overrides the allow rules of a
+# CiliumNetworkPolicy, so the two must not be combined. The isolation is therefore enforced with
+# the CiliumNetworkPolicy alone (measured: intra-namespace traffic flows, internet egress times
+# out).
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-intra-namespace
+  namespace: astra-h2h
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: astra-h2h
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/part-of: astra-h2h
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/part-of: astra-h2h
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP

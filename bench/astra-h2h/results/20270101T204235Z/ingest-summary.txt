@@ -1,0 +1,1 @@
+{"docs_sent": 10000000, "events_per_second": 24996.32, "failed": 0, "mb_per_second": 5.8459, "visible_after_ms": 10199.8}

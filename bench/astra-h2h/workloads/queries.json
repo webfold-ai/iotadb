@@ -1,0 +1,307 @@
+{
+  "_comment": [
+    "Pinned query set for the Astra head-to-head baseline. The same set (same bodies, same",
+    "dataset, same corpus) is what the iotaDB side must answer, so every number here is a",
+    "contract, not a preference.",
+    "",
+    "MEASURED Astra behaviours this set is built around (see RESULTS.md):",
+    " 1. The OpenSearch-compatible response reports hits.total.value as the number of hits",
+    "    RETURNED, not the number of matching documents",
+    "    (ElasticsearchApiService.java:226 -> hitsTotal(ImmutableMap.of(\"value\", responseHits.size(), ...))).",
+    "    An exact match count therefore has to come from an aggregation of the SAME query.",
+    " 2. A range filter is applied to AGGREGATIONS but NOT to the returned hits; a range on",
+    "    `_timesinceepoch` is used for ROUTING (snapshot selection) only and filters neither",
+    "    hits nor aggregations. A range on `@timestamp` (epoch millis) is the one that filters.",
+    " 3. query_string / term filters are applied to both hits and aggregations.",
+    " 4. Exactly ONE top-level aggregation per request is supported",
+    "    (OpenSearchRequest.getAggregationJson -> NotImplementedException), so the top-N",
+    "    aggregation on service and on level are two separate pinned queries.",
+    " 5. Every request body must carry a `query` key: OpenSearchRequest.getQuery()",
+    "    dereferences body[\"query\"] unconditionally, so an aggregation-only body is a",
+    "    NullPointerException on the server.",
+    "",
+    "Each query is therefore run in two shapes:",
+    "  count_body : size=0 + date_histogram/terms aggregation -> exact match count (the oracle)",
+    "  hits_body  : the natural query with size -> hits returned",
+    "",
+    "Placeholders ${window.*} are substituted from the corpus plan (corpus/plan.json) so the query",
+    "set carries no magic numbers. Oracle paths are read from corpus/plan.json (dot path).",
+    "",
+    "The corpus is anchored at the dataset partition's start time (Astra cannot route a query to a",
+    "snapshot whose data range does not overlap the partition's), so the window moves with the run;",
+    "the seed and the anchor are both recorded and reproduce the dataset byte for byte."
+  ],
+  "dataset": "astra-bench",
+  "queries": [
+    {
+      "name": "q1_time_range_first_hour",
+      "kind": "time-range filter",
+      "description": "All documents in the first hour of the corpus window (range filter on @timestamp).",
+      "count_body": {
+        "size": 0,
+        "query": {
+          "bool": {
+            "filter": [
+              {
+                "range": {
+                  "@timestamp": {
+                    "gte": "${window.start_ms}",
+                    "lte": "${window.first_hour_end_ms}",
+                    "format": "epoch_millis"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "aggs": {
+          "count": {
+            "date_histogram": {
+              "field": "@timestamp",
+              "interval": "1d",
+              "min_doc_count": 0
+            }
+          }
+        }
+      },
+      "hits_body": {
+        "size": 10,
+        "query": {
+          "bool": {
+            "filter": [
+              {
+                "range": {
+                  "@timestamp": {
+                    "gte": "${window.start_ms}",
+                    "lte": "${window.first_hour_end_ms}",
+                    "format": "epoch_millis"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "oracle": "counts.by_hour.0"
+    },
+    {
+      "name": "q2_term_level_error",
+      "kind": "term full-text",
+      "description": "Term query on the level keyword field: level:error.",
+      "count_body": {
+        "size": 0,
+        "query": {
+          "query_string": {
+            "query": "level:error"
+          }
+        },
+        "aggs": {
+          "count": {
+            "date_histogram": {
+              "field": "@timestamp",
+              "interval": "1d",
+              "min_doc_count": 0
+            }
+          }
+        }
+      },
+      "hits_body": {
+        "size": 10,
+        "query": {
+          "query_string": {
+            "query": "level:error"
+          }
+        }
+      },
+      "oracle": "counts.by_level.error"
+    },
+    {
+      "name": "q3_phrase_connection_refused",
+      "kind": "phrase",
+      "description": "Phrase query over the analysed message field: \"connection refused\".",
+      "count_body": {
+        "size": 0,
+        "query": {
+          "query_string": {
+            "query": "\"connection refused\""
+          }
+        },
+        "aggs": {
+          "count": {
+            "date_histogram": {
+              "field": "@timestamp",
+              "interval": "1d",
+              "min_doc_count": 0
+            }
+          }
+        }
+      },
+      "hits_body": {
+        "size": 10,
+        "query": {
+          "query_string": {
+            "query": "\"connection refused\""
+          }
+        }
+      },
+      "oracle": "counts.by_needle.connection refused"
+    },
+    {
+      "name": "q4_wildcard_service_web",
+      "kind": "wildcard",
+      "description": "Wildcard query on the service keyword field: service:web*.",
+      "count_body": {
+        "size": 0,
+        "query": {
+          "query_string": {
+            "query": "service:web*"
+          }
+        },
+        "aggs": {
+          "count": {
+            "date_histogram": {
+              "field": "@timestamp",
+              "interval": "1d",
+              "min_doc_count": 0
+            }
+          }
+        }
+      },
+      "hits_body": {
+        "size": 10,
+        "query": {
+          "query_string": {
+            "query": "service:web*"
+          }
+        }
+      },
+      "oracle": "counts.service_prefix_web"
+    },
+    {
+      "name": "q5_topn_by_service",
+      "kind": "top-N aggregation on service",
+      "description": "Terms aggregation on the service keyword field, top 10.",
+      "count_body": {
+        "size": 0,
+        "query": {
+          "match_all": {}
+        },
+        "aggs": {
+          "by_service": {
+            "terms": {
+              "field": "service",
+              "size": 10
+            }
+          }
+        }
+      },
+      "hits_body": {
+        "size": 10,
+        "query": {
+          "match_all": {}
+        },
+        "aggs": {
+          "by_service": {
+            "terms": {
+              "field": "service",
+              "size": 10
+            }
+          }
+        }
+      },
+      "oracle": "top_service"
+    },
+    {
+      "name": "q6_topn_by_level",
+      "kind": "top-N aggregation on level",
+      "description": "Terms aggregation on the level keyword field, top 10.",
+      "count_body": {
+        "size": 0,
+        "query": {
+          "match_all": {}
+        },
+        "aggs": {
+          "by_level": {
+            "terms": {
+              "field": "level",
+              "size": 10
+            }
+          }
+        }
+      },
+      "hits_body": {
+        "size": 10,
+        "query": {
+          "match_all": {}
+        },
+        "aggs": {
+          "by_level": {
+            "terms": {
+              "field": "level",
+              "size": 10
+            }
+          }
+        }
+      },
+      "oracle": "top_level"
+    },
+    {
+      "name": "q7_tail_last_5m",
+      "kind": "tail of the most recent 5 minutes",
+      "description": "The tail of the corpus window (last 5 minutes), newest first.",
+      "count_body": {
+        "size": 0,
+        "query": {
+          "bool": {
+            "filter": [
+              {
+                "range": {
+                  "@timestamp": {
+                    "gte": "${window.tail_5m_start_ms}",
+                    "lte": "${window.end_ms}",
+                    "format": "epoch_millis"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "aggs": {
+          "count": {
+            "date_histogram": {
+              "field": "@timestamp",
+              "interval": "1d",
+              "min_doc_count": 0
+            }
+          }
+        }
+      },
+      "hits_body": {
+        "size": 100,
+        "sort": [
+          {
+            "@timestamp": {
+              "order": "desc"
+            }
+          }
+        ],
+        "query": {
+          "bool": {
+            "filter": [
+              {
+                "range": {
+                  "@timestamp": {
+                    "gte": "${window.tail_5m_start_ms}",
+                    "lte": "${window.end_ms}",
+                    "format": "epoch_millis"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "oracle": "counts.tail_5m"
+    }
+  ]
+}

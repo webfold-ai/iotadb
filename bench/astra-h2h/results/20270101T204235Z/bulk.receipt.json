@@ -1,0 +1,8 @@
+{
+ "bulk_bytes": 2452319397,
+ "bulk_sha256": "85c9834a162ee5c0f4f6025afc0e0e86281f5c2d271f6aacd7c0c50cec4f3556",
+ "dataset": "astra-bench",
+ "docs": 10000000,
+ "exporter": "bench/astra-h2h/corpus/export_bulk.py",
+ "seconds": 59.145
+}

@@ -1,0 +1,20 @@
+# Namespace for the Astra head-to-head baseline on mini1 (cp1-mini1).
+#
+# Pod Security: `restricted` is enforced for the WHOLE namespace. Every pod below complies:
+#   runAsNonRoot + runAsUser/runAsGroup 1000, allowPrivilegeEscalation=false, capabilities drop ALL,
+#   seccompProfile RuntimeDefault, no privileged containers, no hostPath/hostNetwork, no host ports.
+# The Astra upstream image runs as root by default; we do NOT use it (there is no published Astra
+# image at all - see manifests/build-astra-on-build-host.sh) and we run the shaded jar under
+# eclipse-temurin:21-jre as uid 1000, which satisfies `restricted` without an exception.
+# No `pod-security.kubernetes.io/enforce=privileged` label is used anywhere in this benchmark.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: astra-h2h
+  labels:
+    name: astra-h2h
+    app.kubernetes.io/part-of: astra-h2h
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.36
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

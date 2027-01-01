@@ -1,0 +1,18 @@
+{
+  "node": "cp1-mini1",
+  "node_capacity": "{\"cpu\":\"16\",\"devices.kubevirt.io/kvm\":\"1k\",\"devices.kubevirt.io/sev\":\"1k\",\"devices.kubevirt.io/tu\":\"1k\",\"devices.kubevirt.io/vhost-et\":\"1k\",\"ephemeral-storage\":\"163760Mi\",\"hugepages-1Gi\":\"0\",\"hugepages-2Mi\":\"0\",\"memory\":\"32619384Ki\",\"pods\":\"512\"}",
+  "node_allocatable": "{\"cpu\":\"15950m\",\"devices.kubevirt.io/kvm\":\"1k\",\"devices.kubevirt.io/sev\":\"0\",\"devices.kubevirt.io/tu\":\"1k\",\"devices.kubevirt.io/vhost-et\":\"1k\",\"ephemeral-storage\":\"154274889473\",\"hugepages-1Gi\":\"0\",\"hugepages-2Mi\":\"0\",\"memory\":\"31992696Ki\",\"pods\":\"512\"}",
+  "image_ids": {
+    "zookeeper": "docker.io/library/zookeeper@sha256:dfa9ba46d14bd52bcb3c1dac3ba91f179cf4cebf7ee576e1c2df09c68fc1d30d",
+    "kafka": "docker.io/apache/kafka@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75",
+    "s3mock": "docker.io/adobe/s3mock@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92",
+    "astra-jre (all six Astra roles)": "docker.io/library/eclipse-temurin@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7",
+    "bench-driver + astra-seed": "docker.io/library/python@sha256:3ed2b2d6f92e4b4fce1ae0e6759f05799626387ec288962e947565ab7d3dc"
+  },
+  "image_ids_source": "digest pins from manifests/*.yaml, verified against the kubelet's live status.containerStatuses[].imageID (a digest pin is immutable)",
+  "astra_jar_sha256": "08d1324b477bcfd3bfaff05326e636aabb7c358f661e9079a7799bfdce8304c2",
+  "astra_config_sha256": "9e0370830ffe279503646e72716d54504092d94293cfbbe2da588427c8c27d33",
+  "schema_sha256": "63aeb2834754430c674e350d843647b8011958b81d948aa911560875a1147966",
+  "kubernetes": "v1.36.5",
+  "captured_at": "2027-01-01T20:42:34Z"
+}

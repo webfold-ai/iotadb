@@ -1,0 +1,91 @@
+# Corpus + results storage and the benchmark driver pod.
+#
+# corpus : the generated dataset (canonical JSONL + Astra bulk NDJSON + plan/receipts)
+# results: the raw JSON produced by the runs, copied back out by measure.sh
+#
+# Both are node-local emptyDir volumes (medium: disk): the cluster's only StorageClass
+# (bridge-local-retain) is restricted by the ValidatingAdmissionPolicy `bridge-mini1-storage-scope`
+# to named claims in other namespaces, so no PVC can be created here.
+#
+# The driver pod is long-running on purpose: measure.sh execs into it to run the corpus
+# generation, the ingest and the query phases (warm and cold), so the phase boundaries are
+# script-controlled and every artefact lands on the results volume.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bench-driver
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: bench-driver
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bench-driver
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: bench-driver
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: driver
+          image: docker.io/library/python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "86400"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: BENCH_NODE
+              value: cp1-mini1
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "4"
+              memory: 4Gi
+          volumeMounts:
+            - name: corpus
+              mountPath: /corpus
+            - name: results
+              mountPath: /results
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: corpus
+          emptyDir:
+            sizeLimit: 24Gi
+        - name: results
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: work
+          configMap:
+            name: bench-workload
+            defaultMode: 0444
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi

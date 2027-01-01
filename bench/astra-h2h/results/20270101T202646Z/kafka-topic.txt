@@ -1,0 +1,2 @@
+Topic: astra-bench	TopicId: c9t3qsE2SBmJul5pxMNLWA	PartitionCount: 1	ReplicationFactor: 1	Configs: 
+	Topic: astra-bench	Partition: 0	Leader: 1	Replicas: 1	Isr: 1	Elr: 	LastKnownElr: 
