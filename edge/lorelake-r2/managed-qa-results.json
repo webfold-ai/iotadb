@@ -1,0 +1,57 @@
+{
+  "date": "2027-01-01",
+  "scope": "Dedicated managed Cloudflare QA Worker, R2 and SQLite Durable Object; synthetic independent 5 MiB payloads, single sequential trial each. Not production or invoice reconciliation.",
+  "tested_worker_commit": "1e9a6fbf282f8566c3eabe89c300697aec00b997",
+  "wasm_sha256": "486845aa07eb48a35cf9e6d2416da3bf736988a3bc49d715bba9eeb4cca0fc4d",
+  "deployment_id": "7a3e3b0d9d6242eebf646b9f54506b5d",
+  "records": [
+    {
+      "mode": "plain R2",
+      "upload_ms": 6838.28,
+      "download_ms": 1122.9,
+      "verified": true
+    },
+    {
+      "mode": "Hub basic LFS",
+      "upload_ms": 6804.61,
+      "download_ms": 2760.74,
+      "verified": true
+    },
+    {
+      "mode": "Hub Xet",
+      "upload_ms": 27517.03,
+      "download_ms": 9836.33,
+      "verified": true
+    }
+  ],
+  "telemetry": {
+    "r2_successful_put_object": 15,
+    "r2_successful_get_object": 30,
+    "r2_response_bytes": 46141291,
+    "plain_object_gets_observed": 2,
+    "plain_object_get_bytes": 10485760,
+    "plain_put_count_by_object": null,
+    "worker_requests": 30,
+    "worker_subrequests": 71,
+    "worker_runtime_errors": 0,
+    "worker_cpu_sum_us": 674649,
+    "worker_wall_sum_us": 32934545,
+    "worker_cpu_p50_us": 3902,
+    "worker_cpu_p99_us": 295631,
+    "worker_memory_p50_bytes": 8113144,
+    "worker_memory_p99_bytes": 26621304,
+    "durable_object_metrics": null,
+    "notes": "Account GraphQL aggregate includes verification/metadata and setup; setup bucket create, head and lifecycle excluded from object counts. DO invocation and periodic datasets returned no rows; not zero usage. No invoice reconciliation or per-mode allocation. Worker memory is not host RSS/PSS."
+  },
+  "xet": {
+    "staging_objects": 3,
+    "staging_sizes_bytes": [
+      891,
+      4188363,
+      1054517
+    ],
+    "v2_shard_upload": "404 then stock client v1 fallback",
+    "global_dedup": false
+  },
+  "safety": "Dedicated test bucket and token, one-day xet-staging/ expiry; temporary authenticated workers.dev route disabled after verification. No production binding or user data."
+}

@@ -1,0 +1,30 @@
+{
+  "account": "REPLACE_WITH_ACCOUNT_ID",
+  "runs": [
+    {
+      "name": "direct-r2-64KiB-control",
+      "start": "2026-12-31T16:16:00Z",
+      "end": "2026-12-31T16:17:00Z",
+      "exclusive_resources": true,
+      "successful": 1,
+      "bucket": "QA_BUCKET"
+    },
+    {
+      "name": "mixed-prior-model-qa",
+      "start": "2026-12-31T15:24:00Z",
+      "end": "2026-12-31T15:28:00Z",
+      "exclusive_resources": true,
+      "successful": 3,
+      "bucket": "QA_BUCKET",
+      "script": "QA_WORKER",
+      "namespace": "QA_NAMESPACE"
+    }
+  ],
+  "rates_usd_per_unit": {
+    "r2_class_a": "0.0000045",
+    "r2_class_b": "0.00000036",
+    "worker_requests": "0.00000030",
+    "worker_cpu_us": "0.00000000002",
+    "do_requests": "0.00000015"
+  }
+}

@@ -1,0 +1,43 @@
+# Private repository. See ARTIFACTS.md for LFS and Xet ingress allowlists.
+name = "iotadb-hub-artifacts"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[build]
+command = "sh build.sh"
+
+[vars]
+IOTADB_MODE = "disabled"
+IOTADB_HUB = "artifact-v1"
+IOTADB_BUCKET = "artifacts"
+IOTADB_HUB_KIND = "datasets"
+# IOTADB_XET_DEDUP = "repository"
+# For trusted cross-repository writers use "shared" instead and bind XET_POOL
+# to a separate R2 bucket. Read ARTIFACTS.md before enabling.
+# Set IOTADB_XET_KIND to external "models" or "datasets" and provision
+# IOTADB_XET_KEY as a secret only after configuring staging expiry.
+IOTADB_HUB_REPO = "team/tiny"
+IOTADB_HUB_ORIGIN = "https://artifacts.invalid"
+
+[[r2_buckets]]
+binding = "CONTENT"
+bucket_name = "iotadb-private-artifacts"
+
+[[durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "LoreCoordinator"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LoreCoordinator"]
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = true
+
+# Signed URLs are capabilities.
+[observability]
+enabled = false

@@ -107,3 +107,7 @@ Only after exact ref and object readback may the new client write.
 Do not copy OpenCompute's private physical storage prefixes or assume
 a portable local instance tests the S3-backed deployment. No customer
 authentication or distributed availability is implied by this adapter.
+
+## Model and dataset reads
+
+See [the optional read-only Hub API](HUB.md) for model and dataset layouts, verified S3 mirrors and local measurements.

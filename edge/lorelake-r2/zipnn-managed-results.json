@@ -1,0 +1,43 @@
+{
+  "date": "2027-01-01",
+  "scope": "Isolated existing QA deployment, actual R2 and SQLite DO; native ZipNN producer, standard stock Hub client; one cold trial per mode, no production data.",
+  "records": [
+    {
+      "mode": "direct-r2",
+      "bytes": 6291536,
+      "upload_ms": 6604.069679000531,
+      "download_ms": 863.1611060000068,
+      "verified": true
+    },
+    {
+      "mode": "hub-plain",
+      "bytes": 6291536,
+      "upload_ms": 8421.69733999981,
+      "download_ms": 3752.596862000246,
+      "revision": "f2fe4d8e8baa0ed2552fccdc02ed2d472e5f98d0d394549fe49f16b2533911a1",
+      "verified": true
+    },
+    {
+      "mode": "hub-zipnn",
+      "bytes": 4166198,
+      "upload_ms": 8461.895768999966,
+      "download_ms": 4102.926130999549,
+      "revision": "6b868918b09d0e2e0826ffab6f2a8285b3597fb52316976278c1017cee00f6c0",
+      "verified": true
+    }
+  ],
+  "analytics": {
+    "utc_window": "2026-12-31T15:24:00Z through 15:27:00Z",
+    "r2_success_put": 5,
+    "r2_success_get": 18,
+    "r2_response_bytes_observed": 6298633,
+    "worker_requests": 29,
+    "worker_subrequests": 89,
+    "worker_cpu_us": 1507881,
+    "worker_errors": 0,
+    "do_requests": 62,
+    "do_activeTime_raw": 7002005,
+    "do_sql_rows": null,
+    "notes": "GraphQL observed aggregate, activeTime is raw API value pending unit reconciliation; storage and invoice not reconciled, sampled response bytes may lag. Authenticated QA route disabled."
+  }
+}
