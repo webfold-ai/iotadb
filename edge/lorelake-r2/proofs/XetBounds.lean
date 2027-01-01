@@ -329,4 +329,364 @@ def replay
   := do
   replay_loop input out runs 0#usize 0#usize
 
+/-- [xet_bounds::length]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 1:0-133:1
+    Visibility: public -/
+@[rust_loop_body]
+def length_loop.body
+  (a : Slice Std.U8) (limit : Std.Usize) (p : Std.Usize) (n : Std.Usize) :
+  Result (ControlFlow (Std.Usize × Std.Usize) (Option (Std.Usize ×
+    Std.Usize)))
+  := do
+  if p >= limit
+  then ok (done none)
+  else
+    let i ← Slice.index_usize a p
+    let b ← lift (UScalar.cast .Usize i)
+    let p1 ← p + 1#usize
+    let n1 ← n + b
+    if n1 > 131072#usize
+    then ok (done none)
+    else
+      if b != 255#usize
+      then ok (done (some (p1, n1)))
+      else ok (cont (p1, n1))
+
+/-- [xet_bounds::length]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 1:0-133:1
+    Visibility: public -/
+@[rust_loop]
+def length_loop
+  (a : Slice Std.U8) (p : Std.Usize) (limit : Std.Usize) (n : Std.Usize) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  loop
+    (fun (p1, n1) => length_loop.body a limit p1 n1)
+    (p, n)
+
+/-- [xet_bounds::length]:
+    Source: '../../src/xet_bounds.rs', lines 115:0-133:1
+    Visibility: public -/
+def length
+  (a : Slice Std.U8) (p : Std.Usize) (limit : Std.Usize) (n : Std.Usize) :
+  Result (Option (Std.Usize × Std.Usize))
+  := do
+  if n = 15#usize
+  then length_loop a p limit n
+  else ok (some (p, n))
+
+/-- [xet_bounds::Sequence]
+    Source: '../../src/xet_bounds.rs', lines 135:0-141:1
+    Visibility: public -/
+structure Sequence where
+  next : Std.Usize
+  literal : Std.Usize
+  middle : Std.Usize
+  distance : Std.Usize
+  finish : Std.Usize
+
+/-- [xet_bounds::sequence]:
+    Source: '../../src/xet_bounds.rs', lines 147:0-189:1
+    Visibility: public -/
+def sequence
+  (a : Slice Std.U8) (p : Std.Usize) (limit : Std.Usize) (base : Std.Usize)
+  (pos : Std.Usize) :
+  Result (Option Sequence)
+  := do
+  let i ← Slice.index_usize a p
+  let tag ← lift (UScalar.cast .Usize i)
+  let i1 ← p + 1#usize
+  let i2 ← tag / 16#usize
+  let o ← length a i1 limit i2
+  match o with
+  | none => ok none
+  | some pair =>
+    let (literal, n) := pair
+    let after ← literal + n
+    let middle ← pos + n
+    if middle > 131072#usize
+    then ok none
+    else
+      if after = limit
+      then
+        ok (some
+          {
+            next := after,
+            literal,
+            middle,
+            distance := 0#usize,
+            finish := middle
+          })
+      else
+        let i3 ← after + 2#usize
+        if i3 > limit
+        then ok none
+        else
+          let i4 ← Slice.index_usize a after
+          let i5 ← lift (UScalar.cast .Usize i4)
+          let i6 ← after + 1#usize
+          let i7 ← Slice.index_usize a i6
+          let i8 ← lift (UScalar.cast .Usize i7)
+          let i9 ← 256#usize * i8
+          let distance ← i5 + i9
+          if distance = 0#usize
+          then ok none
+          else
+            let i10 ← base + distance
+            if i10 > middle
+            then ok none
+            else
+              let i11 ← tag % 16#usize
+              let o1 ← length a i3 limit i11
+              match o1 with
+              | none => ok none
+              | some pair1 =>
+                let (next, extra) := pair1
+                let i12 ← middle + 4#usize
+                let finish ← i12 + extra
+                if finish > 131072#usize
+                then ok none
+                else
+                  if next >= limit
+                  then ok none
+                  else ok (some { next, literal, middle, distance, finish })
+
+/-- [xet_bounds::descriptor]:
+    Source: '../../src/xet_bounds.rs', lines 191:0-207:1
+    Visibility: public -/
+def descriptor
+  (a : Slice Std.U8) : Result (Option (Std.Usize × Std.Usize)) := do
+  let i := Slice.len a
+  if i < 7#usize
+  then ok none
+  else
+    let i1 ← Slice.index_usize a 0#usize
+    if i1 != 4#u8
+    then ok none
+    else
+      let i2 ← Slice.index_usize a 1#usize
+      if i2 != 34#u8
+      then ok none
+      else
+        let i3 ← Slice.index_usize a 2#usize
+        if i3 != 77#u8
+        then ok none
+        else
+          let i4 ← Slice.index_usize a 3#usize
+          if i4 != 24#u8
+          then ok none
+          else
+            let i5 ← Slice.index_usize a 4#usize
+            let flags ← lift (UScalar.cast .Usize i5)
+            let i6 ← flags / 64#usize
+            if i6 != 1#usize
+            then ok none
+            else
+              let i7 ← flags % 4#usize
+              if i7 != 0#usize
+              then ok none
+              else
+                let i8 ← flags / 8#usize
+                let i9 ← i8 % 2#usize
+                let start ← if i9 = 1#usize
+                              then ok 15#usize
+                              else ok 7#usize
+                let i10 := Slice.len a
+                if start > i10
+                then ok none
+                else ok (some (start, flags))
+
+/-- [xet_bounds::block_word]:
+    Source: '../../src/xet_bounds.rs', lines 211:0-216:1
+    Visibility: public -/
+def block_word
+  (a : Slice Std.U8) (p : Std.Usize) : Result (Std.Usize × Bool) := do
+  let i ← p + 3#usize
+  let i1 ← Slice.index_usize a i
+  let hi ← lift (UScalar.cast .Usize i1)
+  let i2 ← Slice.index_usize a p
+  let i3 ← lift (UScalar.cast .Usize i2)
+  let i4 ← p + 1#usize
+  let i5 ← Slice.index_usize a i4
+  let i6 ← lift (UScalar.cast .Usize i5)
+  let i7 ← 256#usize * i6
+  let i8 ← i3 + i7
+  let i9 ← p + 2#usize
+  let i10 ← Slice.index_usize a i9
+  let i11 ← lift (UScalar.cast .Usize i10)
+  let i12 ← 65536#usize * i11
+  let i13 ← i8 + i12
+  let i14 ← hi % 128#usize
+  let i15 ← 16777216#usize * i14
+  let n ← i13 + i15
+  ok (n, hi >= 128#usize)
+
+/-- [xet_bounds::compressed]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 232:4-247:1
+    Visibility: public -/
+@[rust_loop_body]
+def compressed_loop.body
+  (a : Slice Std.U8) (limit : Std.Usize) (base : Std.Usize) (p : Std.Usize)
+  (pos : Std.Usize)
+  (runs : alloc.vec.Vec (Std.Usize × Std.Usize × Std.Usize)) :
+  Result (ControlFlow (Std.Usize × Std.Usize × (alloc.vec.Vec (Std.Usize ×
+    Std.Usize × Std.Usize))) ((Option Std.Usize) × (alloc.vec.Vec (Std.Usize
+    × Std.Usize × Std.Usize))))
+  := do
+  if p < limit
+  then
+    let o ← sequence a p limit base pos
+    match o with
+    | none => ok (done (none, runs))
+    | some x =>
+      let runs1 ←
+        if x.middle != pos
+        then alloc.vec.Vec.push runs (x.literal, 0#usize, x.middle)
+        else ok runs
+      if x.distance != 0#usize
+      then
+        let runs2 ← alloc.vec.Vec.push runs1 (0#usize, x.distance, x.finish)
+        ok (cont (x.next, x.finish, runs2))
+      else ok (cont (x.next, x.finish, runs1))
+  else ok (done (some pos, runs))
+
+/-- [xet_bounds::compressed]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 232:4-247:1
+    Visibility: public -/
+@[rust_loop]
+def compressed_loop
+  (a : Slice Std.U8) (p : Std.Usize) (limit : Std.Usize) (base : Std.Usize)
+  (pos : Std.Usize)
+  (runs : alloc.vec.Vec (Std.Usize × Std.Usize × Std.Usize)) :
+  Result ((Option Std.Usize) × (alloc.vec.Vec (Std.Usize × Std.Usize ×
+    Std.Usize)))
+  := do
+  loop
+    (fun (p1, pos1, runs1) => compressed_loop.body a limit base p1 pos1 runs1)
+    (p, pos, runs)
+
+/-- [xet_bounds::compressed]:
+    Source: '../../src/xet_bounds.rs', lines 224:0-247:1
+    Visibility: public -/
+@[reducible]
+def compressed
+  (a : Slice Std.U8) (p : Std.Usize) (limit : Std.Usize) (base : Std.Usize)
+  (pos : Std.Usize)
+  (runs : alloc.vec.Vec (Std.Usize × Std.Usize × Std.Usize)) :
+  Result ((Option Std.Usize) × (alloc.vec.Vec (Std.Usize × Std.Usize ×
+    Std.Usize)))
+  := do
+  compressed_loop a p limit base pos runs
+
+/-- [xet_bounds::parse]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 1:0-293:1
+    Visibility: public -/
+@[rust_loop_body]
+def parse_loop.body
+  (a : Slice Std.U8) (flags : Std.Usize) (check : Std.Usize) (p : Std.Usize)
+  (runs : alloc.vec.Vec (Std.Usize × Std.Usize × Std.Usize))
+  (pos : Std.Usize) :
+  Result (ControlFlow (Std.Usize × (alloc.vec.Vec (Std.Usize × Std.Usize ×
+    Std.Usize)) × Std.Usize) (Option (alloc.vec.Vec (Std.Usize × Std.Usize ×
+    Std.Usize))))
+  := do
+  let i ← p + 4#usize
+  let i1 := Slice.len a
+  if i <= i1
+  then
+    let (size, raw) ← block_word a p
+    if size = 0#usize
+    then
+      if raw
+      then ok (done none)
+      else
+        let i2 := Slice.len a
+        let i3 ← i2 - i
+        let i4 ← flags / 4#usize
+        let i5 ← i4 % 2#usize
+        let b ← terminal i3 (i5 = 1#usize)
+        if b
+        then ok (done (some runs))
+        else ok (done none)
+    else
+      let i2 := Slice.len a
+      let i3 ← i2 - i
+      let b ← block_fits i3 size check
+      if b
+      then
+        let limit ← i + size
+        if raw
+        then
+          let pos1 ← pos + size
+          if pos1 > 131072#usize
+          then ok (done none)
+          else
+            let runs1 ← alloc.vec.Vec.push runs (i, 0#usize, pos1)
+            let p1 ← limit + check
+            ok (cont (p1, runs1, pos1))
+        else
+          let i4 ← flags / 32#usize
+          let i5 ← i4 % 2#usize
+          let base ← if i5 = 1#usize
+                       then ok pos
+                       else ok 0#usize
+          let (o, runs1) ← compressed a i limit base pos runs
+          match o with
+          | none => ok (done none)
+          | some n => let p1 ← limit + check
+                      ok (cont (p1, runs1, n))
+      else ok (done none)
+  else ok (done none)
+
+/-- [xet_bounds::parse]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 1:0-293:1
+    Visibility: public -/
+@[rust_loop]
+def parse_loop
+  (a : Slice Std.U8) (p : Std.Usize) (flags : Std.Usize) (check : Std.Usize)
+  (runs : alloc.vec.Vec (Std.Usize × Std.Usize × Std.Usize))
+  (pos : Std.Usize) :
+  Result (Option (alloc.vec.Vec (Std.Usize × Std.Usize × Std.Usize)))
+  := do
+  loop
+    (fun (p1, runs1, pos1) => parse_loop.body a flags check p1 runs1 pos1)
+    (p, runs, pos)
+
+/-- [xet_bounds::parse]:
+    Source: '../../src/xet_bounds.rs', lines 253:0-293:1
+    Visibility: public -/
+def parse
+  (a : Slice Std.U8) :
+  Result (Option (alloc.vec.Vec (Std.Usize × Std.Usize × Std.Usize)))
+  := do
+  let i := Slice.len a
+  if i > 132096#usize
+  then ok none
+  else
+    let o ← descriptor a
+    match o with
+    | none => ok none
+    | some pair =>
+      let (p, flags) := pair
+      let i1 ← flags / 16#usize
+      let i2 ← i1 % 2#usize
+      let check ← if i2 = 1#usize
+                    then ok 4#usize
+                    else ok 0#usize
+      parse_loop a p flags check (alloc.vec.Vec.new (Std.Usize × Std.Usize ×
+        Std.Usize)) 0#usize
+
+/-- [xet_bounds::frame]:
+    Source: '../../src/xet_bounds.rs', lines 295:0-300:1
+    Visibility: public -/
+def frame
+  (a : Slice Std.U8) (out : Slice Std.U8) :
+  Result (Bool × (Slice Std.U8))
+  := do
+  let o ← parse a
+  match o with
+  | none => ok (false, out)
+  | some runs => let s := alloc.vec.Vec.deref runs
+                 replay a out s
+
 end xet_bounds

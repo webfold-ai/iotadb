@@ -36,6 +36,9 @@ tests = check("properties","cargo","test","--locked","--lib","--","--test-thread
 for name in ("arbitrary_splits","lane_roundtrip","malformed_frames_do_not_escape_bounds"):
     if f"test xet::properties::{name} ... ok" not in tests:
         raise SystemExit(f"property did not run: {name}")
+for name in ("saturated_lengths_and_cutoffs","raw_then_back_reference_obeys_block_dictionary"):
+    if f"test xet::wire_checks::{name} ... ok" not in tests:
+        raise SystemExit(f"wire test did not run: {name}")
 with tempfile.TemporaryDirectory() as out:
     check("hegel-sdk","cargo","test","--locked","--lib","arbitrary_splits",ANTITHESIS_OUTPUT_DIR=out)
     events=[json.loads(line)["antithesis_assert"] for line in (Path(out)/"sdk.jsonl").read_text().splitlines()]
@@ -44,6 +47,9 @@ with tempfile.TemporaryDirectory() as out:
         raise SystemExit("expected an Antithesis SDK property hit")
     checks["hegel-sdk"]=events
 check("build","sh","build.sh")
+diff = json.loads(check("liblz4",sys.executable,"tests/xet-wire.py"))
+if (diff["accepted"],diff["rejected"]) != (90,450) or diff["wasm"] != sha("build/iotadb_lorelake_edge.wasm"):
+    raise SystemExit("incomplete external frame corpus or wrong Wasm")
 os.environ.pop("MINIFLARE_WORKERD_PATH",None)
 for runtime, binary in [("stock","node_modules/@cloudflare/workerd-linux-64/bin/workerd"),
                         ("opencompute",os.environ["OPENCOMPUTE_WORKERD"])]:
@@ -57,7 +63,7 @@ for runtime, binary in [("stock","node_modules/@cloudflare/workerd-linux-64/bin/
           MINIFLARE_WORKERD_PATH=str(Path(binary).resolve()))
 paths = ["Cargo.toml","Cargo.lock","package-lock.json","build.sh","worker.mjs",
          "build/iotadb_lorelake_edge.wasm","../../src/lore_wire.rs","../../proofs/PINS",
-         "tests/aba.mjs","tests/git-smart.py","gateway.mjs","tests/native-product.mjs","tests/xet-contract.py","tests/artifact-server.mjs",
+         "tests/xet-wire.py","tests/aba.mjs","tests/git-smart.py","gateway.mjs","tests/native-product.mjs","tests/xet-contract.py","tests/artifact-server.mjs",
          "proofs/extract/Cargo.toml","proofs/extract/Cargo.lock"]
 for pattern in ("src/*.rs","proofs/*.py","proofs/*.lean","proofs/*.smt2","proofs/XetHub.*"):
     paths.extend(str(p.relative_to(root)) for p in root.glob(pattern))

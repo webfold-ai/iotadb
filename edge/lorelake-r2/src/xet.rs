@@ -87,108 +87,6 @@ fn scan(mut bytes: &[u8], end: bool) -> Vec<u8> {
     out
 }
 
-// Decode token runs independently. FrameDecoder remains a second oracle for
-// header, dictionary, checksum and byte-for-byte interoperability checks.
-fn run_len(src: &mut &[u8], mut n: usize) -> Option<usize> {
-    if n == 15 {
-        loop {
-            let (&b, rest) = src.split_first()?;
-            *src = rest;
-            n += b as usize;
-            if n > MAX {
-                return None;
-            }
-            if b != 255 {
-                break;
-            }
-        }
-    }
-    Some(n)
-}
-
-#[derive(Default)]
-struct Program {
-    encoded: usize,
-    decoded: usize,
-    runs: Vec<(usize, usize, usize)>,
-}
-fn literals(src: &mut &[u8], plan: &mut Program, pos: usize, n: usize) -> Option<usize> {
-    let (_, rest) = src.split_at_checked(n)?;
-    let end = pos.checked_add(n)?;
-    if end > plan.decoded {
-        return None;
-    }
-    if n != 0 {
-        plan.runs.push((plan.encoded - src.len(), 0, end));
-    }
-    *src = rest;
-    Some(end)
-}
-
-fn expand(mut src: &[u8], plan: &mut Program, mut pos: usize, independent: bool) -> Option<usize> {
-    let base = if independent { pos } else { 0 };
-    loop {
-        let (&token, rest) = src.split_first()?;
-        src = rest;
-        let n = run_len(&mut src, (token >> 4) as usize)?;
-        pos = literals(&mut src, plan, pos, n)?;
-        if src.is_empty() {
-            return Some(pos);
-        }
-        let (offset, rest) = src.split_first_chunk::<2>()?;
-        src = rest;
-        let distance = u16::from_le_bytes(*offset) as usize;
-        let end = pos.checked_add(4 + run_len(&mut src, (token & 15) as usize)?)?;
-        if distance == 0 || distance > pos - base || end > plan.decoded {
-            return None;
-        }
-        plan.runs.push((0, distance, end));
-        pos = end;
-    }
-}
-
-// FrameDecoder treats EOF while reading a block header as an end of stream.
-// Require one complete modern LZ4 frame, including the explicit end marker.
-fn envelope(bytes: &[u8], out: &mut [u8]) -> Option<()> {
-    let mut plan = Program {
-        encoded: bytes.len(),
-        decoded: out.len(),
-        ..Default::default()
-    };
-    let mut pos = 0;
-    if !bytes.starts_with(&[4, 34, 77, 24]) {
-        return None;
-    }
-    let flags = *bytes.get(4)?;
-    if flags & 0xc3 != 0x40 {
-        return None;
-    }
-    let mut rest = bytes.get(if flags & 8 != 0 { 15 } else { 7 }..)?;
-    let check = if flags & 16 != 0 { 4 } else { 0 };
-    loop {
-        let (header, tail) = rest.split_first_chunk::<4>()?;
-        let word = u32::from_le_bytes(*header);
-        if word == 0 {
-            return (pos == out.len()
-                && bounds::terminal(tail.len(), flags & 4 != 0)
-                && bounds::replay(bytes, out, &plan.runs))
-            .then_some(());
-        }
-        let payload = (word & 0x7fff_ffff) as usize;
-        if !bounds::block_fits(tail.len(), payload, check) {
-            return None;
-        }
-        let mut block = &tail[..payload];
-        plan.encoded = bytes.len() - (tail.len() - payload);
-        pos = if word >> 31 != 0 {
-            literals(&mut block, &mut plan, pos, payload)?
-        } else {
-            expand(block, &mut plan, pos, flags & 32 != 0)?
-        };
-        rest = tail.get(payload + check..)?;
-    }
-}
-
 fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
     if !bounds::frame_allowed(scheme, bytes.len(), len) {
         return None;
@@ -197,7 +95,9 @@ fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
         return Some(bytes.to_vec());
     }
     let mut decoded = vec![0; len];
-    envelope(bytes, &mut decoded)?;
+    if !bounds::frame(bytes, &mut decoded) {
+        return None;
+    }
     let mut plain = Vec::with_capacity(len);
     let mut frame = lz4_flex::frame::FrameDecoder::new(bytes);
     frame
@@ -450,12 +350,62 @@ mod decoder_checks {
             &[0, 1, 0],
             &[0x1f, 1, 1, 0, 255],
         ] {
-            let mut plan = Program {
-                encoded: bad.len(),
-                decoded: MAX,
-                ..Default::default()
-            };
-            assert!(expand(bad, &mut plan, 0, true).is_none());
+            assert!(bounds::compressed(bad, 0, bad.len(), 0, 0, &mut Vec::new()).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod wire_checks {
+    use super::*;
+
+    #[test]
+    fn saturated_lengths_and_cutoffs() {
+        // An exact multiple of 255 still needs its terminating zero.
+        for count in 0..=514 {
+            let mut bytes = vec![255; count];
+            assert!(bounds::length(&bytes, 0, count, 15).is_none());
+            bytes.push(0);
+            let n = 15 + 255 * count;
+            assert_eq!(
+                bounds::length(&bytes, 0, bytes.len(), 15),
+                (n <= MAX).then_some((bytes.len(), n))
+            );
+        }
+        let mut bytes = vec![255; (MAX - 15) / 255];
+        bytes.push(((MAX - 15) % 255) as u8);
+        assert_eq!(
+            bounds::length(&bytes, 0, bytes.len(), 15),
+            Some((bytes.len(), MAX))
+        );
+        *bytes.last_mut().unwrap() += 1;
+        assert!(bounds::length(&bytes, 0, bytes.len(), 15).is_none());
+    }
+
+    #[test]
+    fn raw_then_back_reference_obeys_block_dictionary() {
+        // Test the structural parser directly. The header-check byte is a
+        // placeholder because checksum enforcement belongs to the outer gate.
+        let mut frame = vec![4, 34, 77, 24, 0x40, 0x40, 0];
+        frame.extend_from_slice(&0x8000_0003u32.to_le_bytes());
+        frame.extend_from_slice(b"abc");
+        let block = [0x05, 3, 0, 0x50, b'1', b'2', b'3', b'4', b'5'];
+        frame.extend_from_slice(&(block.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&block);
+        frame.extend_from_slice(&0u32.to_le_bytes());
+        let mut dst = [0; 17];
+        assert!(bounds::frame(&frame, &mut dst));
+        assert_eq!(&dst, b"abcabcabcabc12345");
+        for i in 0..frame.len() {
+            assert!(bounds::parse(&frame[..i]).is_none());
+        }
+        frame[4] |= 0x20;
+        assert!(bounds::parse(&frame).is_none());
+        frame[4] &= !0x20;
+        frame[19] = 4;
+        assert!(bounds::parse(&frame).is_none());
+        frame[19] = 3;
+        frame.push(0);
+        assert!(bounds::parse(&frame).is_none());
     }
 }

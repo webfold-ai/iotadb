@@ -47,7 +47,8 @@ with tempfile.TemporaryDirectory() as tmp:
     defs = source.decode()
     backend = tools/"backends/lean"
     env = dict(os.environ, LEAN_PATH=run("lake","env","printenv","LEAN_PATH",cwd=backend).strip())
-    script = defs + "\n" + (here/"Laws.lean").read_text()
+    base = defs + "\n" + (here/"Laws.lean").read_text()
+    script = base + "\n" + (here/"Wire.lean").read_text()
     if re.search(r"\b(sorry|admit|axiom|native_decide|bv_decide|implemented_by|ofReduceBool)\b",script):
         raise SystemExit("forbidden proof shortcut")
     target = Path(tmp)/"Check.lean"
@@ -55,7 +56,9 @@ with tempfile.TemporaryDirectory() as tmp:
     result = subprocess.run(["lean",target],text=True,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     print(result.stdout,end="")
     result.check_returncode()
-    names = {"frameExact","chunkBound","deferExact","fullChunk","completeExact","laneExact","laneInverse","laneInjective","blockFits","terminalExact","matchExact","regroupExact","literalExact","replayExact"}
+    names = {"frameExact","chunkBound","deferExact","fullChunk","completeExact","laneExact","laneInverse","laneInjective","blockFits","terminalExact","matchExact","regroupExact","literalExact","replayExact",
+             "lengthSound","tokenSound","descriptorSound","wordExact","compressedSound",
+             "blocksSound","parseSound","frameSound"}
     for name in names:
         prefix = f"'xet_bounds.{name}' "
         line, = [s[len(prefix):] for s in result.stdout.splitlines() if s.startswith(prefix)]
@@ -67,13 +70,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Negative controls must fail a proof, not parsing or tool startup.
     for original, mutant, label in [
+        ("let i10 ← base + distance", "let i10 ← base + base", "unchecked backward distance"),
         ("let i ← pos - distance", "let i ← pos - pos", "wrong match source"),
         ("ok (encoded = decoded)", "ok true", "raw length mismatch"),
         ("if pos >= 8192#usize", "if pos >= 8191#usize", "short nonfinal chunk"),
     ]:
         if defs.count(original) != 1:
             raise SystemExit(f"mutation target changed: {label}")
-        target.write_text(script.replace(defs,defs.replace(original,mutant)))
+        # Existing replay/guard mutations need only the replay and guard laws.
+        suite = script if label == "unchecked backward distance" else base
+        target.write_text(suite.replace(defs,defs.replace(original,mutant)))
         failed = subprocess.run(["lean",target],text=True,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
         if not failed.returncode or not any(x in failed.stdout for x in ("omega could not prove","scalar_tac failed","unsolved goals")):
             raise SystemExit(f"missing expected proof failure: {label}\n{failed.stdout}")

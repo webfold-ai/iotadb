@@ -24,8 +24,9 @@ Install the [client and Worker dependencies](../ARTIFACTS.md) and the pinned
 tools below. Set NATIVE_BIN to the PR 71 server and key tool directory. Set CARETAKER_HUB, NEXUS_HUB, EVERYSTATE, TLA2TOOLS and OPENCOMPUTE_WORKERD to absolute paths.
 The [local runner](verify.py) exits on any failure. It emits a JSON report with
 source digests, tool versions, audited axioms, property results and both runtime
-checks. The [committed report](verification.json) is a local run, not a signed
-attestation. The separate transfer matrix takes several minutes.
+checks. The [wire parser receipt](wire-verification.json) covers the current decoder.
+The [older report](verification.json) belongs to the archived transfer matrix at
+108c36d. Install the system liblz4 shared library for the independent frame encoder. The separate transfer matrix takes several minutes.
 
 ```sh
 python proofs/verify.py > verification-local.json
@@ -50,15 +51,17 @@ archive next to the extracted tools. Python 3.12 is sufficient for these scripts
 python proofs/extract.py
 python proofs/check.py
 cargo test --locked --lib
+sh build.sh
+python tests/xet-wire.py
 ```
 
 The small [translation crate](extract/Cargo.toml) points at the actual
-[frame and CDC decisions](../src/xet_bounds.rs) used by the Wasm build.
+[parser, decoder and CDC decisions](../src/xet_bounds.rs) used by the Wasm build.
 The extraction check verifies the release archive and all three binaries, the
 Charon commit and toolchain, then compares regenerated [Lean output](XetBounds.lean)
 byte for byte. Changes require reviewing the new extraction before replacing that file.
 
-The proof runner imports Aeneas directly. It appends [the laws](Laws.lean)
+The proof runner imports Aeneas directly. It appends [the laws](Laws.lean) and [wire grammar](Wire.lean)
 to the byte-identical generated file and invokes Lean with the backend's Lake
 environment. No textual substitution of machine integers, result types or
 operations is used. The local run used the release backend, Lean 4.31.0 and
@@ -79,13 +82,27 @@ more disk than fetching only the imported Mathlib modules.
 | replay | For arbitrary instructions the outer loop terminates and preserves output length. Success implies a complete ordered Expansion derivation ending at the declared length |
 | regroup | Every output byte equals the specified BG4 source byte, including uneven lanes |
 
-The fourteen audited theorems accept only propext, Classical.choice and
-Quot.sound. The runner requires Lean to reject an incorrect match source,
+[Wire.lean](Wire.lean) relates the Rust parser to a grammar defined over input
+bytes, independently of lz4_flex. The eight additional audited theorems are:
+
+| Theorem | What is checked |
+|---|---|
+| lengthSound | Nibbles below 15 consume no extensions. Saturated lengths consume zero or more 255 bytes followed by a terminating byte below 255. |
+| descriptorSound | Magic, version, supported flags and the 7 or 15 byte starting position |
+| wordExact | Little-endian payload length and uncompressed flag |
+| tokenSound | Token progress, literal span, match length, little-endian distance and dictionary boundary |
+| compressedSound | Each emitted instruction follows a token in order and the cursor ends exactly at the block boundary |
+| blocksSound | Raw and compressed blocks, linked or independent dictionaries, checksum spacing and exact terminal position |
+| parseSound | Every successful parse yields an instruction list derived from this input's wire grammar |
+| frameSound | For arbitrary input and destination slices, the extracted kernel terminates, preserves destination length and on success expands precisely the runs derived from the input |
+
+The 22 audited theorems accept only propext, Classical.choice and
+Quot.sound. The runner requires Lean to reject an unchecked match distance, an incorrect match source,
 a raw length mismatch and an undersized nonfinal chunk.
 
 ```mermaid
 flowchart TD
-  B["Encoded frame"] --> T["Rust block and token parser"]
+  B["Encoded frame"] --> T["Proved block and token parser"]
   B --> F["lz4_flex frame decoder"]
   T --> R["Proved instruction replay"]
   R --> L["Literal copy"]
@@ -97,16 +114,20 @@ flowchart TD
   E -->|Mismatch| X["Reject"]
 ```
 
-The decoder checks both outputs on every compressed frame. Raw frames retain
-the length-checked fast path. The second decode costs CPU and bounded scratch
-space for instructions and a second output buffer. The proof starts at the
-instruction slice. It establishes expansion semantics for accepted runs,
-including termination and safe indexing, without assuming the parser supplies
-valid offsets. It does not prove that the raw LZ4 header, block and token
-parser emits the intended instructions, that every valid wire frame is
-accepted, or that the independent library is correct. JavaScript, I/O and
-hashes remain outside Lean. Tests cover linked and independent blocks,
-checksums, truncation, malformed length extensions and invalid instructions.
+For every compressed frame the Worker compares its decoded bytes with the
+library output before optional BG4 regrouping. The extracted parser and replay
+do not call the library. Their proof of accepted output holds even if that
+second implementation is wrong. The comparison adds a second output buffer
+and extra decode work. Raw Xet frames retain their length-checked fast path.
+
+The theorem proves soundness for the supported structural grammar. It does
+not establish that all valid LZ4 frames are accepted. Descriptor BD restrictions,
+the optional content-size value and checksum values remain checked by the
+independent runtime gate. The grammar tracks their positions. The library,
+the Rust wrapper around both decoders, JavaScript, I/O and hashes are outside
+the proof. [The differential corpus](../tests/xet-wire.py) encodes with
+system liblz4 and calls the shipped Wasm exports for LZ4 and BG4. It checks
+90 byte-exact outputs and 450 wrong-size, truncated or trailing-data cases.
 
 The runtime suite captures a minimal SDK shard, then builds indexed and
 streaming variants from its records. It mutates every index word and footer
