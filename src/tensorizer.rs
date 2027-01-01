@@ -157,6 +157,86 @@ pub fn chunk<'a>(
         Ok(())
     }
 }
+/// Read across an authorized, immutable Lorelake version. Resolve resident
+/// lengths and disk metadata once. Only selected ranges pull chunk bytes.
+/// The caller must authorize the version before opening it and pin both the
+/// index and each tensor independently of this directory.
+pub struct Revision<'a> {
+    lake: &'a Lorelake,
+    version: &'a crate::Version,
+    ends: Vec<usize>,
+    buf: Vec<u8>,
+}
+impl<'a> Revision<'a> {
+    pub fn open(lake: &'a Lorelake, id: &str) -> io::Result<Self> {
+        let version = lake.get_version(id).ok_or_else(bad)?;
+        if version.chunk_hashes.len() > 1_048_576 || version.content_hash() != id {
+            return Err(bad());
+        }
+        let mut ends = Vec::with_capacity(version.chunk_hashes.len());
+        let mut offset = 0usize;
+        for hash in &version.chunk_hashes {
+            if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(bad());
+            }
+            let len = if let Some(data) = lake.chunks.chunks.get(hash) {
+                data.len()
+            } else {
+                let dir = lake.chunks.backed.get(hash).ok_or_else(bad)?;
+                usize::try_from(std::fs::metadata(crate::chunk_path(dir, hash))?.len())
+                    .map_err(|_| bad())?
+            };
+            if len == 0 {
+                return Err(bad());
+            }
+            offset = offset.checked_add(len).ok_or_else(bad)?;
+            ends.push(offset);
+        }
+        if offset != version.total_bytes {
+            return Err(bad());
+        }
+        Ok(Self {
+            lake,
+            version,
+            ends,
+            buf: Vec::new(),
+        })
+    }
+    pub fn index(&mut self, pin: &str) -> io::Result<Index> {
+        Index::open(self.version.total_bytes, pin, |at, out| self.read(at, out))
+    }
+    pub fn load(&mut self, index: &Index, name: &str, pin: &str, out: &mut [u8]) -> io::Result<()> {
+        index.load(name, pin, out, |at, buf| self.read(at, buf))
+    }
+    fn read(&mut self, mut at: usize, mut out: &mut [u8]) -> io::Result<()> {
+        if at
+            .checked_add(out.len())
+            .is_none_or(|end| end > self.version.total_bytes)
+        {
+            return Err(bad());
+        }
+        let mut i = self.ends.partition_point(|&end| end <= at);
+        while !out.is_empty() {
+            let start = if i == 0 { 0 } else { self.ends[i - 1] };
+            let n = out.len().min(self.ends[i] - at);
+            if !self.lake.read_chunk_range(
+                &self.version.chunk_hashes[i],
+                (at - start) as u64,
+                n,
+                &mut self.buf,
+            ) || self.buf.len() != n
+            {
+                return Err(bad());
+            }
+            out[..n].copy_from_slice(&self.buf);
+            out = &mut out[n..];
+            at += n;
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +255,15 @@ mod tests {
         let pin = sha256_bytes(&data);
         data.resize(floor + 64, 0);
         data.extend_from_slice(&1f32.to_le_bytes());
+        let mut lake = Lorelake::new(8, 16, 32);
+        let id = lake.commit("model", &data);
+        let mut revision = Revision::open(&lake, &id).unwrap();
+        let index = revision.index(&pin).unwrap();
+        let mut value = [0; 4];
+        revision
+            .load(&index, "a", &sha256_bytes(&1f32.to_le_bytes()), &mut value)
+            .unwrap();
+        assert_eq!(value, 1f32.to_le_bytes());
         let mut fetch = |off: usize, b: &mut [u8]| {
             b.copy_from_slice(&data[off..off + b.len()]);
             Ok(())
