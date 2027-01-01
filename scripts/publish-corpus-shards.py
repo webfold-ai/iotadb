@@ -68,10 +68,23 @@ def publish(hub,token,repo,source_id,directory,verifier,reviewed,inventory_dir=N
             if old_source!=reviewed or not p.HEX.fullmatch(old_pin):raise ValueError("inventory reuse requires trusted receipt for this source")
             result=subprocess.run([str(wirefold_inventory.resolve()),"check",str(inventory_dir),old_pin],check=True,capture_output=True,text=True)
         else:
-            result=subprocess.run([str(verifier.resolve()),"index",str(root),str(inventory_dir),str(wirefold_inventory.resolve())],check=True,capture_output=True,text=True)
+            # The reviewed manifest and source bytes were already verified
+            # above. Reuse those identities rather than re-reading all shards
+            # through another Corpusforge verification subprocess.
+            ids="".join(d+"\n" for d in sorted({row[2] for name,row in entries.items() if NAME.fullmatch(name)}))
+            result=subprocess.run([str(wirefold_inventory.resolve()),"build",str(inventory_dir)],input=ids,check=True,capture_output=True,text=True)
         digest=result.stdout.strip()
         if not p.HEX.fullmatch(digest) or manifest.read_bytes()!=original:raise ValueError("inventory binding changed")
-        pin={"inventory_sha256":digest,"source_manifest_sha256":reviewed,"inventory_reused":reuse_inventory is not None}
+        # Prepare the same authenticated packed bytes for R2/RASL consumers.
+        # An existing pack is checked against the trusted root, not rebuilt.
+        packed=inventory_dir/"inventory.pack"
+        if packed.is_symlink():raise ValueError("unsafe inventory pack")
+        op="pack-check" if packed.exists() else "pack"
+        packed_result=subprocess.check_output([str(wirefold_inventory.resolve()),op,str(inventory_dir),digest,str(packed)],text=True).split()
+        if len(packed_result)!=2 or not p.HEX.fullmatch(packed_result[0]) or int(packed_result[1])!=packed.stat().st_size:
+            raise ValueError("inventory pack receipt mismatch")
+        pin={"inventory_sha256":digest,"source_manifest_sha256":reviewed,"inventory_reused":reuse_inventory is not None,
+             "inventory_pack_sha256":packed_result[0],"inventory_pack_bytes":int(packed_result[1])}
     if not changed and not removed:return dict(revision=info.sha,changed=False,payload_bytes=0,files_written=0,files_removed=0,**pin)
     with tempfile.TemporaryDirectory() as tmp:
         ops=[];count=0
@@ -95,3 +108,4 @@ if __name__=="__main__":
     cli.add_argument("--inventory-dir",type=Path);cli.add_argument("--wirefold-inventory",type=Path);cli.add_argument("--reuse-inventory",nargs=2,metavar=("SOURCE_MANIFEST_SHA256","INVENTORY_SHA256"))
     a=cli.parse_args()
     print(json.dumps(publish(a.hub_origin,os.environ["HUB_TOKEN"],a.dataset,a.source_id,a.directory,a.verifier,a.reviewed_manifest_sha256,a.inventory_dir,a.wirefold_inventory,a.reuse_inventory)))
+
