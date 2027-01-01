@@ -46,9 +46,15 @@ with tempfile.TemporaryDirectory() as out:
                for e in events) or any(e["hit"] and not e["condition"] for e in events):
         raise SystemExit("expected an Antithesis SDK property hit")
     checks["hegel-sdk"]=events
+if "test xet::decoder_checks::independent_guards ... ok" not in tests:
+    raise SystemExit("missing checksum and size controls")
+tree = check("release-dependencies","cargo","tree","--locked","--target","wasm32-unknown-unknown",
+             "--edges","normal","--prefix","none")
+if any(line.startswith("lz4_flex ") for line in tree.splitlines()):
+    raise SystemExit("independent test decoder included in production")
 check("build","sh","build.sh")
 diff = json.loads(check("liblz4",sys.executable,"tests/xet-wire.py"))
-if (diff["accepted"],diff["rejected"]) != (90,450) or diff["wasm"] != sha("build/iotadb_lorelake_edge.wasm"):
+if (diff["accepted"],diff["rejected"]) != (180,1170) or diff["wasm"] != sha("build/iotadb_lorelake_edge.wasm"):
     raise SystemExit("incomplete external frame corpus or wrong Wasm")
 os.environ.pop("MINIFLARE_WORKERD_PATH",None)
 for runtime, binary in [("stock","node_modules/@cloudflare/workerd-linux-64/bin/workerd"),

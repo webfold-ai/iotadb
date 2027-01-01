@@ -61,7 +61,7 @@ The extraction check verifies the release archive and all three binaries, the
 Charon commit and toolchain, then compares regenerated [Lean output](XetBounds.lean)
 byte for byte. Changes require reviewing the new extraction before replacing that file.
 
-The proof runner imports Aeneas directly. It appends [the laws](Laws.lean) and [wire grammar](Wire.lean)
+The proof runner imports Aeneas directly. It appends [the laws](Laws.lean), [checksums](Checksums.lean), [wire grammar](Wire.lean) and [completeness proofs](Complete.lean)
 to the byte-identical generated file and invokes Lean with the backend's Lake
 environment. No textual substitution of machine integers, result types or
 operations is used. The local run used the release backend, Lean 4.31.0 and
@@ -73,7 +73,7 @@ more disk than fetching only the imported Mathlib modules.
 |---|---|
 | frame_allowed | Exact codec, payload and output length decisions including raw equality |
 | chunk_len | Upper bound, exact deferral and minimum nonfinal chunk |
-| complete | Exact output length with no unread input |
+| complete | Declared low word equals the output length and the high word is zero |
 | block_fits and terminal | Safe length subtraction, nonempty payload and exact terminal checksum space |
 | lane_source | In-bounds checked arithmetic and exact source mapping for every output byte |
 | laneInverse and laneInjective | Inverse mapping and absence of duplicate source positions, including uneven lanes |
@@ -92,42 +92,71 @@ bytes, independently of lz4_flex. The eight additional audited theorems are:
 | wordExact | Little-endian payload length and uncompressed flag |
 | tokenSound | Token progress, literal span, match length, little-endian distance and dictionary boundary |
 | compressedSound | Each emitted instruction follows a token in order and the cursor ends exactly at the block boundary |
-| blocksSound | Raw and compressed blocks, linked or independent dictionaries, checksum spacing and exact terminal position |
+| blocksSound | Raw and compressed blocks, linked or independent dictionaries, block checksum values, BD limits and exact terminal position |
 | parseSound | Every successful parse yields an instruction list derived from this input's wire grammar |
 | frameSound | For arbitrary input and destination slices, the extracted kernel terminates, preserves destination length and on success expands precisely the runs derived from the input |
 
-The 22 audited theorems accept only propext, Classical.choice and
-Quot.sound. The runner requires Lean to reject an unchecked match distance, an incorrect match source,
-a raw length mismatch and an undersized nonfinal chunk.
+### What acceptance means
+
+The production path performs one decompression. The independent lz4_flex
+implementation is a development dependency. The runner checks the normal
+Wasm dependency graph and fails if the library returns to the runtime path.
 
 ```mermaid
 flowchart TD
-  B["Encoded frame"] --> T["Proved block and token parser"]
-  B --> F["lz4_flex frame decoder"]
-  T --> R["Proved instruction replay"]
-  R --> L["Literal copy"]
-  R --> M["Overlapping match copy"]
-  L --> E["Exact byte comparison"]
-  M --> E
-  F --> E
-  E -->|Agreement| G["Proved BG4 regroup when requested"]
-  E -->|Mismatch| X["Reject"]
+  A["Frame and Xet output length"] --> B["Parse blocks and tokens"]
+  B --> C{"BD limit and stored block checksums valid?"}
+  C -->|Yes| D["Replay literals and matches"]
+  C -->|No| X["Reject"]
+  D --> E{"Exact output length?"}
+  E -->|Yes| F{"Descriptor, size and content checksum valid?"}
+  E -->|No| X
+  F -->|No| X
+  F -->|Yes| G{"BG4 requested?"}
+  G -->|Yes| H["Regroup byte lanes"]
+  G -->|No| I["Return decoded bytes"]
+  H --> I
 ```
 
-For every compressed frame the Worker compares its decoded bytes with the
-library output before optional BG4 regrouping. The extracted parser and replay
-do not call the library. Their proof of accepted output holds even if that
-second implementation is wrong. The comparison adds a second output buffer
-and extra decode work. Raw Xet frames retain their length-checked fast path.
+| Theorems | Contract |
+|---|---|
+| digestExact | The extracted seed-zero XXH32 computes the specified 32-bit stripe fold, word and byte tails, and final mixing over the selected byte interval. |
+| blockExact | Checksums cover the stored payload before expansion. BD 0x40 limits stored and expanded lengths to 64 KiB. All larger supported BD limits exceed both Xet caps. |
+| envelopeSound and envelopeComplete | Within the size and header bounds, accept exactly the allowed BD values, header checksum, optional little-endian 64-bit content size and optional content checksum. Content is checked before BG4 regrouping. |
+| lengthComplete, tokenComplete and compressedComplete | A valid length, token or sequence of tokens produces its specified cursor, expansion length and ordered instructions. |
+| descriptorComplete, blocksComplete and parseComplete | A bounded frame derivation produces the specified instruction list. |
+| parseIff | The extracted parser returns a particular instruction list if and only if the bytes have a BoundedWire derivation for that list. The proof translates forward block and token histories into suffix derivations. |
+| verifiedSound | Successful production decoding preserves the destination length, satisfies the envelope checks and expands the runs derived from the input. |
 
-The theorem proves soundness for the supported structural grammar. It does
-not establish that all valid LZ4 frames are accepted. Descriptor BD restrictions,
-the optional content-size value and checksum values remain checked by the
-independent runtime gate. The grammar tracks their positions. The library,
-the Rust wrapper around both decoders, JavaScript, I/O and hashes are outside
-the proof. [The differential corpus](../tests/xet-wire.py) encodes with
-system liblz4 and calls the shipped Wasm exports for LZ4 and BG4. It checks
-90 byte-exact outputs and 450 wrong-size, truncated or trailing-data cases.
+The parser theorem covers a single modern Xet frame of at most 132,096
+encoded bytes with at most 131,072 expanded bytes. It allows linked and
+independent blocks. It excludes external dictionaries, legacy, skippable
+and concatenated frames. Header and content values are checked by the
+separate envelope stage. The Xet wrapper also rejects zero-length chunks.
+Parser completeness is relative to this grammar. The replay theorem gives
+success soundness, without a converse for arbitrary output buffers.
+The proofs concern the extracted Rust semantics. The compiler, Wasm ABI,
+JavaScript, allocation failures, Xet identity hashes, I/O and third-party
+test libraries remain outside Lean.
+
+The 34 audited theorems admit only propext, Classical.choice and Quot.sound.
+The runner checks that Lean rejects six mutations involving match distance,
+match source, raw length, nonfinal chunk length, the declared high size word
+and an XXH32 multiplier. The last control checks the [empty input
+vector](ChecksumVector.lean) against the original and mutated finalizer.
+A recursion limit or tool startup failure does not count as a rejection.
+
+[The differential corpus](../tests/xet-wire.py) encodes with system liblz4
+and calls the shipped Wasm exports for LZ4 and BG4. It checks 180 byte-exact
+outputs and 1,170 rejections, including 270 targeted checksum mutations.
+The Rust tests also change upper and lower size bytes and reserved BD bits
+while recomputing the descriptor checksum.
+
+The release Wasm shrank from 90,621 bytes at adc8686 to 52,198 bytes
+with the same locked toolchain and build script. Both binaries passed the
+expanded differential corpus. This comparison measures uncompressed module
+size only. Standard LZ4 no longer allocates a second comparison buffer.
+BG4 still needs its destination buffer.
 
 The runtime suite captures a minimal SDK shard, then builds indexed and
 streaming variants from its records. It mutates every index word and footer

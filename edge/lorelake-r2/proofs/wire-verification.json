@@ -1,5 +1,30 @@
 {
-  "scope": "Local structural LZ4 proof and decoder tests. Previous transfer matrix and managed QA describe earlier builds.",
+  "release_wasm_bytes": 52198,
+  "comparison": {
+    "commit": "adc86867d4f2766f1929dca403cf227bc7cade3f",
+    "release_wasm_bytes": 90621,
+    "system_liblz4": {
+      "libLZ4": "1.10.0",
+      "accepted": 180,
+      "rejected": 1170,
+      "wasm": "60ae1193462022fabff92fb213819b6979dfeec16f95f1d21ae06ed30cc4b9f8"
+    }
+  },
+  "normal_wasm_dependencies": [
+    "apeiron",
+    "arrayvec",
+    "blake3",
+    "cfg-if",
+    "constant_time_eq",
+    "gearhash",
+    "iotadb-lorelake-edge",
+    "wirefold"
+  ],
+  "smt": [
+    "9 counterexample queries UNSAT, 3 negative controls SAT"
+  ],
+  "audit_runs": "Fresh extraction and combined proof audit. Mutation controls run in batches after replacing an inconclusive recursion-limit result with a concrete empty-input XXH32 check.",
+  "scope": "Bounded Xet parser equivalence, XXH32, envelope checks and local decoder tests. Previous transfer matrix and managed QA describe earlier builds.",
   "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
   "lean": "Lean (version 4.31.0, x86_64-unknown-linux-gnu, commit 68218e876d2a38b1985b8590fff244a83c321783, Release)",
   "charon": "0.1.254 (b104e24fea7d721b71e6c39fd70f26ff20bc0980)",
@@ -19,6 +44,10 @@
     "'xet_bounds.regroupExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
     "'xet_bounds.literalExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
     "'xet_bounds.replayExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.digestExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.blockExact' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.envelopeSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.envelopeComplete' depends on axioms: [propext, Classical.choice, Quot.sound]",
     "'xet_bounds.lengthSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
     "'xet_bounds.tokenSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
     "'xet_bounds.descriptorSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
@@ -26,25 +55,36 @@
     "'xet_bounds.compressedSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
     "'xet_bounds.blocksSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
     "'xet_bounds.parseSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
-    "'xet_bounds.frameSound' depends on axioms: [propext, Classical.choice, Quot.sound]"
+    "'xet_bounds.frameSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.lengthComplete' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.tokenComplete' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.compressedComplete' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.verifiedSound' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.descriptorComplete' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.blocksComplete' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.parseComplete' depends on axioms: [propext, Classical.choice, Quot.sound]",
+    "'xet_bounds.parseIff' depends on axioms: [propext, Classical.choice, Quot.sound]"
   ],
   "negative_controls": [
     "Lean rejected unchecked backward distance",
+    "Lean rejected ignored upper size word",
+    "Lean rejected wrong checksum multiplier",
     "Lean rejected wrong match source",
     "Lean rejected raw length mismatch",
     "Lean rejected short nonfinal chunk"
   ],
   "tests": [
     "test tests::strict_manifest_and_chunk_wire ... ok",
-    "test xet::decoder_checks::multi_block_and_checksums ... ok",
     "test xet::decoder_checks::replay_rejects_bad_programs ... ok",
-    "test xet::properties::arbitrary_splits ... ok",
-    "test xet::properties::lane_roundtrip ... ok",
-    "test xet::properties::malformed_frames_do_not_escape_bounds ... ok",
     "test xet::tests::bounded_decoding_and_lane_order ... ok",
-    "test xet::tests::cdc_is_independent_of_transport_boundaries ... ok",
     "test xet::wire_checks::raw_then_back_reference_obeys_block_dictionary ... ok",
-    "test xet::wire_checks::saturated_lengths_and_cutoffs ... ok"
+    "test xet::wire_checks::saturated_lengths_and_cutoffs ... ok",
+    "test xet::decoder_checks::independent_guards ... ok",
+    "test xet::decoder_checks::multi_block_and_checksums ... ok",
+    "test xet::properties::malformed_frames_do_not_escape_bounds ... ok",
+    "test xet::properties::lane_roundtrip ... ok",
+    "test xet::tests::cdc_is_independent_of_transport_boundaries ... ok",
+    "test xet::properties::arbitrary_splits ... ok"
   ],
   "hegel": [
     {
@@ -59,7 +99,7 @@
         "class": "iotadb_lorelake_edge::xet::properties",
         "function": "arbitrary_splits",
         "file": "src/xet.rs",
-        "begin_line": 245,
+        "begin_line": 233,
         "begin_column": 0
       }
     },
@@ -75,16 +115,16 @@
         "class": "iotadb_lorelake_edge::xet::properties",
         "function": "arbitrary_splits",
         "file": "src/xet.rs",
-        "begin_line": 245,
+        "begin_line": 233,
         "begin_column": 0
       }
     }
   ],
   "system_liblz4": {
     "libLZ4": "1.10.0",
-    "accepted": 90,
-    "rejected": 450,
-    "wasm": "60ae1193462022fabff92fb213819b6979dfeec16f95f1d21ae06ed30cc4b9f8"
+    "accepted": 180,
+    "rejected": 1170,
+    "wasm": "3fd92b717e6acb5a090a8fcba4a570500ffed39d9672e8d07f50e615d0e93fc4"
   },
   "workers": {
     "stock": {
@@ -93,7 +133,11 @@
       "local_checks": [
         "PASS indexed and streaming MDB, v2 result, footer and index mutations",
         "PASS auxiliary sections and cross-session Xet reuse without xorb reupload",
-        "dedup traffic [('GET', 'chunks', 0, 200), ('POST', 'shards', 336, 200), ('POST', 'telemetry', 1255, 404)]",
+        "dedup traffic [('GET', 'chunks', 0, 200), ('POST', 'shards', 336, 200), ('POST', 'telemetry', 1256, 404)]",
+        "PASS Xet frame truncation, xorb identity, isolated staging, Xet and SHA-256 mismatch, grant scope, ranges",
+        "PASS indexed and streaming MDB, v2 result, footer and index mutations",
+        "PASS auxiliary sections and cross-session Xet reuse without xorb reupload",
+        "dedup traffic [('GET', 'chunks', 0, 200), ('POST', 'shards', 336, 200), ('POST', 'telemetry', 1253, 404)]",
         "PASS Xet frame truncation, xorb identity, isolated staging, Xet and SHA-256 mismatch, grant scope, ranges",
         "PASS shared cross-repo reuse after restart, isolated pool and grant replay controls"
       ]
@@ -104,34 +148,41 @@
       "local_checks": [
         "PASS indexed and streaming MDB, v2 result, footer and index mutations",
         "PASS auxiliary sections and cross-session Xet reuse without xorb reupload",
-        "dedup traffic [('GET', 'chunks', 0, 200), ('POST', 'shards', 336, 200), ('POST', 'telemetry', 1256, 404)]",
+        "dedup traffic [('GET', 'chunks', 0, 200), ('POST', 'shards', 336, 200), ('POST', 'telemetry', 1255, 404)]",
+        "PASS Xet frame truncation, xorb identity, isolated staging, Xet and SHA-256 mismatch, grant scope, ranges",
+        "PASS indexed and streaming MDB, v2 result, footer and index mutations",
+        "PASS auxiliary sections and cross-session Xet reuse without xorb reupload",
+        "dedup traffic [('GET', 'chunks', 0, 200), ('POST', 'shards', 336, 200), ('POST', 'telemetry', 1255, 404)]",
         "PASS Xet frame truncation, xorb identity, isolated staging, Xet and SHA-256 mismatch, grant scope, ranges",
         "PASS shared cross-repo reuse after restart, isolated pool and grant replay controls"
       ]
     }
   },
-  "standalone_daemon": "Not exercised beyond startup. Private gateway unavailable and AF_UNIX socket creation denied on host.",
+  "standalone_daemon": "Not exercised in this run.",
   "sha256": {
     "../../proofs/PINS": "7879d028d795205151567bbc18f527ca4b88ae563366a0632366c3bdf943d4a0",
     "../../src/lore_wire.rs": "6e5c9378fea1326a5f72254e9818adad0105623fdbecc3b7370ed5260239e2a1",
     "Cargo.lock": "987eeda9f7374b2f74457ad98d45c2f9af04578b07d8f5331ac4344b2da3e229",
-    "Cargo.toml": "3b946f1a69efef5c1972a02f8ad6214d965a1a1d5da6bad720fcede6513f425e",
+    "Cargo.toml": "83dece64e37292b925e700142147a5febeec43faf00aad4c101108a315f3fb6c",
     "build.sh": "6b5024b66e810eda3215428e147b4470b88116d9ed4ec495cd4068811d794799",
-    "build/iotadb_lorelake_edge.wasm": "60ae1193462022fabff92fb213819b6979dfeec16f95f1d21ae06ed30cc4b9f8",
+    "build/iotadb_lorelake_edge.wasm": "3fd92b717e6acb5a090a8fcba4a570500ffed39d9672e8d07f50e615d0e93fc4",
     "package-lock.json": "29d15a12799cbf65d02efd0a29aef3d0484909437062b8b180defb9a0c7b6c3b",
+    "proofs/ChecksumVector.lean": "d3a55503f9f5540ee549515616f59dd702d3dcf6defefd6704c8265b87d5f99d",
+    "proofs/Checksums.lean": "2d501128a99ed19061bef7ac1bdc81b7d02f3357a1e2758c628eb0e2dcdc4414",
+    "proofs/Complete.lean": "42dff2588f86398230d5fe84a2020386c97d730413bd6a8d6d9059d02fc6191e",
     "proofs/Laws.lean": "a892048bb69fbd004f3dc5e4e742e92b69f1fb97236c63e2999a64b2c531a90e",
-    "proofs/Wire.lean": "6daafb8d03aa2812e829ae64566abbee9edcb0ff8c62055a335dbd15a6d5fb08",
-    "proofs/XetBounds.lean": "a42a83565a3761ff6e93983c99f7a3cfee48f38c367e6af2d878238826d9e2a7",
-    "proofs/extract.py": "6c62e28f313932fad03e20aeff8a331abcd48d6ac74192661b5235531476bb51",
+    "proofs/Wire.lean": "7f8cf3fae839e8dbf0640353ced8a6342c61935b541bac50acfd63eda3e5320f",
+    "proofs/XetBounds.lean": "6cae35286ef9c373813f583782331f6d4fd39b9263b01bd8daa527ff1e3bb685",
+    "proofs/extract.py": "7745405cacbc4cbf0d13a811b5765d5c40391e1e611e96cb78c4144fe58205a3",
     "proofs/extract/Cargo.lock": "47fe599a8159c959c5c4364314c459fc855339f9d4cdffc610438d63a1ab8594",
     "proofs/extract/Cargo.toml": "f02f5a1db90eb355b4076961593cf9411ad69f17e44e9f4a5eb19c677e7202f3",
-    "proofs/verify.py": "019ff4ab85e8048b2fa7addc11f405b3fa113388bd9f6e3719d53f7a07eb405c",
+    "proofs/verify.py": "630d1d9b01df125dcea07fb9682a9acbe4c9b51219426bdb1ed80acc5b9c1ed0",
     "src/lib.rs": "2849e0954411890664a1ad553bb2f5caf23901eeb1f449628ad151969c470a2b",
-    "src/xet.rs": "0bbf53a5ddb73c0065c85fd1bf040141a53af561f5371287638f62081f3bbff7",
-    "src/xet_bounds.rs": "ad720b7fcf56776392e413fd7e9f1dd3196f44fb76ce18779acb0a84ede08054",
+    "src/xet.rs": "f37e50adcb1637558517293f985dd75f5ffb1bd440bea85eb4d4cb9da4d86886",
+    "src/xet_bounds.rs": "c6e68104658cc24504cd85ea2c937e599705c761fd7e0e2efb6fbcc32db6099f",
     "tests/artifact-server.mjs": "757b4a7894808042b49a61dba3c1dd6fef34e1aadf62e883dc5f5908df5d669a",
     "tests/xet-contract.py": "572ca23ecf46c1d0b98713d53685c7b0d5f1e24b02a0c3e64895c1d132c0fcdc",
-    "tests/xet-wire.py": "ff5abd2c3153b46043e9a99bd18a09655f6c3f919ce673214997b37d8cf088fe",
+    "tests/xet-wire.py": "9058a5abe91ccf526eeec0dfdd44df71df68a0a9b237ff2c39683a7eab1398b8",
     "worker.mjs": "5a375277ba5f3037f7d16f51bf7000e7464d56fb759fe8a5ccbc204bcbcbbf05"
   }
 }

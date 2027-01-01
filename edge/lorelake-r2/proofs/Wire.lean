@@ -1,4 +1,3 @@
-
 namespace xet_bounds
 abbrev U := Std.Usize
 def byte (a : Bytes) (j : Nat) := (a.val[j]?.getD 0#u8).val
@@ -172,15 +171,17 @@ def checkBytes (f : Nat) := if f / 16 % 2 = 1 then 4 else 0
 def dictStart (f : Nat) (v : U) := if f / 32 % 2 = 1 then v else 0#usize
 
 inductive Blocks (a : Bytes) (f : Nat) : Nat → U → List Op → Prop where
-  | first {p} : Header a p f → Blocks a f p 0#usize []
+  | first (q g : U) : g.val = f → Header a q.val f → Blocks a f q.val 0#usize []
   | raw {p v rs} (i w : U) :
       Blocks a f p v rs → i.val = p+4 → 0 < word a p → 128 ≤ byte a (p+3) →
-      w.val = v.val + word a p →
+      w.val = v.val + word a p → w.val ≤ 131072 →
+      BlockOK a (p+4) (p+4+word a p) (checkBytes f) v.val w.val →
       Blocks a f (p+4+word a p+checkBytes f) w (rs ++ [(i,0#usize,w)])
   | packed {p v rs n out} (i l : U) :
       Blocks a f p v rs → i.val = p+4 → 0 < word a p → byte a (p+3) < 128 →
       l.val = p+4+word a p →
       Compressed a l (dictStart f v) i v rs l n out →
+      BlockOK a (p+4) (p+4+word a p) (checkBytes f) v.val n.val →
       Blocks a f (p+4+word a p+checkBytes f) n out
 
 def Wire (a : Bytes) (rs : List Op) :=
@@ -193,6 +194,8 @@ theorem blocksSound (a : Bytes) (p f c : U) (cap : a.length ≤ 132096)
     parse_loop a p f c (alloc.vec.Vec.new Op) 0#usize ⦃ y =>
       ∀ r, y = some r → Wire a r.val ⦄ := by
   unfold parse_loop
+  have ha : 6 ≤ a.length := by have := hd.1; have := hd.2.2.2.2.2.2.2.2; split_ifs at * <;> omega
+  have cc : c.val = 0 ∨ c.val = 4 := by rw [hc]; unfold checkBytes; split <;> simp
   apply loop.spec_decr_nat (fun s => a.length - s.1.val)
     (fun s => s.1.val ≤ a.length ∧ s.2.2.val ≤ 131072 ∧ s.2.1.val.length ≤ 2*s.1.val ∧
       Blocks a f.val s.1.val s.2.2 s.2.1.val)
@@ -201,6 +204,7 @@ theorem blocksSound (a : Bytes) (p f c : U) (cap : a.length ≤ 132096)
     unfold parse_loop.body
     step*
     all_goals try simp
+    all_goals try solve | (obtain ⟨sz,fit⟩ := b_post.mp (by assumption); simp only [Slice.len_val,Slice.length] at i3_post i3_post1; omega)
     · have term := b_post.mp (by assumption)
       have zero : size.val = 0 := by scalar_tac
       refine ⟨f.val,j.val,v,hist,by omega,Nat.lt_of_not_ge (fun h => (show ¬raw = true by assumption) (size_post1.mpr h)),?_⟩
@@ -215,7 +219,9 @@ theorem blocksSound (a : Bytes) (p f c : U) (cap : a.length ≤ 132096)
       rw [runs1_post,List.length_append,List.length_singleton]
       refine ⟨by omega,by scalar_tac,by omega,?_,by omega⟩
       rw [p1_post,limit_post,i_post,size_post,hc]
-      exact .raw i pos1 hist i_post (by omega) (size_post1.mp (by assumption)) (by omega)
+      have okb := b1_post.mp (by assumption)
+      rw [limit_post,i_post,size_post,hc] at okb
+      exact .raw i pos1 hist i_post (by omega) (size_post1.mp (by assumption)) (by omega) (by scalar_tac) okb
     · obtain ⟨sz,fit⟩ := b_post.mp (by assumption)
       simp only [Slice.len_val] at i3_post i3_post1
       have ds : (if i5 = 1#usize then ok v else ok 0#usize) = ok (dictStart f.val v) := by
@@ -234,10 +240,13 @@ theorem blocksSound (a : Bytes) (p f c : U) (cap : a.length ≤ 132096)
         simp only [Slice.length] at i3_post i3_post1
         simp only [he,bind_tc_ok]
         step*
+        · simp only [Slice.length]; omega
         refine ⟨by omega,nb,by omega,?_,by omega⟩
         rw [p1_post,limit_post,i_post,size_post,hc]
-        exact .packed i limit hist i_post (by omega) (Nat.lt_of_not_ge (fun h => (show ¬raw = true by assumption) (size_post1.mpr h))) (by omega) valid
-  · exact ⟨hd.1,by scalar_tac, Nat.zero_le _, .first hd⟩
+        have okb := b1_post.mp (by assumption)
+        rw [limit_post,i_post,size_post,hc] at okb
+        exact .packed i limit hist i_post (by omega) (Nat.lt_of_not_ge (fun h => (show ¬raw = true by assumption) (size_post1.mpr h))) (by omega) valid okb
+  · exact ⟨hd.1,by scalar_tac, Nat.zero_le _, .first p f rfl hd⟩
 
 @[step] theorem parseSound (a : Bytes) :
     parse a ⦃ y => ∀ r, y = some r → Wire a r.val ⦄ := by

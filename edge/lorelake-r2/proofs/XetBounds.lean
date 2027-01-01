@@ -68,11 +68,11 @@ def chunk_len
     Source: '../../src/xet_bounds.rs', lines 26:0-28:1
     Visibility: public -/
 def complete
-  (produced : Std.Usize) (expected : Std.Usize) (trailing : Std.Usize) :
+  (low : Std.Usize) (expected : Std.Usize) (high : Std.Usize) :
   Result Bool
   := do
-  if produced = expected
-  then ok (trailing = 0#usize)
+  if low = expected
+  then ok (high = 0#usize)
   else ok false
 
 /-- [xet_bounds::lane_source]:
@@ -578,8 +578,215 @@ def compressed
   := do
   compressed_loop a p limit base pos runs
 
+/-- [xet_bounds::avalanche]:
+    Source: '../../src/xet_bounds.rs', lines 316:0-320:1 -/
+def avalanche (h : Std.U32) : Result Std.U32 := do
+  let i ← h >>> 15#i32
+  let i1 ← lift (h ^^^ i)
+  let h1 ← lift (core.num.U32.wrapping_mul i1 2246822519#u32)
+  let i2 ← h1 >>> 13#i32
+  let i3 ← lift (h1 ^^^ i2)
+  let h2 ← lift (core.num.U32.wrapping_mul i3 3266489917#u32)
+  let i4 ← h2 >>> 16#i32
+  ok (h2 ^^^ i4)
+
+/-- [xet_bounds::le]:
+    Source: '../../src/xet_bounds.rs', lines 308:0-310:1 -/
+def le (a : Slice Std.U8) (p : Std.Usize) : Result Std.U32 := do
+  let i ← Slice.index_usize a p
+  let i1 ← lift (UScalar.cast .U32 i)
+  let i2 ← p + 1#usize
+  let i3 ← Slice.index_usize a i2
+  let i4 ← lift (UScalar.cast .U32 i3)
+  let i5 ← i4 <<< 8#i32
+  let i6 ← lift (i1 ||| i5)
+  let i7 ← p + 2#usize
+  let i8 ← Slice.index_usize a i7
+  let i9 ← lift (UScalar.cast .U32 i8)
+  let i10 ← i9 <<< 16#i32
+  let i11 ← lift (i6 ||| i10)
+  let i12 ← p + 3#usize
+  let i13 ← Slice.index_usize a i12
+  let i14 ← lift (UScalar.cast .U32 i13)
+  let i15 ← i14 <<< 24#i32
+  ok (i11 ||| i15)
+
+/-- [xet_bounds::tail]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 345:4-351:5 -/
+@[rust_loop_body]
+def tail_loop0.body
+  (a : Slice Std.U8) («end» : Std.Usize) (p : Std.Usize) (h : Std.U32) :
+  Result (ControlFlow (Std.Usize × Std.U32) (Std.Usize × Std.U32))
+  := do
+  let i ← p + 4#usize
+  if i <= «end»
+  then
+    let i1 ← le a p
+    let i2 ← lift (core.num.U32.wrapping_mul i1 3266489917#u32)
+    let i3 ← lift (core.num.U32.wrapping_add h i2)
+    let i4 ← lift (core.num.U32.rotate_left i3 17#u32)
+    let h1 ← lift (core.num.U32.wrapping_mul i4 668265263#u32)
+    ok (cont (i, h1))
+  else ok (done (p, h))
+
+/-- [xet_bounds::tail]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 345:4-351:5 -/
+@[rust_loop]
+def tail_loop0
+  (a : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (h : Std.U32) :
+  Result (Std.Usize × Std.U32)
+  := do
+  loop
+    (fun (p1, h1) => tail_loop0.body a «end» p1 h1)
+    (p, h)
+
+/-- [xet_bounds::tail]: loop body 1:
+    Source: '../../src/xet_bounds.rs', lines 352:4-358:5 -/
+@[rust_loop_body]
+def tail_loop1.body
+  (a : Slice Std.U8) («end» : Std.Usize) (p : Std.Usize) (h : Std.U32) :
+  Result (ControlFlow (Std.Usize × Std.U32) Std.U32)
+  := do
+  if p < «end»
+  then
+    let i ← Slice.index_usize a p
+    let i1 ← lift (UScalar.cast .U32 i)
+    let i2 ← lift (core.num.U32.wrapping_mul i1 374761393#u32)
+    let i3 ← lift (core.num.U32.wrapping_add h i2)
+    let i4 ← lift (core.num.U32.rotate_left i3 11#u32)
+    let h1 ← lift (core.num.U32.wrapping_mul i4 2654435761#u32)
+    let p1 ← p + 1#usize
+    ok (cont (p1, h1))
+  else ok (done h)
+
+/-- [xet_bounds::tail]: loop 1:
+    Source: '../../src/xet_bounds.rs', lines 352:4-358:5 -/
+@[rust_loop]
+def tail_loop1
+  (a : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (h : Std.U32) :
+  Result Std.U32
+  := do
+  loop
+    (fun (p1, h1) => tail_loop1.body a «end» p1 h1)
+    (p, h)
+
+/-- [xet_bounds::tail]:
+    Source: '../../src/xet_bounds.rs', lines 344:0-360:1 -/
+def tail
+  (a : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (h : Std.U32) :
+  Result Std.U32
+  := do
+  let (p1, h1) ← tail_loop0 a p «end» h
+  let h2 ← tail_loop1 a p1 «end» h1
+  avalanche h2
+
+/-- [xet_bounds::round]:
+    Source: '../../src/xet_bounds.rs', lines 311:0-315:1 -/
+def round (v : Std.U32) (w : Std.U32) : Result Std.U32 := do
+  let i ← lift (core.num.U32.wrapping_mul w 2246822519#u32)
+  let i1 ← lift (core.num.U32.wrapping_add v i)
+  let i2 ← lift (core.num.U32.rotate_left i1 13#u32)
+  ok (core.num.U32.wrapping_mul i2 2654435761#u32)
+
+/-- [xet_bounds::xxh]: loop body 0:
+    Source: '../../src/xet_bounds.rs', lines 329:8-335:9
+    Visibility: public -/
+@[rust_loop_body]
+def xxh_loop.body
+  (a : Slice Std.U8) («end» : Std.Usize) (p : Std.Usize) (v1 : Std.U32)
+  (v2 : Std.U32) (v3 : Std.U32) (v4 : Std.U32) :
+  Result (ControlFlow (Std.Usize × Std.U32 × Std.U32 × Std.U32 × Std.U32)
+    (Std.Usize × Std.U32 × Std.U32 × Std.U32 × Std.U32))
+  := do
+  let i ← p + 16#usize
+  if i <= «end»
+  then
+    let i1 ← le a p
+    let v11 ← round v1 i1
+    let i2 ← p + 4#usize
+    let i3 ← le a i2
+    let v21 ← round v2 i3
+    let i4 ← p + 8#usize
+    let i5 ← le a i4
+    let v31 ← round v3 i5
+    let i6 ← p + 12#usize
+    let i7 ← le a i6
+    let v41 ← round v4 i7
+    ok (cont (i, v11, v21, v31, v41))
+  else ok (done (p, v1, v2, v3, v4))
+
+/-- [xet_bounds::xxh]: loop 0:
+    Source: '../../src/xet_bounds.rs', lines 329:8-335:9
+    Visibility: public -/
+@[rust_loop]
+def xxh_loop
+  (a : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (v1 : Std.U32)
+  (v2 : Std.U32) (v3 : Std.U32) (v4 : Std.U32) :
+  Result (Std.Usize × Std.U32 × Std.U32 × Std.U32 × Std.U32)
+  := do
+  loop
+    (fun (p1, v11, v21, v31, v41) => xxh_loop.body a «end» p1 v11 v21 v31
+      v41)
+    (p, v1, v2, v3, v4)
+
+/-- [xet_bounds::xxh]:
+    Source: '../../src/xet_bounds.rs', lines 321:0-343:1
+    Visibility: public -/
+def xxh
+  (a : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) :
+  Result Std.U32
+  := do
+  let i ← «end» - p
+  let len ← lift (UScalar.cast .U32 i)
+  if len >= 16#u32
+  then
+    let (p1, v1, v2, v3, v4) ←
+      xxh_loop a p «end» 606290984#u32 2246822519#u32 0#u32 1640531535#u32
+    let i1 ← lift (core.num.U32.rotate_left v1 1#u32)
+    let i2 ← lift (core.num.U32.rotate_left v2 7#u32)
+    let i3 ← lift (core.num.U32.wrapping_add i1 i2)
+    let i4 ← lift (core.num.U32.rotate_left v3 12#u32)
+    let i5 ← lift (core.num.U32.wrapping_add i3 i4)
+    let i6 ← lift (core.num.U32.rotate_left v4 18#u32)
+    let h ← lift (core.num.U32.wrapping_add i5 i6)
+    let i7 ← lift (core.num.U32.wrapping_add h len)
+    tail a p1 «end» i7
+  else
+    let i1 ← lift (core.num.U32.wrapping_add 374761393#u32 len)
+    tail a p «end» i1
+
+/-- [xet_bounds::valid_block]:
+    Source: '../../src/xet_bounds.rs', lines 364:0-369:1 -/
+def valid_block
+  (a : Slice Std.U8) (p : Std.Usize) («end» : Std.Usize) (check : Std.Usize)
+  (before : Std.Usize) (after : Std.Usize) :
+  Result Bool
+  := do
+  let i ← Slice.index_usize a 5#usize
+  if i = 64#u8
+  then
+    let i1 ← «end» - p
+    if i1 > 65536#usize
+    then ok false
+    else
+      let i2 ← before + 65536#usize
+      if after > i2
+      then ok false
+      else
+        if check = 0#usize
+        then ok true
+        else let i3 ← xxh a p «end»
+             let i4 ← le a «end»
+             ok (i3 = i4)
+  else
+    if check = 0#usize
+    then ok true
+    else let i1 ← xxh a p «end»
+         let i2 ← le a «end»
+         ok (i1 = i2)
+
 /-- [xet_bounds::parse]: loop body 0:
-    Source: '../../src/xet_bounds.rs', lines 1:0-293:1
+    Source: '../../src/xet_bounds.rs', lines 1:0-297:1
     Visibility: public -/
 @[rust_loop_body]
 def parse_loop.body
@@ -622,8 +829,11 @@ def parse_loop.body
           then ok (done none)
           else
             let runs1 ← alloc.vec.Vec.push runs (i, 0#usize, pos1)
-            let p1 ← limit + check
-            ok (cont (p1, runs1, pos1))
+            let b1 ← valid_block a i limit check pos pos1
+            if b1
+            then let p1 ← limit + check
+                 ok (cont (p1, runs1, pos1))
+            else ok (done none)
         else
           let i4 ← flags / 32#usize
           let i5 ← i4 % 2#usize
@@ -633,13 +843,17 @@ def parse_loop.body
           let (o, runs1) ← compressed a i limit base pos runs
           match o with
           | none => ok (done none)
-          | some n => let p1 ← limit + check
-                      ok (cont (p1, runs1, n))
+          | some n =>
+            let b1 ← valid_block a i limit check pos n
+            if b1
+            then let p1 ← limit + check
+                 ok (cont (p1, runs1, n))
+            else ok (done none)
       else ok (done none)
   else ok (done none)
 
 /-- [xet_bounds::parse]: loop 0:
-    Source: '../../src/xet_bounds.rs', lines 1:0-293:1
+    Source: '../../src/xet_bounds.rs', lines 1:0-297:1
     Visibility: public -/
 @[rust_loop]
 def parse_loop
@@ -653,7 +867,7 @@ def parse_loop
     (p, runs, pos)
 
 /-- [xet_bounds::parse]:
-    Source: '../../src/xet_bounds.rs', lines 253:0-293:1
+    Source: '../../src/xet_bounds.rs', lines 253:0-297:1
     Visibility: public -/
 def parse
   (a : Slice Std.U8) :
@@ -677,7 +891,7 @@ def parse
         Std.Usize)) 0#usize
 
 /-- [xet_bounds::frame]:
-    Source: '../../src/xet_bounds.rs', lines 295:0-300:1
+    Source: '../../src/xet_bounds.rs', lines 299:0-304:1
     Visibility: public -/
 def frame
   (a : Slice Std.U8) (out : Slice Std.U8) :
@@ -688,5 +902,100 @@ def frame
   | none => ok (false, out)
   | some runs => let s := alloc.vec.Vec.deref runs
                  replay a out s
+
+/-- [xet_bounds::supported]:
+    Source: '../../src/xet_bounds.rs', lines 371:0-373:1 -/
+def supported (bd : Std.U8) : Result Bool := do
+  if bd = 64#u8
+  then ok true
+  else
+    if bd = 80#u8
+    then ok true
+    else if bd = 96#u8
+         then ok true
+         else ok (bd = 112#u8)
+
+/-- [xet_bounds::envelope]:
+    Source: '../../src/xet_bounds.rs', lines 375:0-394:1 -/
+def envelope (a : Slice Std.U8) (out : Slice Std.U8) : Result Bool := do
+  let i := Slice.len a
+  if i < 11#usize
+  then ok false
+  else
+    let i1 := Slice.len out
+    if i1 > 131072#usize
+    then ok false
+    else
+      let i2 ← Slice.index_usize a 5#usize
+      let b ← supported i2
+      if b
+      then
+        let i3 ← Slice.index_usize a 4#usize
+        let flags ← lift (UScalar.cast .Usize i3)
+        let i4 ← flags / 8#usize
+        let i5 ← i4 % 2#usize
+        let header ← if i5 = 1#usize
+                       then ok 14#usize
+                       else ok 6#usize
+        let i6 := Slice.len a
+        let i7 ← header + 5#usize
+        if i6 < i7
+        then ok false
+        else
+          let i8 ← xxh a 4#usize header
+          let i9 ← i8 >>> 8#i32
+          let i10 ← lift (UScalar.cast .U8 i9)
+          let i11 ← Slice.index_usize a header
+          if i10 != i11
+          then ok false
+          else
+            if header = 14#usize
+            then
+              let i12 ← le a 6#usize
+              let i13 ← lift (UScalar.cast .Usize i12)
+              let i14 := Slice.len out
+              let i15 ← le a 10#usize
+              let i16 ← lift (UScalar.cast .Usize i15)
+              let b1 ← complete i13 i14 i16
+              if b1
+              then
+                let i17 ← flags / 4#usize
+                let i18 ← i17 % 2#usize
+                if i18 = 0#usize
+                then ok true
+                else
+                  let i19 := Slice.len out
+                  let i20 ← xxh out 0#usize i19
+                  let i21 := Slice.len a
+                  let i22 ← i21 - 4#usize
+                  let i23 ← le a i22
+                  ok (i20 = i23)
+              else ok false
+            else
+              let i12 ← flags / 4#usize
+              let i13 ← i12 % 2#usize
+              if i13 = 0#usize
+              then ok true
+              else
+                let i14 := Slice.len out
+                let i15 ← xxh out 0#usize i14
+                let i16 := Slice.len a
+                let i17 ← i16 - 4#usize
+                let i18 ← le a i17
+                ok (i15 = i18)
+      else ok false
+
+/-- [xet_bounds::verified_frame]:
+    Source: '../../src/xet_bounds.rs', lines 396:0-398:1
+    Visibility: public -/
+def verified_frame
+  (a : Slice Std.U8) (out : Slice Std.U8) :
+  Result (Bool × (Slice Std.U8))
+  := do
+  let (b, out1) ← frame a out
+  if b
+  then let b1 ← envelope a out1
+       ok (b1, out1)
+  else ok (false, out1)
 
 end xet_bounds

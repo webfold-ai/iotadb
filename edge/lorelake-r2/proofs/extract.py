@@ -48,8 +48,11 @@ with tempfile.TemporaryDirectory() as tmp:
     backend = tools/"backends/lean"
     env = dict(os.environ, LEAN_PATH=run("lake","env","printenv","LEAN_PATH",cwd=backend).strip())
     base = defs + "\n" + (here/"Laws.lean").read_text()
-    script = base + "\n" + (here/"Wire.lean").read_text()
-    if re.search(r"\b(sorry|admit|axiom|native_decide|bv_decide|implemented_by|ofReduceBool)\b",script):
+    checksums = (here/"Checksums.lean").read_text()
+    wire = (here/"Wire.lean").read_text()
+    script = "\n".join([base,checksums,wire,(here/"Complete.lean").read_text()])
+    vector = (here/"ChecksumVector.lean").read_text()
+    if re.search(r"\b(sorry|admit|axiom|native_decide|bv_decide|implemented_by|ofReduceBool)\b",script+"\n"+vector):
         raise SystemExit("forbidden proof shortcut")
     target = Path(tmp)/"Check.lean"
     target.write_text(script)
@@ -58,7 +61,9 @@ with tempfile.TemporaryDirectory() as tmp:
     result.check_returncode()
     names = {"frameExact","chunkBound","deferExact","fullChunk","completeExact","laneExact","laneInverse","laneInjective","blockFits","terminalExact","matchExact","regroupExact","literalExact","replayExact",
              "lengthSound","tokenSound","descriptorSound","wordExact","compressedSound",
-             "blocksSound","parseSound","frameSound"}
+             "blocksSound","parseSound","frameSound","digestExact","blockExact",
+             "envelopeSound","envelopeComplete","verifiedSound","lengthComplete","tokenComplete",
+             "compressedComplete","descriptorComplete","blocksComplete","parseComplete","parseIff"}
     for name in names:
         prefix = f"'xet_bounds.{name}' "
         line, = [s[len(prefix):] for s in result.stdout.splitlines() if s.startswith(prefix)]
@@ -71,16 +76,30 @@ with tempfile.TemporaryDirectory() as tmp:
     # Negative controls must fail a proof, not parsing or tool startup.
     for original, mutant, label in [
         ("let i10 ← base + distance", "let i10 ← base + base", "unchecked backward distance"),
+        ("ok (high = 0#usize)", "ok true", "ignored upper size word"),
+        ("let h2 ← lift (core.num.U32.wrapping_mul i3 3266489917#u32)",
+         "let h2 ← lift (core.num.U32.wrapping_mul i3 3266489916#u32)", "wrong checksum multiplier"),
         ("let i ← pos - distance", "let i ← pos - pos", "wrong match source"),
         ("ok (encoded = decoded)", "ok true", "raw length mismatch"),
         ("if pos >= 8192#usize", "if pos >= 8191#usize", "short nonfinal chunk"),
     ]:
         if defs.count(original) != 1:
             raise SystemExit(f"mutation target changed: {label}")
-        # Existing replay/guard mutations need only the replay and guard laws.
-        suite = script if label == "unchecked backward distance" else base
+        # Compile the relevant proof prefix for each independent mutation.
+        suite = base
+        if label == "unchecked backward distance":
+            suite += "\n" + wire.split("#print axioms tokenSound")[0] + "\nend xet_bounds\n"
+        elif label == "wrong checksum multiplier":
+            # A symbolic mismatch may exhaust definitional equality recursion.
+            # Check the same concrete vector with both extracted definitions.
+            suite = defs + "\n" + vector
+            target.write_text(suite)
+            subprocess.run(["lean",target],text=True,env=env,check=True)
         target.write_text(suite.replace(defs,defs.replace(original,mutant)))
         failed = subprocess.run(["lean",target],text=True,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-        if not failed.returncode or not any(x in failed.stdout for x in ("omega could not prove","scalar_tac failed","unsolved goals")):
+        errors = ("omega could not prove","scalar_tac failed","unsolved goals")
+        if label == "wrong checksum multiplier":
+            errors = ("decide` proved that the proposition",)
+        if not failed.returncode or not any(x in failed.stdout for x in errors):
             raise SystemExit(f"missing expected proof failure: {label}\n{failed.stdout}")
         print("Lean rejected",label)

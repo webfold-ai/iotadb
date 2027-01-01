@@ -11,7 +11,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 blake3 = { version = "=1.8.9", default-features = false, features = ["pure"] }
 gearhash = "=0.1.4"
-lz4_flex = { version = "=0.14.2", default-features = false, features = ["frame", "safe-decode", "safe-encode"] }
 wirefold = { version = "0.2.1", git = "https://github.com/webfold-ai/wirefold", tag = "v0.2.1", default-features = false }
 
 [workspace]
@@ -22,5 +21,6 @@ lto = true
 strip = true
 
 [dev-dependencies]
+lz4_flex = { version = "=0.14.2", default-features = false, features = ["frame", "safe-decode", "safe-encode"] }
 hegeltest = { git = "https://github.com/webfold-ai/hegel", rev = "75da423f6892bd3b23a0e208c807f49deb1ac6e6" }
 proptest = "=1.12.0"

@@ -23,8 +23,8 @@ pub fn chunk_len(pos: usize, limit: usize, end: bool) -> usize {
     }
 }
 
-pub fn complete(produced: usize, expected: usize, trailing: usize) -> bool {
-    produced == expected && trailing == 0
+pub fn complete(low: usize, expected: usize, high: usize) -> bool {
+    low == expected && high == 0
 }
 
 // Destination i belongs to lane i mod 4. The uneven lanes at the start
@@ -274,6 +274,7 @@ pub fn parse(a: &[u8]) -> Option<Vec<Run>> {
             return None;
         }
         let limit = p + size;
+        let before = pos;
         if raw {
             pos += size;
             if pos > 131072 {
@@ -287,6 +288,9 @@ pub fn parse(a: &[u8]) -> Option<Vec<Run>> {
                 None => return None,
             };
         }
+        if !valid_block(a, p, limit, check, before, pos) {
+            return None;
+        }
         p = limit + check;
     }
     None
@@ -297,4 +301,98 @@ pub fn frame(a: &[u8], out: &mut [u8]) -> bool {
         Some(runs) => replay(a, out, &runs),
         None => false,
     }
+}
+
+// XXH32, seed zero. The descriptor hashes FLG through the optional size,
+// blocks hash stored bytes, and the trailer hashes bytes before BG4 undo.
+fn le(a: &[u8], p: usize) -> u32 {
+    a[p] as u32 | (a[p + 1] as u32) << 8 | (a[p + 2] as u32) << 16 | (a[p + 3] as u32) << 24
+}
+fn round(v: u32, w: u32) -> u32 {
+    v.wrapping_add(w.wrapping_mul(2246822519))
+        .rotate_left(13)
+        .wrapping_mul(2654435761)
+}
+fn avalanche(mut h: u32) -> u32 {
+    h = (h ^ (h >> 15)).wrapping_mul(2246822519);
+    h = (h ^ (h >> 13)).wrapping_mul(3266489917);
+    h ^ (h >> 16)
+}
+pub fn xxh(a: &[u8], mut p: usize, end: usize) -> u32 {
+    let len = (end - p) as u32;
+    let mut h = 374761393u32;
+    if len >= 16 {
+        let mut v1 = 606290984u32;
+        let mut v2 = 2246822519u32;
+        let mut v3 = 0u32;
+        let mut v4 = 1640531535u32;
+        while p + 16 <= end {
+            v1 = round(v1, le(a, p));
+            v2 = round(v2, le(a, p + 4));
+            v3 = round(v3, le(a, p + 8));
+            v4 = round(v4, le(a, p + 12));
+            p += 16;
+        }
+        h = v1
+            .rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18));
+    }
+    tail(a, p, end, h.wrapping_add(len))
+}
+fn tail(a: &[u8], mut p: usize, end: usize, mut h: u32) -> u32 {
+    while p + 4 <= end {
+        h = h
+            .wrapping_add(le(a, p).wrapping_mul(3266489917))
+            .rotate_left(17)
+            .wrapping_mul(668265263);
+        p += 4;
+    }
+    while p < end {
+        h = h
+            .wrapping_add((a[p] as u32).wrapping_mul(374761393))
+            .rotate_left(11)
+            .wrapping_mul(2654435761);
+        p += 1;
+    }
+    avalanche(h)
+}
+
+// In this bounded profile only BD=0x40 can constrain an otherwise legal
+// block. The next larger BD permits 256 KiB, beyond the whole input cap.
+fn valid_block(a: &[u8], p: usize, end: usize, check: usize, before: usize, after: usize) -> bool {
+    if a[5] == 64 && (end - p > 65536 || after > before + 65536) {
+        return false;
+    }
+    check == 0 || xxh(a, p, end) == le(a, end)
+}
+
+fn supported(bd: u8) -> bool {
+    bd == 64 || bd == 80 || bd == 96 || bd == 112
+}
+
+fn envelope(a: &[u8], out: &[u8]) -> bool {
+    if a.len() < 11 || out.len() > 131072 {
+        return false;
+    }
+    if !supported(a[5]) {
+        return false;
+    }
+    let flags = a[4] as usize;
+    let header = if flags / 8 % 2 == 1 { 14 } else { 6 };
+    if a.len() < header + 5 {
+        return false;
+    }
+    if (xxh(a, 4, header) >> 8) as u8 != a[header] {
+        return false;
+    }
+    if header == 14 && !complete(le(a, 6) as usize, out.len(), le(a, 10) as usize) {
+        return false;
+    }
+    flags / 4 % 2 == 0 || xxh(out, 0, out.len()) == le(a, a.len() - 4)
+}
+
+pub fn verified_frame(a: &[u8], out: &mut [u8]) -> bool {
+    frame(a, out) && envelope(a, out)
 }

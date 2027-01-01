@@ -1,7 +1,7 @@
 //! Xet wire operations. The module only handles bounded, synchronous slices.
 //! Addresses are the public Xet protocol domains (xet-core 2e226f8).
 use super::INPUT;
-use std::{cell::RefCell, fmt::Write, io::Read};
+use std::{cell::RefCell, fmt::Write};
 
 const LEAF: [u8; 32] = [
     102, 151, 245, 119, 91, 149, 80, 222, 49, 53, 203, 172, 165, 151, 24, 28, 157, 228, 33, 16,
@@ -95,23 +95,11 @@ fn decode(bytes: &[u8], scheme: u32, len: usize) -> Option<Vec<u8>> {
         return Some(bytes.to_vec());
     }
     let mut decoded = vec![0; len];
-    if !bounds::frame(bytes, &mut decoded) {
-        return None;
-    }
-    let mut plain = Vec::with_capacity(len);
-    let mut frame = lz4_flex::frame::FrameDecoder::new(bytes);
-    frame
-        .by_ref()
-        .take(len as u64 + 1)
-        .read_to_end(&mut plain)
-        .ok()?;
-    if !bounds::complete(plain.len(), len, frame.into_inner().len()) {
-        return None;
-    }
-    if decoded != plain {
+    if !bounds::verified_frame(bytes, &mut decoded) {
         return None;
     }
     if scheme == 2 {
+        let mut plain = vec![0; len];
         bounds::regroup(&decoded, &mut plain, 0);
         return Some(plain);
     }
@@ -325,6 +313,49 @@ mod decoder_checks {
                 assert_eq!(decode(&bytes, 1, MAX).unwrap(), data);
                 *bytes.last_mut().unwrap() ^= 1;
                 assert!(decode(&bytes, 1, MAX).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn independent_guards() {
+        use std::io::Read;
+        for n in [1, 3, 4, 7, 12, 15, 16, 17, 31, 32, 33, 65536, 65537, MAX] {
+            let data: Vec<_> = (0..n).map(|i| (i % 113) as u8).collect();
+            let info = FrameInfo::new()
+                .block_size(BlockSize::Max64KB)
+                .block_checksums(true)
+                .content_checksum(true)
+                .content_size(Some(n as u64));
+            let mut enc = FrameEncoder::with_frame_info(info, Vec::new());
+            enc.write_all(&data).unwrap();
+            let bytes = enc.finish().unwrap();
+            let mut oracle = Vec::new();
+            lz4_flex::frame::FrameDecoder::new(bytes.as_slice())
+                .read_to_end(&mut oracle)
+                .unwrap();
+            assert_eq!(decode(&bytes, 1, n), Some(oracle));
+            let mut p = 15;
+            let mut corrupt = vec![14, bytes.len() - 4];
+            loop {
+                let size = u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap()) & 0x7fff_ffff;
+                if size == 0 {
+                    break;
+                }
+                p += 4 + size as usize;
+                corrupt.push(p);
+                p += 4;
+            }
+            for i in corrupt {
+                let mut bad = bytes.clone();
+                bad[i] ^= 1;
+                assert!(decode(&bad, 1, n).is_none());
+            }
+            for (i, mask) in [(6, 1), (10, 1), (13, 128), (5, 1), (5, 128)] {
+                let mut bad = bytes.clone();
+                bad[i] ^= mask;
+                bad[14] = (bounds::xxh(&bad, 4, 14) >> 8) as u8;
+                assert!(decode(&bad, 1, n).is_none());
             }
         }
     }
