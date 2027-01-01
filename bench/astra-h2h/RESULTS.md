@@ -19,16 +19,20 @@ below is a number iotaDB has to beat; every number is read from a raw file in `r
 
 ## 1. Headline numbers (median of the three runs)
 
-| what | measured | note |
-|---|---|---|
-| corpus | 10,000,000 events / 1.93 GB / six-hour window / seed 42 | deterministic, `dataset_sha256` per run |
-| ingest throughput | **24,996 events/s** (5.85 MB/s) | OpenSearch bulk NDJSON, 2,000 batches of 5,000 documents, 0 failures; the rate is the harness's own pacing (`--rate`), the roll-over ceiling measured on this node is ~36,000 events/s (see the ledger) |
-| fresh-data visibility | **9.06 s** (5.13 s / 9.06 s / 10.20 s) | from the end of the ingest to the last event being visible in a query |
-| durable index size | **1.03x** the ingested corpus bytes (1.91-2.02 GB of Lucene chunks) | the chunks in the S3 blob store |
-| query p50 | **6.0 - 22.4 ms** depending on the query | see the per-query table in §3 |
-| query p99 | **9.4 - 39.1 ms** | 200 iterations per query per phase |
-| cold restart | the query path (query + cache) is restarted; the index tier is kept | see README §5.6 - the searchable state does not survive a restart of the index tier in this topology |
-| hit counts | **all seven queries match the oracle exactly, in both phases, in all three runs** | the correctness contract |
+| what | measured | where it was measured | note |
+|---|---|---|---|
+| corpus | 10,000,000 events / 1.93 GB / six-hour window / seed 42 | [fixture] `results/20270101T201106Z/plan.json` sha256 `f65833e59aee91d09aa378468904833473986a83a7ca2d6083df9c619fbeff21` | deterministic, `dataset_sha256` per run |
+| ingest throughput | **24,996 events/s** (5.85 MB/s) | [real] `results/20270101T201106Z/ingest-20270101T201106Z.json` sha256 `6ed9d1b21f69f2117bc2387c29574e9ef3f559e1a3f24b3ebc849dc3f42abfd2` | OpenSearch bulk NDJSON, 2,000 batches of 5,000 documents, 0 failures; the rate is the harness's own pacing (`--rate`), the roll-over ceiling measured on this node is ~36,000 events/s (see the ledger) |
+| fresh-data visibility | **9.06 s** (5.13 s / 9.06 s / 10.20 s) | [real] `results/20270101T201106Z/ingest-20270101T201106Z.json` sha256 `6ed9d1b21f69f2117bc2387c29574e9ef3f559e1a3f24b3ebc849dc3f42abfd2` | from the end of the ingest to the last event being visible in a query |
+| durable index size | **1.03x** the ingested corpus bytes (1.91-2.02 GB of Lucene chunks) | [real] `results/20270101T201106Z/storage.json` sha256 `fa62f3932e03f9af74da29fb6443048f264e02de0aa5651f47b21a13a94209ce` | the chunks in the S3 blob store |
+| query p50 | **6.0 - 22.4 ms** depending on the query | [real] `results/20270101T201106Z/queries-warm-20270101T201106Z.json` sha256 `6df37242f274db7d1dd5ae91cda1f5972c04acefad6b07d7e588edf9a3acb5f8` | see the per-query table in §3 |
+| query p99 | **9.4 - 39.1 ms** | [real] `results/20270101T201106Z/queries-warm-20270101T201106Z.json` sha256 `6df37242f274db7d1dd5ae91cda1f5972c04acefad6b07d7e588edf9a3acb5f8` | 200 iterations per query per phase |
+| cold restart | the query path (query + cache) is restarted; the index tier is kept | [real] `results/20270101T201106Z/queries-cold-20270101T201106Z.json` sha256 `c1cd0baa4449a28ab3fbbdd6973b80f3f21680355dd45bb5f9d23d6e658a7c55` | see README §5.6 - the searchable state does not survive a restart of the index tier in this topology |
+| hit counts | **all seven queries match the oracle exactly, in both phases, in all three runs** | [fixture] `results/20270101T201106Z/plan.json` sha256 `f65833e59aee91d09aa378468904833473986a83a7ca2d6083df9c619fbeff21` | the correctness contract |
+
+The digests are those of the first run; the second and third run carry the same fields in their own
+raw files (`results/20270101T202646Z/`, `results/20270101T204235Z/`), and every table in the
+appendix is generated from those files by `tools/summarise.py`.
 
 ## 2. The oracle - the exact hit counts iotaDB must reproduce
 
@@ -45,6 +49,11 @@ They are identical in all three runs (the corpus is deterministic; only its anch
 | `q6_topn_by_level` | top-N terms aggregation on `level` | **10,000,000** total, buckets: info 7,001,801 / warn 1,999,628 / error 799,625 / debug 198,946 |
 | `q7_tail_last_5m` | tail of the most recent five minutes | **94,800** |
 
+The oracle is a [fixture]: `corpus/generate_corpus.py` computes these counts while it writes the
+corpus, and the plan carries them
+([fixture] `results/20270101T201106Z/plan.json` sha256
+`f65833e59aee91d09aa378468904833473986a83a7ca2d6083df9c619fbeff21`).
+
 The corpus itself is pinned by digest, so the oracle can be re-derived instead of trusted:
 `corpus/generate_corpus.py` with `--seed 42` and the anchor of the run reproduces the dataset
 byte for byte (`corpus.receipt.json` carries the SHA-256), and the plan carries the counts.
@@ -52,7 +61,11 @@ byte for byte (`corpus.receipt.json` carries the SHA-256), and the plan carries 
 ## 3. The query latency
 
 Median over the three runs; the full per-run tables (p50/p95/p99/max, 200 iterations per query)
-are in the appendix.
+are in the appendix. Measured in the raw query JSON of each run - warm
+[real] `results/20270101T201106Z/queries-warm-20270101T201106Z.json` sha256
+`6df37242f274db7d1dd5ae91cda1f5972c04acefad6b07d7e588edf9a3acb5f8`, cold
+[real] `results/20270101T201106Z/queries-cold-20270101T201106Z.json` sha256
+`c1cd0baa4449a28ab3fbbdd6973b80f3f21680355dd45bb5f9d23d6e658a7c55`.
 
 | query | warm p50 | warm p95 | warm p99 | cold p50 | cold p95 | cold p99 |
 |---|---|---|---|---|---|---|
