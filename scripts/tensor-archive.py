@@ -56,36 +56,73 @@ def pack(source, destination):
     (destination/"manifest.json").write_bytes(data)
     return sha(data)
 
-def restore(directory, destination, trusted_manifest_sha):
-    data=(directory/"manifest.json").read_bytes()
-    if len(data)>8*1024*1024 or sha(data)!=trusted_manifest_sha:
+MAX_MANIFEST=8*1024*1024
+MAX_WINDOW=8*1024*1024
+
+def restore_ranges(data, fetch_range, destination, trusted_manifest_sha,
+                   *, max_output=MAX_FRAMES*MAX_FRAME+MAX_HEADER+8,
+                   window=MAX_WINDOW):
+    """Restore from authenticated contiguous byte ranges, without payload staging.
+
+    fetch_range(offset, length, total) must return exactly the requested bytes.
+    Its transport must enforce the response bound before allocating.
+    """
+    if len(data)>MAX_MANIFEST or sha(data)!=trusted_manifest_sha:
         raise ValueError("manifest digest mismatch")
     m=json.loads(data);frames=m["frames"]
     if m["version"]!=1 or not 0<len(frames)<=MAX_FRAMES: raise ValueError("manifest format")
+    if not 0<window<=MAX_WINDOW or type(max_output) is not int or max_output<0:
+        raise ValueError("restore budget")
     if destination.exists(): raise FileExistsError(destination)
     dtype=m.get("dtype","BF16")
     if dtype not in DTYPES: raise ValueError("manifest dtype")
-    z=codec(dtype); raw_sha=hashlib.sha256();total=offset=0
+    stored_total=raw_total=0
+    # Validate every extent before issuing any network requests or writing output.
+    for i,f in enumerate(frames):
+        limit=MAX_HEADER+8 if i==0 else MAX_FRAME
+        if (type(f["offset"]) is not int or f["offset"]!=stored_total
+            or type(f["size"]) is not int or type(f["stored"]) is not int
+            or not 0<f["stored"]<=f["size"]<=limit or f["encoding"] not in ("raw","zipnn")
+            or (i==0 and f["encoding"]!="raw")
+            or (f["encoding"]=="raw" and f["stored"]!=f["size"])
+            or f["stored"]>window): raise ValueError("frame bound or offset")
+        stored_total+=f["stored"];raw_total+=f["size"]
+    if type(m["source_bytes"]) is not int or raw_total!=m["source_bytes"] or raw_total>max_output:
+        raise ValueError("output budget or size mismatch")
+    z=None;raw_sha=hashlib.sha256()
     with tempfile.NamedTemporaryFile(dir=destination.parent,delete=False) as tmp:
         temp=Path(tmp.name)
         try:
-            with (directory/"payload.znn").open("rb") as r:
-                for i,f in enumerate(frames):
-                    limit=MAX_HEADER+8 if i==0 else MAX_FRAME
-                    if (f["offset"]!=offset or type(f["size"]) is not int or type(f["stored"]) is not int
-                        or not 0<f["stored"]<=f["size"]<=limit or f["encoding"] not in ("raw","zipnn")
-                        or (i==0 and f["encoding"]!="raw")): raise ValueError("frame bound or offset")
-                    payload=r.read(f["stored"])
-                    if len(payload)!=f["stored"] or sha(payload)!=f["stored_sha256"]:
-                        raise ValueError("stored frame digest mismatch")
-                    # Only decode bytes authorized by the externally trusted manifest digest.
-                    raw=bytes(z.decompress(payload)) if f["encoding"]=="zipnn" else payload
-                    if len(raw)!=f["size"] or sha(raw)!=f["sha256"]: raise ValueError("raw frame digest mismatch")
-                    tmp.write(raw);raw_sha.update(raw);total+=len(raw);offset+=len(payload)
-                if r.read(1) or total!=m["source_bytes"] or raw_sha.hexdigest()!=m["source_sha256"]:
-                    raise ValueError("source digest mismatch")
+            i=0
+            while i<len(frames):
+                first=i;offset=frames[i]["offset"];length=0
+                while i<len(frames) and length+frames[i]["stored"]<=window:
+                    length+=frames[i]["stored"];i+=1
+                payload=fetch_range(offset,length,stored_total)
+                if len(payload)!=length:raise ValueError("range length mismatch")
+                pos=0
+                for f in frames[first:i]:
+                    frame=payload[pos:pos+f["stored"]];pos+=f["stored"]
+                    if sha(frame)!=f["stored_sha256"]:raise ValueError("stored frame digest mismatch")
+                    if f["encoding"]=="zipnn":
+                        if z is None:z=codec(dtype)
+                        raw=bytes(z.decompress(frame))
+                    else:raw=frame
+                    if len(raw)!=f["size"] or sha(raw)!=f["sha256"]:raise ValueError("raw frame digest mismatch")
+                    tmp.write(raw);raw_sha.update(raw)
+            if raw_sha.hexdigest()!=m["source_sha256"]:raise ValueError("source digest mismatch")
             tmp.flush();os.fsync(tmp.fileno());os.link(temp,destination)
         finally:temp.unlink(missing_ok=True)
+
+def restore(directory, destination, trusted_manifest_sha):
+    with (directory/"manifest.json").open("rb") as manifest:
+        data=manifest.read(MAX_MANIFEST+1)
+    with (directory/"payload.znn").open("rb") as payload:
+        def fetch(offset,length,total):
+            if os.fstat(payload.fileno()).st_size!=total:raise ValueError("payload size mismatch")
+            payload.seek(offset)
+            return payload.read(length)
+        restore_ranges(data,fetch,destination,trusted_manifest_sha)
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__); s=p.add_subparsers(dest="action",required=True)
@@ -94,3 +131,4 @@ if __name__=="__main__":
     a=p.parse_args()
     if a.action=="pack": print(pack(a.source,a.directory))
     else: restore(a.directory,a.destination,a.trusted_manifest_sha256)
+

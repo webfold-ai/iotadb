@@ -53,31 +53,39 @@ def pack_model(source,destination):
     return sha(descriptor)
 
 @contextmanager
-def materialized(fetch,descriptor_digest):
+def materialized(fetch,descriptor_digest,*,fetch_range=None,max_output=64*1024**3):
     """fetch(relative path) must retrieve from a single pinned authorized revision."""
     descriptor=Path(fetch("model-archive.json"))
     if descriptor.stat().st_size>MAX_DESCRIPTOR or sha(descriptor)!=descriptor_digest:raise ValueError("descriptor digest")
     m=json.loads(descriptor.read_bytes())
     if m["version"]!=1 or not 0<len(m["files"])<=MAX_FILES:raise ValueError("descriptor format")
     with tempfile.TemporaryDirectory() as tmp:
-        root=Path(tmp);seen=set()
+        root=Path(tmp);seen=set();remaining=max_output
+        if type(remaining) is not int or remaining<0:raise ValueError("model output budget")
         for entry in m["files"]:
             n=name(entry["name"])
             if n in seen:raise ValueError("duplicate model file")
             seen.add(n)
             if "raw" in entry:
                 p=Path(fetch(name(entry["raw"])))
+                if p.stat().st_size>remaining:raise ValueError("model output budget")
                 if sha(p)!=entry["sha256"]:raise ValueError("file digest")
                 shutil.copyfile(p,root/n)
             else:
-                folder=root/".archive"
-                folder.mkdir()
-                for f in ("manifest.json","payload.znn"):
-                    p=Path(fetch(name(entry["archive"])+"/"+f))
-                    shutil.copyfile(p,folder/f)
-                archive.restore(folder,root/n,entry["manifest_sha256"])
-                shutil.rmtree(folder)
+                prefix=name(entry["archive"])
+                manifest=Path(fetch(prefix+"/manifest.json"))
+                with manifest.open("rb") as f:data=f.read(archive.MAX_MANIFEST+1)
+                if fetch_range is None:
+                    with Path(fetch(prefix+"/payload.znn")).open("rb") as payload:
+                        def read(offset,length,total):
+                            if payload.seek(0,2)!=total:raise ValueError("payload extent")
+                            payload.seek(offset);return payload.read(length)
+                        archive.restore_ranges(data,read,root/n,entry["manifest_sha256"],max_output=remaining)
+                else:
+                    archive.restore_ranges(data,lambda o,l,t:fetch_range(prefix+"/payload.znn",o,l,t),
+                                           root/n,entry["manifest_sha256"],max_output=remaining)
                 if sha(root/n)!=entry["sha256"]:raise ValueError("restored model digest")
+            remaining-=(root/n).stat().st_size
         yield root
 
 def hub_fetch(repo,revision,endpoint,token,cache_dir=None):
@@ -86,19 +94,83 @@ def hub_fetch(repo,revision,endpoint,token,cache_dir=None):
     from huggingface_hub import hf_hub_download
     return lambda p:hf_hub_download(repo,p,repo_type="model",revision=revision,endpoint=endpoint,token=token,cache_dir=cache_dir)
 
-def transformers_load(model_class,fetch,descriptor_digest,**kwargs):
+def hub_range_fetch(repo,revision,endpoint,token):
+    """Bounded direct Hub range reads. Redirects fail closed; no credential forwarding."""
+    import urllib.request
+    from urllib.parse import quote,urlsplit
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",revision):
+        raise ValueError("pinned repository and revision required")
+    origin=urlsplit(endpoint)
+    if origin.username or origin.password or origin.query or origin.fragment or not origin.netloc or (
+        origin.scheme!="https" and not (origin.scheme=="http" and origin.hostname in ("127.0.0.1","localhost","::1"))):
+        raise ValueError("HTTPS or loopback Hub required")
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs):return None
+    opener=urllib.request.build_opener(NoRedirect)
+    def fetch(path,offset,length,total):
+        if not 0<length<=archive.MAX_WINDOW or not 0<=offset<total or offset+length>total:
+            raise ValueError("range bound")
+        url=endpoint.rstrip("/")+"/"+repo+"/resolve/"+revision+"/"+quote(path,safe="/")
+        req=urllib.request.Request(url,headers={"Authorization":"Bearer "+token,
+            "Range":f"bytes={offset}-{offset+length-1}","Accept-Encoding":"identity"})
+        with opener.open(req,timeout=60) as reply:
+            if (reply.status!=206 or reply.headers.get("Content-Range")!=f"bytes {offset}-{offset+length-1}/{total}"
+                or reply.headers.get("Content-Encoding","identity")!="identity"
+                or reply.headers.get("Content-Length")!=str(length)):
+                raise ValueError("invalid range response")
+            body=reply.read(length+1)
+            if len(body)!=length:raise ValueError("range response length")
+            return body
+    return fetch
+
+@contextmanager
+def fastsafetensors_buffer(fetch,descriptor_digest,device,*,fetch_range=None,max_output=64*1024**3,nogds=True):
+    """Optional upstream native loader; keep materialization and buffer alive together.
+
+    GDS is explicitly requested with nogds=False; upstream may fall back.
+    Caller owns device synchronization and consumes tensors inside the context.
+    """
+    from fastsafetensors import SafeTensorsFileLoader,SingleGroup
+    with materialized(fetch,descriptor_digest,fetch_range=fetch_range,max_output=max_output) as root:
+        files=sorted(str(p) for p in root.glob("*.safetensors"))
+        if not files:raise ValueError("no safetensors files")
+        loader=SafeTensorsFileLoader(SingleGroup(),device= device,nogds=nogds)
+        try:
+            loader.add_filenames({0:files})
+            buffer=loader.copy_files_to_device()
+            try:yield buffer
+            finally:buffer.close()
+        finally:loader.close()
+
+
+def tensorizer_load(module,fetch,descriptor_digest,filename,device,*,fetch_range=None,max_output=64*1024**3):
+    """Load an explicitly published Tensorizer derivative into a caller-built module.
+
+    Verify the externally pinned descriptor and file bytes before upstream decode.
+    This is a local verified load, not unverified remote streaming.
+    """
+    from tensorizer import TensorDeserializer
+    filename=name(filename)
+    if not filename.endswith(".tensors"):raise ValueError("Tensorizer derivative required")
+    with materialized(fetch,descriptor_digest,fetch_range=fetch_range,max_output=max_output) as root:
+        with TensorDeserializer(str(root/filename),device=device,verify_hash=True) as reader:
+            reader.load_into_module(module)
+    return module
+
+
+def transformers_load(model_class,fetch,descriptor_digest,*,fetch_range=None,max_output=64*1024**3,**kwargs):
     """Load stock Transformers class from verified original files."""
     if kwargs.get("trust_remote_code") or kwargs.get("device_map") or kwargs.get("offload_folder"):
         raise ValueError("only eager trusted local loading supported")
-    with materialized(fetch,descriptor_digest) as root:
+    with materialized(fetch,descriptor_digest,fetch_range=fetch_range,max_output=max_output) as root:
         return model_class.from_pretrained(root,local_files_only=True,**kwargs)
 
-def peft_load(base,fetch,descriptor_digest,**kwargs):
+def peft_load(base,fetch,descriptor_digest,*,fetch_range=None,max_output=64*1024**3,**kwargs):
     """Load stock PEFT adapter onto the caller's independently pinned base."""
     if kwargs.get("device_map") or kwargs.get("offload_folder"):
         raise ValueError("only eager local adapter loading supported")
     from peft import PeftModel
-    with materialized(fetch,descriptor_digest) as root:
+    with materialized(fetch,descriptor_digest,fetch_range=fetch_range,max_output=max_output) as root:
         return PeftModel.from_pretrained(base,root,local_files_only=True,**kwargs)
 
 @contextmanager
@@ -182,3 +254,4 @@ if __name__=="__main__":
             import threading
             threading.Event().wait()
         except KeyboardInterrupt:pass
+

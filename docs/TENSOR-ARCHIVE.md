@@ -17,3 +17,69 @@ The synthetic 8 MiB BF16 checkpoint was 8,388,688 B raw, 6,518,382 B zstd-3, 5,5
 ## Pinned Transformers / PEFT materialization
 
 `tensor-model.py` packs a stock `save_pretrained` folder without rewriting original identity. Uniform F32/F16/BF16 weight files are compressed when smaller; mixed/uneconomic files remain raw. Use `pack_model`, `hub_fetch(repo,revision,endpoint,token)` and `transformers_load` or `peft_load` with a trusted descriptor hash; stock clients see verified local canonical files. Only eager local model loading, no remote code or offload; not transparent to unmodified remote `from_pretrained` calls. Native actual stock Transformers 4.57.3 and PEFT 0.18.0 trained one step, published both derivatives via private Hub, reconstructed and loaded exact logits. Base 2,715,880 -> 2,261,072 B, adapter 40,726 -> 37,607 B. See `docs/benchmarks/tensor-model-native-20270101.json`. No new dependencies; existing upstream Python tools. No managed benchmark for this loader yet.
+
+
+## Bounded native range materialization and optional inference backends
+
+The existing ZipNN manifest and canonical SHA-256 identity are unchanged.
+`restore_ranges` validates all extents and total output budget before requesting
+payload, coalesces complete frames up to 8 MiB per request, verifies every
+stored and decoded frame, and publishes only the complete verified file.
+`hub_range_fetch` requires a pinned direct Hub endpoint, exact HTTP 206,
+Content-Range and Content-Length, refuses redirects and nonidentity content
+encoding, and bounds the response read. It does not accelerate arbitrary
+remote Hugging Face redirects. The manifest and raw-file fetch callbacks must
+enforce their own transport limits; a local size check after fetch is not a
+network quota. The native ZipNN decoder remains a trusted-producer boundary.
+
+```python
+# Load tensor-model.py with importlib as in test-tensor-model.py.
+fetch = model.hub_fetch(repo, revision, endpoint, token)
+ranges = model.hub_range_fetch(repo, revision, endpoint, token)
+with model.materialized(fetch, descriptor_sha256, fetch_range=ranges) as path:
+    # canonical, verified local safetensors
+    pass
+```
+
+`transformers_load` and `peft_load` accept the same optional range callback.
+`fastsafetensors_buffer` is an opt-in upstream native loader over verified
+local files; no dependency added to the service. GDS is not the default and
+upstream may fall back even when requested. `tensorizer_load` accepts an
+explicitly published .tensors derivative (e.g. upstream TensorSerializer
+output) and verifies the descriptor, complete file and upstream tensor hashes
+before returning to the caller. It does not convert canonical Safetensors
+into Tensorizer wire format, nor claim unverified network-to-GPU streaming.
+Both adapters need real installed upstream packages and GPU qualification.
+
+Executed here: raw-frame 12 MiB loopback range fixture, 13 -> 2 HTTP GETs
+(same 12,582,918 bytes); exact original SHA-256 and no full payload fetch
+through model materialization. Wrong digest, budget, body, HTTP status,
+extent and redirect rejected without publishing an output. ZipNN, stock
+Transformers/PEFT, Tensorizer and FastSafetensors are not installed in this
+execution environment; no fresh native GPU or managed binding qualification.
+
+## Reference checkpoint research
+
+`scripts/bench-checkpoint-codecs.py` executes Zstd-3, byte shuffle, reference
+XOR, reversible ordered-float residual and a reusable trained Zstd dictionary;
+when already installed it also runs upstream xdelta3 and Blosc2. Compare
+on raw same-shape tensor streams, not complete safetensors headers. Actual
+synthetic BF16 bit patterns, 1,048,576 words (2 MiB), exact reconstruction:
+
+| Changed fraction | Zstd | XOR/shuffle/Zstd | Ordered residual/shuffle/Zstd |
+| --- | ---: | ---: | ---: |
+| 1% | 1,629,653 B | 26,074 B | 37,877 B |
+| 10% | 1,629,670 B | 163,827 B | 231,179 B |
+| 100% +/- one bit-pattern step | 1,629,649 B | 353,291 B | 391,999 B |
+| Independent random current bits | 2,097,209 B | 2,097,209 B | 2,097,209 B |
+
+A 32 KiB reused Zstd dictionary provided no net advantage on this synthetic
+distribution after charging the dictionary itself. No actual Xdelta or
+Blosc2 run in this environment. The reference transforms are research
+baselines inspired by the questions asked in
+[NeuralZip](https://arxiv.org/abs/2610.09916) and
+[ULPack](https://arxiv.org/abs/2610.14184), **not** implementations of either
+paper. Do not publish a delta as the canonical object; retain authenticated
+reference identity and bound dependency depth, and account for base reads,
+dictionary storage, decode CPU and recovery. See
+`benchmarks/checkpoint-codecs-20270101.json` for timings and sizes.

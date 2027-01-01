@@ -1,0 +1,217 @@
+[
+  {
+    "fixture": "synthetic one-ULP-bit-arithmetic change fraction 0",
+    "source_bytes": 2097152,
+    "word": 2,
+    "results": [
+      {
+        "codec": "zstd",
+        "bytes": 1629656,
+        "encode_ms": 12.45583800005079,
+        "decode_ms": 7.848552000041309,
+        "requires_reference": false
+      },
+      {
+        "codec": "shuffle-zstd",
+        "bytes": 1481801,
+        "encode_ms": 25.142453000057685,
+        "decode_ms": 13.84804700001041,
+        "requires_reference": false
+      },
+      {
+        "codec": "xor-shuffle-zstd",
+        "bytes": 82,
+        "encode_ms": 6.856874000050084,
+        "decode_ms": 4.931553999995231,
+        "requires_reference": true
+      },
+      {
+        "codec": "ordered-residual-shuffle-zstd",
+        "bytes": 82,
+        "encode_ms": 19.949644000007538,
+        "decode_ms": 33.50580500000433,
+        "requires_reference": true
+      },
+      {
+        "codec": "reused-zstd-dictionary",
+        "bytes": 1606639,
+        "dictionary_bytes": 32768,
+        "setup_ms": 196.1925699999938,
+        "encode_ms": 3.8365980000207855,
+        "decode_ms": 2.0827079999889975
+      }
+    ]
+  },
+  {
+    "fixture": "synthetic one-ULP-bit-arithmetic change fraction 0.01",
+    "source_bytes": 2097152,
+    "word": 2,
+    "results": [
+      {
+        "codec": "zstd",
+        "bytes": 1629653,
+        "encode_ms": 4.457328000057714,
+        "decode_ms": 2.6817039999968983,
+        "requires_reference": false
+      },
+      {
+        "codec": "shuffle-zstd",
+        "bytes": 1481781,
+        "encode_ms": 17.52736299999924,
+        "decode_ms": 13.999459000046954,
+        "requires_reference": false
+      },
+      {
+        "codec": "xor-shuffle-zstd",
+        "bytes": 26074,
+        "encode_ms": 3.0086579999988317,
+        "decode_ms": 6.81052400000226,
+        "requires_reference": true
+      },
+      {
+        "codec": "ordered-residual-shuffle-zstd",
+        "bytes": 37877,
+        "encode_ms": 20.162395999932414,
+        "decode_ms": 18.554004999941753,
+        "requires_reference": true
+      },
+      {
+        "codec": "reused-zstd-dictionary",
+        "bytes": 1606555,
+        "dictionary_bytes": 32768,
+        "setup_ms": 200.8919429999878,
+        "encode_ms": 3.8640899999791145,
+        "decode_ms": 1.8613539999705608
+      }
+    ]
+  },
+  {
+    "fixture": "synthetic one-ULP-bit-arithmetic change fraction 0.1",
+    "source_bytes": 2097152,
+    "word": 2,
+    "results": [
+      {
+        "codec": "zstd",
+        "bytes": 1629670,
+        "encode_ms": 4.137388000003739,
+        "decode_ms": 2.371945000049891,
+        "requires_reference": false
+      },
+      {
+        "codec": "shuffle-zstd",
+        "bytes": 1481926,
+        "encode_ms": 10.95904499993594,
+        "decode_ms": 7.4316740000313075,
+        "requires_reference": false
+      },
+      {
+        "codec": "xor-shuffle-zstd",
+        "bytes": 163827,
+        "encode_ms": 12.003492999951959,
+        "decode_ms": 9.414139999989857,
+        "requires_reference": true
+      },
+      {
+        "codec": "ordered-residual-shuffle-zstd",
+        "bytes": 231179,
+        "encode_ms": 20.28060399993592,
+        "decode_ms": 20.93528399996103,
+        "requires_reference": true
+      },
+      {
+        "codec": "reused-zstd-dictionary",
+        "bytes": 1612799,
+        "dictionary_bytes": 32768,
+        "setup_ms": 188.55469400000402,
+        "encode_ms": 4.620072999955482,
+        "decode_ms": 2.18656499998815
+      }
+    ]
+  },
+  {
+    "fixture": "synthetic one-ULP-bit-arithmetic change fraction 1",
+    "source_bytes": 2097152,
+    "word": 2,
+    "results": [
+      {
+        "codec": "zstd",
+        "bytes": 1629649,
+        "encode_ms": 4.880327000023499,
+        "decode_ms": 2.9564289999370885,
+        "requires_reference": false
+      },
+      {
+        "codec": "shuffle-zstd",
+        "bytes": 1481943,
+        "encode_ms": 15.467038999986471,
+        "decode_ms": 8.14016399999673,
+        "requires_reference": false
+      },
+      {
+        "codec": "xor-shuffle-zstd",
+        "bytes": 353291,
+        "encode_ms": 8.867463000001408,
+        "decode_ms": 7.646527000019887,
+        "requires_reference": true
+      },
+      {
+        "codec": "ordered-residual-shuffle-zstd",
+        "bytes": 391999,
+        "encode_ms": 19.568730000059986,
+        "decode_ms": 21.440738000023885,
+        "requires_reference": true
+      },
+      {
+        "codec": "reused-zstd-dictionary",
+        "bytes": 1629633,
+        "dictionary_bytes": 32768,
+        "setup_ms": 224.01680699999815,
+        "encode_ms": 3.46962399999029,
+        "decode_ms": 2.254327000059675
+      }
+    ]
+  },
+  {
+    "fixture": "independent full-width random bits",
+    "source_bytes": 2097152,
+    "word": 2,
+    "results": [
+      {
+        "codec": "zstd",
+        "bytes": 2097209,
+        "encode_ms": 1.1651099999880898,
+        "decode_ms": 0.8750219999456021,
+        "requires_reference": false
+      },
+      {
+        "codec": "shuffle-zstd",
+        "bytes": 2097209,
+        "encode_ms": 4.021409000074527,
+        "decode_ms": 6.072508999977799,
+        "requires_reference": false
+      },
+      {
+        "codec": "xor-shuffle-zstd",
+        "bytes": 2097209,
+        "encode_ms": 2.298043999985566,
+        "decode_ms": 5.972948000021461,
+        "requires_reference": true
+      },
+      {
+        "codec": "ordered-residual-shuffle-zstd",
+        "bytes": 2097209,
+        "encode_ms": 16.823148000071342,
+        "decode_ms": 19.41554699999415,
+        "requires_reference": true
+      },
+      {
+        "codec": "reused-zstd-dictionary",
+        "bytes": 2097213,
+        "dictionary_bytes": 32768,
+        "setup_ms": 245.69473799999741,
+        "encode_ms": 0.9970169999178324,
+        "decode_ms": 0.22759399996630236
+      }
+    ]
+  }
+]
