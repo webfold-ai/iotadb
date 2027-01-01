@@ -1,0 +1,94 @@
+LAST SEEN   TYPE      REASON              OBJECT                                    MESSAGE
+14m         Normal    Scheduled           pod/zookeeper-768b7669b-q6nk8             Successfully assigned astra-h2h/zookeeper-768b7669b-q6nk8 to cp1-mini1
+110s        Normal    Scheduled           pod/astra-query-79c6777c84-thq6z          Successfully assigned astra-h2h/astra-query-79c6777c84-thq6z to cp1-mini1
+14m         Normal    Scheduled           pod/s3mock-547fbf8b6f-kq5cn               Successfully assigned astra-h2h/s3mock-547fbf8b6f-kq5cn to cp1-mini1
+12m         Normal    Scheduled           pod/astra-query-79c6777c84-js8lk          Successfully assigned astra-h2h/astra-query-79c6777c84-js8lk to cp1-mini1
+12m         Normal    Scheduled           pod/astra-recovery-58f4fd6686-2zl4c       Successfully assigned astra-h2h/astra-recovery-58f4fd6686-2zl4c to cp1-mini1
+12m         Normal    Scheduled           pod/astra-cache-544699997d-w2fcq          Successfully assigned astra-h2h/astra-cache-544699997d-w2fcq to cp1-mini1
+12m         Normal    Scheduled           pod/astra-preprocessor-87656c9bd-fnp7z    Successfully assigned astra-h2h/astra-preprocessor-87656c9bd-fnp7z to cp1-mini1
+105s        Normal    Scheduled           pod/astra-cache-544699997d-rc479          Successfully assigned astra-h2h/astra-cache-544699997d-rc479 to cp1-mini1
+12m         Normal    Scheduled           pod/astra-manager-6bd84d4b78-87l7d        Successfully assigned astra-h2h/astra-manager-6bd84d4b78-87l7d to cp1-mini1
+12m         Normal    Scheduled           pod/astra-index-84b84654ff-l987m          Successfully assigned astra-h2h/astra-index-84b84654ff-l987m to cp1-mini1
+14m         Normal    Scheduled           pod/astra-seed-5849ff9d87-nbx7m           Successfully assigned astra-h2h/astra-seed-5849ff9d87-nbx7m to cp1-mini1
+14m         Normal    Scheduled           pod/bench-driver-545c46bfcc-stvw8         Successfully assigned astra-h2h/bench-driver-545c46bfcc-stvw8 to cp1-mini1
+14m         Normal    Scheduled           pod/kafka-7787ff65-tr6rn                  Successfully assigned astra-h2h/kafka-7787ff65-tr6rn to cp1-mini1
+14m         Normal    ScalingReplicaSet   deployment/zookeeper                      Scaled up replica set zookeeper-768b7669b from 0 to 1
+14m         Normal    ScalingReplicaSet   deployment/kafka                          Scaled up replica set kafka-7787ff65 from 0 to 1
+14m         Normal    SuccessfulCreate    replicaset/s3mock-547fbf8b6f              Created pod: s3mock-547fbf8b6f-kq5cn
+14m         Normal    SuccessfulCreate    replicaset/kafka-7787ff65                 Created pod: kafka-7787ff65-tr6rn
+14m         Normal    ScalingReplicaSet   deployment/s3mock                         Scaled up replica set s3mock-547fbf8b6f from 0 to 1
+14m         Normal    SuccessfulCreate    replicaset/zookeeper-768b7669b            Created pod: zookeeper-768b7669b-q6nk8
+14m         Normal    SuccessfulCreate    replicaset/astra-seed-5849ff9d87          Created pod: astra-seed-5849ff9d87-nbx7m
+14m         Normal    ScalingReplicaSet   deployment/bench-driver                   Scaled up replica set bench-driver-545c46bfcc from 0 to 1
+14m         Normal    SuccessfulCreate    replicaset/bench-driver-545c46bfcc        Created pod: bench-driver-545c46bfcc-stvw8
+14m         Normal    ScalingReplicaSet   deployment/astra-seed                     Scaled up replica set astra-seed-5849ff9d87 from 0 to 1
+14m         Warning   FailedMount         pod/bench-driver-545c46bfcc-stvw8         MountVolume.SetUp failed for volume "work" : configmap "bench-workload" not found
+14m         Normal    Created             pod/kafka-7787ff65-tr6rn                  Container created
+14m         Normal    Pulled              pod/kafka-7787ff65-tr6rn                  Container image "docker.io/apache/kafka:4.0.0@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75" already present on machine and can be accessed by the pod
+14m         Normal    Started             pod/kafka-7787ff65-tr6rn                  Container started
+14m         Normal    AddedInterface      pod/astra-seed-5849ff9d87-nbx7m           Add eth0 [10.244.2.95/16] from generic-veth
+14m         Normal    AddedInterface      pod/zookeeper-768b7669b-q6nk8             Add eth0 [10.244.2.92/16] from generic-veth
+14m         Normal    AddedInterface      pod/kafka-7787ff65-tr6rn                  Add eth0 [10.244.2.93/16] from generic-veth
+14m         Normal    Pulled              pod/astra-seed-5849ff9d87-nbx7m           Container image "docker.io/library/python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc" already present on machine and can be accessed by the pod
+14m         Normal    Created             pod/astra-seed-5849ff9d87-nbx7m           Container created
+14m         Normal    Created             pod/zookeeper-768b7669b-q6nk8             Container created
+14m         Normal    Started             pod/astra-seed-5849ff9d87-nbx7m           Container started
+14m         Normal    Pulled              pod/zookeeper-768b7669b-q6nk8             Container image "docker.io/library/zookeeper:3.9.4@sha256:dfa9ba46d14bd52bcb3c1dac3ba91f179cf4cebf7ee576e1c2df09c68fc1d30d" already present on machine and can be accessed by the pod
+14m         Normal    AddedInterface      pod/s3mock-547fbf8b6f-kq5cn               Add eth0 [10.244.2.94/16] from generic-veth
+14m         Normal    Pulled              pod/s3mock-547fbf8b6f-kq5cn               Container image "docker.io/adobe/s3mock:5.2.3@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92" already present on machine and can be accessed by the pod
+14m         Normal    Created             pod/s3mock-547fbf8b6f-kq5cn               Container created
+14m         Normal    Started             pod/s3mock-547fbf8b6f-kq5cn               Container started
+14m         Normal    Started             pod/zookeeper-768b7669b-q6nk8             Container started
+14m         Normal    Created             pod/bench-driver-545c46bfcc-stvw8         Container created
+14m         Normal    Started             pod/bench-driver-545c46bfcc-stvw8         Container started
+14m         Normal    AddedInterface      pod/bench-driver-545c46bfcc-stvw8         Add eth0 [10.244.2.96/16] from generic-veth
+14m         Normal    Pulled              pod/bench-driver-545c46bfcc-stvw8         Container image "docker.io/library/python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc" already present on machine and can be accessed by the pod
+13m         Normal    SuccessfulCreate    replicaset/astra-index-84b84654ff         Created pod: astra-index-84b84654ff-l987m
+13m         Normal    ScalingReplicaSet   deployment/astra-preprocessor             Scaled up replica set astra-preprocessor-87656c9bd from 0 to 1
+13m         Normal    SuccessfulCreate    replicaset/astra-query-79c6777c84         Created pod: astra-query-79c6777c84-js8lk
+13m         Normal    SuccessfulCreate    replicaset/astra-preprocessor-87656c9bd   Created pod: astra-preprocessor-87656c9bd-fnp7z
+13m         Normal    ScalingReplicaSet   deployment/astra-query                    Scaled up replica set astra-query-79c6777c84 from 0 to 1
+13m         Normal    ScalingReplicaSet   deployment/astra-index                    Scaled up replica set astra-index-84b84654ff from 0 to 1
+13m         Normal    ScalingReplicaSet   deployment/astra-manager                  Scaled up replica set astra-manager-6bd84d4b78 from 0 to 1
+13m         Normal    SuccessfulCreate    replicaset/astra-manager-6bd84d4b78       Created pod: astra-manager-6bd84d4b78-87l7d
+12m         Normal    SuccessfulCreate    replicaset/astra-cache-544699997d         Created pod: astra-cache-544699997d-w2fcq
+12m         Normal    ScalingReplicaSet   deployment/astra-cache                    Scaled up replica set astra-cache-544699997d from 0 to 1
+12m         Normal    ScalingReplicaSet   deployment/astra-recovery                 Scaled up replica set astra-recovery-58f4fd6686 from 0 to 1
+12m         Normal    SuccessfulCreate    replicaset/astra-recovery-58f4fd6686      Created pod: astra-recovery-58f4fd6686-2zl4c
+12m         Normal    Pulled              pod/astra-manager-6bd84d4b78-87l7d        Container image "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7" already present on machine and can be accessed by the pod
+12m         Normal    Created             pod/astra-query-79c6777c84-js8lk          Container created
+12m         Normal    Pulled              pod/astra-index-84b84654ff-l987m          Container image "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7" already present on machine and can be accessed by the pod
+12m         Normal    Created             pod/astra-index-84b84654ff-l987m          Container created
+12m         Normal    Started             pod/astra-index-84b84654ff-l987m          Container started
+12m         Normal    AddedInterface      pod/astra-manager-6bd84d4b78-87l7d        Add eth0 [10.244.2.99/16] from generic-veth
+12m         Normal    AddedInterface      pod/astra-cache-544699997d-w2fcq          Add eth0 [10.244.2.101/16] from generic-veth
+12m         Normal    Pulled              pod/astra-cache-544699997d-w2fcq          Container image "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7" already present on machine and can be accessed by the pod
+12m         Normal    Created             pod/astra-cache-544699997d-w2fcq          Container created
+12m         Normal    Created             pod/astra-manager-6bd84d4b78-87l7d        Container created
+12m         Normal    Started             pod/astra-manager-6bd84d4b78-87l7d        Container started
+12m         Normal    AddedInterface      pod/astra-preprocessor-87656c9bd-fnp7z    Add eth0 [10.244.2.97/16] from generic-veth
+12m         Normal    Started             pod/astra-query-79c6777c84-js8lk          Container started
+12m         Normal    AddedInterface      pod/astra-index-84b84654ff-l987m          Add eth0 [10.244.2.98/16] from generic-veth
+12m         Normal    Pulled              pod/astra-query-79c6777c84-js8lk          Container image "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7" already present on machine and can be accessed by the pod
+12m         Normal    AddedInterface      pod/astra-query-79c6777c84-js8lk          Add eth0 [10.244.2.100/16] from generic-veth
+12m         Normal    Started             pod/astra-preprocessor-87656c9bd-fnp7z    Container started
+12m         Normal    Created             pod/astra-preprocessor-87656c9bd-fnp7z    Container created
+12m         Normal    Pulled              pod/astra-preprocessor-87656c9bd-fnp7z    Container image "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7" already present on machine and can be accessed by the pod
+12m         Normal    Started             pod/astra-recovery-58f4fd6686-2zl4c       Container started
+12m         Normal    Started             pod/astra-cache-544699997d-w2fcq          Container started
+12m         Normal    AddedInterface      pod/astra-recovery-58f4fd6686-2zl4c       Add eth0 [10.244.2.102/16] from generic-veth
+12m         Normal    Pulled              pod/astra-recovery-58f4fd6686-2zl4c       Container image "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7" already present on machine and can be accessed by the pod
+12m         Normal    Created             pod/astra-recovery-58f4fd6686-2zl4c       Container created
+110s        Normal    Killing             pod/astra-query-79c6777c84-js8lk          Stopping container astra
+110s        Normal    SuccessfulCreate    replicaset/astra-query-79c6777c84         Created pod: astra-query-79c6777c84-thq6z
+108s        Warning   Unhealthy           pod/astra-query-79c6777c84-js8lk          Readiness probe failed: Get "http://10.244.2.100:8081/health": dial tcp 10.244.2.100:8081: connect: connection refused
+106s        Normal    SuccessfulCreate    replicaset/astra-cache-544699997d         Created pod: astra-cache-544699997d-rc479
+106s        Normal    Killing             pod/astra-cache-544699997d-w2fcq          Stopping container astra
+104s        Normal    AddedInterface      pod/astra-query-79c6777c84-thq6z          Add eth0 [10.244.2.104/16] from generic-veth
+104s        Normal    Pulled              pod/astra-query-79c6777c84-thq6z          Container image "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7" already present on machine and can be accessed by the pod
+104s        Normal    Created             pod/astra-query-79c6777c84-thq6z          Container created
+104s        Normal    Started             pod/astra-query-79c6777c84-thq6z          Container started
+100s        Normal    Started             pod/astra-cache-544699997d-rc479          Container started
+100s        Normal    Created             pod/astra-cache-544699997d-rc479          Container created
+100s        Normal    Pulled              pod/astra-cache-544699997d-rc479          Container image "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7" already present on machine and can be accessed by the pod
+100s        Normal    AddedInterface      pod/astra-cache-544699997d-rc479          Add eth0 [10.244.2.105/16] from generic-veth

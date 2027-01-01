@@ -1,0 +1,109 @@
+{
+ "_comment": "Exact expected results for the pinned query set. Astra hit counts MUST equal these numbers; this is the correctness oracle the iotaDB side has to match.",
+ "counts": {
+  "by_hour": [
+   1109786,
+   1952625,
+   2059550,
+   1756741,
+   1672514,
+   1448784
+  ],
+  "by_level": {
+   "debug": 198946,
+   "error": 799625,
+   "info": 7001801,
+   "warn": 1999628
+  },
+  "by_needle": {
+   "cache miss ratio high": 29168,
+   "circuit breaker open": 39027,
+   "connection refused": 99360,
+   "deadline exceeded": 58522,
+   "timeout exceeded": 78723
+  },
+  "by_service": {
+   "auth-service": 900371,
+   "billing-worker": 1299232,
+   "checkout-api": 1501065,
+   "notification-worker": 600327,
+   "platform-api": 401132,
+   "search-indexer": 1097976,
+   "web-frontend": 1801222,
+   "web-gateway": 2398675
+  },
+  "service_prefix_web": 4199897,
+  "tail_5m": 94800,
+  "total": 10000000
+ },
+ "dataset_bytes": 1933430507,
+ "dataset_sha256": "572048a25d40a2c8fb8db725e67f6b50577d106f7305c644f79fa50fbc295317",
+ "events": 10000000,
+ "last_event": {
+  "doc_index": 9999999,
+  "timestamp_ms": 1798857956454,
+  "trace_id": "6b0bf56c79aae8c1cdd3625c74db6f19"
+ },
+ "max_timestamp_ms": 1798857956454,
+ "min_timestamp_ms": 1798836356458,
+ "seed": 42,
+ "top_level": [
+  {
+   "doc_count": 7001801,
+   "key": "info"
+  },
+  {
+   "doc_count": 1999628,
+   "key": "warn"
+  },
+  {
+   "doc_count": 799625,
+   "key": "error"
+  },
+  {
+   "doc_count": 198946,
+   "key": "debug"
+  }
+ ],
+ "top_service": [
+  {
+   "doc_count": 2398675,
+   "key": "web-gateway"
+  },
+  {
+   "doc_count": 1801222,
+   "key": "web-frontend"
+  },
+  {
+   "doc_count": 1501065,
+   "key": "checkout-api"
+  },
+  {
+   "doc_count": 1299232,
+   "key": "billing-worker"
+  },
+  {
+   "doc_count": 1097976,
+   "key": "search-indexer"
+  },
+  {
+   "doc_count": 900371,
+   "key": "auth-service"
+  },
+  {
+   "doc_count": 600327,
+   "key": "notification-worker"
+  },
+  {
+   "doc_count": 401132,
+   "key": "platform-api"
+  }
+ ],
+ "window": {
+  "anchor_ms": 1798836356456,
+  "end_ms": 1798857956456,
+  "first_hour_end_ms": 1798839956456,
+  "start_ms": 1798836356456,
+  "tail_5m_start_ms": 1798857656456
+ }
+}

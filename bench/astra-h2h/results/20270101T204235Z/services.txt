@@ -1,0 +1,11 @@
+NAME                 TYPE        CLUSTER-IP   EXTERNAL-IP   PORT(S)    AGE
+astra-cache          ClusterIP   None         <none>        8082/TCP   13m
+astra-index          ClusterIP   None         <none>        8080/TCP   13m
+astra-manager        ClusterIP   None         <none>        8083/TCP   13m
+astra-preprocessor   ClusterIP   None         <none>        8086/TCP   13m
+astra-query          ClusterIP   None         <none>        8081/TCP   13m
+astra-recovery       ClusterIP   None         <none>        8085/TCP   13m
+astra-seed           ClusterIP   None         <none>        8080/TCP   14m
+kafka                ClusterIP   None         <none>        9092/TCP   14m
+s3mock               ClusterIP   None         <none>        9090/TCP   14m
+zookeeper            ClusterIP   None         <none>        2181/TCP   14m

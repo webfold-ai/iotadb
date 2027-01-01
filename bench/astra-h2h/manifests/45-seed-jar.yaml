@@ -1,0 +1,93 @@
+# Artefact seed pod.
+#
+# slackhq/astra publishes NO container image (the docker.io namespace "slackhq" holds only
+# "slack"; docker.io/kaldb/kaldb:latest is a plain Alpine 3.25 base image, not the application;
+# ghcr.io/slackhq/astra denies anonymous pulls). The shaded astra.jar is therefore built from
+# source at a pinned commit on the shared build host (manifests/build-astra-on-build-host.sh) and
+# streamed ONCE into this pod, which then serves it over HTTP inside the namespace. Every Astra pod
+# fetches it from here at start-up, so a pod restart (the cold-restart phase) re-materialises the
+# artefact without another 160 MB transfer from the build host.
+#
+# The seed's own store is a node-local emptyDir (the cluster's only StorageClass is restricted by
+# the ValidatingAdmissionPolicy `bridge-mini1-storage-scope` to named claims in other namespaces).
+apiVersion: v1
+kind: Service
+metadata:
+  name: astra-seed
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: astra-seed
+spec:
+  selector:
+    app.kubernetes.io/name: astra-seed
+  clusterIP: None
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: astra-seed
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: astra-seed
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: astra-seed
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: astra-seed
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          image: docker.io/library/python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-m", "http.server", "8080", "--directory", "/seed"]
+          env:
+            - name: HOME
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: seed
+              mountPath: /seed
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: seed
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi

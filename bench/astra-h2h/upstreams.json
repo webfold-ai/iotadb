@@ -1,0 +1,27 @@
+{
+  "_comment": "Pinned upstream revisions and container digests for the Astra head-to-head baseline. Image digests are recorded per run in results/<run>/environment.json (read from the running pods) and pinned in manifests/*.yaml.",
+  "astra": {
+    "repo": "https://github.com/slackhq/astra",
+    "branch": "master",
+    "commit": "ddab12264c074be03cbaaf61b45801df75a2c7b9",
+    "commit_date": "2026-12-28T19:48:02Z",
+    "license": "MIT",
+    "build": "maven:3-amazoncorretto-21, `mvn -B -DskipTests -pl astra package --file pom.xml` (as upstream .github/workflows/maven.yml)",
+    "artefact": "astra.jar (shaded uber-jar), sha256 08d1324b477bcfd3bfaff05326e636aabb7c358f661e9079a7799bfdce8304c2",
+    "notes": "no container image is published for this project; the jar is built from source at the pinned commit on the shared build host and streamed into the benchmark namespace",
+    "config": "config/config.yaml from the same commit, sha256 9e0370830ffe279503646e72716d54504092d94293cfbbe2da588427c8c27d33"
+  },
+  "images": {
+    "zookeeper": "docker.io/library/zookeeper:3.9.4@sha256:dfa9ba46d14bd52bcb3c1dac3ba91f179cf4cebf7ee576e1c2df09c68fc1d30d",
+    "kafka": "docker.io/apache/kafka:4.0.0@sha256:3f7b939115cd4872e9cee9369d80bd69712fde55f9902f46d793f64848dedc75",
+    "s3mock": "docker.io/adobe/s3mock:5.2.3@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92",
+    "astra_runtime": "docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7",
+    "driver": "docker.io/library/python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc"
+  },
+  "cluster": {
+    "name": "mini1",
+    "node": "cp1-mini1",
+    "kubeconfig": "/run/user/1000/item740-trial/kubeconfig",
+    "note": "the node's own capacity, the image digests actually pulled and the artefact hash are captured per run in results/<run>/environment.json"
+  }
+}

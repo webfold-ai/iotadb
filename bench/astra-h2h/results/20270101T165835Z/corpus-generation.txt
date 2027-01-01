@@ -1,0 +1,1 @@
+{"anchor_ms": 1798822925106, "dataset_bytes": 1933452540, "dataset_sha256": "835b08c181f533a6f7242f90dce328f7fb14a1a6a681e7e5b8007e1a429d16d6", "events": 10000000, "generation_seconds": 103.697, "generator": "bench/astra-h2h/corpus/generate_corpus.py", "node": "cp1-mini1", "seed": 42}

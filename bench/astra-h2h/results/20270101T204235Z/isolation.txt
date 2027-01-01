@@ -1,0 +1,12 @@
+== intra-namespace reachability and external egress from the driver pod
+zookeeper:2181 OK
+kafka:9092 OK
+s3mock:9090 OK
+astra-query:8081 OK
+astra-preprocessor:8086 OK
+astra-manager:8083 OK
+astra-index:8080 OK
+astra-cache:8082 OK
+astra-seed:8080 OK
+external https://1.1.1.1 -> BLOCKED (URLError)
+service account token present: False

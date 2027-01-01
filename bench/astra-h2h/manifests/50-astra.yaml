@@ -1,0 +1,842 @@
+# Astra node roles (6 pods, one role each) - mirrors the upstream docker-compose topology.
+#
+# There is NO published Astra container image (see manifests/build-astra-on-build-host.sh): the
+# shaded jar is built from source at a pinned commit on the shared build host and streamed into
+# each pod, then run here under eclipse-temurin:21-jre (digest-pinned). The JDK major version must
+# be 21: upstream compiles with --enable-preview for Java 21, and a JVM refuses preview-compiled
+# classes from a different feature version.
+#
+# Storage: the cluster's only StorageClass (bridge-local-retain) is restricted by the
+# ValidatingAdmissionPolicy `bridge-mini1-storage-scope` to named claims in other namespaces, so
+# this benchmark uses node-local emptyDir volumes (medium: disk) and measures the bytes on disk of
+# those mounts directly (see measure.sh pvc_usage). No cluster-scoped storage object is created.
+#
+# Address wiring: Astra binds by port (Armeria `Server.builder().http(port)`); the configured
+# `serverAddress` is the address Astra PUBLISHES for itself (into the ZooKeeper metadata store)
+# and that peers dial. It is therefore set to the in-namespace Service name of the role.
+#
+# Configuration deviations from config/config.yaml (upstream defaults in brackets), all of them
+# forced by the single-node benchmark and recorded in RESULTS.md:
+#   INDEXER_MAX_BYTES_PER_CHUNK            67108864 [1000000]  - 64 MiB chunks, not 1 MiB
+#   INDEXER_MAX_MESSAGES_PER_CHUNK        1000000   [100000]   - 1 M messages per chunk
+#   INDEXER_MAX_TIME_PER_CHUNK_SECONDS       60     [5400]     - commit cadence (fresh-data latency)
+#   INDEXER_STALE_DURATION_SECS               120    [7200]     - stale chunk flush
+#   ASTRA_MANAGER_REPLICAS_PERIOD_MINS         1     [15]       - replica/snapshot cadence
+#   ASTRA_MANAGER_CACHE_SLOT_PERIOD_MINS        1     [15]       - cache slot assignment cadence
+#   INDEXER_ENABLE_FULL_TEXT_SEARCH          true    [false]     - needed for the term/phrase query set
+#   TRACING_SAMPLING_RATE                     0.0    [1.0]      - no Zipkin collector in this namespace
+apiVersion: v1
+kind: Service
+metadata:
+  name: astra-preprocessor
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+spec:
+  selector:
+    app.kubernetes.io/name: astra-preprocessor
+  clusterIP: None
+  ports:
+    - name: http
+      port: 8086
+      targetPort: 8086
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: astra-index
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+spec:
+  selector:
+    app.kubernetes.io/name: astra-index
+  clusterIP: None
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: astra-manager
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+spec:
+  selector:
+    app.kubernetes.io/name: astra-manager
+  clusterIP: None
+  ports:
+    - name: http
+      port: 8083
+      targetPort: 8083
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: astra-query
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+spec:
+  selector:
+    app.kubernetes.io/name: astra-query
+  clusterIP: None
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: astra-cache
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+spec:
+  selector:
+    app.kubernetes.io/name: astra-cache
+  clusterIP: None
+  ports:
+    - name: http
+      port: 8082
+      targetPort: 8082
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: astra-recovery
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+spec:
+  selector:
+    app.kubernetes.io/name: astra-recovery
+  clusterIP: None
+  ports:
+    - name: http
+      port: 8085
+      targetPort: 8085
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: astra-preprocessor
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: astra-preprocessor
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: astra-preprocessor
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: astra-preprocessor
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: astra
+          image: docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              until curl -sf http://astra-seed:8080/astra.jar -o /astra/astra.jar.part \
+                     && mv /astra/astra.jar.part /astra/astra.jar \
+                     && curl -sf http://astra-seed:8080/config.yaml -o /astra/config.yaml \
+                     && curl -sf http://astra-seed:8080/schema.yaml -o /astra/schema.yaml; do
+                rm -f /astra/astra.jar.part
+                sleep 2
+              done
+              exec java --enable-preview -jar /astra/astra.jar /astra/config.yaml
+          env:
+            - name: NODE_ROLES
+              value: PREPROCESSOR
+            - name: ASTRA_PREPROCESSOR_SERVER_ADDRESS
+              value: astra-preprocessor
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xms512m -Xmx1g -XX:+UseG1GC"
+            - name: ASTRA_ZK_CONNECTION_STRING
+              value: zookeeper:2181
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: kafka:9092
+            - name: KAFKA_TOPIC
+              value: astra-bench
+            - name: S3_ENDPOINT
+              value: http://s3mock:9090
+            - name: S3_BUCKET
+              value: astra_bench
+            - name: S3_ACCESS_KEY
+              value: access
+            - name: S3_SECRET_KEY
+              value: key
+            - name: S3_REGION
+              value: us-east-1
+            - name: ASTRA_CLUSTER_NAME
+              value: astra-h2h-bench
+            - name: ASTRA_CLUSTER_ENV
+              value: bench
+            - name: TRACING_SAMPLING_RATE
+              value: "0.0"
+            - name: PREPROCESSOR_SCHEMA_FILE
+              value: /astra/schema.yaml
+          ports:
+            - name: http
+              containerPort: 8086
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8086
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: astra-jar
+              mountPath: /astra
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: astra-jar
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: astra-index
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: astra-index
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: astra-index
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: astra-index
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: astra
+          image: docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              until curl -sf http://astra-seed:8080/astra.jar -o /astra/astra.jar.part \
+                     && mv /astra/astra.jar.part /astra/astra.jar \
+                     && curl -sf http://astra-seed:8080/config.yaml -o /astra/config.yaml \
+                     && curl -sf http://astra-seed:8080/schema.yaml -o /astra/schema.yaml; do
+                rm -f /astra/astra.jar.part
+                sleep 2
+              done
+              exec java --enable-preview -jar /astra/astra.jar /astra/config.yaml
+          env:
+            - name: NODE_ROLES
+              value: INDEX
+            - name: ASTRA_INDEX_SERVER_ADDRESS
+              value: astra-index
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xms1g -Xmx3g -XX:+UseG1GC"
+            - name: ASTRA_ZK_CONNECTION_STRING
+              value: zookeeper:2181
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: kafka:9092
+            - name: KAFKA_TOPIC
+              value: astra-bench
+            - name: S3_ENDPOINT
+              value: http://s3mock:9090
+            - name: S3_BUCKET
+              value: astra_bench
+            - name: S3_ACCESS_KEY
+              value: access
+            - name: S3_SECRET_KEY
+              value: key
+            - name: S3_REGION
+              value: us-east-1
+            - name: ASTRA_CLUSTER_NAME
+              value: astra-h2h-bench
+            - name: ASTRA_CLUSTER_ENV
+              value: bench
+            - name: TRACING_SAMPLING_RATE
+              value: "0.0"
+            - name: INDEXER_DATA_DIR
+              value: /astra-data/index
+            - name: INDEXER_ENABLE_FULL_TEXT_SEARCH
+              value: "true"
+            - name: INDEXER_MAX_BYTES_PER_CHUNK
+              value: "67108864"
+            - name: INDEXER_MAX_MESSAGES_PER_CHUNK
+              value: "1000000"
+            - name: INDEXER_MAX_TIME_PER_CHUNK_SECONDS
+              value: "60"
+            - name: INDEXER_STALE_DURATION_SECS
+              value: "120"
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              cpu: "8"
+              memory: 6Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: astra-jar
+              mountPath: /astra
+            - name: astra-data
+              mountPath: /astra-data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: astra-jar
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: astra-data
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: astra-manager
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: astra-manager
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: astra-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: astra-manager
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: astra
+          image: docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              until curl -sf http://astra-seed:8080/astra.jar -o /astra/astra.jar.part \
+                     && mv /astra/astra.jar.part /astra/astra.jar \
+                     && curl -sf http://astra-seed:8080/config.yaml -o /astra/config.yaml \
+                     && curl -sf http://astra-seed:8080/schema.yaml -o /astra/schema.yaml; do
+                rm -f /astra/astra.jar.part
+                sleep 2
+              done
+              exec java --enable-preview -jar /astra/astra.jar /astra/config.yaml
+          env:
+            - name: NODE_ROLES
+              value: MANAGER
+            - name: ASTRA_MANAGER_SERVER_ADDRESS
+              value: astra-manager
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xms512m -Xmx1g -XX:+UseG1GC"
+            - name: ASTRA_ZK_CONNECTION_STRING
+              value: zookeeper:2181
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: kafka:9092
+            - name: KAFKA_TOPIC
+              value: astra-bench
+            - name: S3_ENDPOINT
+              value: http://s3mock:9090
+            - name: S3_BUCKET
+              value: astra_bench
+            - name: S3_ACCESS_KEY
+              value: access
+            - name: S3_SECRET_KEY
+              value: key
+            - name: S3_REGION
+              value: us-east-1
+            - name: ASTRA_CLUSTER_NAME
+              value: astra-h2h-bench
+            - name: ASTRA_CLUSTER_ENV
+              value: bench
+            - name: TRACING_SAMPLING_RATE
+              value: "0.0"
+            - name: ASTRA_MANAGER_REPLICAS_PERIOD_MINS
+              value: "1"
+            - name: ASTRA_MANAGER_CACHE_SLOT_PERIOD_MINS
+              value: "1"
+            - name: ASTRA_MANAGER_RECOVERY_PERIOD_MINS
+              value: "1"
+            - name: ASTRA_MANAGER_SNAPSHOT_DELETE_PERIOD_MINS
+              value: "1"
+          ports:
+            - name: http
+              containerPort: 8083
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8083
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: astra-jar
+              mountPath: /astra
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: astra-jar
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: astra-query
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: astra-query
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: astra-query
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: astra-query
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: astra
+          image: docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              until curl -sf http://astra-seed:8080/astra.jar -o /astra/astra.jar.part \
+                     && mv /astra/astra.jar.part /astra/astra.jar \
+                     && curl -sf http://astra-seed:8080/config.yaml -o /astra/config.yaml \
+                     && curl -sf http://astra-seed:8080/schema.yaml -o /astra/schema.yaml; do
+                rm -f /astra/astra.jar.part
+                sleep 2
+              done
+              exec java --enable-preview -jar /astra/astra.jar /astra/config.yaml
+          env:
+            - name: NODE_ROLES
+              value: QUERY
+            - name: ASTRA_QUERY_SERVER_ADDRESS
+              value: astra-query
+            - name: ASTRA_MANAGER_CONNECTION_STRING
+              value: astra-manager:8083
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xms512m -Xmx2g -XX:+UseG1GC"
+            - name: ASTRA_ZK_CONNECTION_STRING
+              value: zookeeper:2181
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: kafka:9092
+            - name: KAFKA_TOPIC
+              value: astra-bench
+            - name: S3_ENDPOINT
+              value: http://s3mock:9090
+            - name: S3_BUCKET
+              value: astra_bench
+            - name: S3_ACCESS_KEY
+              value: access
+            - name: S3_SECRET_KEY
+              value: key
+            - name: S3_REGION
+              value: us-east-1
+            - name: ASTRA_CLUSTER_NAME
+              value: astra-h2h-bench
+            - name: ASTRA_CLUSTER_ENV
+              value: bench
+            - name: TRACING_SAMPLING_RATE
+              value: "0.0"
+          ports:
+            - name: http
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 4Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: astra-jar
+              mountPath: /astra
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: astra-jar
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: astra-cache
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: astra-cache
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: astra-cache
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: astra-cache
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: astra
+          image: docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              until curl -sf http://astra-seed:8080/astra.jar -o /astra/astra.jar.part \
+                     && mv /astra/astra.jar.part /astra/astra.jar \
+                     && curl -sf http://astra-seed:8080/config.yaml -o /astra/config.yaml \
+                     && curl -sf http://astra-seed:8080/schema.yaml -o /astra/schema.yaml; do
+                rm -f /astra/astra.jar.part
+                sleep 2
+              done
+              exec java --enable-preview -jar /astra/astra.jar /astra/config.yaml
+          env:
+            - name: NODE_ROLES
+              value: CACHE
+            - name: ASTRA_CACHE_SERVER_ADDRESS
+              value: astra-cache
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xms1g -Xmx4g -XX:+UseG1GC"
+            - name: ASTRA_ZK_CONNECTION_STRING
+              value: zookeeper:2181
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: kafka:9092
+            - name: KAFKA_TOPIC
+              value: astra-bench
+            - name: S3_ENDPOINT
+              value: "http://s3mock:9090"
+            - name: S3_BUCKET
+              value: astra_bench
+            - name: S3_ACCESS_KEY
+              value: access
+            - name: S3_SECRET_KEY
+              value: key
+            - name: S3_REGION
+              value: us-east-1
+            - name: ASTRA_CLUSTER_NAME
+              value: astra-h2h-bench
+            - name: ASTRA_CLUSTER_ENV
+              value: bench
+            - name: TRACING_SAMPLING_RATE
+              value: "0.0"
+            - name: ASTRA_CACHE_DATA_DIR
+              value: /astra-data/cache
+            # The cache node publishes this capacity to the manager, and the manager assigns
+            # cache slots only to cache nodes with capacity > 0 (measured: with the upstream
+            # default of 0 the manager logs "0 available slots" and no replica is ever assigned,
+            # so a restarted cache serves nothing).
+            - name: ASTRA_CACHE_CAPACITY_BYTES
+              value: "20000000000"
+          ports:
+            - name: http
+              containerPort: 8082
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8082
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 2Gi
+            limits:
+              cpu: "8"
+              memory: 8Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: astra-jar
+              mountPath: /astra
+            - name: astra-data
+              mountPath: /astra-data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: astra-jar
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: astra-data
+          emptyDir:
+            sizeLimit: 20Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: astra-recovery
+  namespace: astra-h2h
+  labels:
+    app.kubernetes.io/part-of: astra-h2h
+    app.kubernetes.io/name: astra-recovery
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: astra-recovery
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: astra-h2h
+        app.kubernetes.io/name: astra-recovery
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/hostname: cp1-mini1
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: astra
+          image: docker.io/library/eclipse-temurin:21-jre-noble@sha256:24993b031606539deb2743c4623a63285995177fcabbf8f99378a241dddab5f7
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              until curl -sf http://astra-seed:8080/astra.jar -o /astra/astra.jar.part \
+                     && mv /astra/astra.jar.part /astra/astra.jar \
+                     && curl -sf http://astra-seed:8080/config.yaml -o /astra/config.yaml \
+                     && curl -sf http://astra-seed:8080/schema.yaml -o /astra/schema.yaml; do
+                rm -f /astra/astra.jar.part
+                sleep 2
+              done
+              exec java --enable-preview -jar /astra/astra.jar /astra/config.yaml
+          env:
+            - name: NODE_ROLES
+              value: RECOVERY
+            - name: ASTRA_RECOVERY_SERVER_ADDRESS
+              value: astra-recovery
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xms256m -Xmx512m -XX:+UseG1GC"
+            - name: ASTRA_ZK_CONNECTION_STRING
+              value: zookeeper:2181
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: kafka:9092
+            - name: KAFKA_TOPIC
+              value: astra-bench
+            - name: S3_ENDPOINT
+              value: http://s3mock:9090
+            - name: S3_BUCKET
+              value: astra_bench
+            - name: S3_ACCESS_KEY
+              value: access
+            - name: S3_SECRET_KEY
+              value: key
+            - name: S3_REGION
+              value: us-east-1
+            - name: ASTRA_CLUSTER_NAME
+              value: astra-h2h-bench
+            - name: ASTRA_CLUSTER_ENV
+              value: bench
+            - name: TRACING_SAMPLING_RATE
+              value: "0.0"
+          ports:
+            - name: http
+              containerPort: 8085
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8085
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+          volumeMounts:
+            - name: astra-jar
+              mountPath: /astra
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: astra-jar
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi

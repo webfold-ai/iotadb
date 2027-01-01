@@ -1,0 +1,22 @@
+# Preprocessor schema for the benchmark corpus.
+#
+# Astra's preprocessor can take an explicit field schema (preprocessorConfig.schemaFile, JSON or
+# YAML; see slackhq/astra docs/topics/Schema.md). Pinning it here makes the field contract
+# explicit and identical for the iotaDB side:
+#   level     KEYWORD - exact match, aggregatable, wildcard-able (not tokenised)
+#   service   KEYWORD - exact match, aggregatable, wildcard-able (not tokenised)
+#   trace_id  KEYWORD - exact match (Astra reserves trace_id)
+#   message   TEXT    - analysed, standard tokenizer -> phrase/term full-text queries
+# @timestamp is a reserved DATE field (ReservedFields.TIMESTAMP) and is always ISO-8601.
+#
+# Without this file the preprocessor would fall back to its dynamic heuristics, which tokenise
+# "web-gateway" into "web" + "gateway" and would change the wildcard query's hit count.
+fields:
+  level:
+    type: KEYWORD
+  service:
+    type: KEYWORD
+  trace_id:
+    type: KEYWORD
+  message:
+    type: TEXT
