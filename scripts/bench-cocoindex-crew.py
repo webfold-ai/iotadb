@@ -22,6 +22,7 @@ if __name__ == "__main__" and len(sys.argv) == 1:
                 )
     sys.exit()
 
+os.environ["COCOINDEX_DISABLE_USAGE_TRACKING"] = "true"
 import cocoindex as coco
 from cocoindex.connectors import localfs
 
