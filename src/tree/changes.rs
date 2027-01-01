@@ -1,6 +1,7 @@
 //! In-memory overlay for one pinned Lorelake tree. Staging only stores
 //! changed blobs. Publication emits one compatible full tree per batch.
 pub mod projection;
+pub mod tracked;
 use super::*;
 use std::collections::BTreeMap;
 
