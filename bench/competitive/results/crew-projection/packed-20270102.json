@@ -1,0 +1,429 @@
+{
+  "workload": "Crew projection, ten readers per group, synthetic strings. Fresh disk directories and process reopen. All result values verified outside the phase timer.",
+  "build": "Rust 1.101.0. Projection compiled at opt-level 3 against cached iotadb 0.3.1 storage subset at opt-level 0 with PR tree and peer delivery. CocoIndex 1.4.1 with usage tracking off.",
+  "limits": [
+    "Shared host, concurrent builds and variable IO. Exploratory runs only.",
+    "Scale comparison uses three packed trials and one CocoIndex trial per size. Only the 100-context comparison alternates seven paired trials.",
+    "Rust includes seal on change and open on restart. CocoIndex times update_blocking with persistent state and localfs output files. Callback tracing also opens the calls file per recomputation. That trace is excluded from allocated bytes.",
+    "Outputs differ physically. Filesystem cost, tracing and language/runtime differences contribute to timings. No process startup except restart_wall. No power-loss fault injection.",
+    "Scale runs preceded the empty-base guard. The guard was present in the 100-context paired trial.",
+    "This tests durable projections, not an entire agent wake or a general indexing engine."
+  ],
+  "paired_100_milliseconds_except_files_and_allocated_bytes": {
+    "coco": {
+      "initial": {
+        "median": 199.65,
+        "min": 180.18,
+        "max": 354.97
+      },
+      "repeat": {
+        "median": 67.17,
+        "min": 39.9,
+        "max": 136.08
+      },
+      "single": {
+        "median": 71.46,
+        "min": 37.28,
+        "max": 109.69
+      },
+      "group": {
+        "median": 94.74,
+        "min": 52.67,
+        "max": 142.68
+      },
+      "retract": {
+        "median": 98.3,
+        "min": 49.1,
+        "max": 134.27
+      },
+      "unsubscribe": {
+        "median": 73.51,
+        "min": 49.43,
+        "max": 100.86
+      },
+      "restart_wall": {
+        "median": 1234.69,
+        "min": 650.468,
+        "max": 1747.396
+      },
+      "restart": {
+        "median": 112.15,
+        "min": 50.16,
+        "max": 401.19
+      },
+      "files": {
+        "median": 101.0,
+        "min": 101.0,
+        "max": 101.0
+      },
+      "allocated": {
+        "median": 544768.0,
+        "min": 536576.0,
+        "max": 548864.0
+      }
+    },
+    "rust": {
+      "initial": {
+        "median": 41.796,
+        "min": 25.22,
+        "max": 50.249
+      },
+      "repeat": {
+        "median": 0.575,
+        "min": 0.258,
+        "max": 3.951
+      },
+      "single": {
+        "median": 32.096,
+        "min": 26.221,
+        "max": 247.085
+      },
+      "group": {
+        "median": 33.789,
+        "min": 15.404,
+        "max": 41.505
+      },
+      "retract": {
+        "median": 30.591,
+        "min": 15.877,
+        "max": 83.825
+      },
+      "unsubscribe": {
+        "median": 34.67,
+        "min": 20.23,
+        "max": 251.009
+      },
+      "restart_wall": {
+        "median": 6.088,
+        "min": 4.442,
+        "max": 47.326
+      },
+      "restart": {
+        "median": 1.774,
+        "min": 1.223,
+        "max": 10.603
+      },
+      "files": {
+        "median": 21.0,
+        "min": 21.0,
+        "max": 21.0
+      },
+      "allocated": {
+        "median": 102400.0,
+        "min": 102400.0,
+        "max": 102400.0
+      }
+    }
+  },
+  "unpacked_100": [
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 6804.945,
+        "repeat": 31.93,
+        "single": 643.549,
+        "group": 998.6,
+        "retract": 413.436,
+        "unsubscribe": 96.247,
+        "restart": 661.916
+      },
+      "allocated_bytes": 1040384,
+      "files": 240
+    },
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 2242.012,
+        "repeat": 3.654,
+        "single": 341.814,
+        "group": 521.895,
+        "retract": 454.408,
+        "unsubscribe": 149.077,
+        "restart": 252.625
+      },
+      "allocated_bytes": 1040384,
+      "files": 240
+    },
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 4255.494,
+        "repeat": 7.227,
+        "single": 908.465,
+        "group": 2271.284,
+        "retract": 823.716,
+        "unsubscribe": 765.057,
+        "restart": 487.37
+      },
+      "allocated_bytes": 1040384,
+      "files": 240
+    }
+  ],
+  "packed_100": [
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 211.497,
+        "repeat": 0.266,
+        "single": 83.119,
+        "group": 79.056,
+        "retract": 102.009,
+        "unsubscribe": 138.585,
+        "restart": 4.523
+      },
+      "allocated_bytes": 102400,
+      "files": 21
+    },
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 214.592,
+        "repeat": 0.229,
+        "single": 168.266,
+        "group": 176.084,
+        "retract": 130.861,
+        "unsubscribe": 98.228,
+        "restart": 1.327
+      },
+      "allocated_bytes": 102400,
+      "files": 21
+    },
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 253.628,
+        "repeat": 1.112,
+        "single": 142.621,
+        "group": 29.354,
+        "retract": 14.659,
+        "unsubscribe": 70.932,
+        "restart": 1.887
+      },
+      "allocated_bytes": 102400,
+      "files": 21
+    }
+  ],
+  "packed": [
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 150.374,
+        "repeat": 0.399,
+        "single": 135.341,
+        "group": 200.818,
+        "retract": 150.227,
+        "unsubscribe": 197.125,
+        "restart": 4.846
+      },
+      "allocated_bytes": 102400,
+      "files": 21
+    },
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 126.543,
+        "repeat": 0.401,
+        "single": 153.312,
+        "group": 94.979,
+        "retract": 461.119,
+        "unsubscribe": 442.006,
+        "restart": 11.007
+      },
+      "allocated_bytes": 102400,
+      "files": 21
+    },
+    {
+      "contexts": 100,
+      "ms": {
+        "initial": 239.379,
+        "repeat": 0.476,
+        "single": 166.869,
+        "group": 75.409,
+        "retract": 99.174,
+        "unsubscribe": 348.472,
+        "restart": 5.612
+      },
+      "allocated_bytes": 102400,
+      "files": 21
+    },
+    {
+      "contexts": 1000,
+      "ms": {
+        "initial": 387.889,
+        "repeat": 9.294,
+        "single": 385.285,
+        "group": 313.726,
+        "retract": 141.463,
+        "unsubscribe": 212.94,
+        "restart": 45.269
+      },
+      "allocated_bytes": 233472,
+      "files": 23
+    },
+    {
+      "contexts": 1000,
+      "ms": {
+        "initial": 159.499,
+        "repeat": 14.106,
+        "single": 131.559,
+        "group": 177.88,
+        "retract": 111.229,
+        "unsubscribe": 98.507,
+        "restart": 10.407
+      },
+      "allocated_bytes": 233472,
+      "files": 23
+    },
+    {
+      "contexts": 1000,
+      "ms": {
+        "initial": 159.641,
+        "repeat": 16.663,
+        "single": 99.549,
+        "group": 601.712,
+        "retract": 166.25,
+        "unsubscribe": 142.421,
+        "restart": 31.657
+      },
+      "allocated_bytes": 233472,
+      "files": 23
+    },
+    {
+      "contexts": 10000,
+      "ms": {
+        "initial": 410.57,
+        "repeat": 68.784,
+        "single": 65.041,
+        "group": 140.713,
+        "retract": 101.466,
+        "unsubscribe": 72.076,
+        "restart": 75.053
+      },
+      "allocated_bytes": 798720,
+      "files": 61
+    },
+    {
+      "contexts": 10000,
+      "ms": {
+        "initial": 1038.459,
+        "repeat": 76.413,
+        "single": 131.767,
+        "group": 238.468,
+        "retract": 151.388,
+        "unsubscribe": 174.525,
+        "restart": 120.214
+      },
+      "allocated_bytes": 798720,
+      "files": 61
+    },
+    {
+      "contexts": 10000,
+      "ms": {
+        "initial": 182.799,
+        "repeat": 45.434,
+        "single": 171.982,
+        "group": 159.485,
+        "retract": 277.574,
+        "unsubscribe": 268.484,
+        "restart": 130.435
+      },
+      "allocated_bytes": 798720,
+      "files": 61
+    },
+    {
+      "contexts": 100000,
+      "ms": {
+        "initial": 2386.825,
+        "repeat": 476.578,
+        "single": 432.461,
+        "group": 543.122,
+        "retract": 600.891,
+        "unsubscribe": 647.78,
+        "restart": 1001.276
+      },
+      "allocated_bytes": 6279168,
+      "files": 285
+    },
+    {
+      "contexts": 100000,
+      "ms": {
+        "initial": 3660.952,
+        "repeat": 1276.385,
+        "single": 1544.193,
+        "group": 1490.87,
+        "retract": 1893.002,
+        "unsubscribe": 1229.659,
+        "restart": 1623.555
+      },
+      "allocated_bytes": 6279168,
+      "files": 285
+    },
+    {
+      "contexts": 100000,
+      "ms": {
+        "initial": 4791.471,
+        "repeat": 591.452,
+        "single": 890.526,
+        "group": 764.188,
+        "retract": 942.303,
+        "unsubscribe": 827.278,
+        "restart": 1393.586
+      },
+      "allocated_bytes": 6279168,
+      "files": 285
+    }
+  ],
+  "cocoindex": [
+    {
+      "contexts": 1000,
+      "ms": {
+        "initial": 6839.75,
+        "repeat": 1063.81,
+        "single": 790.66,
+        "group": 678.95,
+        "retract": 650.07,
+        "unsubscribe": 1869.72,
+        "restart": 2189.28
+      },
+      "process_max_rss_kib": [
+        50876,
+        45064
+      ],
+      "allocated_bytes": 4800512
+    },
+    {
+      "contexts": 10000,
+      "ms": {
+        "initial": 33285.82,
+        "repeat": 6413.32,
+        "single": 14700.83,
+        "group": 14012.41,
+        "retract": 18829.83,
+        "unsubscribe": 7003.81,
+        "restart": 2277.0
+      },
+      "process_max_rss_kib": [
+        66596,
+        55600
+      ],
+      "allocated_bytes": 46252032
+    },
+    {
+      "contexts": 100000,
+      "ms": {
+        "initial": 420571.24,
+        "repeat": 145763.29,
+        "single": 111976.41,
+        "group": 54992.9,
+        "retract": 78528.01,
+        "unsubscribe": 82865.53,
+        "restart": 70134.48
+      },
+      "process_max_rss_kib": [
+        197756,
+        168164
+      ],
+      "allocated_bytes": 461807616
+    }
+  ]
+}

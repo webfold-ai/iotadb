@@ -1,0 +1,14 @@
+100000 first
+initial 100000 4111.71
+repeat 0 1845.0
+single 404 2121.87
+group 4056 2797.48
+retract 404 3605.97
+unsubscribe 410 5515.23
+peak_kib 102872
+elapsed 44.325961311000356 status 0
+100000 restart
+restart 0 2725.69
+peak_kib 100184
+elapsed 8.151547452000159 status 0
+allocated 3047424

@@ -35,6 +35,12 @@
 //! Not a parser and not a walk: the caller decides which files exist (see `iotadb-codeindex`,
 //! which walks a worktree with the same skip list) and hands the entries here.
 
+mod changes;
+pub mod packed;
+pub use changes::tracked::TrackedInputs;
+pub use changes::projection::{ProjectionError, ProjectionReport};
+pub use changes::{ChangeError, TreeChanges};
+
 use std::fmt;
 
 use wirefold::crypto::{blake3, to_hex};
@@ -590,6 +596,154 @@ mod tests {
         assert_eq!(
             lake.checkout(&hash).as_deref(),
             Some(b"just some bytes\n".as_slice())
+        );
+    }
+}
+
+/// Accounting for one verified snapshot hydration. Counts payload objects and bytes,
+/// not transport retries or billing operations.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct HydrationReceipt {
+    pub local_objects: usize,
+    pub peer_objects: usize,
+    pub origin_objects: usize,
+    pub fetched_bytes: usize,
+}
+
+#[cfg(feature = "native")]
+impl Lorelake {
+    /// Hydrate the canonical tree and all of its unique file objects into the existing
+    /// content store. The requested version must already be authorized and registered.
+    /// Neither a peer advertisement nor a successful transfer changes a ref.
+    ///
+    /// The transport must independently cap response bodies before allocating and must
+    /// enforce the caller's scope; these limits also constrain the verified object set.
+    /// Local entries are reverified; corrupt responses leave no corrupt object registered.
+    pub async fn peer_fetch_tree<P, E, FP, FE>(
+        &mut self,
+        version_hash: &str,
+        base: &str,
+        max_object: usize,
+        max_total: usize,
+        peer: P,
+        origin: E,
+    ) -> crate::Result<HydrationReceipt>
+    where
+        P: Fn(String) -> FP,
+        E: Fn(String) -> FE,
+        FP: std::future::Future<Output = crate::Result<Vec<u8>>>,
+        FE: std::future::Future<Output = crate::Result<Vec<u8>>>,
+    {
+        use crate::peer_delivery;
+        let v = self
+            .get_version(version_hash)
+            .filter(|v| v.chunk_hashes.len() == 1 && v.content_hash() == version_hash)
+            .ok_or_else(|| crate::Error::Parse("unknown or invalid tree version".into()))?;
+        let root = v.chunk_hashes[0].clone();
+        peer_delivery::check_address(&root)?;
+        let size = v.total_bytes;
+        if size > max_object || size > max_total {
+            return Err(crate::Error::Parse(
+                "tree root exceeds delivery budget".into(),
+            ));
+        }
+        let mut receipt = HydrationReceipt::default();
+        let mut data = Vec::new();
+        let remote_root = if self.read_chunk_into(&root, &mut data) {
+            peer_delivery::verify(&root, &data, Some(size), max_object)?;
+            receipt.local_objects += 1;
+            false
+        } else {
+            let (bytes, source) =
+                peer_delivery::fetch(&root, Some(size), max_object, base, &peer, &origin).await?;
+            data = bytes;
+            receipt.record(source, data.len());
+            true
+        };
+        let tree = Tree::decode(&data)
+            .filter(|tree| tree.encode() == data)
+            .ok_or_else(|| crate::Error::Parse("noncanonical tree object".into()))?;
+        let objects = peer_delivery::plan(
+            tree.entries()
+                .iter()
+                .map(|entry| (entry.blob.as_str(), entry.bytes)),
+            max_object,
+            max_total - size,
+        )?;
+        if remote_root {
+            self.put_chunk(&data);
+        }
+        for (hash, size) in objects {
+            data.clear();
+            if self.read_chunk_into(&hash, &mut data) {
+                peer_delivery::verify(&hash, &data, Some(size), max_object)?;
+                receipt.local_objects += 1;
+            } else {
+                let (bytes, source) =
+                    peer_delivery::fetch(&hash, Some(size), max_object, base, &peer, &origin)
+                        .await?;
+                self.put_chunk(&bytes);
+                receipt.record(source, bytes.len());
+            }
+        }
+        Ok(receipt)
+    }
+}
+
+#[cfg(feature = "native")]
+impl HydrationReceipt {
+    fn record(&mut self, source: crate::peer_delivery::Source, bytes: usize) {
+        match source {
+            crate::peer_delivery::Source::Peer => self.peer_objects += 1,
+            crate::peer_delivery::Source::Origin => self.origin_objects += 1,
+        }
+        self.fetched_bytes += bytes;
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod hydration_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::future::ready;
+
+    #[tokio::test]
+    async fn hydrate_reuses_objects_without_advancing_a_ref() {
+        let mut lake = Lorelake::new(64, 256, 1024);
+        let body = b"snapshot file";
+        let digest = content_hash_hex(body);
+        let tree = Tree::new((0..64).map(|i| TreeEntry {
+            path: format!("file-{i}"),
+            blob: digest.clone(),
+            bytes: body.len(),
+            mode: Mode::Blob,
+        }))
+        .unwrap();
+        let version = lake.commit_tree("snapshot", &tree, Vec::new());
+        let count = Cell::new(0);
+        let peer = |url: String| {
+            assert!(url.ends_with(&digest));
+            count.set(count.get() + 1);
+            ready(Ok(body.to_vec()))
+        };
+        let origin = |_| ready(Err(crate::Error::Parse("unexpected origin".into())));
+        let first = lake
+            .peer_fetch_tree(&version, "https://authorized", 65536, 65536, &peer, &origin)
+            .await
+            .unwrap();
+        assert_eq!(first.peer_objects, 1);
+        assert_eq!(first.local_objects, 1);
+        assert_eq!(first.fetched_bytes, body.len());
+        let warm = lake
+            .peer_fetch_tree(&version, "https://authorized", 65536, 65536, &peer, &origin)
+            .await
+            .unwrap();
+        assert_eq!(warm.peer_objects, 0);
+        assert_eq!(warm.local_objects, 2);
+        assert_eq!(count.get(), 1);
+        assert_eq!(
+            lake.checkout_path(&version, "file-63").as_deref(),
+            Some(body.as_slice())
         );
     }
 }

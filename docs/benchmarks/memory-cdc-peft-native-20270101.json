@@ -1,0 +1,116 @@
+{
+  "date": "2027-01-01",
+  "transport": "native loopback",
+  "source": "synthetic Telos records and Nexus HTTP contract fixture; real torch/Transformers/PEFT",
+  "records": [
+    {
+      "case": "telos_initial",
+      "revision": "88f656536a17453d23c9326f5fe6a0792995c83f6085770215d43a7f3b111f2c",
+      "changed": true,
+      "segments_written": 5,
+      "segments_removed": 0,
+      "payload_bytes": 294546,
+      "cursor_bytes": 1159,
+      "source_bytes_read": 294546,
+      "new_rows": 256
+    },
+    {
+      "case": "telos_replay",
+      "revision": "88f656536a17453d23c9326f5fe6a0792995c83f6085770215d43a7f3b111f2c",
+      "changed": false,
+      "segments_written": 0,
+      "payload_bytes": 0,
+      "source_bytes_read": 294546,
+      "new_rows": 0
+    },
+    {
+      "case": "telos_append",
+      "revision": "a3657e8b1f1e5961da1a0a67531a364c03923330c2c52da8e25d89041ca82655",
+      "changed": true,
+      "segments_written": 1,
+      "segments_removed": 0,
+      "payload_bytes": 130,
+      "cursor_bytes": 1343,
+      "source_bytes_read": 294676,
+      "new_rows": 1
+    },
+    {
+      "case": "nexus_initial",
+      "revision": "9ea215087707876fd5f3465b6754df176aa8a3e34e0cf22c5b27ff9111a025a5",
+      "changed": true,
+      "segments_written": 16,
+      "segments_removed": 0,
+      "payload_bytes": 271250,
+      "cursor_bytes": 3200,
+      "source_bytes_read": 271466,
+      "source_gets": 2
+    },
+    {
+      "case": "nexus_replay",
+      "revision": "9ea215087707876fd5f3465b6754df176aa8a3e34e0cf22c5b27ff9111a025a5",
+      "changed": false,
+      "segments_written": 0,
+      "payload_bytes": 0,
+      "source_bytes_read": 128,
+      "source_gets": 1
+    },
+    {
+      "case": "nexus_delta",
+      "revision": "d515cebd8e9eeca1b28b9c9490c0af72aa3a5f91100f36dc145e0c57863edf9a",
+      "changed": true,
+      "segments_written": 2,
+      "segments_removed": 2,
+      "payload_bytes": 39243,
+      "cursor_bytes": 3200,
+      "source_bytes_read": 269390,
+      "source_gets": 2
+    },
+    {
+      "case": "nexus_delete_all",
+      "revision": "847d734c19e66b46f0630d3cdd7f81f49cf9cb2ed6a1e78d301287a94667400f",
+      "changed": true,
+      "segments_written": 0,
+      "segments_removed": 16,
+      "payload_bytes": 0,
+      "cursor_bytes": 209,
+      "source_bytes_read": 217,
+      "source_gets": 2
+    },
+    {
+      "torch": "2.9.1+cpu",
+      "transformers": "4.57.3",
+      "peft": "0.18.0",
+      "hub": "0.36.0",
+      "base_revision": "35232cc2a291b9ce3c99d019166e7c3666a4b58cd9164a19fff0b42bad450ec0",
+      "adapter_revision": "f94808a979cef4c927e526bf6b193094570478b1e7415245fed17921374bc3cf",
+      "base_push_ms": 64.3,
+      "adapter_push_ms": 33.69,
+      "train_loss": 0.6938601732254028,
+      "logits_sha256": "1fefeb605e3976c249306f5092c58b55a304844b601841c2f2cf452612dd6be4"
+    }
+  ],
+  "bounded_append_records": [
+    {
+      "case": "telos_large_part1",
+      "revision": "a89c6b06fa3dfc6aeb9ccff01124381b188dc331cb573f368494e5091d52f65a",
+      "changed": true,
+      "segments_written": 29,
+      "segments_removed": 0,
+      "payload_bytes": 2903712,
+      "cursor_bytes": 6767,
+      "source_bytes_read": 3198388,
+      "new_rows": 29
+    },
+    {
+      "case": "telos_large_part2",
+      "revision": "214b3d9b0fac183d57c6b8093bd6d61abe0ad244c149471b601612ef93c02ad6",
+      "changed": true,
+      "segments_written": 11,
+      "segments_removed": 0,
+      "payload_bytes": 1101408,
+      "cursor_bytes": 8824,
+      "source_bytes_read": 4299796,
+      "new_rows": 11
+    }
+  ]
+}

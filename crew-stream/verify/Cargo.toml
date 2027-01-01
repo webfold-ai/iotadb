@@ -1,0 +1,25 @@
+# Run routing checks separately from the storage and transport dependency graph.
+[workspace]
+
+[package]
+name = "packed-properties"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+hegel-tests = ["dep:hegeltest"]
+
+[dependencies]
+hegeltest = { version = "=0.54.10", optional = true }
+
+[dev-dependencies]
+proptest = "=1.12.0"
+
+[[test]]
+name = "routing"
+path = "../tests/routing.rs"
+
+[[test]]
+name = "exhaustive"
+path = "../tests/exhaustive.rs"

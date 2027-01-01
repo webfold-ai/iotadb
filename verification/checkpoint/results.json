@@ -1,0 +1,15 @@
+{
+  "order_inverse_16": "unsat",
+  "order_forward_16": "unsat",
+  "residual_exact_16": "unsat",
+  "exponent_recombine_16_8": "unsat",
+  "mutant_wrong_inverse_16": "sat",
+  "exponent_recombine_16_5": "unsat",
+  "order_inverse_32": "unsat",
+  "order_forward_32": "unsat",
+  "residual_exact_32": "unsat",
+  "exponent_recombine_32_8": "unsat",
+  "mutant_wrong_inverse_32": "sat",
+  "checked_extent": "unsat",
+  "mutant_missing_extent": "sat"
+}

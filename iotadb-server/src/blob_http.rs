@@ -346,6 +346,32 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'stati
             && !head
                 .header("connection")
                 .is_some_and(|v| v.eq_ignore_ascii_case("close"));
+        // Signed Hub transfers are scoped to an immutable repository object and
+        // method. The regular blob routes below still require the operator key.
+        if head.target.starts_with("/hub-lfs/") {
+            let outcome = match crate::hub_lfs::ticket(&head.method, &head.target) {
+                Some(t) if head.method == "PUT" && head.header("content-length")
+                    .and_then(|v| v.parse::<u64>().ok()) == Some(t.size) => {
+                    put(&mut r, &head, &store, cfg, &t.name, None, Some(&t.oid)).await
+                }
+                Some(t) if matches!(head.method.as_str(), "GET" | "HEAD")
+                    && !head.header("content-length").is_some_and(|v| v != "0")
+                    && head.header("transfer-encoding").is_none()
+                    && store.stat(&t.name).is_ok_and(|i| i.size == t.size && i.sha256 == t.oid) => {
+                    get(&mut r, &head, &store, &t.name).await
+                }
+                _ => Outcome::Reply(Reply::error(403, "forbidden", "invalid or expired transfer").closing()),
+            };
+            match outcome {
+                Outcome::Reply(mut reply) => {
+                    if !keep_alive { reply.close = true; }
+                    if write_reply(&mut r, &reply, head.method == "HEAD").await.is_err() || reply.close { break; }
+                }
+                Outcome::Streamed if keep_alive => {},
+                _ => break,
+            }
+            continue;
+        }
         // Authentication first: before the path is looked at and before any body byte.
         if let Some(a) = &auth {
             let key = head
@@ -419,10 +445,13 @@ async fn route<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let Some(rest) = path.strip_prefix("/blob/") else {
         return Outcome::Reply(Reply::error(404, "not_found", "no such route").closing());
     };
+    if crate::hub_lfs::reserved(rest) || query.is_some_and(|q| q.strip_prefix("from=").is_some_and(crate::hub_lfs::reserved)) {
+        return Outcome::Reply(Reply::error(403, "forbidden", "reserved Hub object namespace").closing());
+    }
     let has_body = head.header("content-length").is_some_and(|v| v != "0")
         || head.header("transfer-encoding").is_some();
     match head.method.as_str() {
-        "PUT" => put(r, head, store, cfg, rest, query).await,
+        "PUT" => put(r, head, store, cfg, rest, query, None).await,
         "GET" | "HEAD" | "DELETE" | "POST" if has_body => {
             Outcome::Reply(Reply::error(400, "bad_request", "this method takes no body").closing())
         }
@@ -493,6 +522,7 @@ async fn put<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     cfg: BlobHttpConfig,
     name: &str,
     query: Option<&str>,
+    expected_override: Option<&str>,
 ) -> Outcome {
     // Every refusal before the body is read closes the connection: the unread body cannot be skipped.
     let refuse = |rep: Reply| Outcome::Reply(rep.closing());
@@ -527,7 +557,7 @@ async fn put<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             "Content-Length is not a number",
         ));
     };
-    let Some(expected) = head.header("x-content-sha256") else {
+    let Some(expected) = expected_override.or_else(|| head.header("x-content-sha256")) else {
         return refuse(Reply::error(
             428,
             "digest_required",

@@ -1,0 +1,76 @@
+"""Scale the existing optional CocoIndex oracle. Use an empty working directory."""
+import os, sys, tempfile, subprocess, time, resource, shutil
+from pathlib import Path
+script = Path(__file__).resolve()
+if __name__=="__main__" and len(sys.argv)==1:
+    for n in map(int, os.environ.get("CREW_SIZES", "1000,10000,100000").split(",")):
+        with tempfile.TemporaryDirectory(dir=".") as d:
+            env=dict(os.environ,COCOINDEX_DISABLE_USAGE_TRACKING="true",COCOINDEX_DB=str(Path(d).resolve()/"state.db"),CREW_SIZE=str(n))
+            for mode in ("first","restart"):
+                print(n,mode,flush=True)
+                t=time.monotonic()
+                rc=subprocess.call([sys.executable,str(script),mode],cwd=d,env=env)
+                print("elapsed",time.monotonic()-t,"status",rc,flush=True)
+                if rc: sys.exit(rc)
+            print("allocated",sum(p.stat().st_blocks*512 for p in Path(d).rglob("*") if p.is_file() and p.name!="calls"),flush=True)
+    sys.exit()
+os.environ["COCOINDEX_DISABLE_USAGE_TRACKING"]="true"
+import cocoindex as coco
+from cocoindex.connectors import localfs
+
+
+@coco.fn(memo=True)
+async def project(i: int, own: str, shared: str):
+    localfs.declare_file(
+        Path("targets") / str(i), own + "|" + shared, create_parent_dirs=True
+    )
+    calls.append(i)
+
+
+@coco.fn
+async def main():
+    pairs = iter(rows.items())
+    import itertools
+    while batch := list(itertools.islice(pairs, 256)):
+        jobs = [
+            coco.mount(coco.component_subpath("recall", str(i)), project, i, own, shared)
+            for i, (own, shared) in batch
+        ]
+        for job in jobs:
+            await job
+
+
+calls = []
+
+def run(label, expected):
+    calls.clear()
+    start = time.perf_counter()
+    app.update_blocking()
+    ms = (time.perf_counter() - start) * 1000
+    got = sorted(calls)
+    print(label, len(got), round(ms, 2), flush=True)
+    assert got == list(expected), (label, got)
+    actual = {int(p.name): p.read_text() for p in Path("targets").iterdir()}
+    assert actual == {i: "|".join(x) for i, x in rows.items()}
+
+
+if __name__ == "__main__":
+    app = coco.App(coco.AppConfig(name="crewprobe"), main)
+    rows = {i: (f"a{i}", f"g{i//10}") for i in range(int(os.environ["CREW_SIZE"]))}
+    first = sys.argv[1] == "first"
+    if first:
+        run("initial", range(int(os.environ["CREW_SIZE"])))
+        run("repeat", [])
+    rows[7] = ("b7", "g0")
+    if first:
+        run("single", [7])
+    for i in range(40, 50):
+        rows[i] = (f"a{i}", "g4b")
+    if first:
+        run("group", range(40, 50))
+    rows[7] = ("retracted", "g0")
+    if first:
+        run("retract", [7])
+    del rows[45]
+    run("unsubscribe" if first else "restart", [])
+    print("peak_kib",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,flush=True)

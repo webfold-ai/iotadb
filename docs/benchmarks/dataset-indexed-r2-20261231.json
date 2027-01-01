@@ -1,0 +1,47 @@
+{
+  "setup": {
+    "puts": 3,
+    "bytes": 135413
+  },
+  "results": [
+    {
+      "mode": "full",
+      "n": 512,
+      "repeats": 8,
+      "gets": 8,
+      "bytes": 1080464,
+      "elapsed_ms": 1333,
+      "correct": true
+    },
+    {
+      "mode": "indexed-cold",
+      "n": 512,
+      "repeats": 8,
+      "gets": 24,
+      "bytes": 4952,
+      "elapsed_ms": 3677,
+      "correct": true
+    },
+    {
+      "mode": "indexed-warm",
+      "n": 512,
+      "repeats": 8,
+      "gets": 10,
+      "bytes": 2467,
+      "elapsed_ms": 1442,
+      "correct": true
+    },
+    {
+      "mode": "verified-full-reuse",
+      "n": 512,
+      "repeats": 8,
+      "gets": 1,
+      "bytes": 135058,
+      "elapsed_ms": 160,
+      "correct": true
+    }
+  ],
+  "negative_control": true,
+  "data_bytes": 135058,
+  "row_bytes": 264
+}

@@ -1,0 +1,148 @@
+{
+  "date": "2027-01-01",
+  "scope": "Actual native Corpusforge tokshard writer + verifier, stock Hub client, iotaDB release server, local stock workerd and OpenCompute-packaged workerd with R2/DO emulation. Synthetic source, no production use.",
+  "native": [
+    {
+      "revision": "83fba1abc436895b02813f49033aa2c2120c2d4f8cd412b4c4785c207366d882",
+      "changed": true,
+      "payload_bytes": 4197055,
+      "files_written": 18,
+      "files_removed": 0,
+      "ms": 351.98478900019836
+    },
+    {
+      "revision": "83fba1abc436895b02813f49033aa2c2120c2d4f8cd412b4c4785c207366d882",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 38.94372699960513
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": true,
+      "payload_bytes": 526660,
+      "files_written": 2,
+      "files_removed": 0,
+      "ms": 71.27759000013612
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 35.38377299992135
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 43.520953000552254
+    }
+  ],
+  "workerd": [
+    {
+      "revision": "83fba1abc436895b02813f49033aa2c2120c2d4f8cd412b4c4785c207366d882",
+      "changed": true,
+      "payload_bytes": 4197055,
+      "files_written": 18,
+      "files_removed": 0,
+      "ms": 1283.1460610004797,
+      "backend": "workerd"
+    },
+    {
+      "revision": "83fba1abc436895b02813f49033aa2c2120c2d4f8cd412b4c4785c207366d882",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 45.887461000347685,
+      "backend": "workerd"
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": true,
+      "payload_bytes": 526660,
+      "files_written": 2,
+      "files_removed": 0,
+      "ms": 126.97693100017204,
+      "backend": "workerd"
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 46.06330800015712,
+      "backend": "workerd"
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 59.142901999621245,
+      "backend": "workerd"
+    }
+  ],
+  "opencompute": [
+    {
+      "revision": "83fba1abc436895b02813f49033aa2c2120c2d4f8cd412b4c4785c207366d882",
+      "changed": true,
+      "payload_bytes": 4197055,
+      "files_written": 18,
+      "files_removed": 0,
+      "ms": 964.434849999634,
+      "backend": "opencompute"
+    },
+    {
+      "revision": "83fba1abc436895b02813f49033aa2c2120c2d4f8cd412b4c4785c207366d882",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 49.890447000507265,
+      "backend": "opencompute"
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": true,
+      "payload_bytes": 526660,
+      "files_written": 2,
+      "files_removed": 0,
+      "ms": 134.78951700017205,
+      "backend": "opencompute"
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 39.78605399970547,
+      "backend": "opencompute"
+    },
+    {
+      "revision": "d2b959a78c538dda7edc9ca1cc93033c12d114e00402f2445b663d2260deb95a",
+      "changed": false,
+      "payload_bytes": 0,
+      "files_written": 0,
+      "files_removed": 0,
+      "ms": 63.08547200023895,
+      "backend": "opencompute"
+    }
+  ],
+  "checks": [
+    "Exact matching initial and incremental revision IDs across all three engines",
+    "Native SIGKILL restart; Worker clean stop/restart with persistent R2 and DO",
+    "Immutable original manifest recovered",
+    "Native rejects foreign source binding",
+    "No payload written on replay"
+  ],
+  "limitations": "Reads full source for verification; reads pinned tree once; one bounded parent-CAS commit, no global cross-repo dedup, no actual Hugging Face git-SHA1 tree support, no managed corpus publisher trial."
+}

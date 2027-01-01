@@ -1,0 +1,37 @@
+[package]
+name = "crew-stream"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+iotadb = { path = ".." }
+wirefold = {git="https://github.com/webfold-ai/wirefold",rev="a4b6cead9f82f16aadf155f4f08e38c0374a5e51",default-features=false,features=["content-addressing"]}
+anyhow = "1"
+url = "2.5"
+time = "0.3"
+
+[features]
+hegel-tests = ["dep:hegeltest"]
+
+[dependencies.hegeltest]
+version = "=0.54.10"
+optional = true
+
+[dev-dependencies]
+proptest = "=1.12.0"
+
+[profile.crew]
+inherits = "release"
+opt-level = 1
+codegen-units = 32
+panic = "abort"
+lto = false
+incremental = false
+debug = 0
+strip = "debuginfo"
+
+[profile.crew.package.crew-stream]
+opt-level = 2

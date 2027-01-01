@@ -527,6 +527,9 @@ async fn main() {
                 Some(explorer.clone()),
             );
         }
+        if let Some(dir) = durable_dir.as_ref().filter(|_| !cluster.search_only) {
+            http_router = http_router.merge(iotadb_server::hub_api::router(shared_lake.clone(), dir.clone()));
+        }
         let lake_router = iotadb_server::lake_api::configured_router_catalog(
             shared_lake.clone(),
             s3_client,
@@ -666,6 +669,10 @@ async fn main() {
                     });
                 let store = iotadb::blob::BlobStore::open(std::path::Path::new(&dir), params)
                     .unwrap_or_else(|e| die(format!("cannot open the blob store in {dir}: {e}")));
+                if let Ok(origin) = std::env::var("IOTADB_HUB_BLOB_ORIGIN") {
+                    iotadb_server::hub_lfs::install(origin, store.clone(), max_bytes)
+                        .unwrap_or_else(|e| die(e.into()));
+                }
                 if let Some(t) = store.torn_tail() {
                     eprintln!(
                         "iotadb-server: blob journal: {} bytes at offset {} of refs.log were {} and dropped{}",

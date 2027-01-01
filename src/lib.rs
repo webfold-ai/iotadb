@@ -131,6 +131,9 @@ pub(crate) fn consistent_ring_index(key_coord: u64, node_coords: &[u64], vnodes:
 
 pub mod blob;
 pub mod durable_fs;
+pub mod peer_delivery;
+pub mod tensorizer;
+pub mod ulpack;
 /// FIPS 140-3 candidate identity, runtime indicators, fail-closed checks and a crypto inventory.
 /// The current AWS-LC candidate is not matched to CMVP #5595; see `docs/FIPS.md`.
 pub mod fips;
@@ -4080,23 +4083,20 @@ impl Lorelake {
         if missing.needed.is_empty() {
             return Ok(());
         }
+        let mut seen = std::collections::BTreeSet::new();
         for hash in &missing.needed {
-            let peer_url = format!("{peer_base_url}/chunks/{hash}");
-            let chunk_bytes = match peer_get(peer_url).await {
-                Ok(data) => {
-                    let actual = to_hex(&blake3(&data));
-                    if actual != *hash {
-                        return Err(crate::Error::Parse(format!(
-                            "peer chunk hash mismatch: expected {hash}, got {actual}"
-                        )));
-                    }
-                    data
-                }
-                Err(_) => {
-                    let ext_url = format!("{peer_base_url}/external/{hash}");
-                    external_get(ext_url).await?
-                }
-            };
+            if !seen.insert(hash) {
+                continue;
+            }
+            let (chunk_bytes, _) = peer_delivery::fetch(
+                hash,
+                None,
+                usize::MAX,
+                peer_base_url,
+                &peer_get,
+                &external_get,
+            )
+            .await?;
             self.put_chunk(&chunk_bytes);
         }
         Ok(())

@@ -1,0 +1,116 @@
+{
+  "date": "2027-01-01",
+  "codec": "ZipNN 0.5.4 (native C extension built with GCC), Zstd 0.26.0, Torch 2.9.1 CPU, Safetensors 0.7.0",
+  "source": "synthetic seeded BF16 tensors; one trial each; not real model or invoice",
+  "native_codec": {
+    "raw_bytes": 8388688,
+    "zstd_bytes": 6518382,
+    "zstd_ms": 44.719240000631544,
+    "zipnn_bytes": 5554935,
+    "zipnn_pack_ms": 140.91165399986494,
+    "zipnn_restore_ms": 62.40835700009484,
+    "peak_process_rss_kib": 261644,
+    "exact_weights": true,
+    "corruption_rejected": true
+  },
+  "hub": [
+    {
+      "backend": "native",
+      "mode": "plain",
+      "bytes": 8388688,
+      "upload_ms": 166.40458399979252,
+      "download_ms": 196.9413649994749,
+      "revision": "6fb915abfe29223c48b9467686c9923d164492391b1d18ab2236efc319f64e05",
+      "verified": true
+    },
+    {
+      "backend": "native",
+      "mode": "zipnn",
+      "bytes": 5554935,
+      "upload_ms": 173.5933899999509,
+      "download_ms": 94.89518899954419,
+      "revision": "98296a44158685d0c6f651ee6b0ee7032406292789eff552018a58c3e2af9a5c",
+      "verified": true
+    },
+    {
+      "backend": "workerd",
+      "mode": "plain",
+      "bytes": 8388688,
+      "upload_ms": 582.3735579997447,
+      "download_ms": 237.1023289997538,
+      "revision": "6fb915abfe29223c48b9467686c9923d164492391b1d18ab2236efc319f64e05",
+      "verified": true
+    },
+    {
+      "backend": "workerd",
+      "mode": "zipnn",
+      "bytes": 5554935,
+      "upload_ms": 282.28108500024973,
+      "download_ms": 140.6668969993916,
+      "revision": "98296a44158685d0c6f651ee6b0ee7032406292789eff552018a58c3e2af9a5c",
+      "verified": true
+    },
+    {
+      "backend": "opencompute-packaged-workerd",
+      "mode": "plain",
+      "bytes": 8388688,
+      "upload_ms": 446.23344400042697,
+      "download_ms": 116.479358000106,
+      "revision": "6fb915abfe29223c48b9467686c9923d164492391b1d18ab2236efc319f64e05",
+      "verified": true
+    },
+    {
+      "backend": "opencompute-packaged-workerd",
+      "mode": "zipnn",
+      "bytes": 5554935,
+      "upload_ms": 271.5355519994773,
+      "download_ms": 87.10760800022399,
+      "revision": "98296a44158685d0c6f651ee6b0ee7032406292789eff552018a58c3e2af9a5c",
+      "verified": true
+    }
+  ],
+  "managed": [
+    {
+      "mode": "direct-r2",
+      "bytes": 6291536,
+      "upload_ms": 6604.069679000531,
+      "download_ms": 863.1611060000068,
+      "verified": true
+    },
+    {
+      "mode": "hub-plain",
+      "bytes": 6291536,
+      "upload_ms": 8421.69733999981,
+      "download_ms": 3752.596862000246,
+      "revision": "f2fe4d8e8baa0ed2552fccdc02ed2d472e5f98d0d394549fe49f16b2533911a1",
+      "verified": true
+    },
+    {
+      "mode": "hub-zipnn",
+      "bytes": 4166198,
+      "upload_ms": 8461.895768999966,
+      "download_ms": 4102.926130999549,
+      "revision": "6b868918b09d0e2e0826ffab6f2a8285b3597fb52316976278c1017cee00f6c0",
+      "verified": true
+    }
+  ],
+  "managed_telemetry": {
+    "window_utc": "2026-12-31T15:24:00Z to 15:27:00Z",
+    "r2_put": 5,
+    "r2_get": 18,
+    "r2_response_bytes_observed": 6298633,
+    "worker_requests": 29,
+    "worker_subrequests": 89,
+    "worker_cpu_us": 1507881,
+    "worker_errors": 0,
+    "do_invocation_namespace_observed": true,
+    "do_sql_rows": null,
+    "notes": "Query aggregates observed after test, response bytes can lag, not invoice or per-mode allocation. QA route disabled."
+  },
+  "builds": {
+    "native_binary_sha256": "dbe5023481ba366116d644c1f7ffdcb3a8188a6e648a43ce18aea6e3689bbd0c",
+    "edge_wasm_sha256": "486845aa07eb48a35cf9e6d2416da3bf736988a3bc49d715bba9eeb4cca0fc4d",
+    "edge_commit": "1e9a6fbf282f8566c3eabe89c300697aec00b997",
+    "native_source": "previous #71 native release build used for transport; no Rust server change in this adapter"
+  }
+}

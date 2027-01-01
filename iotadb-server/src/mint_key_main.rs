@@ -11,8 +11,20 @@ use kleis::{CreateKeyMeta, CredentialStore};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [dir, tenant, name, out] = args.as_slice() else {
-        eprintln!("usage: iotadb-mint-key <kleis-dir> <tenant> <name> <out-file>");
+    let [dir, tenant, name, out, options @ ..] = args.as_slice() else {
+        eprintln!("usage: iotadb-mint-key <kleis-dir> <tenant> <name> <out-file> [--dataset-read|--dataset-write|--model-read|--model-write org/repo]");
+        return ExitCode::from(2);
+    };
+    let scope = match options {
+        [] => Some("iotadb:access".to_owned()),
+        [flag, repo] if flag == "--dataset-read" || flag == "--dataset-write" =>
+            iotadb_server::face_auth::dataset_scope(repo, flag == "--dataset-write"),
+        [flag, repo] if flag == "--model-read" || flag == "--model-write" =>
+            iotadb_server::face_auth::model_scope(repo, flag == "--model-write"),
+        _ => None,
+    };
+    let Some(scope) = scope else {
+        eprintln!("invalid repository scope");
         return ExitCode::from(2);
     };
     let mut store = match CredentialStore::open(dir) {
@@ -24,7 +36,7 @@ fn main() -> ExitCode {
     };
     let meta = CreateKeyMeta {
         owner_sub: name.clone(),
-        scopes: vec!["iotadb:access".to_string()],
+        scopes: vec![scope.clone()],
         ..CreateKeyMeta::default()
     };
     // Create the output file BEFORE minting, so a path that cannot be written does not leave an orphan key.
@@ -59,7 +71,7 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     println!(
-        "minted key id {} for tenant {tenant} with scope iotadb:access -> {out}",
+        "minted key id {} for tenant {tenant} with scope {scope} -> {out}",
         new.id
     );
     ExitCode::SUCCESS

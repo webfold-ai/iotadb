@@ -1,0 +1,29 @@
+[
+  {
+    "label": "base",
+    "revision": "fca673dae4535439aee97079618a4adcd6201ba6951e1493b0fbb3d430a169b2",
+    "pack_ms": 94.51993299990136,
+    "upload_ms": 464.21185999952286,
+    "raw_bytes": 2715880,
+    "archive_bytes": 2261072,
+    "compressed_files": 1
+  },
+  {
+    "label": "adapter",
+    "revision": "96d49c25e9a6271051335689a4225175f64a0192d2910d4ec4132779ba88a987",
+    "pack_ms": 2.317878999747336,
+    "upload_ms": 32.492608000211476,
+    "raw_bytes": 40726,
+    "archive_bytes": 37607,
+    "compressed_files": 1
+  },
+  {
+    "base_load_ms": 96.9193439996161,
+    "adapter_load_ms": 27.27773900005559,
+    "exact_logits": true,
+    "train_loss": 0.6978952288627625,
+    "torch": "2.9.1+cpu",
+    "transformers": "4.57.3",
+    "peft": "0.18.0"
+  }
+]
