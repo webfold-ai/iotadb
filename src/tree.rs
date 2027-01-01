@@ -35,6 +35,9 @@
 //! Not a parser and not a walk: the caller decides which files exist (see `iotadb-codeindex`,
 //! which walks a worktree with the same skip list) and hands the entries here.
 
+mod changes;
+pub use changes::{ChangeError, TreeChanges};
+
 use std::fmt;
 
 use wirefold::crypto::{blake3, to_hex};
