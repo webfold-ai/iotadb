@@ -83,6 +83,10 @@ def publish(hub,token,repo,source_id,directory,verifier,reviewed,inventory_dir=N
         packed_result=subprocess.check_output([str(wirefold_inventory.resolve()),op,str(inventory_dir),digest,str(packed)],text=True).split()
         if len(packed_result)!=2 or not p.HEX.fullmatch(packed_result[0]) or int(packed_result[1])!=packed.stat().st_size:
             raise ValueError("inventory pack receipt mismatch")
+        # Bind the authenticated pack to this reviewed shard set even on reuse.
+        with packed.open("rb") as stream:
+            if not all(stream.read(32)==bytes.fromhex(d) for d in sorted({row[2] for name,row in entries.items() if NAME.fullmatch(name)})) or stream.read(1):
+                raise ValueError("inventory does not match verified shard set")
         pin={"inventory_sha256":digest,"source_manifest_sha256":reviewed,"inventory_reused":reuse_inventory is not None,
              "inventory_pack_sha256":packed_result[0],"inventory_pack_bytes":int(packed_result[1])}
     if not changed and not removed:return dict(revision=info.sha,changed=False,payload_bytes=0,files_written=0,files_removed=0,**pin)
