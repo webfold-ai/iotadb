@@ -53,3 +53,14 @@ measurements; it is not enough that both stores speak HTTP.
 Current environment has neither a rustc/Cargo toolchain nor a SeaweedFS
 binary, and the prior worktree/cache was pruned. No actual two-store
 performance result is claimed here.
+
+Optional `--iotadb-pid PID --seaweedfs-pid PID` samples process-tree RSS/PSS
+at 50 ms intervals, records cumulative CPU and kernel-accounted read/write
+bytes if process identity set remains stable, and flags sample errors.
+`--iotadb-data-dir DIR --seaweedfs-data-dir DIR` records before/after file
+counts, apparent bytes and allocated blocks (hard links counted once;
+directory metadata and filesystem journal excluded). This is not a hardware
+I/O trace or complete disk bill. Run the processes in isolated groups and
+report restarts/PID churn separately. Fixture tests passed the HTTP driver,
+content verification failure, loopback restriction, process and file
+sampling. They do not simulate a SeaweedFS or iotaDB performance result.

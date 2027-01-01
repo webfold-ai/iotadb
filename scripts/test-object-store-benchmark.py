@@ -3,6 +3,8 @@ import http.server
 import importlib.util
 from pathlib import Path
 import threading
+import os
+import tempfile
 import unittest
 spec=importlib.util.spec_from_file_location("bench",Path(__file__).with_name("bench-object-store.py"))
 bench=importlib.util.module_from_spec(spec);spec.loader.exec_module(bench)
@@ -23,6 +25,11 @@ class Test(unittest.TestCase):
             endpoint=f"http://127.0.0.1:{server.server_port}/bench"
             r=bench.workload(endpoint,[b"a",b"a",b"b"],2,"test")
             self.assertEqual(len(data),3)
+            with tempfile.TemporaryDirectory() as tmp:
+                Path(tmp,"x").write_bytes(b"data")
+                tracked=bench.measured(endpoint,[b"x"],1,"metrics",None,os.getpid(),Path(tmp))
+                self.assertEqual(tracked["disk"]["after"]["logical_bytes"],4)
+                self.assertGreater(tracked["process_tree"]["peak_pss_kib"],0)
             for phase in r.values():self.assertEqual((phase["requests"],phase["payload_bytes"]),(3,3))
             bad[0]=True
             with self.assertRaises(ValueError):bench.workload(endpoint,[b"a"],1,"bad")
