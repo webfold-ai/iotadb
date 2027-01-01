@@ -36,6 +36,7 @@
 //! which walks a worktree with the same skip list) and hands the entries here.
 
 mod changes;
+pub use changes::tracked::TrackedInputs;
 pub use changes::projection::{ProjectionError, ProjectionReport};
 pub use changes::{ChangeError, TreeChanges};
 
@@ -632,7 +633,7 @@ impl Lorelake {
         FP: std::future::Future<Output = crate::Result<Vec<u8>>>,
         FE: std::future::Future<Output = crate::Result<Vec<u8>>>,
     {
-        use crate::peer_delivery::{self, Source};
+        use crate::peer_delivery;
         let v = self
             .get_version(version_hash)
             .filter(|v| v.chunk_hashes.len() == 1 && v.content_hash() == version_hash)
