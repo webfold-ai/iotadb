@@ -1,6 +1,7 @@
 //! Sparse DRISL deliveries for an existing packed ref. The owner supplies the
 //! authorized scope, parent head, next feed revision, root and recipe. Publish
 //! with seal_to_dir before acknowledging the delivery. Empty updates are valid.
+pub mod seal;
 use anyhow::{ensure, Result};
 use iotadb::{
     tree::{packed, ProjectionReport},

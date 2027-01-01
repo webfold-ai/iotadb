@@ -74,14 +74,73 @@ fn unpack(mut b: &[u8], i: usize, n: usize) -> Option<Rows> {
 fn size(k: &str, v: &[u8]) -> usize {
     37 + k.len() + v.len()
 }
+/// Seed small projections from a sorted snapshot without rebuilding its input
+/// map. The requested density fixes routing for this ref. Existing LP01 readers
+/// only need the bucket count. As in project, a bucket may never exceed 4 MiB.
+/// A failure leaves the ref unchanged.
+pub fn seed<T>(
+    lake: &mut Lorelake,
+    scope: &str,
+    expected: &str,
+    recipe: [u8; 32],
+    inputs: &BTreeMap<String, T>,
+    rows_per_bucket: usize,
+    pin: impl Fn(&T) -> [u8; 32],
+    value: impl Fn(&T) -> &[u8],
+) -> Result<ProjectionReport, ProjectionError<()>> {
+    if !valid(scope) || inputs.len() > 1_000_000 || !(512..=8192).contains(&rows_per_bucket) {
+        return Err(ProjectionError::Invalid);
+    }
+    let mut t = lake.begin_tree_changes(&format!("packs/{scope}"), expected)?;
+    if !lake.tree_at(expected).is_some_and(|tree| tree.entries().is_empty()) {
+        return Err(ProjectionError::Invalid);
+    }
+    let n = inputs.len().div_ceil(rows_per_bucket).max(1).next_power_of_two();
+    let mut buckets = vec![Vec::new(); n];
+    let mut produced = Vec::with_capacity(inputs.len());
+    for (k, v) in inputs {
+        let bytes = value(v);
+        let out = &mut buckets[slot(k, n)];
+        if !valid(k) || bytes.len() > LIMIT || size(k, bytes) > LIMIT - out.len() {
+            return Err(ProjectionError::Invalid);
+        }
+        append_row(out, k, &pin(v), bytes);
+        produced.push(k.clone());
+    }
+    for (i, b) in buckets.into_iter().enumerate() {
+        if !b.is_empty() {
+            t.put(lake, &format!("b{i}"), &b, Mode::Blob)?;
+        }
+    }
+    t.put(lake, "header", &encode_header(n, &recipe, scope), Mode::Blob)?;
+    Ok(ProjectionReport {
+        version: lake.publish_tree_changes(&t)?,
+        produced,
+        reused: 0,
+        retired: Vec::new(),
+    })
+}
+
+fn encode_header(n: usize, recipe: &[u8; 32], scope: &str) -> Vec<u8> {
+    let mut b = b"LP01".to_vec();
+    b.extend((n as u16).to_le_bytes());
+    b.extend(recipe);
+    b.extend(scope.as_bytes());
+    b
+}
+
+fn append_row(out: &mut Vec<u8>, k: &str, pin: &[u8; 32], v: &[u8]) {
+    out.push(k.len() as u8);
+    out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+    out.extend_from_slice(pin);
+    out.extend_from_slice(k.as_bytes());
+    out.extend_from_slice(v);
+}
+
 fn encode(rows: Rows) -> Vec<u8> {
     let mut out = Vec::new();
     for (k, (pin, v)) in rows {
-        out.push(k.len() as u8);
-        out.extend((v.len() as u32).to_le_bytes());
-        out.extend(pin);
-        out.extend(k.as_bytes());
-        out.extend(v);
+        append_row(&mut out, &k, &pin, &v);
     }
     out
 }
@@ -182,11 +241,7 @@ pub fn project<E>(
         }
     }
     if prior.is_none() || migrate {
-        let mut b = b"LP01".to_vec();
-        b.extend((n as u16).to_le_bytes());
-        b.extend(recipe);
-        b.extend(scope.as_bytes());
-        t.put(lake, "header", &b, Mode::Blob)?;
+        t.put(lake, "header", &encode_header(n, &recipe, scope), Mode::Blob)?;
     }
     report.version = lake.publish_tree_changes(&t)?;
     Ok(report)

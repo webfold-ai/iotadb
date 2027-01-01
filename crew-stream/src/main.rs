@@ -28,6 +28,10 @@ fn main() -> Result<()> {
     let recipe = b"crew.identity.v1";
     let approved = ["https://local.invalid/changes".parse()?];
     let locations = br#"{"locations":[{"addrs":[{"url":"https://local.invalid/changes"}]}]}"#;
+    let legacy = std::env::var_os("CREW_LEGACY").is_some();
+    let density = std::env::var("CREW_DENSITY")
+        .unwrap_or_else(|_| "512".into())
+        .parse::<usize>()?;
     let first = Instant::now();
     let mut lake = if restart {
         open(64, 256, 1024, path).unwrap()
@@ -65,7 +69,19 @@ fn main() -> Result<()> {
             _ => vec![],
         };
         if restart == (i == 6) {
-            let report = if i == 0 || std::env::var_os("CREW_SCAN").is_some() {
+            let report = if i == 0 && !legacy {
+                packed::seed(
+                    &mut lake,
+                    scope,
+                    &head,
+                    dasl(recipe).hash().try_into().unwrap(),
+                    &oracle,
+                    density,
+                    |v| dasl(v.as_bytes()).hash().try_into().unwrap(),
+                    String::as_bytes,
+                )
+                .unwrap()
+            } else if i == 0 || std::env::var_os("CREW_SCAN").is_some() {
                 let mut changes: BTreeMap<_, _> = oracle
                     .iter()
                     .map(|(k, v)| {
@@ -128,11 +144,33 @@ fn main() -> Result<()> {
             };
             assert_eq!(report.produced.len(), want);
             assert_eq!(report.retired.len(), usize::from(i == 5));
-            if head != report.version {
-                seal_to_dir(&lake, path).unwrap();
-            }
+            let compute = t.elapsed();
+            let sealing = Instant::now();
+            let (chunks, bytes) = if head != report.version {
+                let r = if legacy
+                    || (i != 0 && std::env::var_os("CREW_RETAIN_WARM").is_none())
+                    || std::env::var_os("CREW_REAL_FS").is_some()
+                {
+                    seal_to_dir(&lake, path)?
+                } else {
+                    crew_stream::seal::publish(&lake, path)?
+                };
+                anyhow::ensure!(
+                    r.refs_behind == 0 && r.refs_diverged.is_empty(),
+                    "ref conflict"
+                );
+                (r.chunks_written, r.bytes_written)
+            } else {
+                (0, 0)
+            };
+            let seal = sealing.elapsed();
             head = report.version;
-            println!("{label} {want} {:.3}", t.elapsed().as_secs_f64() * 1000.);
+            println!(
+                "{label} {want} {:.3} {:.3} {:.3} {chunks} {bytes} {head}",
+                t.elapsed().as_secs_f64() * 1000.,
+                compute.as_secs_f64() * 1000.,
+                seal.as_secs_f64() * 1000.
+            );
         }
         for (k, v) in edits {
             match v {
