@@ -36,6 +36,7 @@
 //! which walks a worktree with the same skip list) and hands the entries here.
 
 mod changes;
+pub mod packed;
 pub use changes::tracked::TrackedInputs;
 pub use changes::projection::{ProjectionError, ProjectionReport};
 pub use changes::{ChangeError, TreeChanges};
