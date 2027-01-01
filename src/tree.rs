@@ -36,6 +36,7 @@
 //! which walks a worktree with the same skip list) and hands the entries here.
 
 mod changes;
+pub use changes::projection::{ProjectionError, ProjectionReport};
 pub use changes::{ChangeError, TreeChanges};
 
 use std::fmt;
