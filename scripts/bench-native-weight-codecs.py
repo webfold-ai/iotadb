@@ -28,7 +28,14 @@ def ice(data):
             ts.append([(mid-start)*1000,(end-mid)*1000])
         print('Icechunk',base,extra,*map(statistics.median,zip(*ts)))
 for dtype in ['bfloat16','float16','float32']:
-    t=torch.randn(512,512).to(getattr(torch,dtype));data=raw(t)
+    import os
+    if os.getenv('MINILM'):
+        from safetensors import safe_open
+        with safe_open(os.environ['MINILM'],framework='pt') as model:
+            donor,t=[model.get_tensor(f'encoder.layer.{i}.intermediate.dense.weight').to(getattr(torch,dtype)) for i in (0,1)]
+    else:
+        t=torch.randn(512,512).to(getattr(torch,dtype));donor=t
+    data=raw(t)
     print(dtype,len(data),flush=True)
     for codec in [blosc2.Codec.LZ4,blosc2.Codec.ZSTD]:
         for f in [blosc2.Filter.SHUFFLE,blosc2.Filter.BITSHUFFLE]:
@@ -44,6 +51,6 @@ for dtype in ['bfloat16','float16','float32']:
             sys.modules["neuralzip"]=types.ModuleType("neuralzip")
             sys.modules["neuralzip"].__path__=path
         from neuralzip.compressor import NeuralZipCompressor,NeuralZipSetup
-        start=clock();setup=NeuralZipSetup().build({'layer.weight':t});print('setup_ms',1000*(clock()-start))
+        start=clock();setup=NeuralZipSetup().build({'layer.weight':donor});print('setup_ms',1000*(clock()-start))
         c=NeuralZipCompressor(setup,threads=1)
         bench('NeuralZip',lambda:c.encode([('layer.weight',t)]),lambda v:raw(c.decode(*v[:2])['layer.weight']),lambda v:v[0].numel()+len(json.dumps(v[1],separators=(',',':')).encode()))
