@@ -118,3 +118,13 @@ object_store = { version = "0.14", default-features = false, features = ["aws"] 
 [workspace]
 members = [".", "iotadb-log", "iotadb-server", "auth/kleis", "bm25", "cluster", "crates/iotadb-catalog", "codeindex", "sim"]
 resolver = "2"
+
+[profile.crew]
+inherits = "release"
+opt-level = 1
+codegen-units = 32
+panic = "abort"
+lto = false
+incremental = false
+debug = 0
+strip = "debuginfo"

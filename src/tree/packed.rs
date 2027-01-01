@@ -15,13 +15,8 @@ fn valid(k: &str) -> bool {
         && k.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
-fn slot(k: &str, count: usize) -> usize {
-    // Deterministic routing only. Blob identities use the normal chunk hash.
-    k.bytes().fold(2166136261u32, |h, b| {
-        (h ^ u32::from(b)).wrapping_mul(16777619)
-    }) as usize
-        % count
-}
+mod route;
+use route::slot;
 fn read(lake: &Lorelake, t: &TreeChanges, path: &str) -> Result<Option<Vec<u8>>, ChangeError> {
     let Some(e) = t.get(path) else {
         return Ok(None);
@@ -140,20 +135,14 @@ pub fn project<E>(
         |x| x.0,
     );
     let migrate = prior.is_some_and(|(_, old)| old != recipe);
-    let mut group = vec![Vec::new(); n];
-    for (k, v) in updates {
-        group[slot(k, n)].push((k, v));
-    }
+    let group = route::schedule(updates, n, migrate);
     let mut report = ProjectionReport {
         version: String::new(),
         produced: vec![],
         reused: 0,
         retired: vec![],
     };
-    for (i, changes) in group.into_iter().enumerate() {
-        if changes.is_empty() && !migrate {
-            continue;
-        }
+    for (i, changes) in group {
         let mut rows = bucket(lake, &t, i, n)?;
         if migrate && rows.keys().any(|k| !updates.contains_key(k)) {
             return Err(ProjectionError::Invalid);
