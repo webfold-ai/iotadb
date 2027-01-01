@@ -74,8 +74,7 @@ synthetic BF16 bit patterns, 1,048,576 words (2 MiB), exact reconstruction:
 | Independent random current bits | 2,097,209 B | 2,097,209 B | 2,097,209 B |
 
 A 32 KiB reused Zstd dictionary provided no net advantage on this synthetic
-distribution after charging the dictionary itself. No actual Xdelta or
-Blosc2 run in this environment. The reference transforms are research
+distribution after charging the dictionary itself. Actual upstream Xdelta 3.3.0 (GCC -O3, DJW enabled, armor, LZMA and external compression disabled) also ran; its built-in test suite completed. Blosc2 was not installed. The reference transforms are research
 baselines inspired by the questions asked in
 [NeuralZip](https://arxiv.org/abs/2610.09916) and
 [ULPack](https://arxiv.org/abs/2610.14184), **not** implementations of either
@@ -83,3 +82,30 @@ paper. Do not publish a delta as the canonical object; retain authenticated
 reference identity and bound dependency depth, and account for base reads,
 dictionary storage, decode CPU and recovery. See
 `benchmarks/checkpoint-codecs-20270101.json` for timings and sizes.
+
+
+## Verified VCDIFF derivatives
+
+`scripts/tensor-delta.py` uses an explicitly supplied upstream Xdelta
+executable, disables external compression transformations, pins base,
+delta and target SHA-256 and sizes, bounds child output and timeout, and
+rejects an uneconomic derivative. This is a single-reference local native
+CLI, not a change to the canonical Hub file, Xet or the iotaDB core decoder.
+Only trusted immutable input paths and authorized manifests are supported.
+The base must be retained independently. Exact source/target identity is
+checked; no chained delta format or automatic publication. The upstream C
+decoder is not a hostile-input isolation boundary.
+
+```sh
+python scripts/tensor-delta.py --xdelta3 /path/to/xdelta3 pack base target derivative
+python scripts/tensor-delta.py --xdelta3 /path/to/xdelta3 restore base derivative restored --manifest-sha256 "$PIN"
+```
+
+Actual 2,097,160-byte random-content insertion fixture: **379 B** VCDIFF
+plus manifest, exact restore, wrong base/payload/manifest, output budget,
+overwrite and uneconomic candidate rejected. Upstream benchmark on the
+2 MiB synthetic tensor fixtures: 1% bit changes 69,537 B, 10% 724,736 B,
+100% 2,110,985 B; XOR/shuffle/Zstd was stronger on that aligned workload.
+Do not use a reference delta for unrelated checkpoints. The direct range
+option also works through the existing loopback HF resolve adapter
+(`tensor-model.py --direct-ranges`); raw-frame tests exercise the route.

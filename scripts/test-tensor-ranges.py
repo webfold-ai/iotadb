@@ -66,6 +66,10 @@ class RangeTest(unittest.TestCase):
                     return root/path
                 with model.materialized(fetch,archive.sha(descriptor),fetch_range=remote) as restored:
                     self.assertEqual(model.sha(restored/"model.safetensors"),archive.sha(payload))
+                import urllib.request
+                with model.canonical_endpoint({("bench/model","a"*40):(fetch,archive.sha(descriptor),remote)},"x"*32) as endpoint:
+                    req=urllib.request.Request(endpoint+"/bench/model/resolve/"+"a"*40+"/model.safetensors",headers={"Authorization":"Bearer "+"x"*32,"Range":"bytes=0-5"})
+                    with urllib.request.urlopen(req) as response:self.assertEqual(response.read(),b"header")
                 calls.clear()
                 with self.assertRaises(ValueError):
                     with model.materialized(fetch,archive.sha(descriptor),fetch_range=remote,max_output=1):pass

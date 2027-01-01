@@ -177,7 +177,8 @@ def peft_load(base,fetch,descriptor_digest,*,fetch_range=None,max_output=64*1024
 def canonical_endpoint(snapshots, access_token):
     """Loopback-only stock HF resolve surface for explicitly pinned archives.
 
-    Each mapping key is (repo_id, revision); value is (authorized fetch, SHA256).
+    Each mapping key is (repo_id, revision); value is (authorized fetch, SHA256)
+    or (authorized fetch, SHA256, authorized range callback).
     The caller owns the short-lived local token. No upstream credentials are
     forwarded to clients, and no moving revisions or remote-code loading.
     """
@@ -189,10 +190,13 @@ def canonical_endpoint(snapshots, access_token):
     if not access_token or len(access_token)<32:raise ValueError("local token must be unguessable")
     with ExitStack() as stack:
         files={}
-        for (repo,revision),(fetch,pin) in snapshots.items():
+        for (repo,revision),source in snapshots.items():
+            if len(source)==2:fetch,pin=source;fetch_range=None
+            elif len(source)==3:fetch,pin,fetch_range=source
+            else:raise ValueError("snapshot descriptor")
             if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",repo) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}",revision):
                 raise ValueError("explicit repository revision required")
-            root=stack.enter_context(materialized(fetch,pin))
+            root=stack.enter_context(materialized(fetch,pin,fetch_range=fetch_range))
             for item in root.iterdir():
                 files[f"/{repo}/resolve/{revision}/{item.name}"]=(item,sha(item),revision)
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -241,13 +245,15 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint",required=True)
     parser.add_argument("--snapshot",action="append",nargs=3,metavar=("REPO","REVISION","ARCHIVE_SHA256"),required=True)
+    parser.add_argument("--direct-ranges",action="store_true",help="Use exact pinned direct Hub ranges; redirects rejected")
     args=parser.parse_args()
     # Explicit upstream origin, exact pins, credentials only from environment.
     upstream=os.environ["HUB_TOKEN"];local=os.environ["LOCAL_HF_TOKEN"]
     snapshots={}
     for repo,revision,pin in args.snapshot:
         if (repo,revision) in snapshots:raise ValueError("duplicate snapshot")
-        snapshots[(repo,revision)]=(hub_fetch(repo,revision,args.endpoint,upstream),pin)
+        fetch=hub_fetch(repo,revision,args.endpoint,upstream)
+        snapshots[(repo,revision)]=(fetch,pin,hub_range_fetch(repo,revision,args.endpoint,upstream)) if args.direct_ranges else (fetch,pin)
     with canonical_endpoint(snapshots,local) as url:
         print(url,flush=True)
         try:
